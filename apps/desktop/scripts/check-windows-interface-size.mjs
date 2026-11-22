@@ -93,7 +93,7 @@ try {
   await shortcut("0", 110);
   await page.getByRole("button", {name: "Back", exact: true}).click();
 
-  for (const size of [125, 150]) {
+  for (const size of [80, 125, 150]) {
     await page.evaluate(value => window.axiomDesktop.interfaceSize.set(value), size);
     const title = page.locator("header.drag-region").first();
     await title.waitFor();

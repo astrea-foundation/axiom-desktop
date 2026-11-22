@@ -676,7 +676,7 @@ precedence. Japanese covers the welcome screen, sidebar, composer, chat
 preparation and settings navigation. Some specialized panels and native dialogs
 still use English.
 **Settings → Appearance → Interface size** scales text, icons and spacing together
-by zooming the window: 100%, 110%, 125% or 150%. Windows and Linux start at 110%
+by zooming the window: 80%, 90%, 100%, 110%, 125% or 150%. Windows and Linux start at 110%
 and macOS at 100%. `Ctrl` (`⌘` on macOS) with `+`, `-` and `0` steps through the
 same sizes and returns to the platform default. The choice is stored per desktop
 profile in `interface-size.json`, applies to every window, and is set before a

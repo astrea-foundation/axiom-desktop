@@ -36,9 +36,9 @@ test("Windows and Linux start one step larger than macOS", () => {
   assert.equal(defaultInterfaceSize("darwin"), 100);
   assert.equal(defaultInterfaceSize("win32"), 110);
   assert.equal(defaultInterfaceSize("linux"), 110);
-  assert.deepEqual([...INTERFACE_SIZES], [100, 110, 125, 150]);
-  assert.equal(isInterfaceSize(125), true);
-  for (const value of [90, 115, "110", null, 1.1]) assert.equal(isInterfaceSize(value), false);
+  assert.deepEqual([...INTERFACE_SIZES], [80, 90, 100, 110, 125, 150]);
+  for (const value of [80, 90, 125]) assert.equal(isInterfaceSize(value), true);
+  for (const value of [70, 95, 115, "110", null, 1.1, 0.8]) assert.equal(isInterfaceSize(value), false);
 });
 
 test("stepping moves through the offered sizes and stops at either end", () => {
@@ -46,7 +46,10 @@ test("stepping moves through the offered sizes and stops at either end", () => {
   assert.equal(stepInterfaceSize(110, 1), 125);
   assert.equal(stepInterfaceSize(150, 1), 150);
   assert.equal(stepInterfaceSize(125, -1), 110);
-  assert.equal(stepInterfaceSize(100, -1), 100);
+  assert.equal(stepInterfaceSize(100, -1), 90);
+  assert.equal(stepInterfaceSize(90, -1), 80);
+  assert.equal(stepInterfaceSize(80, -1), 80);
+  assert.equal(stepInterfaceSize(80, 1), 90);
 });
 
 test("shortcuts need the platform's own modifier and ignore a held key", () => {
@@ -67,7 +70,7 @@ test("shortcuts need the platform's own modifier and ignore a held key", () => {
 });
 
 test("only the largest size raises the smallest window", () => {
-  for (const size of [100, 110, 125] as const) assert.deepEqual(minimumWindowSize(size), { width: 960, height: 640 });
+  for (const size of [80, 90, 100, 110, 125] as const) assert.deepEqual(minimumWindowSize(size), { width: 960, height: 640 });
   assert.deepEqual(minimumWindowSize(150), { width: 1080, height: 720 });
 });
 
@@ -124,9 +127,12 @@ test("shortcuts step every open window, tell the renderer, and reset to the plat
     first.press(key("0", { control: true }));
     assert.equal(controller.state.size, 110);
     first.press(key("-", { control: true })); first.press(key("-", { control: true }));
-    assert.equal(controller.state.size, 100);
+    assert.equal(controller.state.size, 90);
+    first.press(key("-", { control: true })); first.press(key("-", { control: true }));
+    assert.equal(controller.state.size, 80, "the smallest size is the limit");
+    assert.equal(first.record.zoom.at(-1), 0.8);
     first.press(key("a", { control: true }));
-    assert.equal(first.record.prevented, 6, "other keys reach the page");
+    assert.equal(first.record.prevented, 8, "other keys reach the page");
     second.emit("closed");
     const sentToClosed = second.record.sent.length;
     controller.set(125);
@@ -148,7 +154,7 @@ test("the largest size grows a window that is smaller than its new minimum, exce
     assert.deepEqual(small.record.minimum.at(-1), [1080, 720]);
     assert.deepEqual(small.record.size, [1080, 720]);
     assert.deepEqual(maximized.record.size, [960, 640]);
-    controller.set(100);
+    controller.set(80);
     assert.deepEqual(small.record.minimum.at(-1), [960, 640]);
     assert.deepEqual(small.record.size, [1080, 720], "a smaller minimum never shrinks the window");
   } finally {

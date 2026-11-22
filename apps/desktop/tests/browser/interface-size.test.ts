@@ -47,12 +47,12 @@ async function open(bridge: { platform: string; size: number; defaultSize: numbe
 }
 const requested = (page: import("playwright").Page) => page.evaluate(() => (window as any).__interfaceSize.requested);
 
-test("Appearance offers the four sizes, marks the platform default, and asks the main process to change", async () => {
+test("Appearance offers the six sizes, marks the platform default, and asks the main process to change", async () => {
   const { page, errors } = await open({ platform: "win32", size: 110, defaultSize: 110 });
   try {
     const group = page.getByRole("radiogroup", { name: "Interface size" });
     await group.waitFor();
-    assert.deepEqual(await group.getByRole("radio").allInnerTexts(), ["100%", "110%", "125%", "150%"]);
+    assert.deepEqual(await group.getByRole("radio").allInnerTexts(), ["80%", "90%", "100%", "110%", "125%", "150%"]);
     assert.equal(await group.getByRole("radio", { name: "110%, default", exact: true }).getAttribute("aria-checked"), "true");
     assert.match(await page.getByRole("tabpanel").innerText(), /Also Ctrl \+ and Ctrl −\./);
     await group.getByRole("radio", { name: "125%", exact: true }).click();
@@ -64,8 +64,10 @@ test("Appearance offers the four sizes, marks the platform default, and asks the
     assert.deepEqual(await requested(page), [125, 150]);
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), "150%");
     await page.keyboard.press("Home");
-    assert.deepEqual(await requested(page), [125, 150, 100]);
-    assert.equal(await group.getByRole("radio", { checked: true }).innerText(), "100%");
+    assert.deepEqual(await requested(page), [125, 150, 80]);
+    assert.equal(await group.getByRole("radio", { checked: true }).innerText(), "80%");
+    await page.keyboard.press("ArrowLeft");
+    assert.deepEqual(await requested(page), [125, 150, 80, 150], "arrows wrap like the theme control");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
