@@ -65,6 +65,13 @@ pulldown-cmark to 0.13.6. These retain the existing security audit gate.
 The workspace locks `url` to 2.5.9 to pick up the patched origin handling.
 [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)
 
+The workspace locks the 5.x line of `curve25519-dalek` to 5.1.0 for
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
+The legacy 4.1.3 dependency remains in Ed25519, X25519 and HPKE. Its affected
+AVX-512 backend requires a nightly compiler. Axiom's stable CI and release
+toolchains use the upstream workaround, and the audit bans the affected 5.x
+range. Remove the advisory exception when the legacy dependencies migrate.
+
 The 0.1.24 release audit updates `libz-sys` to 1.1.33, the patched range for
 [RUSTSEC-2026-0544](https://github.com/RustSec/advisory-db/blob/main/crates/libz-sys/RUSTSEC-2026-0544.md)
 in the bundled Git dependency. The vulnerability remains enforced by the audit.
