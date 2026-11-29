@@ -4,6 +4,7 @@ yanked = "deny"
 ignore = [
   { id = "RUSTSEC-2026-0543", reason = "Informational maintenance status only: chrono remains required by Axiom timestamps and the current dcap-qvl, rmcp/oauth2, rusqlite and ACP schema dependencies. Keep the locked version and existing timestamp/freshness checks; remove this exception when direct and transitive users migrate to maintained datetime implementations. See docs/validation.md." },
   { id = "RUSTSEC-2026-0387", reason = "The remaining crypto-bigint 0.5 is used only for public P-256/P-384 attestation/Sigstore verification by the pinned Tinfoil/NEAR verifiers. Native private ES256 proof keys use p256 0.14 with patched crypto-bigint 0.7.10; HPKE enables only X25519. See docs/validation.md for the audited call sites and removal condition." },
+  { id = "RUSTSEC-2026-0620", reason = "The remaining curve25519-dalek 4.1.3 dependency can select the affected AVX-512 backend only on nightly Rust. CI and release builds use stable Rust, the documented workaround. The 5.x line is patched at 5.1.0 and the bans check enforces that floor. See docs/validation.md." },
   { id = "RUSTSEC-2025-0141", reason = "bincode 1 is unmaintained but is required transitively by syntect 5.3 embedded syntax/theme dumps; remove when syntect ships a replacement" },
   { id = "RUSTSEC-2023-0071", reason = "rsa is pulled in by dcap-qvl only to verify public attestation certificate signatures; Axiom never performs network-observable RSA private-key operations, which are the advisory's affected surface" },
   { id = "RUSTSEC-2026-0370", reason = "Informational deprecation after zvariant merged into zbus 6; the published keyring Secret Service backend still requires zbus 5. Remove when that backend supports zbus 6; see docs/validation.md" },
@@ -35,6 +36,7 @@ exceptions = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+deny = [{ crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "Use the patched 5.x line for RUSTSEC-2026-0620" }]
 
 [sources]
 unknown-registry = "deny"

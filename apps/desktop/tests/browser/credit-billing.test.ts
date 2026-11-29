@@ -25,15 +25,17 @@ async function open(clock = false, initiallyHidden = false, balanceOnly = false)
   page.on("response", response => {if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);});
   await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.addInitScript(balanceOnly => {
-    const calls: any[] = []; let gate: (() => void) | null = null, held = false, subscription: any = null;
+    const calls: any[] = []; const accountSections: string[] = [];
+    let gate: (() => void) | null = null, held = false, subscription: any = null;
     let balance = balanceOnly ? "1200000000" : "800000000";
     const standard = {key:"standard",name:"Standard",amount_cents:1000,weekly_units:"5000000000",version:"plans-v3"};
     let usageUnits = "0", failure: {kind: string; message: string} | null = null;
     let auto: any = {currency:"usd",scale:"100000000",available:true,enabled:false,version:"0",threshold_units:"500000000",amount_cents:1000,monthly_cap_cents:3000,payment_method_id:null,paused_reason:null,cap_month:"2026-11",used_cents:0,consent_version:"auto-topup-v2"};
-    Object.assign(window, {__billingTest:{calls,hold:()=>{held=true;},release:()=>{held=false;gate?.();},
+    Object.assign(window, {__billingTest:{calls,accountSections,hold:()=>{held=true;},release:()=>{held=false;gate?.();},
       usage:(units:string)=>{usageUnits=units;},
       fail:(kind:string | null, message = `Could not load ${kind}`)=>{failure=kind ? {kind, message} : null;},
-      subscription:(state:string)=>{subscription={id:"20000000-0000-4000-8000-000000000001",plan_key:"starter",amount_cents:250,weekly_units:"1250000000",state,paid_through_at:"2026-11-01T00:00:00Z",cancel_at_period_end:false,pending_plan_key:null};}},axiomDesktop:{agent:{creditBilling:async (action:any, account:string) => {
+      subscription:(state:string)=>{subscription={id:"20000000-0000-4000-8000-000000000001",plan_key:"starter",amount_cents:250,weekly_units:"1250000000",state,paid_through_at:"2026-11-01T00:00:00Z",cancel_at_period_end:false,pending_plan_key:null};}},axiomDesktop:{agent:{
+      openAccountPortal:async (section:string) => {accountSections.push(section);}, creditBilling:async (action:any, account:string) => {
       calls.push({action:structuredClone(action),account});
       let kind = action.kind, value: any;
       if (failure && kind === failure.kind) throw new Error(failure.message);
@@ -221,6 +223,22 @@ test("billing refresh keeps a failed checkout visible until the next action", as
     await checkout.click();
     await page.getByText(/Complete your payment in the browser/).waitFor();
     assert.equal(await alert.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {await page.close();}
+});
+
+test("Desktop lets the customer review a card upgrade in Account Subscriptions", async () => {
+  const {page, errors} = await open(true);
+  try {
+    await page.evaluate(() => (window as any).__billingTest.subscription("active"));
+    await page.clock.runFor(30_001);
+    await page.locator('.subscription-plan-grid > div').filter({hasText: "Max"})
+      .getByRole("button", {name: "Change plan", exact: true}).click();
+    const dialog = page.getByRole("dialog", {name: "Confirm subscription plan"});
+    await dialog.getByRole("button", {name: "Review upgrade in browser"}).click();
+    const recorded = await page.evaluate(() => (window as any).__billingTest);
+    assert.deepEqual(recorded.accountSections, ["subscriptions"]);
+    assert(!recorded.calls.some((entry: any) => entry.action.kind === "change"));
     assert.deepEqual(errors, []);
   } finally {await page.close();}
 });
