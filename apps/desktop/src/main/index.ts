@@ -419,7 +419,9 @@ function installAgentIpc(): void {
   agentHandle("agent:native-login-cancel", (_event, loginId: unknown) =>
     sidecar.nativeLoginCancel(boundedString(loginId, "login ID", 128)),
   );
-  agentHandle("agent:account-open", () => sidecar.openAccountPortal());
+  agentHandle("agent:account-open", (_event, section: unknown) =>
+    sidecar.openAccountPortal(section === "subscriptions" ? section : undefined),
+  );
   agentHandle("agent:logout", () => localLifecycle.account(async () => { await proxy.stop(); return sidecar.logout(); }));
   agentHandle("agent:security-prewarm", (_event, modelId: unknown) =>
     sidecar.prewarmSecurity(boundedString(modelId, "model ID", 512)),

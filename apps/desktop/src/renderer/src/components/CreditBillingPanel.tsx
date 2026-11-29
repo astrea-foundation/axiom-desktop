@@ -181,7 +181,9 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
   const subscription = summary?.subscription;
   const currentSubscription = subscription && !["canceled", "expired"].includes(subscription.state) ? subscription : null;
   const fromBalance = Boolean(subscription && subscription.id === balanceOptions?.balance_subscription_id);
-  const canChangePlan = !fromBalance && currentSubscription?.state === "active";
+  const canChangePlan = !fromBalance && currentSubscription?.state === "active" && !currentSubscription.cancel_at_period_end;
+  const reviewingUpgrade = canChangePlan && chosen && currentSubscription &&
+    chosen.amount_cents > currentSubscription.amount_cents && BigInt(chosen.weekly_units) > BigInt(currentSubscription.weekly_units);
   const pendingSubscription = currentSubscription && ["creating", "pending"].includes(currentSubscription.state);
   const cardPlans = summary?.capabilities.card ? plans : [];
   const balancePlans = balanceOptions?.catalog.enabled ? balanceOptions.catalog.plans : [];
@@ -293,11 +295,17 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
               <span>I authorize Axiom to charge {money(balanceQuote.plan.amount_cents)} from my purchased credit today and each month until I cancel.</span>
             </label>
           </> : <>
-            <p>{canChangePlan ? `Change to ${chosen.name} at your next monthly renewal for ${money(chosen.amount_cents)} per month.` : `Subscribe to ${chosen.name} for ${money(chosen.amount_cents)} per month with ${creditAmount(chosen.weekly_units, true)} credits each week.`}</p>
+            <p>{reviewingUpgrade ? `Review the prorated ${chosen.name} upgrade in your Axiom account. Your higher weekly allowance starts when payment succeeds.`
+              : canChangePlan ? `Change to ${chosen.name} at your next monthly renewal for ${money(chosen.amount_cents)} per month.`
+              : `Subscribe to ${chosen.name} for ${money(chosen.amount_cents)} per month with ${creditAmount(chosen.weekly_units, true)} credits each week.`}</p>
             <p className="mt-2 text-[12px] text-[var(--color-text-secondary)]">Monthly total: {creditAmount(chosen.weekly_units, true, 4n)} credits.</p>
           </>}
           <div className="mt-3 flex flex-wrap gap-2">{payingFromBalance && balanceQuote
             ? <button className={button} disabled={busy || !renewalConsent || !balanceOptions || spendable < balanceCost || summary.payment_review_required} onClick={purchaseFromBalance}>Pay {money(balanceQuote.plan.amount_cents)} and subscribe</button>
+            : reviewingUpgrade ? <button className={button} disabled={busy || summary.payment_review_required} onClick={() => void perform(async () => {
+              await window.axiomDesktop!.agent.openAccountPortal("subscriptions");
+              setChosen(null);
+            })}>Review upgrade in browser</button>
             : <button className={button} disabled={busy || !cardCanPay} onClick={() => void perform(async () => {
             const operation = await call({kind: canChangePlan ? "change" : "checkout", id: intent(accountId, `plan.${chosen.key}.${chosen.version}.${currentSubscription?.id ?? "new"}`), plan_key: chosen.key, catalog_version: chosen.version}, "operation");
             if (["expired", "canceled", "failed", "succeeded"].includes(operation.state)) retireIntent(accountId, operation.id);

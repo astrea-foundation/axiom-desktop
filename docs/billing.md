@@ -44,9 +44,10 @@ still follows your account setting. This limit does not reset your lifetime tria
 grant or turn it into a recurring allowance.
 
 Plans are billed on the calendar-month billing anniversary while allowance
-refreshes every seven days. A month can include five weekly grants. Changing
-plans schedules the new price at the next renewal. **Manage subscription** opens
-Stripe's reviewed payment-method/cancellation portal. Cancelling retains paid
+refreshes every seven days. A month can include five weekly grants. To upgrade a
+card plan, choose **Review upgrade in browser** to see and pay the prorated
+charge in Account → Subscriptions. Downgrades are scheduled for the next renewal.
+**Manage subscription** opens Stripe's payment-method/cancellation portal. Cancelling retains paid
 service until its end. A failed renewal does not grant unpaid allowance.
 After a subscription is canceled or expires, choose Subscribe to start a fresh
 Checkout. Pending subscriptions retain their original operation for resumption.
