@@ -27,13 +27,7 @@ export function accountPresentation(
     };
   }
   if (account?.state === "valid" && account.account) {
-    const title = account.account.displayName?.trim()
-      || account.account.verifiedEmail?.trim()
-      || copy.account;
-    const detail = account.account.displayName?.trim() && account.account.verifiedEmail?.trim()
-      ? account.account.verifiedEmail.trim()
-      : copy.connected;
-    return { kind: "valid", title, detail };
+    return { kind: "valid", title: account.account.displayName?.trim() || copy.account, detail: "" };
   }
   if (account?.state === "expired") {
     return {

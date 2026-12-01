@@ -23,17 +23,20 @@ test("account presentation distinguishes startup, sign-in, revocation, and outag
     state: "unavailable",
     detail: "Service is unreachable.",
   }).kind, "unavailable");
-  assert.equal(accountPresentation(true, true, {
-      revision: 5,
-      state: "valid",
-      account: {
-        id: "account-id",
-        displayName: "Ada",
-        verifiedEmail: "ada@example.test",
-        linkedMethods: ["passkey", "google"],
-      },
-      session: { expiresAt: "2030-01-01T00:00:00Z", credentialStore: "system keyring" },
-    }).kind, "valid");
+});
+
+test("a signed-in sidebar shows the display name or a generic account label", () => {
+  const account = { id: "account-id", verifiedEmail: "ada@example.test", linkedMethods: [] };
+  assert.deepEqual(accountPresentation(true, true, {
+    revision: 1,
+    state: "valid",
+    account: { ...account, displayName: " Ada " },
+  }), { kind: "valid", title: "Ada", detail: "" });
+  assert.deepEqual(accountPresentation(true, true, {
+    revision: 1,
+    state: "valid",
+    account,
+  }), { kind: "valid", title: "Axiom account", detail: "" });
 });
 
 test("native preparation shows the actual operation without an outage or sign-in prompt", () => {
