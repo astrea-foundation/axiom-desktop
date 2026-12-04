@@ -304,6 +304,10 @@ pub enum AppCommand {
         session_id: SessionId,
         turn_id: TurnId,
     },
+    StartVideoGeneration {
+        session_id: SessionId,
+        turn_id: TurnId,
+    },
     ContinuePrompt {
         session_id: SessionId,
         turn_id: TurnId,
@@ -361,6 +365,7 @@ impl AppCommand {
             | Self::ResumeSession { session_id, .. }
             | Self::SubmitPrompt { session_id, .. }
             | Self::StartImageGeneration { session_id, .. }
+            | Self::StartVideoGeneration { session_id, .. }
             | Self::ContinuePrompt { session_id, .. }
             | Self::CancelTurn { session_id, .. }
             | Self::FinishTurn { session_id, .. }
@@ -493,6 +498,14 @@ pub enum AppEvent {
     ImageGenerationProgress {
         call_id: String,
         progress: axiom_inference::ImageGenerationProgress,
+    },
+    VideoGenerated {
+        call_id: String,
+        video: Box<axiom_secure_client::GeneratedVideo>,
+    },
+    VideoGenerationProgress {
+        call_id: String,
+        progress: axiom_inference::VideoGenerationProgress,
     },
     ToolCompleted {
         call_id: String,
@@ -853,13 +866,17 @@ impl Kernel {
             AppCommand::StartImageGeneration {
                 session_id,
                 turn_id,
+            }
+            | AppCommand::StartVideoGeneration {
+                session_id,
+                turn_id,
             } => {
                 let session = self.session_mut(&session_id)?;
                 if session.lifecycle != SessionLifecycle::Ready
                     || session.terminal_turns.contains(&turn_id)
                 {
                     return Err(AxiomError::InvalidTransition(
-                        "image generation requires an idle session and a fresh turn".into(),
+                        "media generation requires an idle session and a fresh turn".into(),
                     ));
                 }
                 session.lifecycle = SessionLifecycle::Running;

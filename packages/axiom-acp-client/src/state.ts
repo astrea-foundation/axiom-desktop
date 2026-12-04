@@ -36,6 +36,7 @@ export type ToolActivity = {
   content: unknown[];
   locations: unknown[];
   imageProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
+  videoProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
 };
 
 export type ClientTimelineItem = {
@@ -210,10 +211,15 @@ function mergeTool(
   callId: string,
   update: Record<string, unknown>,
 ): ToolActivity {
-  const resource = object(object(update.rawOutput)?.imageResource);
-  const content = resource ? [{ type: "image", mimeType: resource.mimeType, width: resource.width, height: resource.height,
-    imageResource: { callId: resource.callId, sha256: resource.sha256,
-      ...(resource.providerId === "chutes" ? { providerId: "chutes" } : {}) } }]
+  const imageRes = object(object(update.rawOutput)?.imageResource);
+  const videoRes = object(object(update.rawOutput)?.videoResource);
+  const content = imageRes ? [{ type: "image", mimeType: imageRes.mimeType, width: imageRes.width, height: imageRes.height,
+    imageResource: { callId: imageRes.callId, sha256: imageRes.sha256,
+      ...(imageRes.providerId === "chutes" ? { providerId: "chutes" } : {}) } }]
+    : videoRes ? [{ type: "video", mimeType: videoRes.mimeType, width: videoRes.width, height: videoRes.height,
+      frames: videoRes.frames, fps: videoRes.fps,
+      videoResource: { callId: videoRes.callId, sha256: videoRes.sha256,
+        ...(typeof videoRes.providerId === "string" ? { providerId: videoRes.providerId } : {}) } }]
     : Array.isArray(update.content) ? update.content : [];
   const locations = Array.isArray(update.locations) ? update.locations : [];
   return {
@@ -227,13 +233,14 @@ function mergeTool(
     status: typeof update.status === "string" ? update.status : (previous?.status ?? "pending"),
     input: update.rawInput ?? previous?.input ?? null,
     content: content.length > 0 ? [
-      ...(["generate", "generate_image", "edit_image"].includes(previous?.name ?? "") ? previous!.content.filter(entry => {
+      ...(["generate", "generate_image", "edit_image", "generate_video"].includes(previous?.name ?? "") ? previous!.content.filter(entry => {
         const block = object(entry); const nested = object(block?.content) ?? block;
-        return nested?.type === "image" && !content.some(item => JSON.stringify(item) === JSON.stringify(entry));
+        return (nested?.type === "image" || nested?.type === "video") && !content.some(item => JSON.stringify(item) === JSON.stringify(entry));
       }) : []), ...content,
     ] : (previous?.content ?? []),
     locations: locations.length > 0 ? locations : (previous?.locations ?? []),
     imageProgress: imageProgress(object(update.rawOutput)?.imageProgress, previous?.imageProgress),
+    videoProgress: imageProgress(object(update.rawOutput)?.videoProgress, previous?.videoProgress),
   };
 }
 
@@ -267,6 +274,7 @@ function durableTool(item: DurableTimelineItem): ToolActivity {
     content,
     locations,
     imageProgress: imageProgress(metadata.image_progress),
+    videoProgress: imageProgress(metadata.video_progress),
   };
 }
 

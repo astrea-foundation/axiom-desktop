@@ -807,6 +807,76 @@ pub(super) fn persist_event(
                 )
                 .map_err(storage_error)?;
         }
+        AppEvent::VideoGenerationProgress { call_id, progress } => {
+            let item_id = find_external_item(
+                transaction,
+                &thread_id,
+                TimelineItemKind::ToolCall,
+                call_id,
+                execution_turn,
+            )?
+            .ok_or_else(|| AxiomError::Storage("video progress requires its owning tool".into()))?;
+            let mut metadata = item_metadata(transaction, &item_id)?;
+            let previous = metadata
+                .get("video_progress")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|_| AxiomError::Storage("invalid stored video progress".into()))?;
+            if metadata["name"].as_str() != Some("generate_video")
+                || !progress.valid_after(previous)
+            {
+                return Err(AxiomError::Storage(
+                    "invalid video progress or tool identity".into(),
+                ));
+            }
+            metadata["video_progress"] = serde_json::to_value(progress)?;
+            transaction
+                .execute(
+                    "UPDATE timeline_items SET metadata=?2, updated_at=?3 WHERE id=?1",
+                    params![item_id, encode_metadata(metadata)?, now],
+                )
+                .map_err(storage_error)?;
+        }
+        AppEvent::VideoGenerated { call_id, video } => {
+            let item_id = find_external_item(
+                transaction,
+                &thread_id,
+                TimelineItemKind::ToolCall,
+                call_id,
+                execution_turn,
+            )?
+            .ok_or_else(|| AxiomError::Storage("video requires its owning tool call".into()))?;
+            let mut metadata = item_metadata(transaction, &item_id)?;
+            if metadata["name"].as_str() != Some("generate_video")
+                || metadata.get("generated_video").is_some()
+            {
+                return Err(AxiomError::Storage(
+                    "video tool identity or replay differs".into(),
+                ));
+            }
+            let _ = crate::video_tool::validate_generated_video(video)?;
+            let mut proof = serde_json::to_value(video)?;
+            proof
+                .as_object_mut()
+                .expect("video is an object")
+                .remove("data");
+            metadata["generated_video"] = proof;
+            metadata["content"] = json!([{"type":"content", "content":{"type":"video", "data":video.data,"mimeType":video.mime_type}}]);
+            super::asset_codec::MediaCodec {
+                assets,
+                connection: transaction,
+                owner: &super::assets::thread_owner(&thread_id),
+                direction: super::asset_codec::Direction::Store,
+            }
+            .timeline(&mut metadata)?;
+            transaction
+                .execute(
+                    "UPDATE timeline_items SET metadata=?2, updated_at=?3 WHERE id=?1",
+                    params![item_id, encode_metadata(metadata)?, now],
+                )
+                .map_err(storage_error)?;
+        }
         AppEvent::ToolCompleted { call_id, success } => {
             if let Some(item_id) = find_external_item(
                 transaction,

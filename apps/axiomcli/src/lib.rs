@@ -33,6 +33,7 @@ mod storage_progress;
 pub mod tools;
 pub mod tui;
 pub mod updates;
+pub mod video_tool;
 pub mod web;
 pub mod workspace;
 

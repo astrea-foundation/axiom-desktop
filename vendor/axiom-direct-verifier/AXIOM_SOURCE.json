@@ -10,7 +10,7 @@
     "src/lib.rs": "394f62a7159268654a4bed78164ab65c130b63f48abf009ffaf28b94320052f1",
     "src/main.rs": "802d4f3751991f59e72fd173142124d21f496b7aecce00ab2ec354fe12405e45",
     "src/nvidia.rs": "7ca410a57f77a1b4e21f51089aaf5f125b6a8bdd975dc2b377f3420729a75ea0",
-    "src/release.rs": "85c86e32c72439459aa76ca093a7b1a2afa8c2527a5ed840054d9f975ce9ef0a",
+    "src/release.rs": "af8f02277e9e4b3012c399965c60d9bdabd761802edfd523b74761159d363c1f",
     "src/snp.rs": "28811ddbdb0df5def7f87cb677ba6b1fadecd4e3e8de7ceab39263a0767131da",
     "src/strict.rs": "570c0c6fb098a674eb8985d960aabfc6aabbd124955328e9babff2eb135ea9a0",
     "tests/fixtures/equivalence.json": "bcdda96c05415a87d95ed11611dd6e8097d2eba638ecd6fa0fcae6d818da90f8",

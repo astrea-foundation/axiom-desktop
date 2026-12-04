@@ -82,6 +82,7 @@ async fn run() -> Result<()> {
         output_bytes: 16 * 1024 * 1024,
         image_pixels: 1024 * 1024,
         image_steps: 8,
+        video: None,
         input_image_pixels: 0,
         // The controller cannot reserve a job beyond the accepted worker proof.
         deadline: (now + 180).min(pinned.expires_at().saturating_sub(1)),

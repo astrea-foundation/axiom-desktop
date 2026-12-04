@@ -17,9 +17,13 @@ pub use accounting::{
 pub use attachments::{
     FILE_MIME_TYPES, FileContent, ImageContent, ImageDimensions, MAX_ATTACHMENT_BYTES,
     MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_GENERATED_IMAGE_BYTES, MAX_GENERATED_IMAGE_PIXELS,
-    MAX_IMAGE_BYTES, PromptAttachment, user_message, validate_prompt, validate_stored_prompt,
+    MAX_GENERATED_VIDEO_BYTES, MAX_IMAGE_BYTES, PromptAttachment, user_message, validate_prompt,
+    validate_stored_prompt,
 };
-pub use runtime_policy::{ImageRuntimePolicy, ImageRuntimeSettings, RuntimeLora};
+pub use runtime_policy::{
+    DirectMediaCapabilities, ImageRuntimePolicy, ImageRuntimeSettings, RuntimeLora,
+    VideoRuntimePolicy,
+};
 pub use security::{EvidenceCheck, EvidenceClaim, SecurityEvidence, SecurityState};
 
 pub struct ImageGenerationRequest<'a> {
@@ -28,6 +32,16 @@ pub struct ImageGenerationRequest<'a> {
     pub references: &'a [(&'a str, &'a ImageContent)],
     pub dimensions: Option<ImageDimensions>,
     /// The caller can wait through the controller queue and the generation deadline.
+    pub allow_long_queue: bool,
+}
+
+pub struct VideoGenerationRequest<'a> {
+    pub chat_model_id: &'a str,
+    pub prompt: &'a str,
+    pub references: &'a [(&'a str, &'a ImageContent)],
+    pub opening_reference_index: Option<u32>,
+    pub seed: Option<u32>,
+    /// The caller can wait through the controller video queue and execution deadline.
     pub allow_long_queue: bool,
 }
 
@@ -58,6 +72,9 @@ impl ImageGenerationProgress {
             && previous.is_none_or(|old| self.stage >= old.stage && self.percent >= old.percent)
     }
 }
+
+pub type VideoGenerationStage = ImageGenerationStage;
+pub type VideoGenerationProgress = ImageGenerationProgress;
 
 pub const MAX_TOOLS: usize = 128;
 pub const MAX_TOOL_CALLS: usize = 128;

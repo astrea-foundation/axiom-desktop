@@ -76,6 +76,7 @@ impl Fixture {
                     output_bytes: 1024 * 1024,
                     image_pixels: 1024 * 1024,
                     image_steps: 8,
+                    video: None,
                     input_image_pixels: 0,
                     deadline: now + 120,
                 },

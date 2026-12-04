@@ -89,6 +89,10 @@ pub struct FeatureVersions {
     /// Metadata-only image presentation with account-scoped on-demand reads.
     /// Version 2 adds conversation-local image ID resolution.
     pub image_resources: u16,
+    /// Conversation-local attested video generation and regeneration.
+    pub video_generation: u16,
+    /// Metadata-only video presentation with account-scoped on-demand MP4 reads.
+    pub video_resources: u16,
     pub steering: u16,
     pub message_revision: u16,
     pub attachments: u16,
@@ -121,6 +125,8 @@ impl FeatureVersions {
             web_consent: 1,
             image_generation: 4,
             image_resources: 2,
+            video_generation: 1,
+            video_resources: 1,
             steering: 1,
             message_revision: 1,
             attachments: 2,
@@ -1205,6 +1211,58 @@ pub struct ResolveImageResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
+#[request(method = "_axiom/video/generate", response = GenerateVideoResponse)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GenerateVideoRequest {
+    pub thread_id: String,
+    pub prompt: String,
+    pub reference_image_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_reference_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateVideoResponse {
+    pub call_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
+#[request(method = "_axiom/video/regenerate", response = RegenerateVideoResponse)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegenerateVideoRequest {
+    pub thread_id: String,
+    pub call_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct RegenerateVideoResponse {
+    pub call_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
+#[request(method = "_axiom/video/read", response = ReadVideoResponse)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadVideoRequest {
+    pub thread_id: String,
+    pub call_id: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadVideoResponse {
+    pub data: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub fps: u32,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
 #[request(method = "_axiom/thread/delete_preview", response = DeletePreviewResponse)]
 #[serde(rename_all = "camelCase")]
 pub struct DeletePreviewRequest {
@@ -1239,6 +1297,22 @@ pub struct DeleteConfirmResponse {
 #[request(method = "_axiom/models/list", response = ListModelsResponse)]
 pub struct ListModelsRequest {}
 
+/// Live capabilities of the installed or publisher-updated Direct worker.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectCapabilities {
+    #[serde(default)]
+    pub chat: bool,
+    #[serde(default)]
+    pub image_generation: bool,
+    #[serde(default)]
+    pub video_generation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price_version: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
 #[serde(rename_all = "camelCase")]
 pub struct ListModelsResponse {
@@ -1247,6 +1321,9 @@ pub struct ListModelsResponse {
     /// greyed out and must not select them; they are never in `models`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable_models: Vec<ModelInfo>,
+    /// Live Direct media capabilities from the verified baseline or signed update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_capabilities: Option<DirectCapabilities>,
 }
 
 #[derive(
@@ -1693,6 +1770,13 @@ pub struct ProtocolSchema {
     pub read_image_response: ReadImageResponse,
     pub resolve_image_request: ResolveImageRequest,
     pub resolve_image_response: ResolveImageResponse,
+    pub generate_video_request: GenerateVideoRequest,
+    pub generate_video_response: GenerateVideoResponse,
+    pub regenerate_video_request: RegenerateVideoRequest,
+    pub regenerate_video_response: RegenerateVideoResponse,
+    pub read_video_request: ReadVideoRequest,
+    pub read_video_response: ReadVideoResponse,
+    pub direct_capabilities: DirectCapabilities,
     pub delivery_metadata: DeliveryMetadata,
     pub list_threads_request: ListThreadsRequest,
     pub list_threads_response: ListThreadsResponse,

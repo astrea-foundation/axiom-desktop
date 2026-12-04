@@ -307,6 +307,21 @@ pub(super) fn project_tool(
             },
         );
     }
+    if let Some(value) = item.metadata.get("video_progress") {
+        let progress: axiom_inference::VideoGenerationProgress =
+            serde_json::from_value(value.clone())
+                .map_err(|_| AxiomError::Storage("invalid stored video progress".into()))?;
+        if name != "generate_video" || !progress.valid_after(None) {
+            return Err(AxiomError::Storage("invalid stored video progress".into()));
+        }
+        projection.push(
+            parse_time(&item.updated_at),
+            AppEvent::VideoGenerationProgress {
+                call_id: call_id.clone(),
+                progress,
+            },
+        );
+    }
     if !item.content.is_empty() {
         projection.push(
             parse_time(&item.updated_at),
@@ -327,6 +342,15 @@ pub(super) fn project_tool(
             AppEvent::ImageGenerated {
                 call_id: call_id.clone(),
                 image: Box::new(image),
+            },
+        );
+    }
+    if let Some(video) = generated_video(item)? {
+        projection.push(
+            parse_time(&item.updated_at),
+            AppEvent::VideoGenerated {
+                call_id: call_id.clone(),
+                video: Box::new(video),
             },
         );
     }
@@ -516,4 +540,42 @@ pub(super) fn generated_image(
     let image: axiom_secure_client::GeneratedImage = serde_json::from_value(image)
         .map_err(|_| AxiomError::Storage("stored image proof is invalid".into()))?;
     Ok(Some(image))
+}
+
+/// Reconstruct one saved video identically for runtime restore and lazy reads.
+pub(super) fn generated_video(
+    item: &TimelineItem,
+) -> Result<Option<axiom_secure_client::GeneratedVideo>> {
+    let Some(proof) = item.metadata.get("generated_video") else {
+        return Ok(None);
+    };
+    if item.metadata["name"].as_str() != Some("generate_video") {
+        return Err(AxiomError::Storage(
+            "stored video requires its owning video tool".into(),
+        ));
+    }
+    let blocks = item
+        .metadata
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AxiomError::Storage("stored video bytes are missing".into()))?;
+    let videos = blocks
+        .iter()
+        .filter_map(|entry| {
+            let content = if entry["type"] == "content" {
+                &entry["content"]
+            } else {
+                entry
+            };
+            (content["type"] == "video").then_some(content)
+        })
+        .collect::<Vec<_>>();
+    if videos.len() != 1 || videos[0]["mimeType"] != proof["mimeType"] {
+        return Err(AxiomError::Storage("stored video content differs".into()));
+    }
+    let mut video = proof.clone();
+    video["data"] = videos[0]["data"].clone();
+    let video: axiom_secure_client::GeneratedVideo = serde_json::from_value(video)
+        .map_err(|_| AxiomError::Storage("stored video proof is invalid".into()))?;
+    Ok(Some(video))
 }

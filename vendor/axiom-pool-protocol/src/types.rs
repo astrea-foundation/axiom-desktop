@@ -36,11 +36,12 @@ impl WorkerIdentity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     Chat,
     Image,
+    Video,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,10 +55,22 @@ pub struct Limits {
     pub image_steps: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub input_image_pixels: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<crate::video::VideoSpec>,
     pub deadline: u64,
 }
 impl Limits {
     pub fn validate(&self, now: u64) -> Result<()> {
+        if let Some(video) = self.video {
+            video.validate()?;
+            ensure!(
+                self.image_pixels == 0
+                    && self.image_steps == 0
+                    && (1..=2 * crate::vision::MAX_REFERENCE_PIXELS)
+                        .contains(&self.input_image_pixels),
+                "invalid reference video budget"
+            );
+        }
         ensure!(
             (1..=131_072).contains(&self.context_tokens)
                 && (1..=32_768).contains(&self.output_tokens)
@@ -111,6 +124,10 @@ impl Binding {
         ensure!(
             self.fencing > 0 && self.fencing <= 9_007_199_254_740_991,
             "invalid fence"
+        );
+        ensure!(
+            (self.operation == Operation::Video) == self.limits.video.is_some(),
+            "video grant mismatch"
         );
         self.worker.validate(fixture)?;
         self.limits.validate(now)?;
@@ -225,13 +242,54 @@ pub enum Input {
         steps: u32,
         seed: u32,
     },
+    Video {
+        prompt: String,
+        references: Vec<crate::vision::InlineImage>,
+        opening_reference_index: Option<u32>,
+        preset: crate::video::VideoPreset,
+        seed: u32,
+    },
 }
 fn is_false(value: &bool) -> bool {
     !*value
 }
 impl Input {
+    pub fn operation(&self) -> Operation {
+        match self {
+            Self::Chat { .. } => Operation::Chat,
+            Self::Image { .. } => Operation::Image,
+            Self::Video { .. } => Operation::Video,
+        }
+    }
     pub fn validate(&self, binding: &Binding) -> Result<()> {
         match self {
+            Self::Video {
+                prompt,
+                references,
+                opening_reference_index,
+                preset,
+                ..
+            } => {
+                ensure!(
+                    binding.operation == Operation::Video
+                        && binding.limits.video == Some(preset.spec())
+                        && !prompt.trim().is_empty()
+                        && prompt.len() <= 8192
+                        && (1..=2).contains(&references.len())
+                        && opening_reference_index
+                            .is_none_or(|index| (index as usize) < references.len()),
+                    "invalid reference video"
+                );
+                let mut pixels = 0;
+                for image in references {
+                    ensure!(image.mime_type == "image/png", "PNG reference required");
+                    pixels += image.validate_reference()?;
+                }
+                ensure!(
+                    pixels <= binding.limits.input_image_pixels,
+                    "video references exceed grant"
+                );
+            }
             Self::Chat {
                 messages,
                 max_tokens,
@@ -359,6 +417,8 @@ pub struct Usage {
     pub image_steps: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub input_image_pixels: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<crate::video::VideoSpec>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cached_input_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -389,7 +449,20 @@ impl Usage {
             self.input_image_pixels <= binding.limits.input_image_pixels,
             "input image usage exceeds grant"
         );
+        ensure!(
+            self.video == binding.limits.video,
+            "video usage differs from grant"
+        );
         match binding.operation {
+            Operation::Video => ensure!(
+                self.video.is_some()
+                    && self.input_tokens == 0
+                    && self.output_tokens == 0
+                    && self.image_pixels == 0
+                    && self.image_steps == 0
+                    && self.input_image_pixels > 0,
+                "invalid video usage"
+            ),
             Operation::Chat => ensure!(
                 self.image_pixels == 0 && self.image_steps == 0 && self.input_tokens > 0,
                 "invalid chat usage"

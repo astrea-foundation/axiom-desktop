@@ -209,6 +209,64 @@ impl ImageRuntimePolicy {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoRuntimePolicy {
+    pub preset: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub fps: u32,
+    pub max_references: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_version: Option<String>,
+}
+
+impl Default for VideoRuntimePolicy {
+    fn default() -> Self {
+        Self {
+            preset: "h3-ref2va-768-v1".into(),
+            width: 768,
+            height: 768,
+            frames: 124,
+            fps: 24,
+            max_references: 2,
+            price_microusd: None,
+            price_version: None,
+        }
+    }
+}
+
+impl VideoRuntimePolicy {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let bad = "Unsupported video runtime policy. Update Axiom before generating.";
+        if self.preset != "h3-ref2va-768-v1"
+            || self.width != 768
+            || self.height != 768
+            || self.frames != 124
+            || self.fps != 24
+            || self.max_references != 2
+        {
+            return Err(bad);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectMediaCapabilities {
+    pub chat: bool,
+    pub image_generation: bool,
+    pub video_generation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price_version: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -32,3 +32,14 @@ export interface AgentImagePacket {
   width: number;
   height: number;
 }
+
+export interface AgentVideoPacket {
+  generation: number;
+  context: string;
+  id: string;
+  bytes: ArrayBuffer;
+  width: number;
+  height: number;
+  frames: number;
+  fps: number;
+}
