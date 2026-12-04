@@ -428,7 +428,8 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         onRegenerate={threadId && host.regenerateImage ? () => host.regenerateImage!(threadId, tool.callId) : undefined} />)}
       {videos.map((video, index) => <GeneratedToolVideo key={index} video={video}
         regenerationDisabled={responseActive}
-        onRegenerate={threadId && host.regenerateVideo ? () => host.regenerateVideo!(threadId, tool.callId) : undefined} />)}
+        onRegenerate={threadId && host.videoCapabilities?.enabled && host.regenerateVideo
+          ? () => host.regenerateVideo!(threadId, tool.callId) : undefined} />)}
       {hasDetails && open && !imageDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 max-h-80 overflow-auto border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {remoteHost ? <div className="mb-2 space-y-1 pt-1 text-[12px] leading-5">
