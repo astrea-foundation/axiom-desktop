@@ -1281,14 +1281,15 @@ fn video_progress(
 ) -> anyhow::Result<Option<axiom_inference::VideoGenerationProgress>> {
     use axiom_inference::{VideoGenerationProgress, VideoGenerationStage};
     let update = match frame.kind.as_str() {
-        "usage" => {
-            let step = frame
-                .data
-                .get("image_steps")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
+        "video_progress" => {
+            let step = frame.data["step"]
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("missing video sampling step"))?;
             let total = axiom_pool_protocol::video::STEPS;
-            anyhow::ensure!(step <= total, "invalid video sampling progress");
+            anyhow::ensure!(
+                frame.data["steps"].as_u64() == Some(total) && step <= total,
+                "invalid video sampling progress"
+            );
             VideoGenerationProgress {
                 stage: VideoGenerationStage::Generating,
                 percent: u8::try_from(1 + step * 94 / total)?,
@@ -1950,6 +1951,38 @@ mod tests {
                 ..Default::default()
             })
             .unwrap(),
+        }
+    }
+
+    #[test]
+    fn authenticated_video_steps_advance_until_the_manifest() {
+        use axiom_inference::{VideoGenerationProgress, VideoGenerationStage};
+        let mut previous = Some(VideoGenerationProgress {
+            stage: VideoGenerationStage::Queued,
+            percent: 0,
+        });
+        for (step, expected) in [(0, 1), (1, 12), (4, 48), (8, 95)] {
+            let mut frame = progress_frame("video_progress", 0);
+            frame.data = serde_json::json!({"provisional":true,"step":step,"steps":8});
+            let update = video_progress(&frame, previous).unwrap().unwrap();
+            assert_eq!(update.stage, VideoGenerationStage::Generating);
+            assert_eq!(update.percent, expected);
+            previous = Some(update);
+        }
+        assert!(
+            video_progress(&progress_frame("usage", 0), previous)
+                .unwrap()
+                .is_none()
+        );
+        let finishing = video_progress(&progress_frame("video_manifest", 0), previous)
+            .unwrap()
+            .unwrap();
+        assert_eq!(finishing.stage, VideoGenerationStage::Finishing);
+        assert_eq!(finishing.percent, 99);
+        for (step, total) in [(5, 8), (9, 8), (8, 3)] {
+            let mut frame = progress_frame("video_progress", 0);
+            frame.data = serde_json::json!({"provisional":true,"step":step,"steps":total});
+            assert!(video_progress(&frame, previous).is_err());
         }
     }
 
