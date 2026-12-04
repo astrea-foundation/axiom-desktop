@@ -6,7 +6,7 @@ production catalog discovery failures, NEAR offerings can disappear and the
 runtime's existing preference order selects Tinfoil DeepSeek. Future signed
 qualification must require the exact abliterated NEAR offering and Uncensored
 tag, verify the actual Desktop/CLI default without a model environment override,
-then separately select the image-test model. Until this live gate passes, do not
+then exercise the Direct image service through a vision-capable chat provider. Until this live gate passes, do not
 claim restored NEAR availability from the 0.1.21 image receipts.
 
 Encrypted storage pins `rusqlite =0.42.0` with `libsqlite3-sys 0.40.0` and
