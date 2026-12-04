@@ -93,6 +93,7 @@ pub struct VideoGenerationProgress {
 }
 
 impl VideoGenerationProgress {
+    #[must_use]
     pub fn queued(queue: Option<VideoQueueEstimate>) -> Self {
         Self {
             stage: VideoGenerationStage::Queued,
@@ -101,6 +102,7 @@ impl VideoGenerationProgress {
         }
     }
 
+    #[must_use]
     pub fn valid_after(self, previous: Option<Self>) -> bool {
         let progress = |p: Self| ImageGenerationProgress {
             stage: p.stage,
