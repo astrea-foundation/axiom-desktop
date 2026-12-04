@@ -14,11 +14,13 @@ pub fn capabilities(m: &Value) -> Result<Vec<String>> {
         .map(|v| Ok(text(v)?.to_owned()))
         .collect::<Result<Vec<_>>>()?;
     ensure!(
-        caps.len() <= 4
-            && caps.iter().any(|s| s == "chat")
+        caps.len() <= 5
             && caps
                 .iter()
-                .all(|s| ["chat", "image", "tools", "vision"].contains(&s.as_str()))
+                .any(|s| matches!(s.as_str(), "chat" | "image" | "video"))
+            && caps
+                .iter()
+                .all(|s| ["chat", "image", "tools", "video", "vision"].contains(&s.as_str()))
             && caps.windows(2).all(|w| w[0] < w[1]),
         "invalid capabilities"
     );

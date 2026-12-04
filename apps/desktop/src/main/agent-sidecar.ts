@@ -81,6 +81,10 @@ export class AgentSidecar {
     const client = this.requireClient();
     return rendererTransport(contents).readImage(context, id, request => client.readImage(request.threadId, request.callId, request.sha256));
   }
+  rendererVideo(contents: WebContents, context: string, id: string) {
+    const client = this.requireClient();
+    return rendererTransport(contents).readVideo(context, id, request => client.readVideo(request.threadId, request.callId, request.sha256));
+  }
   constructor(private readonly stateChanged: (state: ClientState) => void = () => {}) {}
   private client: AxiomAcpClient | null = null;
   private initializingClient: AxiomAcpClient | null = null;
@@ -256,6 +260,10 @@ export class AgentSidecar {
 
   getAttachments(threadId: string, userItemId: string) { return this.requireClient().getAttachments(threadId, userItemId); }
   regenerateImage(threadId: string, callId: string) { return this.requireClient().regenerateImage(threadId, callId); }
+  generateVideo(threadId: string, prompt: string, referenceImageIds: string[], openingReferenceId?: string) {
+    return this.requireClient().generateVideo(threadId, prompt, referenceImageIds, openingReferenceId);
+  }
+  regenerateVideo(threadId: string, callId: string) { return this.requireClient().regenerateVideo(threadId, callId); }
   continueSession(threadId: string, webEnabled: boolean, agentRevision: number, mcpRevision?: number) {
     return this.requireClient().continueSession(threadId, webEnabled, agentRevision, mcpRevision);
   }

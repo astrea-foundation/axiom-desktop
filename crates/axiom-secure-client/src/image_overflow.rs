@@ -233,6 +233,7 @@ fn eligible(request: &ImageGenerationRequest<'_>) -> Option<ImageDimensions> {
 
 pub(crate) async fn try_image(
     client: &SecureClientConfig,
+    direct: &axiom_pool_client::direct::DirectConfig,
     authority: &ApiCredential,
     policy: &TrustPolicy,
     request: &ImageGenerationRequest<'_>,
@@ -246,7 +247,7 @@ pub(crate) async fn try_image(
     if authority.expose().starts_with("axg_") {
         return Ok(None);
     }
-    let runtime = crate::providers::direct::image_runtime_with_policy(client, policy)?;
+    let runtime = crate::providers::direct::image_runtime_with_policy_for(direct, policy)?;
     if u64::from(size.width) * u64::from(size.height) > runtime.image.max_pixels {
         return Ok(None);
     }

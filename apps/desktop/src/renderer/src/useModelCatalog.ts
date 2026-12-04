@@ -1,6 +1,6 @@
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { desktopMessages } from "./lib/desktopMessages";
-import type { ClientState, ListModelsResponse } from "@axiom/axiom-acp-client";
+import type { ClientState, DirectCapabilities, ListModelsResponse } from "@axiom/axiom-acp-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktopErrorMessage } from "./signInFlow";
 import type { ProviderModel, ReasoningEffort } from "./types";
@@ -96,6 +96,7 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
   const { surface, activeThreadId, activeThreadIdRef } = navigation;
   const [models, setModels] = useState<ProviderModel[]>([]);
   const [unavailableModels, setUnavailableModels] = useState<ProviderModel[]>([]);
+  const [directCapabilities, setDirectCapabilities] = useState<DirectCapabilities | null>(null);
   const [modelId, setModelId] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("provider_default");
   const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
@@ -158,12 +159,13 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     if (!api || !agentState.connected || !desktopReady || agentState.account?.state !== "valid") {
       setModels([]);
       setUnavailableModels([]);
+      setDirectCapabilities(null);
       setModelCatalogError(null);
       return;
     }
     let cancelled = false;
     const scope = `${agentState.runtimeInstanceId}:${agentState.account.account?.id}`;
-    if (catalogScope.current !== scope) { setModels([]); setUnavailableModels([]); }
+    if (catalogScope.current !== scope) { setModels([]); setUnavailableModels([]); setDirectCapabilities(null); }
     catalogScope.current = scope;
     setModelCatalogError(null);
     void api.listModels().then((response) => {
@@ -177,6 +179,7 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
       const nextModel = preferredOffering(available, rememberedModel, { known: unavailable })?.id ?? rememberedModel;
       setModels(available);
       setUnavailableModels(unavailable);
+      setDirectCapabilities(response.directCapabilities ?? null);
       if (!activeThreadIdRef.current) {
         const thinking = reconcileReasoningEffort(preferredReasoningEffort.current, available.find((model) => model.id === nextModel)?.supportedReasoningEfforts ?? []);
         setModelId(nextModel);
@@ -271,7 +274,7 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
             ? copy.modelsLoading
             : copy.signInForModels;
   const refreshModels = useCallback(() => setModelCatalogRefresh((version) => version + 1), []);
-  const clearModels = useCallback(() => { setModels([]); setUnavailableModels([]); setModelCatalogError(null); }, []);
+  const clearModels = useCallback(() => { setModels([]); setUnavailableModels([]); setDirectCapabilities(null); setModelCatalogError(null); }, []);
   const rememberSelection = useCallback((model: string, thinking: ReasoningEffort) => {
     preferredModelId.current = model;
     preferredReasoningEffort.current = thinking;
@@ -293,5 +296,5 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     setReasoningEffort(thinking);
     preferredReasoningEffort.current = thinking;
   };
-  return { models, unavailableModels, modelId, selectedModel, effectiveReasoningEffort, desktopReady, modelCatalogError, modelStatusLabel, updateSettings, refreshModels, clearModels, rememberSelection, restorePreferredSelection, selectNewModel, selectNewThinking };
+  return { models, unavailableModels, directCapabilities, modelId, selectedModel, effectiveReasoningEffort, desktopReady, modelCatalogError, modelStatusLabel, updateSettings, refreshModels, clearModels, rememberSelection, restorePreferredSelection, selectNewModel, selectNewThinking };
 }

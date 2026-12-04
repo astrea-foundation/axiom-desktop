@@ -75,6 +75,7 @@ mod server;
 mod sessions;
 mod settings;
 mod threads;
+mod videos;
 
 use server::ServerContext;
 pub use server::serve_stdio;
@@ -1057,6 +1058,7 @@ struct AcpSession {
 enum SessionWorkKind {
     Prompt(TurnId),
     ImageGeneration(TurnId),
+    VideoGeneration(TurnId),
     SlashCommand,
     Compaction,
     SecurityVerification,
@@ -1672,7 +1674,9 @@ async fn fail_active_prompt(
     message: &str,
 ) {
     work.cancellation.cancel();
-    let (SessionWorkKind::Prompt(turn_id) | SessionWorkKind::ImageGeneration(turn_id)) = &work.kind
+    let (SessionWorkKind::Prompt(turn_id)
+    | SessionWorkKind::ImageGeneration(turn_id)
+    | SessionWorkKind::VideoGeneration(turn_id)) = &work.kind
     else {
         tracing::warn!(%internal_id, "non-prompt work passed to prompt finalizer");
         release_session_work(sessions, internal_id, work).await;
@@ -1743,6 +1747,8 @@ enum ExtensionFeature {
     CreditBilling = 1 << 28,
     BalancePlans = 1 << 30,
     BillingReportOptions = 1 << 31,
+    VideoGeneration = 1 << 32,
+    VideoResources = 1 << 33,
 }
 
 struct ExtensionState {
@@ -1879,6 +1885,12 @@ impl ExtensionState {
         }
         if features.image_generation >= 4 {
             mask |= ExtensionFeature::ImageRegeneration as u64;
+        }
+        if features.video_generation >= 1 {
+            mask |= ExtensionFeature::VideoGeneration as u64;
+        }
+        if features.video_resources >= 1 {
+            mask |= ExtensionFeature::VideoResources as u64;
         }
         self.enabled_features.store(mask, Ordering::Release);
     }
@@ -2362,6 +2374,14 @@ fn send_event(
                 .raw_output(serde_json::json!({"imageProgress": progress})),
             revision,
         ),
+        AppEvent::VideoGenerationProgress { call_id, progress } => send_tool_update(
+            connection,
+            session_id,
+            call_id,
+            protocol::ToolCallUpdateFields::new()
+                .raw_output(serde_json::json!({"videoProgress": progress})),
+            revision,
+        ),
         AppEvent::ToolOutput {
             call_id, content, ..
         } => send_tool_update(
@@ -2401,6 +2421,26 @@ fn send_event(
                 ))
                 .into(),
             ]),
+            revision,
+        ),
+        AppEvent::VideoGenerated { call_id, video } => send_tool_update(
+            connection,
+            session_id,
+            call_id.clone(),
+            protocol::ToolCallUpdateFields::new().raw_output(serde_json::json!({
+                "videoResource": {
+                    "callId": call_id,
+                    "sha256": video.sha256,
+                    "mimeType": video.mime_type,
+                    "width": video.width,
+                    "height": video.height,
+                    "frames": video.frames,
+                    "fps": video.fps,
+                    "sourceImageIds": video.source_image_ids,
+                    "openingReferenceId": video.opening_reference_id,
+                    "providerId": video.usage.provider_id,
+                }
+            })),
             revision,
         ),
         AppEvent::ToolCompleted { call_id, success } => send_tool_update(

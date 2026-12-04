@@ -22,6 +22,7 @@ pub struct SecureClient {
     vision_cache: Arc<crate::VisionCache>,
     config: SecureClientConfig,
     credential: Arc<ApiCredential>,
+    direct_config: Option<Arc<crate::SharedDirectConfig>>,
     providers: ProviderRegistry,
     catalog_cache: RwLock<Option<CachedCatalog>>,
     catalog_refresh: Mutex<()>,
@@ -48,13 +49,59 @@ struct PersistedTrustPolicy {
 }
 
 impl SecureClient {
-    /// The installed `AstreaAI` provider defines the image service's capabilities.
+    /// The installed or publisher-updated `AstreaAI` provider defines media capabilities.
     fn image_provider(&self) -> Result<Arc<dyn crate::provider::SecureProvider>> {
-        self.config
-            .direct
+        self.direct_config
             .as_ref()
             .and_then(|_| self.providers.by_id(crate::providers::direct::ID))
             .ok_or_else(|| crate::SecureClientError::capability("image service unavailable"))
+    }
+
+    fn video_provider(&self) -> Result<Arc<dyn crate::provider::SecureProvider>> {
+        self.direct_config
+            .as_ref()
+            .and_then(|_| self.providers.by_id(crate::providers::direct::ID))
+            .ok_or_else(|| crate::SecureClientError::capability("video service unavailable"))
+    }
+
+    /// Refresh the publisher-signed Direct worker configuration if configured and stale.
+    pub async fn refresh_direct_config(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<axiom_pool_client::direct::DirectConfig>> {
+        let Some(shared) = &self.direct_config else {
+            return Ok(None);
+        };
+        shared
+            .refresh(&self.config, &self.credential, cancellation)
+            .await
+            .map(Some)
+    }
+
+    /// Return live Direct media capabilities after refreshing the publisher-signed config.
+    pub async fn direct_capabilities(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_inference::DirectMediaCapabilities> {
+        let Some(shared) = &self.direct_config else {
+            return Ok(axiom_inference::DirectMediaCapabilities::default());
+        };
+        if let Err(err) = shared
+            .refresh(&self.config, &self.credential, &cancellation)
+            .await
+            && err.kind() == axiom_inference::ProviderFailureKind::Cancelled
+        {
+            return Err(err);
+        }
+        Ok(shared.capabilities())
+    }
+
+    /// Synchronous snapshot of currently verified Direct media capabilities.
+    #[must_use]
+    pub fn current_direct_capabilities(&self) -> axiom_inference::DirectMediaCapabilities {
+        self.direct_config
+            .as_ref()
+            .map_or_else(Default::default, |shared| shared.capabilities())
     }
 
     pub async fn image_capabilities(
@@ -62,17 +109,58 @@ impl SecureClient {
         cancellation: CancellationToken,
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
         let provider = self.image_provider()?;
+        self.refresh_direct_config(&cancellation).await?;
         let policy = self.trust_policy(cancellation.clone()).await?;
         provider.image_capabilities(&policy, cancellation).await
     }
 
-    /// Installed limits for turn planning. The image exchange separately
-    /// requires fresh attestation, authorization and a matching signed release.
+    /// Installed or publisher-updated limits for turn planning. The image
+    /// exchange separately requires fresh attestation, authorization and a
+    /// matching signed release.
     pub fn image_planning_policy(&self) -> Result<axiom_inference::ImageRuntimePolicy> {
-        let runtime = crate::providers::direct::installed_image_policy(&self.config)?;
+        let shared = self.direct_config.as_ref().ok_or_else(|| {
+            crate::SecureClientError::configuration("direct installation missing")
+        })?;
+        let cfg = shared.current()?;
+        let runtime = crate::providers::direct::installed_image_policy_for(&cfg)?;
         self.image_provider()?.prewarm_image();
         Ok(runtime)
     }
+
+    pub async fn video_capabilities(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_inference::VideoRuntimePolicy> {
+        let provider = self.video_provider()?;
+        self.refresh_direct_config(&cancellation).await?;
+        let policy = self.trust_policy(cancellation.clone()).await?;
+        provider.video_capabilities(&policy, cancellation).await
+    }
+
+    pub fn video_planning_policy(&self) -> Result<axiom_inference::VideoRuntimePolicy> {
+        let shared = self.direct_config.as_ref().ok_or_else(|| {
+            crate::SecureClientError::configuration("direct installation missing")
+        })?;
+        let cfg = shared.current()?;
+        let runtime = crate::providers::direct::installed_video_policy_for(&cfg)?;
+        self.video_provider()?.prewarm_image();
+        Ok(runtime)
+    }
+
+    pub async fn video_request_with_progress(
+        &self,
+        request: axiom_inference::VideoGenerationRequest<'_>,
+        progress: tokio::sync::mpsc::Sender<axiom_inference::VideoGenerationProgress>,
+        cancellation: CancellationToken,
+    ) -> Result<crate::GeneratedVideo> {
+        let provider = self.video_provider()?;
+        self.refresh_direct_config(&cancellation).await?;
+        let policy = self.trust_policy(cancellation.clone()).await?;
+        provider
+            .video_request(&policy, request, Some(progress), cancellation)
+            .await
+    }
+
     pub fn new(config: SecureClientConfig, credential: ApiCredential) -> Result<Self> {
         if credential.is_empty() {
             return Err(crate::SecureClientError::configuration(
@@ -80,12 +168,18 @@ impl SecureClient {
             ));
         }
         let credential = Arc::new(credential);
-        let providers = ProviderRegistry::production(config.clone(), Arc::clone(&credential))?;
+        let direct_config = config.build_shared_direct_config()?;
+        let providers = ProviderRegistry::production_with_direct(
+            config.clone(),
+            Arc::clone(&credential),
+            direct_config.clone(),
+        )?;
         let trust_policy = load_initial_policy(&config)?;
         Ok(Self {
             vision_cache: Arc::default(),
             config,
             credential,
+            direct_config,
             providers,
             catalog_cache: RwLock::new(None),
             catalog_refresh: Mutex::new(()),
@@ -177,16 +271,19 @@ impl SecureClient {
         cancellation: CancellationToken,
     ) -> Result<crate::GeneratedImage> {
         let provider = self.image_provider()?;
+        let live_direct = self.refresh_direct_config(&cancellation).await?;
         let policy = self.trust_policy(cancellation.clone()).await?;
-        if let Some(image) = crate::image_overflow::try_image(
-            &self.config,
-            &self.credential,
-            &policy,
-            &request,
-            &progress,
-            &cancellation,
-        )
-        .await?
+        if let Some(ref direct) = live_direct
+            && let Some(image) = crate::image_overflow::try_image(
+                &self.config,
+                direct,
+                &self.credential,
+                &policy,
+                &request,
+                &progress,
+                &cancellation,
+            )
+            .await?
         {
             return Ok(image);
         }
@@ -254,8 +351,21 @@ impl SecureClient {
             &cancellation,
         )
         .await;
+        let effective_direct = match self.refresh_direct_config(&cancellation).await {
+            Ok(cfg) => cfg,
+            Err(error) if !cancellation.is_cancelled() => {
+                tracing::warn!(
+                    detail = error.safe_detail(),
+                    "skipping Direct chat catalog entry while signed Direct config is unavailable"
+                );
+                None
+            }
+            Err(_) => return Err(crate::SecureClientError::cancelled()),
+        };
         let mut configured_pool = crate::providers::pool::models(&self.config);
-        configured_pool.extend(crate::providers::direct::models(&self.config));
+        if let Some(direct_cfg) = &effective_direct {
+            configured_pool.extend(crate::providers::direct::models_for_direct(direct_cfg));
+        }
         let result = match result {
             Ok(catalog::Catalog {
                 mut models,

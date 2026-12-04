@@ -23,6 +23,7 @@ pub(super) enum Direction {
 enum MediaKind {
     Image,
     GeneratedImage,
+    GeneratedVideo,
     File,
 }
 impl MediaKind {
@@ -30,8 +31,11 @@ impl MediaKind {
         match self {
             Self::Image => Some(axiom_inference::MAX_IMAGE_BYTES),
             Self::GeneratedImage => Some(axiom_inference::MAX_GENERATED_IMAGE_BYTES),
-            Self::File => None,
+            Self::GeneratedVideo | Self::File => None,
         }
+    }
+    fn is_video(self) -> bool {
+        matches!(self, Self::GeneratedVideo)
     }
 }
 pub(super) struct MediaCodec<'a> {
@@ -90,6 +94,17 @@ impl MediaCodec<'_> {
                     {
                         return Ok(false);
                     }
+                    if kind.is_video()
+                        && !valid_video_bytes(
+                            &data,
+                            object
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
+                        )
+                    {
+                        return Ok(false);
+                    }
                     object.remove("_axiom_asset");
                     object.insert("data".into(), Value::String(data));
                     Ok(true)
@@ -136,6 +151,19 @@ impl MediaCodec<'_> {
                             "saved image cannot be decoded within storage limits".into(),
                         ));
                     }
+                    if kind.is_video()
+                        && !valid_video_bytes(
+                            data,
+                            object
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
+                        )
+                    {
+                        return Err(AxiomError::Storage(
+                            "saved video cannot be validated within storage limits".into(),
+                        ));
+                    }
                     let reference = self.assets.intern(self.connection, self.owner, data)?;
                     object.remove("data");
                     object.insert("_axiom_asset".into(), serde_json::to_value(reference)?);
@@ -156,6 +184,19 @@ impl MediaCodec<'_> {
                     {
                         return Err(AxiomError::Storage(
                             "saved image cannot be decoded within storage limits".into(),
+                        ));
+                    }
+                    if kind.is_video()
+                        && !valid_video_bytes(
+                            &data,
+                            object
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
+                        )
+                    {
+                        return Err(AxiomError::Storage(
+                            "saved video cannot be validated within storage limits".into(),
                         ));
                     }
                 } else {
@@ -311,6 +352,12 @@ impl MediaCodec<'_> {
                     omitted += 1;
                 }
             }
+            Some("video_generated") => {
+                if !self.media(&mut value["video"], MediaKind::GeneratedVideo)? {
+                    *value = serde_json::json!({"kind":"warning_raised", "message":MEDIA_OMITTED});
+                    omitted += 1;
+                }
+            }
             Some("model_history_checkpoint") if value["_axiom_message_refs"] != true => {
                 if matches!(self.direction, Direction::Migrate) && value["version"] != 1 {
                     return Err(AxiomError::Storage(
@@ -366,7 +413,51 @@ impl MediaCodec<'_> {
             }
             *values = usable;
         }
-        if omitted > 0 {
+        if value.get("generated_video").is_some_and(Value::is_object) {
+            if !matches!(self.direction, Direction::Store) && !value["content"].is_array() {
+                value
+                    .as_object_mut()
+                    .expect("metadata object")
+                    .remove("generated_video");
+                value["recovery_warning"] = Value::String(MEDIA_OMITTED.into());
+                return Ok(omitted + 1);
+            }
+            let values = value["content"]
+                .as_array_mut()
+                .ok_or_else(|| AxiomError::Storage("saved video content is missing".into()))?;
+            let mut usable = Vec::with_capacity(values.len());
+            let mut video_omitted = 0;
+            for mut block in std::mem::take(values) {
+                let video = if block["type"] == "content" {
+                    &mut block["content"]
+                } else {
+                    &mut block
+                };
+                if video["type"] == "video" {
+                    if matches!(self.direction, Direction::Load)
+                        && video.get("videoResource").is_some()
+                    {
+                        usable.push(block);
+                        continue;
+                    }
+                    if !self.media(video, MediaKind::GeneratedVideo)? {
+                        video_omitted += 1;
+                        continue;
+                    }
+                }
+                usable.push(block);
+            }
+            *values = usable;
+            if video_omitted > 0 {
+                omitted += video_omitted;
+                value
+                    .as_object_mut()
+                    .expect("metadata object")
+                    .remove("generated_video");
+                value["recovery_warning"] = Value::String(MEDIA_OMITTED.into());
+            }
+        }
+        if omitted > 0 && value.get("generated_image").is_some() {
             value
                 .as_object_mut()
                 .expect("metadata object")
@@ -452,6 +543,9 @@ fn unavailable_media(kind: MediaKind) -> Value {
         MediaKind::Image | MediaKind::GeneratedImage => {
             serde_json::json!({"mimeType":"image/png","_axiom_unavailable":true})
         }
+        MediaKind::GeneratedVideo => {
+            serde_json::json!({"mimeType":"video/mp4","_axiom_unavailable":true})
+        }
         MediaKind::File => {
             serde_json::json!({"name":"Unavailable attachment","mimeType":"application/octet-stream","_axiom_unavailable":true})
         }
@@ -472,6 +566,7 @@ fn valid_inline_media(value: &Value, kind: MediaKind) -> bool {
         MediaKind::Image | MediaKind::GeneratedImage => {
             valid_image_bytes(data, mime_type, kind.image_limit().expect("image kind"))
         }
+        MediaKind::GeneratedVideo => valid_video_bytes(data, mime_type),
         MediaKind::File => value["name"].as_str().is_some_and(|name| {
             axiom_inference::FileContent {
                 name: name.into(),
@@ -528,4 +623,16 @@ fn valid_image_bytes(data: &str, mime_type: &str, max_bytes: usize) -> bool {
         return false;
     }
     image::DynamicImage::from_decoder(decoder).is_ok()
+}
+
+fn valid_video_bytes(data: &str, mime_type: &str) -> bool {
+    if mime_type != "video/mp4"
+        || data.len() > axiom_inference::MAX_GENERATED_VIDEO_BYTES.div_ceil(3) * 4
+    {
+        return false;
+    }
+    let Ok(raw) = STANDARD.decode(data) else {
+        return false;
+    };
+    STANDARD.encode(&raw) == data && crate::video_tool::valid_mp4_bytes(&raw)
 }

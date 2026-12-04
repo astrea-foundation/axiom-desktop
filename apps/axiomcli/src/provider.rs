@@ -48,11 +48,39 @@ pub trait InferenceProvider: Send + Sync {
         false
     }
 
+    /// Live capabilities of the installed or publisher-updated Direct worker.
+    fn direct_capabilities(&self) -> axiom_inference::DirectMediaCapabilities {
+        axiom_inference::DirectMediaCapabilities {
+            image_generation: self.has_image_service(),
+            ..Default::default()
+        }
+    }
+
     async fn image_capabilities(
         &self,
         _cancellation: CancellationToken,
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
         Ok(axiom_inference::ImageRuntimePolicy::default())
+    }
+
+    async fn video_capabilities(
+        &self,
+        _cancellation: CancellationToken,
+    ) -> Result<axiom_inference::VideoRuntimePolicy> {
+        Err(AxiomError::Provider(
+            "encrypted video generation is unavailable".into(),
+        ))
+    }
+
+    async fn video_request_with_progress(
+        &self,
+        _request: axiom_inference::VideoGenerationRequest<'_>,
+        _progress: mpsc::Sender<axiom_inference::VideoGenerationProgress>,
+        _cancellation: CancellationToken,
+    ) -> Result<axiom_secure_client::GeneratedVideo> {
+        Err(AxiomError::Provider(
+            "encrypted video generation is unavailable".into(),
+        ))
     }
     /// Drop account-owned transports at logout or an identity transition.
     fn clear_account_sessions(&self) {}
@@ -245,8 +273,13 @@ impl SecureAxiomProvider {
     pub fn new(relay_base_url: &str, api_key: String, timeout: Duration) -> Result<Self> {
         let mut config = SecureClientConfig::new(relay_base_url)
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
+        let paths = AxiomPaths::discover()?;
         config.request_timeout = timeout;
-        config.trust_policy_cache_path = Some(AxiomPaths::discover()?.trust_policy_cache_path());
+        config.trust_policy_cache_path = Some(paths.trust_policy_cache_path());
+        config.direct_config_cache_path = Some(paths.direct_config_cache_path());
+        config.shared_direct_config = config
+            .build_shared_direct_config()
+            .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
         Ok(Self {
             config,
             credential: ProviderCredential::Fixed(SecretString::from(api_key)),
@@ -257,8 +290,13 @@ impl SecureAxiomProvider {
     pub fn with_auth(relay_base_url: &str, auth: AuthManager, timeout: Duration) -> Result<Self> {
         let mut config = SecureClientConfig::new(relay_base_url)
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
+        let paths = AxiomPaths::discover()?;
         config.request_timeout = timeout;
-        config.trust_policy_cache_path = Some(AxiomPaths::discover()?.trust_policy_cache_path());
+        config.trust_policy_cache_path = Some(paths.trust_policy_cache_path());
+        config.direct_config_cache_path = Some(paths.direct_config_cache_path());
+        config.shared_direct_config = config
+            .build_shared_direct_config()
+            .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
         Ok(Self {
             config,
             credential: ProviderCredential::Managed(auth),
@@ -397,16 +435,73 @@ impl InferenceProvider for SecureAxiomProvider {
         }
     }
     fn has_image_service(&self) -> bool {
-        self.config.direct.is_some()
+        if let Some(shared) = &self.config.shared_direct_config {
+            shared.capabilities().image_generation
+        } else {
+            self.config
+                .direct
+                .as_ref()
+                .is_some_and(|d| d.image_generation)
+        }
+    }
+
+    fn direct_capabilities(&self) -> axiom_inference::DirectMediaCapabilities {
+        if let Some(shared) = &self.config.shared_direct_config {
+            shared.capabilities()
+        } else if let Some(direct) = &self.config.direct {
+            let video_price = direct.account.as_ref().and_then(|a| a.video_price.as_ref());
+            axiom_inference::DirectMediaCapabilities {
+                chat: direct.chat,
+                image_generation: direct.image_generation,
+                video_generation: direct.video_generation,
+                video_price_microusd: direct
+                    .video_generation
+                    .then(|| video_price.map(|p| p.request_microusd))
+                    .flatten(),
+                video_price_version: direct
+                    .video_generation
+                    .then(|| video_price.map(|p| p.version.clone()))
+                    .flatten(),
+            }
+        } else {
+            axiom_inference::DirectMediaCapabilities::default()
+        }
     }
 
     async fn image_capabilities(
         &self,
         cancellation: CancellationToken,
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
+        let client = self.client(&cancellation).await?;
+        let _ = client
+            .direct_capabilities(cancellation)
+            .await
+            .map_err(map_secure_error)?;
+        client.image_planning_policy().map_err(map_secure_error)
+    }
+
+    async fn video_capabilities(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_inference::VideoRuntimePolicy> {
+        let client = self.client(&cancellation).await?;
+        let _ = client
+            .direct_capabilities(cancellation)
+            .await
+            .map_err(map_secure_error)?;
+        client.video_planning_policy().map_err(map_secure_error)
+    }
+
+    async fn video_request_with_progress(
+        &self,
+        request: axiom_inference::VideoGenerationRequest<'_>,
+        progress: mpsc::Sender<axiom_inference::VideoGenerationProgress>,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_secure_client::GeneratedVideo> {
         self.client(&cancellation)
             .await?
-            .image_planning_policy()
+            .video_request_with_progress(request, progress, cancellation)
+            .await
             .map_err(map_secure_error)
     }
     fn clear_account_sessions(&self) {

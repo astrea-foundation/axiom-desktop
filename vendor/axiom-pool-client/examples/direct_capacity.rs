@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
                 max_tokens:4096,reasoning_effort:"medium".into(),tools:vec![] };
             let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
             let limits=Limits{context_tokens:32768,output_tokens:4096,input_bytes:1024*1024,
-                output_bytes:1024*1024,image_pixels:0,image_steps:0,input_image_pixels:0,deadline:now+180};
+                output_bytes:1024*1024,image_pixels:0,image_steps:0,video:None,input_image_pixels:0,deadline:now+180};
             let cancel=CancellationToken::new(); let stop=cancel.clone();
             barrier.wait().await; let started=Instant::now();
             let result=client.execute_with(input,limits,None,move |frame| {let stop=stop.clone();async move {

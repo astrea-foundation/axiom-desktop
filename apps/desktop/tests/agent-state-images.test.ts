@@ -258,3 +258,64 @@ test("on-demand image reads bound concurrency and reject mismatched content", as
   assert.equal(maximum, 2);
   await assert.rejects(transport.readImage(packet.context!, String(image(packet.state).axiomImageAsset), async request => ({ ...replies.get(request.callId)!, data: png() })), /identity differs|content differs/);
 });
+
+test("lazy video resources mint opaque handles, validate MP4 header + SHA-256, and revoke URLs on dispose", async () => {
+  const raw = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from("ftypisom\0\0\x02\0isom", "latin1")]);
+  const sha256 = createHash("sha256").update(raw).digest("hex");
+  const data = raw.toString("base64");
+  const block = {
+    type: "video",
+    mimeType: "video/mp4",
+    width: 768,
+    height: 768,
+    frames: 124,
+    fps: 24,
+    videoResource: { callId: "vid-1", sha256, providerId: "axiom-direct" },
+  };
+  const native: ClientState = {
+    connected: true, runtimeInstanceId: "native-one", lastSequence: 1,
+    account: { revision: 1, state: "valid", account: { id: "one", linkedMethods: [] } },
+    sessions: {
+      thread: {
+        sessionId: "thread", title: null, cwd: "", settings: null, security: null,
+        modes: [], currentModeId: null, configOptions: [], interactions: [], running: false,
+        needsResync: false, threadRevision: 1, lastTimelineSequence: 1,
+        timeline: [{
+          id: "video", kind: "tool", text: "", raw: { metadata: { content: [block] } },
+          tool: { callId: "vid-1", name: "generate_video", title: "Video", kind: "other", status: "completed", input: {}, content: [block], locations: [] },
+        }],
+      },
+    },
+    catalog: [], collections: { revision: 0, collections: [] }, preferences: null,
+    billing: null, diagnostic: "", error: null,
+  };
+  const transport = new AgentStateTransport(), r = resources(), preload = new AgentStateImages(r.api);
+  const packet = transport.snapshot(native);
+  const visible = preload.accept(packet);
+  const videoBlock = visible.sessions.thread!.timeline[0]!.tool!.content[0] as Record<string, unknown>;
+  assert.equal(videoBlock.type, "video");
+  assert.equal(videoBlock.videoResource, undefined);
+  assert.equal(typeof videoBlock.assetId, "string");
+  const loaded = await preload.loadVideo(String(videoBlock.assetId), (context, id) =>
+    transport.readVideo(context, id, async (request) => {
+      assert.equal(request.threadId, "thread");
+      assert.equal(request.callId, "vid-1");
+      assert.equal(request.sha256, sha256);
+      return { data, mimeType: "video/mp4", width: 768, height: 768, frames: 124, fps: 24, sha256 };
+    }),
+  );
+  assert.equal(loaded.frames, 124);
+  assert.equal(loaded.fps, 24);
+  assert.equal(r.created.length, 1);
+  // Tampered payload rejected before creating URL
+  await assert.rejects(
+    transport.readVideo(packet.context!, String(videoBlock.assetId), async () => ({
+      data: Buffer.from("not-an-mp4-container").toString("base64"),
+      mimeType: "video/mp4", width: 768, height: 768, frames: 124, fps: 24, sha256,
+    })),
+    /content differs/,
+  );
+  preload.release(String(videoBlock.assetId));
+  preload.dispose();
+  assert.deepEqual(r.revoked, r.created.map(entry => entry.url));
+});

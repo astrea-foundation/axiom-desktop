@@ -184,6 +184,8 @@ function installAgentIpc(): void {
   agentHandle("agent:state", (event) => sidecar.rendererState(event.sender));
   agentHandle("agent:image-read", (event, context: unknown, id: unknown) =>
     sidecar.rendererImage(event.sender, boundedString(context, "image context", 128), boundedString(id, "image resource", 128)));
+  agentHandle("agent:video-read", (event, context: unknown, id: unknown) =>
+    sidecar.rendererVideo(event.sender, boundedString(context, "video context", 128), boundedString(id, "video resource", 128)));
   agentHandle("agent:usage-summary", async (_event, accountId: unknown, period: unknown = "all_time", timezone: unknown = "UTC") => {
     const id = boundedString(accountId, "account ID", 128);
     if (period !== "week" && period !== "month" && period !== "all_time") throw new Error("Invalid usage period");
@@ -236,6 +238,25 @@ function installAgentIpc(): void {
     if (!/^img_[0-9a-f]{32}$/.test(id)) throw new Error("Invalid image ID");
     return sidecar.resolveImage(boundedString(threadId, "thread ID", 128), id);
   });
+  agentHandle("agent:video-generate", (_event, threadId: unknown, prompt: unknown, referenceImageIds: unknown, openingReferenceId: unknown) => {
+    const thread = boundedString(threadId, "thread ID", 128);
+    const text = boundedString(prompt, "video prompt", 8192);
+    if (!Array.isArray(referenceImageIds) || referenceImageIds.length < 1 || referenceImageIds.length > 2) {
+      throw new Error("Provide 1 or 2 reference images");
+    }
+    const refs = referenceImageIds.map((value) => {
+      const id = boundedString(value, "image ID", 36);
+      if (!/^img_[0-9a-f]{32}$/.test(id)) throw new Error("Invalid image ID");
+      return id;
+    });
+    const opening = openingReferenceId === undefined || openingReferenceId === null
+      ? undefined
+      : boundedString(openingReferenceId, "opening reference ID", 36);
+    if (opening !== undefined && !refs.includes(opening)) throw new Error("Opening reference must match a selected reference image");
+    return sidecar.generateVideo(thread, text, refs, opening);
+  });
+  agentHandle("agent:video-regenerate", (_event, threadId: unknown, callId: unknown) =>
+    sidecar.regenerateVideo(boundedString(threadId, "thread ID", 128), boundedString(callId, "video call ID", 512)));
   agentHandle("agent:prompt-revise", (_event, sessionId: unknown, text: unknown, userItemId: unknown, expectedRevision: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown) => {
     if (typeof webEnabled !== "boolean") throw new Error("webEnabled must be a boolean");
     if (typeof text !== "string") throw new Error("Invalid prompt input");

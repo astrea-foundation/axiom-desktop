@@ -760,8 +760,11 @@ async fn build_runner(
         config.max_tool_output_bytes,
         Arc::new(HostedSearchClient::new(auth.clone())?),
     )?;
-    if provider.has_image_service() {
+    if provider.has_image_service() || provider.direct_capabilities().video_generation {
         tools.register(Arc::new(axiomcli::image_tool::ImageGenerationTool {
+            provider: Arc::clone(&provider),
+        }))?;
+        tools.register(Arc::new(axiomcli::video_tool::VideoGenerationTool {
             provider: Arc::clone(&provider),
         }))?;
         tools.register(Arc::new(axiomcli::image_tool::ViewImageTool))?;

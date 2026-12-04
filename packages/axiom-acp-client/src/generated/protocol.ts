@@ -369,6 +369,13 @@ export interface ProtocolSchema {
   readImageResponse: ReadImageResponse;
   resolveImageRequest: ResolveImageRequest;
   resolveImageResponse: ResolveImageResponse;
+  generateVideoRequest: GenerateVideoRequest;
+  generateVideoResponse: GenerateVideoResponse;
+  regenerateVideoRequest: RegenerateVideoRequest;
+  regenerateVideoResponse: RegenerateVideoResponse;
+  readVideoRequest: ReadVideoRequest;
+  readVideoResponse: ReadVideoResponse;
+  directCapabilities: DirectCapabilities;
   deliveryMetadata: DeliveryMetadata;
   listThreadsRequest: ListThreadsRequest;
   listThreadsResponse: ListThreadsResponse;
@@ -596,6 +603,14 @@ export interface FeatureVersions {
    * Version 2 adds conversation-local image ID resolution.
    */
   imageResources?: number;
+  /**
+   * Conversation-local attested video generation and regeneration.
+   */
+  videoGeneration?: number;
+  /**
+   * Metadata-only video presentation with account-scoped on-demand MP4 reads.
+   */
+  videoResources?: number;
   steering?: number;
   messageRevision?: number;
   attachments?: number;
@@ -754,6 +769,50 @@ export interface ResolveImageResponse {
   name: string;
   data: string;
   mimeType: string;
+  [k: string]: unknown;
+}
+export interface GenerateVideoRequest {
+  threadId: string;
+  prompt: string;
+  referenceImageIds: string[];
+  openingReferenceId?: string | null;
+}
+export interface GenerateVideoResponse {
+  callId: string;
+  [k: string]: unknown;
+}
+export interface RegenerateVideoRequest {
+  threadId: string;
+  callId: string;
+}
+export interface RegenerateVideoResponse {
+  callId: string;
+  [k: string]: unknown;
+}
+export interface ReadVideoRequest {
+  threadId: string;
+  callId: string;
+  sha256: string;
+}
+export interface ReadVideoResponse {
+  data: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames: number;
+  fps: number;
+  sha256: string;
+  [k: string]: unknown;
+}
+/**
+ * Live capabilities of the installed or publisher-updated Direct worker.
+ */
+export interface DirectCapabilities {
+  chat?: boolean;
+  imageGeneration?: boolean;
+  videoGeneration?: boolean;
+  videoPriceMicrousd?: number | null;
+  videoPriceVersion?: string | null;
   [k: string]: unknown;
 }
 /**
@@ -919,6 +978,10 @@ export interface ListModelsResponse {
    * greyed out and must not select them; they are never in `models`.
    */
   unavailableModels?: ModelInfo[];
+  /**
+   * Live Direct media capabilities from the verified baseline or signed update.
+   */
+  directCapabilities?: DirectCapabilities | null;
   [k: string]: unknown;
 }
 export interface ModelInfo {

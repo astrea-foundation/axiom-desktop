@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     env:
       AXIOM_LIVE_BASE_URL: https://api.axiom.stream
-      AXIOM_LIVE_MODEL: direct:qwen3.8-27b
+      AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1017-abliterated
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,7 +63,7 @@ jobs:
       - name: Require and run the budgeted live regression gate
         # Configure the same public pins and standalone verifier as installers.
         env:
-          AXIOM_API_KEY: ${{ secrets.AXIOM_ASTREAAI_EVAL_API_KEY }}
+          AXIOM_API_KEY: ${{ secrets.AXIOM_RELEASE_EVAL_API_KEY }}
         shell: bash
         run: |
           test -n "$AXIOM_API_KEY"

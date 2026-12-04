@@ -113,6 +113,21 @@ impl Price {
                 )?,
                 0,
             ),
+            Operation::Video => {
+                binding
+                    .limits
+                    .video
+                    .ok_or_else(|| anyhow::anyhow!("missing video preset"))?
+                    .validate()?;
+                ensure!(
+                    self.input_microusd_per_million == 0
+                        && self.cached_input_microusd_per_million == 0
+                        && self.output_microusd_per_million == 0
+                        && self.image_microusd_per_megapixel_step == 0,
+                    "fixed per-preset price required"
+                );
+                (0, 0, 0)
+            }
             Operation::Image => (
                 0,
                 0,

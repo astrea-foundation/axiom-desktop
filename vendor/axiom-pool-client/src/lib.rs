@@ -94,6 +94,7 @@ pub struct VerifiedOutput {
     pub text: String,
     pub reasoning: String,
     pub image: Option<Vec<u8>>,
+    pub video: Option<Vec<u8>>,
     pub terminal: Terminal,
     pub billing: VerifiedBilling,
 }
@@ -299,10 +300,7 @@ impl PoolClient {
         pinned: Option<&attestation::VerifiedWorker>,
         cancel: &CancellationToken,
     ) -> Result<PreparedRequest> {
-        let operation = match &input {
-            Input::Chat { .. } => "chat",
-            Input::Image { .. } => "image",
-        };
+        let operation = input.operation();
         let challenge = axiom_pool_protocol::random_challenge();
         let key = ClientKey::from_signing(&self.key);
         let jkt = key.thumbprint()?;
@@ -319,6 +317,7 @@ impl PoolClient {
                 && route.expires_at > now()
                 && route.binding.request_id == request_id
                 && route.binding.client_jkt == jkt
+                && route.binding.operation == operation
                 && route.binding.limits == limits
                 && route.binding.worker.model_manifest == model,
             "reservation identity mismatch"
@@ -458,6 +457,7 @@ impl PoolClient {
         let mut reasoning = String::new();
         let mut image = None;
         let mut image_dimensions = None;
+        let mut video = None;
         loop {
             if worker.expires_at() <= now() + 30 {
                 let challenge = axiom_pool_protocol::random_challenge();
@@ -507,6 +507,12 @@ impl PoolClient {
                                 frame.data["height"].as_u64().context("height")?,
                             ));
                         }
+                        "video_manifest" => video = Some(Vec::new()),
+                        "video_chunk" => video.as_mut().context("video manifest missing")?.extend(
+                            STANDARD.decode(
+                                frame.data["bytes_base64"].as_str().context("video bytes")?,
+                            )?,
+                        ),
                         "image_chunk" => {
                             image
                                 .as_mut()
@@ -571,6 +577,7 @@ impl PoolClient {
             text,
             reasoning,
             image,
+            video,
             terminal,
             billing: VerifiedBilling {
                 price_version: receipt.price_version,

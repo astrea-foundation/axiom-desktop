@@ -27,6 +27,11 @@ pub struct SecureClientConfig {
     /// Optional shared rollback journal for signed trust-policy updates.
     pub trust_policy_cache_path: Option<PathBuf>,
     pub trust_policy_refresh_interval: Duration,
+    /// Optional rollback journal for publisher-signed Direct worker config updates.
+    pub direct_config_cache_path: Option<PathBuf>,
+    pub direct_config_refresh_interval: Duration,
+    /// Optional process-wide shared Direct config state (used by Web Gateway).
+    pub shared_direct_config: Option<Arc<crate::SharedDirectConfig>>,
     pub limits: SecureClientLimits,
     pub endpoint_policy: EndpointPolicy,
     /// Installed operator pins. Remote catalogs cannot set these values.
@@ -58,6 +63,9 @@ impl SecureClientConfig {
             verified_session_ttl: Duration::from_secs(240),
             trust_policy_cache_path: None,
             trust_policy_refresh_interval: Duration::from_secs(300),
+            direct_config_cache_path: None,
+            direct_config_refresh_interval: Duration::from_secs(300),
+            shared_direct_config: None,
             limits: SecureClientLimits::default(),
             endpoint_policy: EndpointPolicy::default(),
             pool: crate::providers::pool::installed_config()?,
@@ -92,6 +100,9 @@ impl SecureClientConfig {
             verified_session_ttl: Duration::from_secs(30),
             trust_policy_cache_path: None,
             trust_policy_refresh_interval: Duration::from_secs(30),
+            direct_config_cache_path: None,
+            direct_config_refresh_interval: Duration::from_secs(30),
+            shared_direct_config: None,
             limits: SecureClientLimits::default(),
             endpoint_policy: EndpointPolicy {
                 require_https: false,
@@ -124,6 +135,21 @@ impl SecureClientConfig {
 
     pub(crate) fn accepts_outdated_tcb(&self, provider: &str) -> bool {
         provider == "near" && self.accept_outdated_near_tcb.load(Ordering::SeqCst)
+    }
+
+    /// Build or return the shared rollback-protected Direct worker config store.
+    pub fn build_shared_direct_config(&self) -> Result<Option<Arc<crate::SharedDirectConfig>>> {
+        if let Some(shared) = &self.shared_direct_config {
+            return Ok(Some(Arc::clone(shared)));
+        }
+        let Some(base) = &self.direct else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(crate::SharedDirectConfig::new(
+            base.clone(),
+            self.direct_config_cache_path.clone(),
+            self.limits.trust_policy_bytes,
+        )?)))
     }
 }
 

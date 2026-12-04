@@ -84,11 +84,38 @@ export function toolImageProgress(tool: ToolActivity): ToolActivity["imageProgre
   return { ...progress };
 }
 
+export function toolVideoProgress(tool: ToolActivity): ToolActivity["videoProgress"] | null {
+  const progress = tool.videoProgress;
+  if (!isVideoGenerationTool(tool) || tool.status === "completed" || toolFailed(tool) || !progress
+    || !["queued", "generating", "finishing"].includes(progress.stage) || !Number.isInteger(progress.percent)
+    || progress.percent < 0 || progress.percent > 99
+    || (progress.stage === "queued" && progress.percent !== 0) || (progress.stage === "finishing" && progress.percent !== 99)) return null;
+  return { ...progress };
+}
+
 const IMAGE_TOOLS = ["generate", "generate_image", "edit_image"];
 const IMAGE_ID = /^img_[0-9a-f]{32}$/;
 
 export function isImageGenerationTool(tool: ToolActivity): boolean {
   return IMAGE_TOOLS.includes(toolName(tool));
+}
+
+export function isVideoGenerationTool(tool: ToolActivity): boolean {
+  return toolName(tool) === "generate_video";
+}
+
+export function generatedImageIdFromTool(tool: ToolActivity): string | null {
+  if (!isImageGenerationTool(tool) || tool.status !== "completed") return null;
+  for (const entry of tool.content) {
+    const text = contentText(entry);
+    const match = text.match(/Image ID:\s*(img_[0-9a-f]{32})\b/);
+    if (match) return match[1]!;
+  }
+  const rawMeta = object(object(tool.content.find((e) => object(e)?.generated_image))?.generated_image);
+  if (typeof rawMeta?.requestId === "string" && /^[0-9a-f]{32}$/.test(rawMeta.requestId)) {
+    return `img_${rawMeta.requestId}`;
+  }
+  return null;
 }
 
 export function validImageId(value: unknown): value is string {
@@ -202,6 +229,8 @@ export function toolLabel(tool: ToolActivity): string {
     label = failed ? `Image editing failed${reason ? `: ${reason}` : ""}` : done ? "Edited image" : "Editing image";
   } else if ((name === "generate" || name === "generate_image")) {
     label = failed ? `Image generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated image" : "Generating image";
+  } else if (name === "generate_video") {
+    label = failed ? `Video generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated video" : "Generating video";
   } else if (name === "web_search") {
     const verb = failed ? "Failed to search the web" : done ? "Searched the web" : "Searching the web";
     const query = typeof input?.query === "string" ? compact(input.query, 140) : "";
@@ -233,6 +262,14 @@ export function toolLabel(tool: ToolActivity): string {
     else {
       if (progress.stage === "queued") label = "Waiting for GPU";
       label += ` (${progress.percent}%)`;
+    }
+  }
+  const vProgress = toolVideoProgress(tool);
+  if (vProgress) {
+    if (vProgress.stage === "finishing") label = "Receiving video…";
+    else {
+      if (vProgress.stage === "queued") label = "Waiting for video GPU";
+      label += ` (${vProgress.percent}%)`;
     }
   }
   return compact(label, 220);

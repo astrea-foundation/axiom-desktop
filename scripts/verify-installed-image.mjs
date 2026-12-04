@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { nativeQaFixture, prepareNativeReleaseQa } from './native-release-qa.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const imageTestModel = 'direct:qwen3.8-27b';
 const defaultUpstreamModel = 'deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated';
 
 // Deliberately do not inherit provider, verifier, profile, or test overrides.
@@ -49,6 +48,13 @@ export function requiredReleaseDefault(models) {
 export function verifyDefaultSelection(model, configOptions) {
   const selected = configOptions?.find(option => option.category === 'model' || option.id === 'model')?.currentValue;
   if (selected !== model.id) throw new Error('Fresh installed session did not select the abliterated release default');
+}
+
+export function imageTestChatModel(models, preferred) {
+  const canInspect = model => model.providerId !== 'axiom-direct' && model.supportsImages === true;
+  const selected = canInspect(preferred) ? preferred : models.find(canInspect);
+  if (!selected) throw new Error('Installed catalog needs a vision chat model to inspect the generated image');
+  return selected.id;
 }
 
 export function verifiedImageUsage(requests) {
@@ -181,9 +187,13 @@ export async function verifyInstalledImage(binary, installer, output, version, s
     const session = await request('session/new', { cwd, mcpServers: [] });
     sessionId = session.sessionId;
     verifyDefaultSelection(defaultModel, session.configOptions);
-    const selected = await request('session/set_config_option', { sessionId, configId: 'model', value: imageTestModel });
-    const model = selected.configOptions?.find(option => option.category === 'model' || option.id === 'model')?.currentValue;
-    if (model !== imageTestModel) throw new Error('Installed session did not select the explicit AstreaAI image-test model');
+    const model = imageTestChatModel(catalog.models, defaultModel);
+    if (model !== defaultModel.id) {
+      const selected = await request('session/set_config_option', { sessionId, configId: 'model', value: model });
+      if (selected.configOptions?.find(option => option.category === 'model' || option.id === 'model')?.currentValue !== model) {
+        throw new Error('Installed session did not select the vision chat model for image inspection');
+      }
+    }
     let result = await request('session/prompt', { sessionId, prompt: [{ type: 'text',
       text: 'Generate exactly one image: a single flat blue circle centered on a plain white square background. Call generate once with a 1:1 aspect ratio. Then call view_image to inspect that generated image. Keep your final reply brief.' }] }, 300000);
     let page = await request('_axiom/thread/timeline', { threadId: sessionId, limit: 500 });

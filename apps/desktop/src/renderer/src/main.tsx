@@ -34,6 +34,22 @@ function DesktopHost() {
       return api.loadGeneratedImage(id);
     },
     releaseGeneratedImage: (id) => window.axiomDesktop?.agent.releaseGeneratedImage(id),
+    generateVideo: async (thread, prompt, refs, opening) => {
+      const api = window.axiomDesktop?.agent;
+      if (!api) throw new Error("Desktop is unavailable");
+      return api.generateVideo(thread, prompt, refs, opening);
+    },
+    regenerateVideo: async (thread, call) => {
+      const api = window.axiomDesktop?.agent;
+      if (!api) throw new Error("Desktop is unavailable");
+      return api.regenerateVideo(thread, call);
+    },
+    loadGeneratedVideo: async (id) => {
+      const api = window.axiomDesktop?.agent;
+      if (!api) throw new Error("Desktop is unavailable");
+      return api.loadGeneratedVideo(id);
+    },
+    releaseGeneratedVideo: (id) => window.axiomDesktop?.agent.releaseGeneratedVideo(id),
     usageSummary: async (account, request) => {
       const api = window.axiomDesktop?.agent;
       if (!api) throw new Error("Desktop is unavailable");

@@ -73,6 +73,7 @@ async fn run() -> Result<()> {
         output_bytes: 32 * 1024 * 1024,
         image_pixels: 0,
         image_steps: 0,
+        video: None,
         input_image_pixels: pixels,
         deadline: now + 180,
     };

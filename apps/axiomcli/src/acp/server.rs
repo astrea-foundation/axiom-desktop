@@ -212,6 +212,30 @@ pub async fn serve_stdio(
         async,
         builder,
         context,
+        videos::read,
+        extension::ReadVideoRequest,
+        extension::ReadVideoResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        videos::generate,
+        extension::GenerateVideoRequest,
+        extension::GenerateVideoResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        videos::regenerate,
+        extension::RegenerateVideoRequest,
+        extension::RegenerateVideoResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
         threads::delete_preview,
         DeletePreviewRequest,
         DeletePreviewResponse

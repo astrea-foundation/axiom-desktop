@@ -1,7 +1,7 @@
 //! Explicit local operator connection to a measured SNP/NVIDIA worker.
 use crate::{
-    ApiCredential, EvidenceCheck, EvidenceClaim, Result, SecureClientConfig, SecureClientError,
-    SecurityEvidence, SecurityState, TrustPolicy,
+    ApiCredential, EvidenceCheck, EvidenceClaim, Result, SecureClientError, SecurityEvidence,
+    SecurityState, TrustPolicy,
     provider::{SecureProvider, VerifiedSession, sealed},
 };
 use async_trait::async_trait;
@@ -50,7 +50,9 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
     }
     if let Some(capacity) = error.downcast_ref::<CapacityUnavailable>() {
         let detail = match capacity {
-            CapacityUnavailable::Preparation | CapacityUnavailable::QueuedImage => {
+            CapacityUnavailable::Preparation
+            | CapacityUnavailable::QueuedImage
+            | CapacityUnavailable::QueuedVideo => {
                 "AstreaAI is temporarily busy. Your request was not submitted; try again shortly."
             }
             CapacityUnavailable::Exchange => {
@@ -99,10 +101,35 @@ fn image_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
 
 pub const ID: &str = "axiom-direct";
 pub const MODEL: &str = "direct:qwen3.8-27b";
+pub const IMAGE_MODEL: &str = "direct:image-generation";
+pub const VIDEO_MODEL: &str = "direct:video-generation";
 const PROFILE: &str = "axiom-snp-nvidia-v1";
 const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(600);
+const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
+
+fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
+    if cancelled {
+        return SecureClientError::cancelled();
+    }
+    error
+        .downcast::<SecureClientError>()
+        .unwrap_or_else(|error| exchange_error(&error, false, true))
+}
 
 async fn wait_for_image_capacity<T, F, Fut>(
+    retry_until: Instant,
+    cancel: &CancellationToken,
+    attempt: F,
+) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut + Send,
+    Fut: std::future::Future<Output = anyhow::Result<T>> + Send,
+{
+    wait_for_media_capacity(false, retry_until, cancel, attempt).await
+}
+
+async fn wait_for_media_capacity<T, F, Fut>(
+    video: bool,
     retry_until: Instant,
     cancel: &CancellationToken,
     mut attempt: F,
@@ -115,7 +142,12 @@ where
     loop {
         anyhow::ensure!(!cancel.is_cancelled(), "cancelled");
         if Instant::now() >= retry_until {
-            return Err(CapacityUnavailable::QueuedImage.into());
+            return Err(if video {
+                CapacityUnavailable::QueuedVideo
+            } else {
+                CapacityUnavailable::QueuedImage
+            }
+            .into());
         }
         let error = match attempt().await {
             Ok(value) => return Ok(value),
@@ -124,7 +156,9 @@ where
         // Preparation backpressure precedes dispatch. The typed worker refusal
         // also proves the request never reached the engine. Exchange errors do not.
         let delay = match error.downcast_ref::<CapacityUnavailable>() {
-            Some(CapacityUnavailable::QueuedImage) => Duration::from_secs(5),
+            Some(CapacityUnavailable::QueuedImage | CapacityUnavailable::QueuedVideo) => {
+                Duration::from_secs(5)
+            }
             Some(CapacityUnavailable::Preparation) => {
                 let delay = backoff;
                 backoff = (backoff * 2).min(Duration::from_secs(16));
@@ -352,11 +386,11 @@ fn load_config(path: &std::path::Path, bundled: bool, relay: &url::Url) -> Resul
     Ok(cfg)
 }
 
-fn capabilities(model: &mut ModelInfo, config: &SecureClientConfig) {
+fn capabilities_for_direct(model: &mut ModelInfo, direct: Option<&DirectConfig>) {
     model.supports_streaming = true;
-    model.supports_tools = config.direct.as_ref().is_some_and(|direct| direct.tools);
+    model.supports_tools = direct.is_some_and(|cfg| cfg.tools);
     model.supports_parallel_tools = false;
-    model.supports_images = config.direct.as_ref().is_some_and(|direct| direct.vision);
+    model.supports_images = direct.is_some_and(|cfg| cfg.vision);
     model.file_mime_types.clear();
     model.reasoning_replay = false;
     // This measured worker tokenizes with its installed medium template.
@@ -481,10 +515,19 @@ mod installed_bundle_tests {
         assert_eq!(bundled_config(&command).unwrap(), Some(expected));
     }
 }
-pub(crate) fn models(config: &SecureClientConfig) -> Vec<ModelInfo> {
-    let Some(direct) = &config.direct else {
+#[cfg(test)]
+pub(crate) fn models(config: &crate::SecureClientConfig) -> Vec<ModelInfo> {
+    config
+        .direct
+        .as_ref()
+        .map_or_else(Vec::new, models_for_direct)
+}
+
+pub(crate) fn models_for_direct(direct: &DirectConfig) -> Vec<ModelInfo> {
+    if !direct.chat {
         return vec![];
-    };
+    }
+    let chat_price = direct.account.as_ref().and_then(|a| a.chat_price.as_ref());
     let mut model = ModelInfo {
         id: MODEL.into(),
         label: "Qwen3.8 Uncensored · AstreaAI".into(),
@@ -514,48 +557,69 @@ pub(crate) fn models(config: &SecureClientConfig) -> Vec<ModelInfo> {
         attestation_protocol: PROFILE.into(),
         context_window_tokens: 32768,
         max_output_tokens: 4096,
-        input_price_microusd_per_million_tokens: direct
-            .account
-            .as_ref()
-            .map(|a| a.chat_price.input_microusd_per_million),
-        output_price_microusd_per_million_tokens: direct
-            .account
-            .as_ref()
-            .map(|a| a.chat_price.output_microusd_per_million),
+        input_price_microusd_per_million_tokens: chat_price.map(|p| p.input_microusd_per_million),
+        output_price_microusd_per_million_tokens: chat_price.map(|p| p.output_microusd_per_million),
         ..ModelInfo::default()
     };
-    capabilities(&mut model, config);
+    capabilities_for_direct(&mut model, Some(direct));
     vec![model]
 }
 
-pub(crate) fn provider(
-    config: &SecureClientConfig,
-    credential: &Arc<ApiCredential>,
-) -> Result<Option<Arc<dyn SecureProvider>>> {
-    if config.direct.is_none() {
-        return Ok(None);
+fn media_model_info(direct: &DirectConfig, model_id: &str, label: &str) -> ModelInfo {
+    ModelInfo {
+        id: model_id.into(),
+        label: label.into(),
+        short_label: label.into(),
+        provider_id: ID.into(),
+        provider_label: "AstreaAI".into(),
+        upstream_model: direct.model_manifest.clone(),
+        provider_base_url: direct.origin.clone(),
+        e2ee_protocol: axiom_pool_protocol::PROTOCOL.into(),
+        e2ee_encryption_version: 1,
+        attestation_protocol: PROFILE.into(),
+        ..ModelInfo::default()
     }
-    let installed = config.direct.clone().unwrap();
-    let client = if installed.account.is_some() {
+}
+
+fn build_direct_client(
+    cfg: &DirectConfig,
+    credential: &ApiCredential,
+) -> Result<Arc<DirectClient>> {
+    let client = if cfg.account.is_some() {
         DirectClient::new_account(
-            installed,
+            cfg.clone(),
             secrecy::SecretString::from(credential.expose().to_owned()),
         )
     } else {
-        DirectClient::new(installed)
+        DirectClient::new(cfg.clone())
     };
+    client
+        .map(Arc::new)
+        .map_err(|_| SecureClientError::configuration("invalid direct installation"))
+}
+
+pub(crate) fn provider(
+    shared: Option<Arc<crate::SharedDirectConfig>>,
+    credential: &Arc<ApiCredential>,
+) -> Result<Option<Arc<dyn SecureProvider>>> {
+    let Some(shared) = shared else {
+        return Ok(None);
+    };
+    let initial_cfg = shared.current()?;
+    let client = build_direct_client(&initial_cfg, credential)?;
     Ok(Some(Arc::new(DirectProvider {
-        client: Arc::new(
-            client.map_err(|_| SecureClientError::configuration("invalid direct installation"))?,
-        ),
-        config: config.clone(),
+        shared,
+        credential: Arc::clone(credential),
+        active: Arc::new(tokio::sync::RwLock::new((initial_cfg, client))),
         warm_started: std::sync::atomic::AtomicBool::new(false),
         warm_cancel: CancellationToken::new(),
     })))
 }
+
 struct DirectProvider {
-    config: SecureClientConfig,
-    client: Arc<DirectClient>,
+    shared: Arc<crate::SharedDirectConfig>,
+    credential: Arc<ApiCredential>,
+    active: Arc<tokio::sync::RwLock<(DirectConfig, Arc<DirectClient>)>>,
     warm_started: std::sync::atomic::AtomicBool,
     warm_cancel: CancellationToken,
 }
@@ -565,31 +629,81 @@ impl Drop for DirectProvider {
     }
 }
 impl DirectProvider {
+    async fn active_client(&self) -> Result<(DirectConfig, Arc<DirectClient>)> {
+        let cfg = self.shared.current()?;
+        {
+            let guard = self.active.read().await;
+            if guard.0 == cfg {
+                return Ok((cfg, Arc::clone(&guard.1)));
+            }
+        }
+        let mut guard = self.active.write().await;
+        if guard.0 != cfg {
+            let client = build_direct_client(&cfg, &self.credential)?;
+            *guard = (cfg.clone(), Arc::clone(&client));
+            return Ok((cfg, client));
+        }
+        Ok((cfg, Arc::clone(&guard.1)))
+    }
+
     fn keep_warm(&self) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        if !self.config.direct.as_ref().is_some_and(|cfg| cfg.tools)
+        let active_media_or_chat = self
+            .shared
+            .current()
+            .is_ok_and(|cfg| cfg.chat || cfg.image_generation || cfg.video_generation);
+        if !active_media_or_chat
             || self
                 .warm_started
                 .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
             return;
         }
-        let weak = Arc::downgrade(&self.client);
+        let weak_active = Arc::downgrade(&self.active);
+        let weak_shared = Arc::downgrade(&self.shared);
+        let credential = Arc::clone(&self.credential);
         let cancel = self.warm_cancel.clone();
         runtime.spawn(async move {
             loop {
-                let Some(client) = weak.upgrade() else {
+                let (Some(active), Some(shared)) = (weak_active.upgrade(), weak_shared.upgrade())
+                else {
                     break;
                 };
-                if let Err(error) = client.prewarm(&cancel).await {
-                    if cancel.is_cancelled() {
-                        break;
+                if let Ok(cfg) = shared.current() {
+                    let client = {
+                        let guard = active.read().await;
+                        if guard.0 == cfg {
+                            Some(Arc::clone(&guard.1))
+                        } else {
+                            None
+                        }
+                    };
+                    let client = if let Some(existing) = client {
+                        Some(existing)
+                    } else {
+                        let mut guard = active.write().await;
+                        if guard.0 == cfg {
+                            Some(Arc::clone(&guard.1))
+                        } else if let Ok(fresh) = build_direct_client(&cfg, &credential) {
+                            *guard = (cfg, Arc::clone(&fresh));
+                            Some(fresh)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(client) = client
+                        && let Err(error) = client.prewarm(&cancel).await
+                    {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        tracing::warn!(detail=%error,"direct background verification renewal failed");
                     }
-                    tracing::warn!(detail=%error,"direct background verification renewal failed");
                 }
-                drop(client);
+                drop(active);
+                drop(shared);
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     () = tokio::time::sleep(std::time::Duration::from_secs(20)) => {}
@@ -599,11 +713,21 @@ impl DirectProvider {
     }
 
     fn image_runtime(&self, policy: &TrustPolicy) -> Result<axiom_inference::ImageRuntimePolicy> {
-        image_runtime_with_policy(&self.config, policy)
+        let cfg = self.shared.current()?;
+        image_runtime_with_policy_for(&cfg, policy)
     }
 
-    async fn prepare_image_worker(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
-        let worker = self.client.prepare(cancel).await.map_err(|e| {
+    fn video_runtime(&self, policy: &TrustPolicy) -> Result<axiom_inference::VideoRuntimePolicy> {
+        let cfg = self.shared.current()?;
+        video_runtime_with_policy_for(&cfg, policy)
+    }
+
+    async fn prepare_image_worker(
+        &self,
+        client: &DirectClient,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<()> {
+        let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct image preflight failed");
             if e.is::<CapacityUnavailable>() {
                 e
@@ -612,9 +736,32 @@ impl DirectProvider {
             }
         })?;
         self.keep_warm();
-        if !worker.supports("image") || !worker.supports("tools") || !worker.supports("vision") {
+        if !worker.supports("image") {
             return Err(SecureClientError::capability(
-                "signed release does not support image generation tools",
+                "signed release does not support image generation",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    async fn prepare_video_worker(
+        &self,
+        client: &DirectClient,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<()> {
+        let worker = client.prepare(cancel).await.map_err(|e| {
+            tracing::warn!(detail=%e,"direct video preflight failed");
+            if e.is::<CapacityUnavailable>() {
+                e
+            } else {
+                SecureClientError::attestation("AstreaAI video workload verification failed").into()
+            }
+        })?;
+        self.keep_warm();
+        if !worker.supports("video") {
+            return Err(SecureClientError::capability(
+                "signed release does not support video generation",
             )
             .into());
         }
@@ -707,14 +854,16 @@ impl DirectProvider {
             seed: rand_core::RngCore::next_u32(&mut rand_core::OsRng),
         };
         let input_bytes = request_input_budget(&input)?;
+        let (cfg, client) = self.active_client().await?;
         let logical_request_id = axiom_pool_protocol::random_id();
         let execute = |image_queue_deadline: Option<Instant>| {
             let cancel = &cancel;
             let input = &input;
+            let client = Arc::clone(&client);
             let request_id = logical_request_id.as_str();
             let updates = progress.clone();
             async move {
-                let prepare = self.prepare_image_worker(cancel);
+                let prepare = self.prepare_image_worker(&client, cancel);
                 match image_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
@@ -726,7 +875,7 @@ impl DirectProvider {
                     "trust policy expired before image dispatch"
                 );
                 let mut previous_update = None;
-                self.client
+                client
                     .execute_with_options(
                         input.clone(),
                         Limits {
@@ -737,12 +886,14 @@ impl DirectProvider {
                             image_pixels: u64::from(size.width) * u64::from(size.height),
                             image_steps: 8,
                             input_image_pixels,
+                            video: None,
                             deadline: now() + 180,
                         },
                         ExecutionOptions {
                             pinned: None,
                             request_id: Some(request_id),
                             image_queue_deadline,
+                            video_queue_deadline: None,
                         },
                         move |frame| {
                             let updates = updates.clone();
@@ -765,25 +916,29 @@ impl DirectProvider {
             }
         };
         let result = if request.allow_long_queue {
-            let result = wait_for_image_capacity(retry_until, &cancel, || async {
-                let queued = tokio::time::timeout_at(
-                    retry_until,
-                    self.client
-                        .image_queue_turn(&logical_request_id, wait_until, &cancel),
-                )
-                .await
-                .map_err(|_| CapacityUnavailable::QueuedImage)??;
-                if queued {
-                    execute(Some(retry_until)).await.map(Ok)
-                } else {
-                    // An account outside the rollout gets the worker's short wait.
-                    Ok(execute(None).await)
+            let result = wait_for_image_capacity(retry_until, &cancel, || {
+                let client = Arc::clone(&client);
+                let request_id = logical_request_id.as_str();
+                let cancel = cancel.clone();
+                async move {
+                    let queued = tokio::time::timeout_at(
+                        retry_until,
+                        client.image_queue_turn(request_id, wait_until, &cancel),
+                    )
+                    .await
+                    .map_err(|_| CapacityUnavailable::QueuedImage)??;
+                    if queued {
+                        execute(Some(retry_until)).await.map(Ok)
+                    } else {
+                        // An account outside the rollout gets the worker's short wait.
+                        Ok(execute(None).await)
+                    }
                 }
             })
             .await
             .and_then(std::convert::identity);
             if result.is_err() {
-                self.client.cancel_image_queue(&logical_request_id).await;
+                client.cancel_image_queue(&logical_request_id).await;
             }
             result
         } else {
@@ -818,10 +973,7 @@ impl DirectProvider {
         )
         .map_err(|_| SecureClientError::attestation("image receipt invalid"))?;
         let request_id = receipt.binding.request_id.clone();
-        let model = models(&self.config)
-            .into_iter()
-            .next()
-            .ok_or_else(|| SecureClientError::configuration("image model missing"))?;
+        let model = media_model_info(&cfg, IMAGE_MODEL, "Image generation");
         if let Some(timings) = &output.direct_timings {
             tracing::info!(timings=?timings,"direct image timing");
         }
@@ -837,11 +989,15 @@ impl DirectProvider {
             evidence: evidence(&model, policy, &worker, worker.public_evidence()),
             usage: axiom_inference::RequestUsage {
                 request_id,
-                model_id: MODEL.into(),
+                model_id: if cfg.chat {
+                    MODEL.into()
+                } else {
+                    IMAGE_MODEL.into()
+                },
                 provider_id: ID.into(),
                 billing_model: Some(Box::new(axiom_inference::RequestBillingModel {
                     provider_id: ID.into(),
-                    model_id: "direct:image-generation".into(),
+                    model_id: IMAGE_MODEL.into(),
                     model_name: "Image generation".into(),
                 })),
                 state: axiom_inference::InvocationState::Completed,
@@ -865,6 +1021,290 @@ impl DirectProvider {
             },
         })
     }
+
+    async fn generate_video(
+        &self,
+        policy: &TrustPolicy,
+        request: axiom_inference::VideoGenerationRequest<'_>,
+        progress: Option<mpsc::Sender<axiom_inference::VideoGenerationProgress>>,
+        cancel: CancellationToken,
+    ) -> Result<crate::GeneratedVideo> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        if request.chat_model_id.trim().is_empty()
+            || request.chat_model_id.len() > 256
+            || request.chat_model_id.chars().any(char::is_control)
+        {
+            return Err(SecureClientError::capability(
+                "Choose a valid chat model before generating a video",
+            ));
+        }
+        if request.prompt.trim().is_empty()
+            || request.prompt.len() > 8192
+            || request.references.is_empty()
+            || request.references.len() > 2
+            || request
+                .opening_reference_index
+                .is_some_and(|index| (index as usize) >= request.references.len())
+        {
+            return Err(SecureClientError::capability(
+                "Provide a prompt and one or two local reference images",
+            ));
+        }
+        let started_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string();
+        if let Some(tx) = &progress {
+            let queued = axiom_inference::VideoGenerationProgress {
+                stage: axiom_inference::VideoGenerationStage::Queued,
+                percent: 0,
+            };
+            tokio::select! {
+                () = cancel.cancelled() => return Err(SecureClientError::cancelled()),
+                _ = tx.send(queued) => {}
+            }
+        }
+        let runtime = self.video_runtime(policy)?;
+        let mut references = Vec::with_capacity(request.references.len());
+        let mut source_image_ids = Vec::with_capacity(request.references.len());
+        for (id, image) in request.references {
+            references.push(
+                axiom_pool_protocol::vision::InlineImage::from_reference_upload(
+                    &image.mime_type,
+                    &image.data,
+                )
+                .map_err(|_| SecureClientError::capability("invalid video reference image"))?,
+            );
+            source_image_ids.push((*id).to_owned());
+        }
+        let opening_reference_id = request
+            .opening_reference_index
+            .and_then(|idx| source_image_ids.get(idx as usize).cloned());
+        let input_image_pixels: u64 = references
+            .iter()
+            .map(axiom_pool_protocol::vision::InlineImage::pixels)
+            .sum();
+        let seed = request
+            .seed
+            .unwrap_or_else(|| rand_core::RngCore::next_u32(&mut rand_core::OsRng));
+        let preset = axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1;
+        let spec = preset.spec();
+        let input = Input::Video {
+            prompt: request.prompt.into(),
+            references,
+            opening_reference_index: request.opening_reference_index,
+            preset,
+            seed,
+        };
+        let input_bytes = request_input_budget(&input)?;
+        let (cfg, client) = self.active_client().await?;
+        let retry_until = Instant::now() + VIDEO_ADMISSION_WAIT;
+        let wait_until = now() + VIDEO_ADMISSION_WAIT.as_secs();
+        let logical_request_id = axiom_pool_protocol::random_id();
+        let execute = |video_queue_deadline: Option<Instant>| {
+            let cancel = &cancel;
+            let input = &input;
+            let client = Arc::clone(&client);
+            let request_id = logical_request_id.as_str();
+            let updates = progress.clone();
+            async move {
+                let prepare = self.prepare_video_worker(&client, cancel);
+                match video_queue_deadline {
+                    Some(until) => tokio::time::timeout_at(until, prepare)
+                        .await
+                        .map_err(|_| CapacityUnavailable::QueuedVideo)??,
+                    None => prepare.await?,
+                }
+                anyhow::ensure!(
+                    policy.is_valid_at(now()),
+                    "trust policy expired before video dispatch"
+                );
+                let mut previous_update = None;
+                client
+                    .execute_with_options(
+                        input.clone(),
+                        Limits {
+                            context_tokens: 8192,
+                            output_tokens: 1,
+                            input_bytes,
+                            output_bytes: 96 * 1024 * 1024,
+                            image_pixels: 0,
+                            image_steps: 0,
+                            input_image_pixels,
+                            video: Some(spec),
+                            deadline: now() + 480,
+                        },
+                        ExecutionOptions {
+                            pinned: None,
+                            request_id: Some(request_id),
+                            image_queue_deadline: None,
+                            video_queue_deadline,
+                        },
+                        move |frame| {
+                            let updates = updates.clone();
+                            let update = video_progress(&frame, previous_update);
+                            if let Ok(Some(update)) = &update {
+                                previous_update = Some(*update);
+                            }
+                            async move {
+                                if let Some(update) = update?
+                                    && let Some(tx) = updates
+                                {
+                                    let _ = tx.send(update).await;
+                                }
+                                Ok(())
+                            }
+                        },
+                        cancel.clone(),
+                    )
+                    .await
+            }
+        };
+        let result = if request.allow_long_queue {
+            let result = wait_for_media_capacity(true, retry_until, &cancel, || {
+                let client = Arc::clone(&client);
+                let request_id = logical_request_id.as_str();
+                let cancel = cancel.clone();
+                async move {
+                    let queued = tokio::time::timeout_at(
+                        retry_until,
+                        client.video_queue_turn(request_id, wait_until, &cancel),
+                    )
+                    .await
+                    .map_err(|_| CapacityUnavailable::QueuedVideo)??;
+                    if queued {
+                        execute(Some(retry_until)).await.map(Ok)
+                    } else {
+                        Ok(execute(None).await)
+                    }
+                }
+            })
+            .await
+            .and_then(std::convert::identity);
+            if result.is_err() {
+                client.cancel_video_queue(&logical_request_id).await;
+            }
+            result
+        } else {
+            execute(None).await
+        };
+        let (worker, output) = result.map_err(|e| {
+            tracing::warn!(detail=%e,"direct video exchange failed");
+            video_error(e, cancel.is_cancelled())
+        })?;
+        if !policy.is_valid_at(now()) {
+            return Err(SecureClientError::attestation(
+                "trust policy expired before video completion",
+            ));
+        }
+        let bytes = output
+            .video
+            .ok_or_else(|| SecureClientError::attestation("verified video missing"))?;
+        validate_generated_mp4(&bytes)?;
+        let data = STANDARD.encode(&bytes);
+        let key: [u8; 32] = axiom_pool_protocol::hex_bytes(&worker.identity().identity_key, 32)
+            .map_err(|_| SecureClientError::attestation("video signing key invalid"))?
+            .try_into()
+            .map_err(|_| SecureClientError::attestation("video signing key invalid"))?;
+        let receipt: axiom_pool_protocol::types::Receipt = axiom_pool_protocol::verify(
+            &output.terminal.receipt,
+            &ed25519_dalek::VerifyingKey::from_bytes(&key)
+                .map_err(|_| SecureClientError::attestation("video signing key invalid"))?,
+            axiom_pool_protocol::RECEIPT_DOMAIN,
+        )
+        .map_err(|_| SecureClientError::attestation("video receipt invalid"))?;
+        let request_id = receipt.binding.request_id.clone();
+        let model = media_model_info(&cfg, VIDEO_MODEL, "Video generation");
+        if let Some(timings) = &output.direct_timings {
+            tracing::info!(timings=?timings,"direct video timing");
+        }
+        Ok(crate::GeneratedVideo {
+            request_id: request_id.clone(),
+            data,
+            mime_type: "video/mp4".into(),
+            width: runtime.width,
+            height: runtime.height,
+            frames: runtime.frames,
+            fps: runtime.fps,
+            seed,
+            sha256: axiom_pool_protocol::sha256(&bytes),
+            source_image_ids,
+            opening_reference_id,
+            chat_model_id: Some(request.chat_model_id.into()),
+            evidence: evidence(&model, policy, &worker, worker.public_evidence()),
+            usage: axiom_inference::RequestUsage {
+                request_id,
+                model_id: VIDEO_MODEL.into(),
+                provider_id: ID.into(),
+                billing_model: Some(Box::new(axiom_inference::RequestBillingModel {
+                    provider_id: ID.into(),
+                    model_id: VIDEO_MODEL.into(),
+                    model_name: "Video generation".into(),
+                })),
+                state: axiom_inference::InvocationState::Completed,
+                completeness: axiom_inference::UsageCompleteness::Final,
+                input_image_pixels: Some(receipt.usage.input_image_pixels.to_string()),
+                cost_microusd: Some(output.billing.charge_microusd.to_string()),
+                settled: output.billing.settled,
+                response_verified: true,
+                started_at_ms,
+                finished_at_ms: Some(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                        .to_string(),
+                ),
+                finish_reason: Some(output.terminal.finish_reason),
+                ..Default::default()
+            },
+        })
+    }
+}
+
+fn validate_generated_mp4(bytes: &[u8]) -> Result<()> {
+    if bytes.len() < 12
+        || bytes.len() > axiom_inference::MAX_GENERATED_VIDEO_BYTES
+        || &bytes[4..8] != b"ftyp"
+    {
+        return Err(SecureClientError::attestation(
+            "generated video container is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn video_progress(
+    frame: &axiom_pool_protocol::frames::Frame,
+    previous: Option<axiom_inference::VideoGenerationProgress>,
+) -> anyhow::Result<Option<axiom_inference::VideoGenerationProgress>> {
+    use axiom_inference::{VideoGenerationProgress, VideoGenerationStage};
+    let update = match frame.kind.as_str() {
+        "usage" => {
+            let step = frame
+                .data
+                .get("image_steps")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let total = axiom_pool_protocol::video::STEPS;
+            anyhow::ensure!(step <= total, "invalid video sampling progress");
+            VideoGenerationProgress {
+                stage: VideoGenerationStage::Generating,
+                percent: u8::try_from(1 + step * 94 / total)?,
+            }
+        }
+        "video_manifest" => VideoGenerationProgress {
+            stage: VideoGenerationStage::Finishing,
+            percent: 99,
+        },
+        _ => return Ok(None),
+    };
+    anyhow::ensure!(
+        update.valid_after(previous),
+        "video progress went backwards"
+    );
+    Ok(Some(update))
 }
 
 fn image_progress(
@@ -897,14 +1337,10 @@ fn image_progress(
     Ok(Some(update))
 }
 
-pub(crate) fn installed_image_policy(
-    config: &SecureClientConfig,
+pub(crate) fn installed_image_policy_for(
+    cfg: &DirectConfig,
 ) -> Result<axiom_inference::ImageRuntimePolicy> {
-    let cfg = config
-        .direct
-        .as_ref()
-        .ok_or_else(|| SecureClientError::configuration("direct installation missing"))?;
-    if !cfg.image_generation || !cfg.tools || !cfg.vision {
+    if !cfg.image_generation {
         return Err(SecureClientError::capability(
             "Image generation is not enabled by this installed Direct configuration",
         ));
@@ -914,11 +1350,11 @@ pub(crate) fn installed_image_policy(
     Ok(runtime)
 }
 
-pub(crate) fn image_runtime_with_policy(
-    config: &SecureClientConfig,
+pub(crate) fn image_runtime_with_policy_for(
+    cfg: &DirectConfig,
     policy: &TrustPolicy,
 ) -> Result<axiom_inference::ImageRuntimePolicy> {
-    let runtime = installed_image_policy(config)?;
+    let runtime = installed_image_policy_for(cfg)?;
     if !policy.is_valid_at(now())
         || !policy.require_nvidia_verified
         || !policy.require_model_binding
@@ -926,6 +1362,41 @@ pub(crate) fn image_runtime_with_policy(
     {
         return Err(SecureClientError::attestation(
             "strict image attestation policy required",
+        ));
+    }
+    Ok(runtime)
+}
+
+pub(crate) fn installed_video_policy_for(
+    cfg: &DirectConfig,
+) -> Result<axiom_inference::VideoRuntimePolicy> {
+    if !cfg.video_generation {
+        return Err(SecureClientError::capability(
+            "Video generation is not enabled by this installed Direct configuration",
+        ));
+    }
+    let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
+    let runtime = axiom_inference::VideoRuntimePolicy {
+        price_microusd: video_price.map(|p| p.request_microusd),
+        price_version: video_price.map(|p| p.version.clone()),
+        ..axiom_inference::VideoRuntimePolicy::default()
+    };
+    runtime.validate().map_err(SecureClientError::capability)?;
+    Ok(runtime)
+}
+
+pub(crate) fn video_runtime_with_policy_for(
+    cfg: &DirectConfig,
+    policy: &TrustPolicy,
+) -> Result<axiom_inference::VideoRuntimePolicy> {
+    let runtime = installed_video_policy_for(cfg)?;
+    if !policy.is_valid_at(now())
+        || !policy.require_nvidia_verified
+        || !policy.require_model_binding
+        || !policy.require_live_tls_binding
+    {
+        return Err(SecureClientError::attestation(
+            "strict video attestation policy required",
         ));
     }
     Ok(runtime)
@@ -948,7 +1419,8 @@ impl SecureProvider for DirectProvider {
     }
 
     async fn invalidate(&self, _model: &str) {
-        self.client.invalidate().await;
+        let client = Arc::clone(&self.active.read().await.1);
+        client.invalidate().await;
     }
     async fn image_capabilities(
         &self,
@@ -956,7 +1428,8 @@ impl SecureProvider for DirectProvider {
         cancel: CancellationToken,
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
         let runtime = self.image_runtime(policy)?;
-        self.prepare_image_worker(&cancel)
+        let (_, client) = self.active_client().await?;
+        self.prepare_image_worker(&client, &cancel)
             .await
             .map_err(|error| image_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -972,11 +1445,33 @@ impl SecureProvider for DirectProvider {
         self.generate(policy, request, uncensored, progress, cancel)
             .await
     }
+    async fn video_capabilities(
+        &self,
+        policy: &TrustPolicy,
+        cancel: CancellationToken,
+    ) -> Result<axiom_inference::VideoRuntimePolicy> {
+        let runtime = self.video_runtime(policy)?;
+        let (_, client) = self.active_client().await?;
+        self.prepare_video_worker(&client, &cancel)
+            .await
+            .map_err(|error| video_error(error, cancel.is_cancelled()))?;
+        Ok(runtime)
+    }
+    async fn video_request(
+        &self,
+        policy: &TrustPolicy,
+        request: axiom_inference::VideoGenerationRequest<'_>,
+        progress: Option<mpsc::Sender<axiom_inference::VideoGenerationProgress>>,
+        cancel: CancellationToken,
+    ) -> Result<crate::GeneratedVideo> {
+        self.generate_video(policy, request, progress, cancel).await
+    }
     fn id(&self) -> &'static str {
         ID
     }
     fn supports(&self, model: &ModelInfo) -> Result<()> {
-        if !models(&self.config).iter().any(|m| {
+        let cfg = self.shared.current()?;
+        if !models_for_direct(&cfg).iter().any(|m| {
             m.id == model.id
                 && m.provider_id == model.provider_id
                 && m.upstream_model == model.upstream_model
@@ -999,7 +1494,8 @@ impl SecureProvider for DirectProvider {
         protocol == axiom_pool_protocol::PROTOCOL && version == 1 && profile == PROFILE
     }
     fn populate_capabilities(&self, model: &mut ModelInfo) {
-        capabilities(model, &self.config);
+        let cfg = self.shared.current().ok();
+        capabilities_for_direct(model, cfg.as_ref());
     }
     async fn establish(
         &self,
@@ -1017,7 +1513,7 @@ impl SecureProvider for DirectProvider {
                 "strict direct attestation policy required",
             ));
         }
-        let client = Arc::clone(&self.client);
+        let (_, client) = self.active_client().await?;
         let started = std::time::Instant::now();
         let worker = client.prepare(&cancel).await.map_err(|error| {
             tracing::warn!(detail = %error, "direct attestation preflight failed");
@@ -1205,6 +1701,7 @@ impl Session {
             image_pixels: 0,
             image_steps: 0,
             input_image_pixels,
+            video: None,
             deadline: now() + 180,
         };
         let subscribers = events.clone();
@@ -1439,6 +1936,7 @@ fn evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SecureClientConfig;
 
     fn progress_frame(kind: &str, steps: u64) -> axiom_pool_protocol::frames::Frame {
         axiom_pool_protocol::frames::Frame {
@@ -1605,6 +2103,16 @@ mod tests {
                         .map(axiom_pool_protocol::vision::InlineImage::pixels)
                         .sum();
                 }
+                Input::Video {
+                    references, preset, ..
+                } => {
+                    grant.binding.operation = Operation::Video;
+                    grant.binding.limits.video = Some(preset.spec());
+                    grant.binding.limits.input_image_pixels = references
+                        .iter()
+                        .map(axiom_pool_protocol::vision::InlineImage::pixels)
+                        .sum();
+                }
             }
             input.validate(&grant.binding).unwrap();
             grant
@@ -1748,12 +2256,17 @@ mod tests {
         config
     }
 
+    fn make_provider(config: &SecureClientConfig) -> Arc<dyn SecureProvider> {
+        let shared = config.build_shared_direct_config().unwrap();
+        provider(shared, &Arc::new(ApiCredential::new("synthetic")))
+            .unwrap()
+            .unwrap()
+    }
+
     #[test]
     fn installed_direct_contract_rejects_catalog_substitution() {
         let config = installed();
-        let provider = provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap();
+        let provider = make_provider(&config);
         let model = models(&config).remove(0);
         assert!(provider.supports(&model).is_ok());
         assert!(model.supports_streaming && !model.supports_tools && !model.supports_images);
@@ -1796,13 +2309,7 @@ mod tests {
         assert!(model.supports_images);
         assert!(!model.supports_tools && !model.supports_parallel_tools);
         assert!(model.file_mime_types.is_empty());
-        assert!(
-            provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-                .unwrap()
-                .unwrap()
-                .supports(&model)
-                .is_ok()
-        );
+        assert!(make_provider(&config).supports(&model).is_ok());
     }
 
     #[test]
@@ -1812,11 +2319,31 @@ mod tests {
         config.direct.as_mut().unwrap().tools = true;
         let model = models(&config).remove(0);
         assert!(model.supports_tools);
-        let configured = provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap();
+        let configured = make_provider(&config);
         assert!(configured.supports(&model).is_ok());
         assert!(configured.supports(&legacy).is_err());
+    }
+
+    #[test]
+    fn media_only_direct_installation_hides_chat_while_enabling_image_and_video() {
+        let mut config = installed();
+        {
+            let direct = config.direct.as_mut().unwrap();
+            direct.chat = false;
+            direct.vision = false;
+            direct.tools = false;
+            direct.image_generation = true;
+            direct.video_generation = true;
+        }
+        assert!(models(&config).is_empty());
+        let direct = config.direct.as_ref().unwrap();
+        assert!(installed_image_policy_for(direct).is_ok());
+        let video_policy = installed_video_policy_for(direct).unwrap();
+        assert_eq!(video_policy.preset, "h3-ref2va-768-v1");
+        assert_eq!(video_policy.max_references, 2);
+        let configured = make_provider(&config);
+        let stale_qwen = models(&installed()).remove(0);
+        assert!(configured.supports(&stale_qwen).is_err());
     }
 
     #[test]
@@ -1851,12 +2378,18 @@ mod tests {
     #[tokio::test]
     async fn image_installation_flags_are_required_before_network_or_key_access() {
         let config = installed();
-        let configured = provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap();
+        let configured = make_provider(&config);
         assert!(
             configured
                 .image_capabilities(&TrustPolicy::default(), CancellationToken::new())
+                .await
+                .unwrap_err()
+                .safe_detail()
+                .contains("not enabled")
+        );
+        assert!(
+            configured
+                .video_capabilities(&TrustPolicy::default(), CancellationToken::new())
                 .await
                 .unwrap_err()
                 .safe_detail()
@@ -1867,9 +2400,7 @@ mod tests {
     #[tokio::test]
     async fn image_requests_keep_chat_provider_independent_of_the_image_installation() {
         let config = installed();
-        let configured = provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap();
+        let configured = make_provider(&config);
         for chat_model_id in [MODEL, "tinfoil-deepseek-v4-1-flash", "glm-5-3-flash"] {
             let error = configured
                 .image_request(
@@ -1898,9 +2429,7 @@ mod tests {
     #[tokio::test]
     async fn image_requests_reject_invalid_chat_identity_before_key_access() {
         let config = installed();
-        let configured = provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap();
+        let configured = make_provider(&config);
         for chat_model_id in ["", " ", "near\nmodel", &"a".repeat(257)] {
             let error = configured
                 .image_request(
@@ -1925,10 +2454,17 @@ mod tests {
     #[tokio::test]
     async fn background_renewal_is_cancelled_when_its_account_provider_drops() {
         let mut config = installed();
-        config.direct.as_mut().unwrap().tools = true;
+        config.direct.as_mut().unwrap().image_generation = true;
+        config.direct.as_mut().unwrap().chat = false;
+        let shared = config.build_shared_direct_config().unwrap().unwrap();
+        let initial_cfg = shared.current().unwrap();
         let direct = DirectProvider {
-            client: Arc::new(DirectClient::new(config.direct.clone().unwrap()).unwrap()),
-            config,
+            shared,
+            credential: Arc::new(ApiCredential::new("synthetic")),
+            active: Arc::new(tokio::sync::RwLock::new((
+                initial_cfg.clone(),
+                Arc::new(DirectClient::new(initial_cfg).unwrap()),
+            ))),
             warm_started: std::sync::atomic::AtomicBool::new(false),
             warm_cancel: CancellationToken::new(),
         };
@@ -1946,9 +2482,7 @@ mod tests {
     #[tokio::test]
     async fn relaxed_policy_is_rejected_before_any_worker_contact() {
         let config = installed();
-        let provider = provider(&config, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap();
+        let provider = make_provider(&config);
         let model = models(&config).remove(0);
         for policy in [
             TrustPolicy {

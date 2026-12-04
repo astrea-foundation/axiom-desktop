@@ -82,6 +82,8 @@ fresh sign-in. This also removes local data shared with AxiomCLI. Online account
 balances, hosted API keys and files outside Axiom are kept. Close other CLI
 windows first. See [recovery and deletion scope](troubleshooting.md#completely-reset-local-data).
 
+The sidebar account button shows the avatar and display name. If the account
+has no display name, the button uses “Axiom account”.
 The Account pane keeps the avatar, name, email and current status together in a
 compact column. Linked sign-in methods have their own row. **Manage account**
 opens the hosted account app; **Sign out** stays available as a separate action.

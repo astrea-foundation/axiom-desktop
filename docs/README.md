@@ -17,6 +17,7 @@ must be recorded against the actual source revision and signed installers.
 | [Privacy](privacy.md) | Local storage, credentials and what leaves the device |
 | [Encrypted local storage](local-storage.md) | Binary assets, forward migration, OS-protected keys and recovery |
 | [Troubleshooting](troubleshooting.md) | Diagnosis, factory reset and recovery |
+| [0.1.33 release notes](releases/0.1.33.md) | Reference videos and signed updates to the Direct media service |
 | [0.1.32 release notes](releases/0.1.32.md) | Prorated card upgrades and a cryptography dependency update |
 | [0.1.31 release notes](releases/0.1.31.md) | Japanese, system language, Stripe billing links and saving images |
 | [0.1.30 release notes](releases/0.1.30.md) | Balance-funded plans, network funding minimums, usage reporting and interface size |

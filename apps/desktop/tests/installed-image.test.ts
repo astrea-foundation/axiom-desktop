@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 // @ts-expect-error Release scripts run directly in Node without generated declarations.
-import { installedEnvironment, installedQaSource, verifiedImageUsage, verifyImageTools, needsImageView, requiredReleaseDefault, verifyDefaultSelection } from '../../../scripts/verify-installed-image.mjs';
+import { installedEnvironment, installedQaSource, verifiedImageUsage, verifyImageTools, needsImageView, requiredReleaseDefault, verifyDefaultSelection, imageTestChatModel } from '../../../scripts/verify-installed-image.mjs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -69,6 +69,14 @@ test('offering the abliterated model is insufficient if a fresh chat defaults to
 
 const image = { requestId: 'image-1', providerId: 'axiom-direct', imagePixels: '2359296',
   state: 'completed', completeness: 'final', responseVerified: true, settled: true, costMicrousd: '8000' };
+
+test('media-only Direct can qualify when another chat provider inspects its generated image', () => {
+  const vision = { id: 'tinfoil:vision', providerId: 'tinfoil', supportsImages: true };
+  const legacy = { id: 'direct:qwen3.8-27b', providerId: 'axiom-direct', supportsImages: true };
+  assert.equal(imageTestChatModel([legacy, vision], preferredModel), vision.id);
+  assert.equal(imageTestChatModel([vision], { ...preferredModel, supportsImages: true }), preferredModel.id);
+  assert.throws(() => imageTestChatModel([legacy, preferredModel], preferredModel), /vision chat model/);
+});
 
 test('ordinary chat usage cannot substitute for the installed image request', () => {
   assert.throws(() => verifiedImageUsage([{ ...image, imagePixels: null }]), /exactly one image/);

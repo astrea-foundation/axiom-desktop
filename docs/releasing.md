@@ -157,7 +157,10 @@ test.
 The macOS signing job installs each signed PKG on its disposable runner and runs
 `scripts/verify-installed-image.mjs` against the installed CLI. An isolated profile
 and fresh native-session QA credentials keep this check separate from
-maintainer accounts. Before dispatch, provision `AXIOM_INSTALLED_NATIVE_QA` for
+maintainer accounts. The budgeted live chat evaluation uses the production NEAR
+default and an inference-scoped key from this account in the protected
+`AXIOM_RELEASE_EVAL_API_KEY` secret. Revoke the key when qualification finishes.
+Before dispatch, provision `AXIOM_INSTALLED_NATIVE_QA` for
 Desktop and `AXIOM_INSTALLED_CLI_NATIVE_QA` for standalone CLI in the protected
 `release` environment using a dedicated funded QA account and two normal native
 authorization/PKCE exchanges. Each JSON contains `version`, `accountId`,
@@ -215,13 +218,15 @@ retains notarized Mac packages before acceptance; publication still depends on
 the complete signed-installation checks. Final inventory signing and publication
 run from the immutable application checkout.
 
-Before selecting the AstreaAI image-test model, qualification must use the normal
+Before generating the test image, qualification must use the normal
 installed catalog and a fresh profile without `AXIOM_MODEL`. Require NEAR's exact
 `deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated` offering, its `uncensored` tag,
 and that offering as the new session's selected default. Use the Desktop chat
 frontend and bootstrap workspace for Desktop, and the CLI frontend for standalone
-CLI. Only after recording the actual default may the test select AstreaAI/Qwen
-through the normal model-selection RPC for its image request. A working image
+CLI. After recording the actual default, use a vision-capable chat model from a
+separate provider to call the Direct image service and inspect its PNG. Prefer
+the default when it supports images. Verify Direct's signed completion and
+settled image charge in the installed session's usage. A working image
 service cannot substitute for the required chat catalog and default selection;
 provider discovery outages must block release qualification.
 
