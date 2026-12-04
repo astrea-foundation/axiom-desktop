@@ -157,7 +157,10 @@ test.
 The macOS signing job installs each signed PKG on its disposable runner and runs
 `scripts/verify-installed-image.mjs` against the installed CLI. An isolated profile
 and fresh native-session QA credentials keep this check separate from
-maintainer accounts. Before dispatch, provision `AXIOM_INSTALLED_NATIVE_QA` for
+maintainer accounts. The budgeted live chat evaluation uses the production NEAR
+default and an inference-scoped key from this account in the protected
+`AXIOM_RELEASE_EVAL_API_KEY` secret. Revoke the key when qualification finishes.
+Before dispatch, provision `AXIOM_INSTALLED_NATIVE_QA` for
 Desktop and `AXIOM_INSTALLED_CLI_NATIVE_QA` for standalone CLI in the protected
 `release` environment using a dedicated funded QA account and two normal native
 authorization/PKCE exchanges. Each JSON contains `version`, `accountId`,
