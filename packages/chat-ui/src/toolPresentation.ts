@@ -267,10 +267,15 @@ export function toolLabel(tool: ToolActivity): string {
   const vProgress = toolVideoProgress(tool);
   if (vProgress) {
     if (vProgress.stage === "finishing") label = "Receiving video…";
-    else {
-      if (vProgress.stage === "queued") label = "Waiting for video GPU";
-      label += ` (${vProgress.percent}%)`;
-    }
+    else if (vProgress.stage === "queued") {
+      const queue = vProgress.queue;
+      label = queue ? `Video queue · ${queue.position === 1 ? "Next in line" : `#${queue.position} in line`}` : "Waiting for video GPU";
+      const seconds = queue?.estimatedWaitSeconds;
+      if (seconds !== undefined) {
+        const wait = seconds < 60 ? `${Math.ceil(seconds / 5) * 5} sec` : `${Math.round(seconds / 60)} min`;
+        label += ` · About ${wait} to start`;
+      }
+    } else label += ` (${vProgress.percent}%)`;
   }
   return compact(label, 220);
 }

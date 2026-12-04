@@ -74,7 +74,46 @@ impl ImageGenerationProgress {
 }
 
 pub type VideoGenerationStage = ImageGenerationStage;
-pub type VideoGenerationProgress = ImageGenerationProgress;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoQueueEstimate {
+    pub position: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_wait_seconds: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoGenerationProgress {
+    pub stage: VideoGenerationStage,
+    pub percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<VideoQueueEstimate>,
+}
+
+impl VideoGenerationProgress {
+    pub fn queued(queue: Option<VideoQueueEstimate>) -> Self {
+        Self {
+            stage: VideoGenerationStage::Queued,
+            percent: 0,
+            queue,
+        }
+    }
+
+    pub fn valid_after(self, previous: Option<Self>) -> bool {
+        let progress = |p: Self| ImageGenerationProgress {
+            stage: p.stage,
+            percent: p.percent,
+        };
+        progress(self).valid_after(previous.map(progress))
+            && self.queue.is_none_or(|q| {
+                self.stage == VideoGenerationStage::Queued
+                    && q.position > 0
+                    && q.estimated_wait_seconds != Some(0)
+            })
+    }
+}
 
 pub const MAX_TOOLS: usize = 128;
 pub const MAX_TOOL_CALLS: usize = 128;

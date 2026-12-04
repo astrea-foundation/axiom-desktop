@@ -84,7 +84,12 @@ pub(crate) fn validate_generated_video(
 async fn report_progress(
     context: &ToolContext,
     progress: axiom_inference::VideoGenerationProgress,
+    previous: &mut Option<axiom_inference::VideoGenerationProgress>,
 ) -> Result<()> {
+    if *previous == Some(progress) {
+        return Ok(());
+    }
+    *previous = Some(progress);
     if let Some(output) = &context.progress {
         output
             .events
@@ -269,17 +274,18 @@ impl Tool for VideoGenerationTool {
                 .video_request_with_progress(request, sender, cancellation.clone());
         tokio::pin!(operation);
         let mut open = true;
+        let mut previous = None;
         let video = loop {
             tokio::select! {
                 result = &mut operation => {
                     while let Ok(progress) = receiver.try_recv() {
-                        report_progress(context, progress).await?;
+                        report_progress(context, progress, &mut previous).await?;
                     }
                     break result?;
                 }
                 update = receiver.recv(), if open => {
                     if let Some(progress) = update {
-                        report_progress(context, progress).await?;
+                        report_progress(context, progress, &mut previous).await?;
                     } else {
                         open = false;
                     }
@@ -450,6 +456,12 @@ mod tests {
             },
         };
         let call_id = "video_call_1".to_owned();
+        let queued = axiom_inference::VideoGenerationProgress::queued(Some(
+            axiom_inference::VideoQueueEstimate {
+                position: 2,
+                estimated_wait_seconds: Some(55),
+            },
+        ));
         for event in [
             AppEvent::ToolProposed {
                 mcp_source: None,
@@ -464,9 +476,14 @@ mod tests {
             },
             AppEvent::VideoGenerationProgress {
                 call_id: call_id.clone(),
+                progress: queued,
+            },
+            AppEvent::VideoGenerationProgress {
+                call_id: call_id.clone(),
                 progress: axiom_inference::VideoGenerationProgress {
                     stage: axiom_inference::VideoGenerationStage::Generating,
                     percent: 50,
+                    queue: None,
                 },
             },
             AppEvent::VideoGenerated {
@@ -483,6 +500,24 @@ mod tests {
                 .await
                 .unwrap();
             store.append(&env).unwrap();
+            if matches!(env.event, AppEvent::VideoGenerationProgress { progress, .. } if progress == queued)
+            {
+                let page = store
+                    .thread_page_with_image_resources(&session_id, None, None, 50)
+                    .unwrap();
+                let item = page
+                    .items
+                    .iter()
+                    .find(|i| i.external_id.as_ref() == Some(&call_id))
+                    .unwrap();
+                assert_eq!(
+                    item.metadata["video_progress"],
+                    json!({"stage":"queued", "percent":0})
+                );
+                assert_eq!(item.metadata["video_queue"]["estimatedWaitSeconds"], 55);
+                assert!(store.load(&session_id).unwrap().iter().any(|e|
+                    matches!(e.event, AppEvent::VideoGenerationProgress { progress, .. } if progress == queued)));
+            }
         }
         store
             .append_all(

@@ -1056,10 +1056,7 @@ impl DirectProvider {
             .as_millis()
             .to_string();
         if let Some(tx) = &progress {
-            let queued = axiom_inference::VideoGenerationProgress {
-                stage: axiom_inference::VideoGenerationStage::Queued,
-                percent: 0,
-            };
+            let queued = axiom_inference::VideoGenerationProgress::queued(None);
             tokio::select! {
                 () = cancel.cancelled() => return Err(SecureClientError::cancelled()),
                 _ = tx.send(queued) => {}
@@ -1166,17 +1163,34 @@ impl DirectProvider {
                 let client = Arc::clone(&client);
                 let request_id = logical_request_id.as_str();
                 let cancel = cancel.clone();
+                let progress = progress.as_ref();
                 async move {
-                    let queued = tokio::time::timeout_at(
+                    use axiom_pool_client::direct::QueueStatus;
+                    let status = tokio::time::timeout_at(
                         retry_until,
-                        client.video_queue_turn(request_id, wait_until, &cancel),
+                        client.video_queue_status(request_id, wait_until, &cancel),
                     )
                     .await
-                    .map_err(|_| CapacityUnavailable::QueuedVideo)??;
-                    if queued {
-                        execute(Some(retry_until)).await.map(Ok)
-                    } else {
-                        Ok(execute(None).await)
+                    .map_err(|_| CapacityUnavailable::QueuedVideo)?;
+                    if let Some(tx) = progress {
+                        let queue = match &status {
+                            Ok(QueueStatus::Waiting {
+                                position: Some(position),
+                                estimated_wait_seconds,
+                            }) => Some(axiom_inference::VideoQueueEstimate {
+                                position: *position,
+                                estimated_wait_seconds: *estimated_wait_seconds,
+                            }),
+                            _ => None,
+                        };
+                        let _ = tx
+                            .send(axiom_inference::VideoGenerationProgress::queued(queue))
+                            .await;
+                    }
+                    match status? {
+                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedVideo.into()),
+                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
+                        QueueStatus::Disabled => Ok(execute(None).await),
                     }
                 }
             })
@@ -1293,11 +1307,13 @@ fn video_progress(
             VideoGenerationProgress {
                 stage: VideoGenerationStage::Generating,
                 percent: u8::try_from(1 + step * 94 / total)?,
+                queue: None,
             }
         }
         "video_manifest" => VideoGenerationProgress {
             stage: VideoGenerationStage::Finishing,
             percent: 99,
+            queue: None,
         },
         _ => return Ok(None),
     };
@@ -1957,10 +1973,7 @@ mod tests {
     #[test]
     fn authenticated_video_steps_advance_until_the_manifest() {
         use axiom_inference::{VideoGenerationProgress, VideoGenerationStage};
-        let mut previous = Some(VideoGenerationProgress {
-            stage: VideoGenerationStage::Queued,
-            percent: 0,
-        });
+        let mut previous = Some(VideoGenerationProgress::queued(None));
         for (step, expected) in [(0, 1), (1, 12), (4, 48), (8, 95)] {
             let mut frame = progress_frame("video_progress", 0);
             frame.data = serde_json::json!({"provisional":true,"step":step,"steps":8});

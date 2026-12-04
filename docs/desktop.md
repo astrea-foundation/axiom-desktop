@@ -359,6 +359,11 @@ the native diagnostic to the chat model. The model is instructed to briefly say
 not claim that the selected chat model cannot generate images or recommend
 switching models to resolve an image-service failure.
 
+When **Make video** has to wait for a GPU, its tool row shows your place in
+the video queue. When the service can estimate the delay, the row also shows
+approximately how long until rendering starts. The estimate refreshes as the
+queue moves. Once rendering starts, the row switches to sampling progress.
+
 Opening an image-heavy conversation loads its messages and image dimensions
 first. Original generated images load as they approach the visible part of the
 conversation. Reserved image space keeps scrolling stable, and recently viewed

@@ -358,6 +358,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const label = useMemo(() => toolLabel(tool), [tool]);
   const progress = toolImageProgress(tool);
   const videoProgress = toolVideoProgress(tool);
+  const videoQueued = videoProgress?.stage === "queued";
   const activeProgress = progress ?? videoProgress;
   const activeProgressKind = videoProgress ? "Video" : "Image";
   const sources = useMemo(() => toolSearchSources(tool), [tool]);
@@ -389,7 +390,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const rowClass = "flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-left leading-5 text-[var(--color-text-secondary)]";
   const row = <>
     <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true">{toolIcon(tool)}</span>
-    <span className="min-w-0 truncate">{label}</span>
+    <span className={videoQueued ? "min-w-0 whitespace-normal" : "min-w-0 truncate"}>{label}</span>
     {tool.mcpSource ? <McpSourceLabel source={tool.mcpSource} /> : null}
     {sources ? <span className="shrink-0 text-[11px] text-[var(--color-text-tertiary)]">{sources.length} {sources.length === 1 ? "source" : "sources"}</span> : null}
     {hasDetails ? <ChevronDown aria-hidden="true" size={12} className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform ${open ? "rotate-0" : "-rotate-90"}`} /> : null}
@@ -409,7 +410,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         {row}
       </button> : <div className={rowClass} title={label}>{row}</div>}
       {activeProgress?.stage === "finishing" ? <LoadProgressBar label={`${activeProgressKind} generation progress`} valueText={videoProgress ? "Receiving video" : "Receiving image"}
-        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress ? <div role="progressbar" aria-label={`${activeProgressKind} generation progress`} aria-valuemin={0} aria-valuemax={100}
+        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress && !videoQueued ? <div role="progressbar" aria-label={`${activeProgressKind} generation progress`} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={activeProgress.percent} className="mx-1.5 mt-1 h-1 max-w-[32rem] overflow-hidden rounded-full bg-[var(--color-border)]">
         <div className="h-full rounded-full bg-[var(--color-text-secondary)] transition-[width] motion-reduce:transition-none" style={{width: `${activeProgress.percent}%`}} />
       </div> : null}

@@ -27,6 +27,23 @@ test("existing video cards follow the current generation capability for retries"
   }
 });
 
+test("video queue shows time to start only while waiting", () => {
+  const video: ToolActivity = {
+    callId: "video", name: "generate_video", title: "generate_video", kind: "other",
+    status: "in_progress", input: {}, content: [], locations: [],
+  };
+  const queued = (position: number, estimatedWaitSeconds?: number): ToolActivity => ({
+    ...video, videoProgress: { stage: "queued", percent: 0, queue: { position, estimatedWaitSeconds } },
+  });
+  assert.equal(toolLabel(queued(2, 120)), "Video queue · #2 in line · About 2 min to start");
+  assert.equal(toolLabel(queued(1, 23)), "Video queue · Next in line · About 25 sec to start");
+  assert.equal(toolLabel(queued(1)), "Video queue · Next in line");
+  assert.equal(toolLabel({ ...video, videoProgress: { stage: "queued", percent: 0 } }), "Waiting for video GPU");
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ToolCallCard, { tool: queued(2, 120) })), /role="progressbar"/);
+  assert.doesNotMatch(toolLabel({ ...queued(2, 120), status: "cancelled" }), /in line|to start/);
+  assert.equal(toolLabel({ ...video, videoProgress: { stage: "generating", percent: 24 } }), "Generating video (24%)");
+});
+
 test("image sampling shows percentages, delivery is indeterminate, and completion clears progress", () => {
   const image: ToolActivity = {callId: "image", name: "generate_image", title: "generate_image", kind: "other", status: "in_progress",
     input: {prompt: "A mug"}, content: [], locations: [], imageProgress: {stage: "generating", percent: 38}};

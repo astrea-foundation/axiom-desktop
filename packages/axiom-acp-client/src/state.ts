@@ -1,5 +1,6 @@
 import { deepStrictEqual } from "node:assert";
 import { EventEmitter } from "node:events";
+import type { ToolActivity as ViewToolActivity } from "@axiom/chat-core/viewTypes";
 import { ProtocolError } from "./errors.js";
 import { publicSecurityEvidence } from "./security-evidence.js";
 import { stateSnapshot } from "./state-snapshot.js";
@@ -36,7 +37,7 @@ export type ToolActivity = {
   content: unknown[];
   locations: unknown[];
   imageProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
-  videoProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
+  videoProgress?: ViewToolActivity["videoProgress"];
 };
 
 export type ClientTimelineItem = {
@@ -206,6 +207,17 @@ function imageProgress(value: unknown, previous?: ToolActivity["imageProgress"])
   return { stage: stage as typeof stages[number], percent };
 }
 
+function videoProgress(value: unknown, previous?: ToolActivity["videoProgress"], queue = object(value)?.queue): ToolActivity["videoProgress"] {
+  const progress = imageProgress(value, previous);
+  if (!progress || progress === previous || progress.stage !== "queued") return progress;
+  const estimate = object(queue);
+  const position = estimate?.position;
+  if (typeof position !== "number" || !Number.isSafeInteger(position) || position < 1) return progress;
+  const seconds = estimate?.estimatedWaitSeconds;
+  const validSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0;
+  return { ...progress, queue: validSeconds ? { position, estimatedWaitSeconds: seconds } : { position } };
+}
+
 function mergeTool(
   previous: ToolActivity | undefined,
   callId: string,
@@ -240,7 +252,7 @@ function mergeTool(
     ] : (previous?.content ?? []),
     locations: locations.length > 0 ? locations : (previous?.locations ?? []),
     imageProgress: imageProgress(object(update.rawOutput)?.imageProgress, previous?.imageProgress),
-    videoProgress: imageProgress(object(update.rawOutput)?.videoProgress, previous?.videoProgress),
+    videoProgress: videoProgress(object(update.rawOutput)?.videoProgress, previous?.videoProgress),
   };
 }
 
@@ -274,7 +286,7 @@ function durableTool(item: DurableTimelineItem): ToolActivity {
     content,
     locations,
     imageProgress: imageProgress(metadata.image_progress),
-    videoProgress: imageProgress(metadata.video_progress),
+    videoProgress: videoProgress(metadata.video_progress, undefined, metadata.video_queue),
   };
 }
 

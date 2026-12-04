@@ -830,7 +830,10 @@ pub(super) fn persist_event(
                     "invalid video progress or tool identity".into(),
                 ));
             }
-            metadata["video_progress"] = serde_json::to_value(progress)?;
+            // Older app versions strictly decode the two-field progress record.
+            metadata["video_progress"] =
+                json!({"stage": progress.stage, "percent": progress.percent});
+            metadata["video_queue"] = serde_json::to_value(progress.queue)?;
             transaction
                 .execute(
                     "UPDATE timeline_items SET metadata=?2, updated_at=?3 WHERE id=?1",

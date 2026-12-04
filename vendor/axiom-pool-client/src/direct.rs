@@ -179,6 +179,46 @@ pub enum CapacityUnavailable {
     QueuedVideo,
     Exchange,
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum QueueStatus {
+    Disabled,
+    Ready,
+    Waiting {
+        position: Option<u16>,
+        estimated_wait_seconds: Option<u32>,
+    },
+}
+
+impl QueueStatus {
+    fn from_metadata(value: &serde_json::Value) -> Result<Self> {
+        if value.is_null() {
+            return Ok(Self::Disabled);
+        }
+        match value["status"].as_str() {
+            Some("ready") => Ok(Self::Ready),
+            Some("waiting") => Ok(Self::Waiting {
+                position: value["position"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|n| *n > 0),
+                estimated_wait_seconds: value["estimated_wait_seconds"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0),
+            }),
+            _ => anyhow::bail!("invalid media queue response"),
+        }
+    }
+
+    fn turn(self, waiting: CapacityUnavailable) -> Result<bool> {
+        match self {
+            Self::Disabled => Ok(false),
+            Self::Ready => Ok(true),
+            Self::Waiting { .. } => Err(waiting.into()),
+        }
+    }
+}
 impl std::fmt::Display for CapacityUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "AstreaAI capacity unavailable")
@@ -517,8 +557,9 @@ impl DirectClient {
         wait_until: u64,
         cancel: &CancellationToken,
     ) -> Result<bool> {
-        self.media_queue_turn("image-queue", request_id, wait_until, cancel)
-            .await
+        self.media_queue_status("image-queue", request_id, wait_until, cancel)
+            .await?
+            .turn(CapacityUnavailable::QueuedImage)
     }
 
     pub async fn video_queue_turn(
@@ -527,18 +568,28 @@ impl DirectClient {
         wait_until: u64,
         cancel: &CancellationToken,
     ) -> Result<bool> {
-        self.media_queue_turn("video-queue", request_id, wait_until, cancel)
+        self.video_queue_status(request_id, wait_until, cancel)
+            .await?
+            .turn(CapacityUnavailable::QueuedVideo)
+    }
+    pub async fn video_queue_status(
+        &self,
+        request_id: &str,
+        wait_until: u64,
+        cancel: &CancellationToken,
+    ) -> Result<QueueStatus> {
+        self.media_queue_status("video-queue", request_id, wait_until, cancel)
             .await
     }
-    async fn media_queue_turn(
+    async fn media_queue_status(
         &self,
         route: &str,
         request_id: &str,
         wait_until: u64,
         cancel: &CancellationToken,
-    ) -> Result<bool> {
+    ) -> Result<QueueStatus> {
         let Some(account) = &self.account else {
-            return Ok(false);
+            return Ok(QueueStatus::Disabled);
         };
         let value = tokio::time::timeout(
             Duration::from_secs(10),
@@ -556,19 +607,7 @@ impl DirectClient {
         )
         .await
         .map_err(|_| CapacityUnavailable::Preparation)??;
-        if value.is_null() {
-            return Ok(false);
-        }
-        match value["status"].as_str() {
-            Some("ready") => Ok(true),
-            Some("waiting") => Err(if route == "image-queue" {
-                CapacityUnavailable::QueuedImage
-            } else {
-                CapacityUnavailable::QueuedVideo
-            }
-            .into()),
-            _ => anyhow::bail!("invalid image queue response"),
-        }
+        QueueStatus::from_metadata(&value)
     }
     pub async fn cancel_image_queue(&self, request_id: &str) {
         self.cancel_media_queue("image-queue/cancel", request_id)
@@ -1155,6 +1194,33 @@ impl DirectClient {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn queue_metadata_preserves_older_replies_and_keeps_estimates_advisory() {
+        let status = |value: serde_json::Value| QueueStatus::from_metadata(&value).unwrap();
+        assert_eq!(status(serde_json::Value::Null), QueueStatus::Disabled);
+        assert_eq!(status(json!({"status":"ready"})), QueueStatus::Ready);
+        for value in [
+            json!({"status":"waiting"}),
+            json!({"status":"waiting","position":-1,"estimated_wait_seconds":"bad"}),
+        ] {
+            assert_eq!(
+                status(value),
+                QueueStatus::Waiting {
+                    position: None,
+                    estimated_wait_seconds: None
+                }
+            );
+        }
+        assert_eq!(
+            status(json!({"status":"waiting","position":2,"estimated_wait_seconds":55})),
+            QueueStatus::Waiting {
+                position: Some(2),
+                estimated_wait_seconds: Some(55)
+            }
+        );
+        assert!(QueueStatus::from_metadata(&json!({"status":"other"})).is_err());
+    }
 
     #[test]
     fn caller_identity_is_preserved_and_standalone_calls_receive_fresh_canonical_ids() {

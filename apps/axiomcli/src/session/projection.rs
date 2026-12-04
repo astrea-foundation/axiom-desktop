@@ -308,9 +308,11 @@ pub(super) fn project_tool(
         );
     }
     if let Some(value) = item.metadata.get("video_progress") {
-        let progress: axiom_inference::VideoGenerationProgress =
+        let mut progress: axiom_inference::VideoGenerationProgress =
             serde_json::from_value(value.clone())
                 .map_err(|_| AxiomError::Storage("invalid stored video progress".into()))?;
+        progress.queue = serde_json::from_value(item.metadata["video_queue"].clone())
+            .map_err(|_| AxiomError::Storage("invalid stored video queue estimate".into()))?;
         if name != "generate_video" || !progress.valid_after(None) {
             return Err(AxiomError::Storage("invalid stored video progress".into()));
         }

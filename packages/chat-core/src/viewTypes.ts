@@ -388,7 +388,11 @@ export type ToolActivity = {
   content: unknown[];
   locations: unknown[];
   imageProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
-  videoProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
+  videoProgress?: {
+    stage: "queued" | "generating" | "finishing";
+    percent: number;
+    queue?: { position: number; estimatedWaitSeconds?: number };
+  };
 };
 
 export type ClientTimelineItem = {
