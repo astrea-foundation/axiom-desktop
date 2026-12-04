@@ -32,6 +32,7 @@ import type {
   GetThreadTimelineResponse,
   ReadImageResponse,
   ReadVideoResponse,
+  VideoAspectRatio,
   ResolveImageResponse,
   ListModelsResponse,
   ListThreadsRequest,
@@ -602,6 +603,7 @@ export class AxiomAcpClient extends EventEmitter {
     prompt: string,
     referenceImageIds: string[],
     openingReferenceId?: string,
+    aspectRatio?: VideoAspectRatio,
   ): Promise<{ callId: string }> {
     if (!this.supportsVideoGeneration) throw new ProtocolError("Restart Axiom to generate videos.");
     if (!threadId || threadId.length > 128 || !prompt.trim() || prompt.length > 8192) {
@@ -629,6 +631,7 @@ export class AxiomAcpClient extends EventEmitter {
           prompt,
           referenceImageIds,
           ...(openingReferenceId ? { openingReferenceId } : {}),
+          ...(aspectRatio ? { aspectRatio } : {}),
         },
         0,
         cancellation.signal,

@@ -64,6 +64,7 @@ export function App() {
     ...baseHost,
     videoCapabilities: {
       enabled: Boolean(directCapabilities?.videoGeneration),
+      aspectRatios: directCapabilities?.videoAspectRatios,
       priceMicrousd: directCapabilities?.videoPriceMicrousd ?? null,
     },
   }), [baseHost, directCapabilities]);

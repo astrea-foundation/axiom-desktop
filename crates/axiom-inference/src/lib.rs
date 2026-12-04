@@ -22,7 +22,7 @@ pub use attachments::{
 };
 pub use runtime_policy::{
     DirectMediaCapabilities, ImageRuntimePolicy, ImageRuntimeSettings, RuntimeLora,
-    VideoRuntimePolicy,
+    VideoAspectRatio, VideoRuntimePolicy,
 };
 pub use security::{EvidenceCheck, EvidenceClaim, SecurityEvidence, SecurityState};
 
@@ -36,6 +36,7 @@ pub struct ImageGenerationRequest<'a> {
 }
 
 pub struct VideoGenerationRequest<'a> {
+    pub aspect_ratio: VideoAspectRatio,
     pub chat_model_id: &'a str,
     pub prompt: &'a str,
     pub references: &'a [(&'a str, &'a ImageContent)],

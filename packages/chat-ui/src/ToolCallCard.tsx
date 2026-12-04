@@ -2,6 +2,7 @@
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
+import { VIDEO_ASPECT_RATIOS, isVideoAspectRatio, type VideoAspectRatio } from "@axiom/chat-core/videoAspectRatios";
 import { generatedImageIdFromTool, imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, viewedImageId } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
@@ -51,7 +52,7 @@ function imageBlock(value: unknown): ToolImage | null {
 function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrousd, regenerationDisabled}: {
   image:ToolImage;
   onRegenerate?:()=>Promise<unknown>;
-  onMakeVideo?:(prompt: string)=>Promise<unknown>;
+  onMakeVideo?:(prompt: string, aspectRatio?: VideoAspectRatio)=>Promise<unknown>;
   videoPriceMicrousd?: number | null;
   regenerationDisabled?:boolean;
 }) {
@@ -67,10 +68,14 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
   const [regenerationError, setRegenerationError] = useState("");
   const [makingVideoOpen, setMakingVideoOpen] = useState(false);
   const [videoPrompt, setVideoPrompt] = useState("");
+  const [videoRatio, setVideoRatio] = useState<VideoAspectRatio>("1:1");
   const [makingVideo, setMakingVideo] = useState(false);
   const [videoError, setVideoError] = useState("");
   const [loaded, setLoaded] = useState<{identity:string;url:string;width:number;height:number} | null>(null);
   const priceLabel = formatMicrousdPrice(videoPriceMicrousd);
+  const ratios = host.videoCapabilities?.aspectRatios;
+  const multiAspect = (ratios?.length ?? 0) > 1;
+  useEffect(() => { setMakingVideoOpen(false); }, [multiAspect]);
   useEffect(() => {
     if (!assetId || !figure.current) return;
     if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
@@ -126,8 +131,8 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
     </div>}
     {onRegenerate || onMakeVideo ? <div className="mt-2 flex items-center justify-end gap-2">
       {onMakeVideo ? <button type="button" aria-label="Make video" disabled={makingVideo || regenerationDisabled}
-        title={priceLabel ? `Generate a 5s 768×768 video with audio (${priceLabel})` : "Generate a 5s 768×768 video with audio"}
-        onClick={() => { setMakingVideoOpen((open) => !open); setVideoError(""); }}
+        title="Generate a short video with audio"
+        onClick={() => { setMakingVideoOpen((open) => !open); setVideoRatio("1:1"); setVideoError(""); }}
         className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-40">
         {makingVideo ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <Film size={13} />}
         {makingVideo ? "Generating video…" : priceLabel ? `Make video (${priceLabel})` : "Make video"}
@@ -150,7 +155,7 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
         const trimmed = videoPrompt.trim();
         if (!trimmed || makingVideo || regenerationDisabled) return;
         setMakingVideo(true); setVideoError("");
-        void onMakeVideo(trimmed).then(() => {
+        void onMakeVideo(trimmed, multiAspect ? videoRatio : undefined).then(() => {
           setMakingVideoOpen(false);
           setVideoPrompt("");
         }).catch(() => setVideoError("Couldn’t start video generation. Check your balance or try again."))
@@ -163,8 +168,19 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
         placeholder="Describe motion and audio for <Picture 1>…"
         className="w-full resize-none rounded-md border border-[var(--color-border)] bg-[var(--color-bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--color-text-primary)] focus:outline-none"
       />
+      {multiAspect ? (
+        <label className="flex items-center gap-2 text-[12px] text-[var(--color-text-secondary)]">
+          Aspect ratio
+          <select className="min-w-0 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-surface)] px-2 py-1"
+            value={videoRatio} disabled={makingVideo} onChange={event => {
+              if (isVideoAspectRatio(event.target.value)) setVideoRatio(event.target.value);
+            }}>
+            {ratios?.map(ratio => <option key={ratio} value={ratio}>{VIDEO_ASPECT_RATIOS[ratio]}</option>)}
+          </select>
+        </label>
+      ) : null}
       <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--color-text-tertiary)]">
-        <span>768×768 · ~5s with audio{priceLabel ? ` · Fixed price ${priceLabel}` : ""}</span>
+        <span>{multiAspect ? "5 s with audio" : "768×768 · ~5s with audio"}{priceLabel ? ` · Fixed price ${priceLabel}` : ""}</span>
         <div className="flex items-center gap-2">
           <button type="button" onClick={() => setMakingVideoOpen(false)} className="rounded px-2 py-1 hover:bg-[var(--wash-chip-hover)]">Cancel</button>
           <button type="submit" disabled={!videoPrompt.trim() || makingVideo || regenerationDisabled}
@@ -425,7 +441,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         regenerationDisabled={responseActive}
         videoPriceMicrousd={host.videoCapabilities?.priceMicrousd}
         onMakeVideo={threadId && generatedImageId && host.videoCapabilities?.enabled && host.generateVideo
-          ? (prompt) => host.generateVideo!(threadId, prompt, [generatedImageId], generatedImageId) : undefined}
+          ? (prompt, ratio) => host.generateVideo!(threadId, prompt, [generatedImageId], generatedImageId, ratio) : undefined}
         onRegenerate={threadId && host.regenerateImage ? () => host.regenerateImage!(threadId, tool.callId) : undefined} />)}
       {videos.map((video, index) => <GeneratedToolVideo key={index} video={video}
         regenerationDisabled={responseActive}

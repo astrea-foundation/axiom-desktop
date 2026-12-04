@@ -1,4 +1,4 @@
-import type { PromptAttachment } from "@axiom/axiom-acp-client";
+import type { PromptAttachment, VideoAspectRatio } from "@axiom/axiom-acp-client";
 import { access, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve } from "node:path";
@@ -260,8 +260,8 @@ export class AgentSidecar {
 
   getAttachments(threadId: string, userItemId: string) { return this.requireClient().getAttachments(threadId, userItemId); }
   regenerateImage(threadId: string, callId: string) { return this.requireClient().regenerateImage(threadId, callId); }
-  generateVideo(threadId: string, prompt: string, referenceImageIds: string[], openingReferenceId?: string) {
-    return this.requireClient().generateVideo(threadId, prompt, referenceImageIds, openingReferenceId);
+  generateVideo(threadId: string, prompt: string, referenceImageIds: string[], openingReferenceId?: string, aspectRatio?: VideoAspectRatio) {
+    return this.requireClient().generateVideo(threadId, prompt, referenceImageIds, openingReferenceId, aspectRatio);
   }
   regenerateVideo(threadId: string, callId: string) { return this.requireClient().regenerateVideo(threadId, callId); }
   continueSession(threadId: string, webEnabled: boolean, agentRevision: number, mcpRevision?: number) {

@@ -34,10 +34,10 @@ function DesktopHost() {
       return api.loadGeneratedImage(id);
     },
     releaseGeneratedImage: (id) => window.axiomDesktop?.agent.releaseGeneratedImage(id),
-    generateVideo: async (thread, prompt, refs, opening) => {
+    generateVideo: async (thread, prompt, refs, opening, aspectRatio) => {
       const api = window.axiomDesktop?.agent;
       if (!api) throw new Error("Desktop is unavailable");
-      return api.generateVideo(thread, prompt, refs, opening);
+      return api.generateVideo(thread, prompt, refs, opening, aspectRatio);
     },
     regenerateVideo: async (thread, call) => {
       const api = window.axiomDesktop?.agent;

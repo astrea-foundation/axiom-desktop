@@ -49,6 +49,8 @@ pub struct DirectConfig {
     pub chat: bool,
     #[serde(default)]
     pub video_generation: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_multi_aspect: bool,
 }
 
 fn default_chat() -> bool {
@@ -113,6 +115,7 @@ impl DirectConfig {
         updated.tools = parsed.tools;
         updated.image_generation = parsed.image_generation;
         updated.video_generation = parsed.video_generation;
+        updated.video_multi_aspect = parsed.video_multi_aspect;
         updated.account = Some(AccountAuthority {
             origin: installed_account.origin.clone(),
             issuer_key: installed_account.issuer_key.clone(),
@@ -340,6 +343,10 @@ async fn admit(
 
 impl DirectClient {
     pub fn validate_config(config: &DirectConfig) -> Result<()> {
+        ensure!(
+            !config.video_multi_aspect || config.video_generation,
+            "video presets require video generation"
+        );
         axiom_pool_protocol::origin(&config.origin, false)?;
         axiom_pool_protocol::hex_bytes(&config.model_manifest, 32)?;
         if let Some(account) = &config.account {
@@ -800,6 +807,13 @@ impl DirectClient {
         let request_id = execution_request_id(options.request_id)?;
         let operation = input.operation();
         let video_operation = operation == Operation::Video;
+        if let Input::Video { preset, .. } = &input {
+            ensure!(
+                *preset == axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1
+                    || self.config.video_multi_aspect,
+                "five-second video presets unavailable on this worker"
+            );
+        }
         let image_operation = operation == Operation::Image;
         ensure!(
             limits.deadline <= now() + if video_operation { 480 } else { 180 },
@@ -1512,6 +1526,7 @@ mod tests {
             tools: false,
             image_generation: true,
             video_generation: true,
+            video_multi_aspect: true,
         };
         let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();
@@ -1520,7 +1535,7 @@ mod tests {
         assert_eq!(updated.connect_ip, None);
         assert_eq!(updated.model_manifest, "98".repeat(32));
         assert!(!updated.chat && !updated.vision && !updated.tools);
-        assert!(updated.image_generation && updated.video_generation);
+        assert!(updated.image_generation && updated.video_generation && updated.video_multi_aspect);
         assert_eq!(updated.verifier.binary, base.verifier.binary);
         assert_eq!(updated.verifier.binary_sha256, base.verifier.binary_sha256);
         assert_eq!(updated.verifier.publisher_key, base.verifier.publisher_key);

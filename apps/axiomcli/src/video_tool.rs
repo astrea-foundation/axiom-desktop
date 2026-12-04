@@ -28,6 +28,7 @@ pub(crate) fn configure_runtime_definition(
     }
     tool.function.parameters["properties"]["reference_image_ids"]["maxItems"] =
         json!(runtime.max_references);
+    tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(runtime.aspect_ratios());
     let price_note = runtime.price_microusd.map_or_else(String::new, |microusd| {
         let cents = microusd / 10_000;
         format!(
@@ -36,9 +37,14 @@ pub(crate) fn configure_runtime_definition(
             cents % 100
         )
     });
+    let format = if runtime.aspect_ratios().len() > 1 {
+        "5-second video with synchronized audio. Choose 1:1 (768×768), 16:9 (1024×576), or 9:16 (576×1024) to match the user's request. The default is square"
+    } else {
+        "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)"
+    };
     tool.function.description = format!(
-        "Create one {}×{} video clip with synchronized audio ({} frames at {} fps, ~5 seconds) from 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact conversation-local image IDs in reference_image_ids in order; refer to them in the prompt as <Picture 1> and <Picture 2>. Optionally pass opening_reference_id (must be one of reference_image_ids) to guide the opening frame.{price_note} The video appears automatically in the conversation; do not invent a download URL.",
-        runtime.width, runtime.height, runtime.frames, runtime.fps, runtime.max_references,
+        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>. Optionally pass opening_reference_id to guide the opening frame.{price_note} The video appears automatically in the conversation.",
+        runtime.max_references,
     );
 }
 
@@ -131,13 +137,17 @@ impl Tool for VideoGenerationTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create one 768×768 video clip with audio (~5 seconds) from 1 or 2 conversation-local reference images only when the user explicitly requests a video. Supply exact conversation-local image IDs in reference_image_ids and refer to them as <Picture 1> and <Picture 2> in order. Optionally set opening_reference_id to one of those IDs to guide the opening frame. The video appears automatically in the conversation."
+        "Create a short video with audio from 1 or 2 conversation-local reference images when the user explicitly requests a video. Choose an available aspect_ratio and supply exact reference_image_ids in order as <Picture 1> and <Picture 2>. Optionally set opening_reference_id to one of those IDs to guide the opening frame."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
+                "aspect_ratio": {
+                    "type": "string", "enum": ["1:1"], "default": "1:1",
+                    "description": "Output aspect ratio. Defaults to square."
+                },
                 "prompt": {
                     "type": "string",
                     "minLength": 1,
@@ -180,6 +190,8 @@ impl Tool for VideoGenerationTool {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Arguments {
+            #[serde(default)]
+            aspect_ratio: axiom_inference::VideoAspectRatio,
             prompt: String,
             reference_image_ids: Vec<String>,
             #[serde(default)]
@@ -203,6 +215,11 @@ impl Tool for VideoGenerationTool {
         runtime
             .validate()
             .map_err(|e| AxiomError::Provider(e.into()))?;
+        if !runtime.aspect_ratios().contains(&args.aspect_ratio) {
+            return Err(AxiomError::Tool(
+                "This video worker supports only square clips.".into(),
+            ));
+        }
         if args.reference_image_ids.is_empty()
             || args.reference_image_ids.len() > runtime.max_references
         {
@@ -262,6 +279,7 @@ impl Tool for VideoGenerationTool {
             .collect::<Vec<_>>();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
         let request = axiom_inference::VideoGenerationRequest {
+            aspect_ratio: args.aspect_ratio,
             chat_model_id: &context.model_id,
             prompt: &args.prompt,
             references: &references,
@@ -337,6 +355,35 @@ mod tests {
             _cancellation: CancellationToken,
         ) -> Result<axiom_inference::AssistantTurn> {
             Err(AxiomError::Provider("unused".into()))
+        }
+    }
+
+    #[test]
+    fn video_tool_advertises_only_the_active_workers_ratios() {
+        let mut tools = crate::tools::ToolRegistry::new();
+        tools
+            .register(Arc::new(VideoGenerationTool {
+                provider: Arc::new(DummyVideoProvider {
+                    dispatched: Arc::default(),
+                }),
+            }))
+            .unwrap();
+        let mut tool = tools.definitions().pop().unwrap();
+        for (runtime, ratios) in [
+            (
+                axiom_inference::VideoRuntimePolicy::five_second_presets(),
+                json!(["1:1", "16:9", "9:16"]),
+            ),
+            (
+                axiom_inference::VideoRuntimePolicy::default(),
+                json!(["1:1"]),
+            ),
+        ] {
+            configure_runtime_definition(&mut tool, &runtime);
+            assert_eq!(
+                tool.function.parameters["properties"]["aspect_ratio"]["enum"],
+                ratios
+            );
         }
     }
 

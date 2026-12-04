@@ -92,6 +92,7 @@ pub(super) fn list_models(
             chat: caps.chat,
             image_generation: caps.image_generation,
             video_generation: caps.video_generation,
+            video_aspect_ratios: caps.video_aspect_ratios,
             video_price_microusd: caps.video_price_microusd,
             video_price_version: caps.video_price_version,
         });

@@ -1,4 +1,4 @@
-//! The measured H3 Ref2VA preset. All dimensions and the price unit are fixed.
+//! Fixed H3 Ref2VA output presets bound to the grant, manifest and receipt.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,12 @@ pub const CHUNK_BYTES: usize = 192 * 1024;
 pub enum VideoPreset {
     #[serde(rename = "h3-ref2va-768-v1")]
     H3Ref2va768V1,
+    #[serde(rename = "h3-ref2va-1x1-5s-v2")]
+    Square5s,
+    #[serde(rename = "h3-ref2va-16x9-5s-v2")]
+    Landscape5s,
+    #[serde(rename = "h3-ref2va-9x16-5s-v2")]
+    Portrait5s,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -28,11 +34,17 @@ pub struct VideoSpec {
 
 impl VideoPreset {
     pub fn spec(self) -> VideoSpec {
+        let (width, height, frames) = match self {
+            Self::H3Ref2va768V1 => (WIDTH, HEIGHT, FRAMES),
+            Self::Square5s => (768, 768, 5 * FPS),
+            Self::Landscape5s => (1024, 576, 5 * FPS),
+            Self::Portrait5s => (576, 1024, 5 * FPS),
+        };
         VideoSpec {
             preset: self,
-            width: WIDTH,
-            height: HEIGHT,
-            frames: FRAMES,
+            width,
+            height,
+            frames,
             fps: FPS,
         }
     }

@@ -359,6 +359,8 @@ the native diagnostic to the chat model. The model is instructed to briefly say
 not claim that the selected chat model cannot generate images or recommend
 switching models to resolve an image-service failure.
 
+On a worker with five-second presets enabled, **Make video** offers square (1:1), landscape (16:9), and portrait (9:16). Square is the default. You can also ask for a shape in chat, for example “Animate this image as a vertical 9:16 clip.” Each preset creates a five-second MP4 with audio at 24 fps. **Regenerate** reuses the selected shape. A worker using the original preset offers a 768 × 768 clip lasting about five seconds.
+
 When **Make video** has to wait for a GPU, its tool row shows your place in
 the video queue. When the service can estimate the delay, the row also shows
 approximately how long until rendering starts. The estimate refreshes as the
