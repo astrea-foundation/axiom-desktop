@@ -27,7 +27,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectConfig {
     pub origin: String,
@@ -45,16 +45,85 @@ pub struct DirectConfig {
     pub tools: bool,
     #[serde(default)]
     pub image_generation: bool,
+    #[serde(default = "default_chat")]
+    pub chat: bool,
+    #[serde(default)]
+    pub video_generation: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+fn default_chat() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountAuthority {
     pub origin: String,
     pub issuer_key: String,
-    pub chat_price: axiom_pool_protocol::pricing::Price,
+    pub chat_price: Option<axiom_pool_protocol::pricing::Price>,
+    pub video_price: Option<axiom_pool_protocol::pricing::Price>,
     pub image_price: axiom_pool_protocol::pricing::Price,
     pub maximum_charge_microusd: u64,
+}
+
+impl DirectConfig {
+    /// Verify a publisher-signed direct client config update against this
+    /// installed config's pinned offline publisher key, account authority and
+    /// policy sequence floor, returning the parsed document and merged config.
+    pub fn apply_signed_update(
+        &self,
+        doc: &SignedDocument,
+        minimum_sequence: u64,
+        now: u64,
+        permit_expired_for_rollback: bool,
+    ) -> Result<(
+        axiom_pool_protocol::direct_config::DirectClientConfigDocument,
+        Self,
+    )> {
+        let installed_account = self
+            .account
+            .as_ref()
+            .context("signed direct config updates require installed account authority")?;
+        let parsed = axiom_pool_protocol::direct_config::verify_direct_client_config(
+            doc,
+            &self.verifier.publisher_key,
+            minimum_sequence,
+            now,
+            permit_expired_for_rollback,
+        )?;
+        ensure!(
+            parsed.account_origin == installed_account.origin
+                && parsed.account_issuer_key == installed_account.issuer_key,
+            "signed direct config cannot change installed account authority"
+        );
+        ensure!(
+            parsed.minimum_policy_sequence >= self.verifier.minimum_policy_sequence,
+            "signed direct config cannot lower minimum policy sequence"
+        );
+        let mut updated = self.clone();
+        updated.origin = parsed.origin.clone();
+        updated.connect_ip = parsed.connect_ip;
+        updated.model_manifest = parsed.model_manifest.clone();
+        updated.verifier.minimum_policy_sequence = self
+            .verifier
+            .minimum_policy_sequence
+            .max(parsed.minimum_policy_sequence);
+        updated.chat = parsed.chat;
+        updated.vision = parsed.vision;
+        updated.tools = parsed.tools;
+        updated.image_generation = parsed.image_generation;
+        updated.video_generation = parsed.video_generation;
+        updated.account = Some(AccountAuthority {
+            origin: installed_account.origin.clone(),
+            issuer_key: installed_account.issuer_key.clone(),
+            chat_price: parsed.chat_price.clone(),
+            video_price: parsed.video_price.clone(),
+            image_price: parsed.image_price.clone(),
+            maximum_charge_microusd: parsed.maximum_charge_microusd,
+        });
+        DirectClient::validate_config(&updated)?;
+        Ok((parsed, updated))
+    }
 }
 
 /// Caller identity is carried into the signed account grant and final receipt.
@@ -64,6 +133,7 @@ pub struct ExecutionOptions<'a> {
     pub pinned: Option<&'a VerifiedWorker>,
     pub request_id: Option<&'a str>,
     pub image_queue_deadline: Option<tokio::time::Instant>,
+    pub video_queue_deadline: Option<tokio::time::Instant>,
 }
 
 fn execution_request_id(value: Option<&str>) -> Result<String> {
@@ -106,6 +176,7 @@ fn elapsed_ms(start: Instant) -> u64 {
 pub enum CapacityUnavailable {
     Preparation,
     QueuedImage,
+    QueuedVideo,
     Exchange,
 }
 impl std::fmt::Display for CapacityUnavailable {
@@ -115,14 +186,19 @@ impl std::fmt::Display for CapacityUnavailable {
 }
 impl std::error::Error for CapacityUnavailable {}
 
-async fn before_image_queue_expiry<T>(
+async fn before_queue_expiry<T>(
+    operation: Operation,
     deadline: Option<tokio::time::Instant>,
     work: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
     match deadline {
-        Some(until) => tokio::time::timeout_at(until, work)
-            .await
-            .map_err(|_| CapacityUnavailable::QueuedImage)?,
+        Some(until) => tokio::time::timeout_at(until, work).await.map_err(|_| {
+            if operation == Operation::Video {
+                CapacityUnavailable::QueuedVideo
+            } else {
+                CapacityUnavailable::QueuedImage
+            }
+        })?,
         None => work.await,
     }
 }
@@ -229,7 +305,27 @@ impl DirectClient {
         if let Some(account) = &config.account {
             axiom_pool_protocol::origin(&account.origin, false)?;
             axiom_pool_protocol::hex_bytes(&account.issuer_key, 32)?;
-            account.chat_price.validate()?;
+            if config.chat {
+                account
+                    .chat_price
+                    .as_ref()
+                    .context("chat price required")?
+                    .validate()?;
+            }
+            if config.video_generation {
+                let video_price = account
+                    .video_price
+                    .as_ref()
+                    .context("video price required")?;
+                video_price.validate()?;
+                ensure!(
+                    video_price.input_microusd_per_million == 0
+                        && video_price.cached_input_microusd_per_million == 0
+                        && video_price.output_microusd_per_million == 0
+                        && video_price.image_microusd_per_megapixel_step == 0,
+                    "fixed per-preset video price required"
+                );
+            }
             account.image_price.validate()?;
             ensure!(
                 config.issuer_key_file.as_os_str().is_empty(),
@@ -280,6 +376,10 @@ impl DirectClient {
             renewal_lock: tokio::sync::Mutex::new(()),
             epoch: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+    /// Installed or publisher-updated direct configuration bound to this client.
+    pub fn config(&self) -> &DirectConfig {
+        &self.config
     }
     /// Public, independently verified hardware and signed release material.
     pub async fn public_evidence(&self) -> Option<serde_json::Value> {
@@ -376,7 +476,7 @@ impl DirectClient {
             .tls_built_in_root_certs(false)
             .add_root_certificate(reqwest::Certificate::from_der(&tls)?)
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(200))
+            .timeout(Duration::from_secs(600))
             .build()?;
         let public_evidence = serde_json::to_value(&evidence)?;
         let verified = cfg
@@ -417,13 +517,33 @@ impl DirectClient {
         wait_until: u64,
         cancel: &CancellationToken,
     ) -> Result<bool> {
+        self.media_queue_turn("image-queue", request_id, wait_until, cancel)
+            .await
+    }
+
+    pub async fn video_queue_turn(
+        &self,
+        request_id: &str,
+        wait_until: u64,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
+        self.media_queue_turn("video-queue", request_id, wait_until, cancel)
+            .await
+    }
+    async fn media_queue_turn(
+        &self,
+        route: &str,
+        request_id: &str,
+        wait_until: u64,
+        cancel: &CancellationToken,
+    ) -> Result<bool> {
         let Some(account) = &self.account else {
             return Ok(false);
         };
         let value = tokio::time::timeout(
             Duration::from_secs(10),
             account.metadata(
-                "image-queue",
+                route,
                 json!({
                     "request_id": request_id,
                     "model_manifest": self.config.model_manifest,
@@ -441,16 +561,29 @@ impl DirectClient {
         }
         match value["status"].as_str() {
             Some("ready") => Ok(true),
-            Some("waiting") => Err(CapacityUnavailable::QueuedImage.into()),
+            Some("waiting") => Err(if route == "image-queue" {
+                CapacityUnavailable::QueuedImage
+            } else {
+                CapacityUnavailable::QueuedVideo
+            }
+            .into()),
             _ => anyhow::bail!("invalid image queue response"),
         }
     }
     pub async fn cancel_image_queue(&self, request_id: &str) {
+        self.cancel_media_queue("image-queue/cancel", request_id)
+            .await;
+    }
+    pub async fn cancel_video_queue(&self, request_id: &str) {
+        self.cancel_media_queue("video-queue/cancel", request_id)
+            .await;
+    }
+    async fn cancel_media_queue(&self, route: &str, request_id: &str) {
         if let Some(account) = &self.account {
             let _ = tokio::time::timeout(
                 Duration::from_secs(3),
                 account.metadata(
-                    "image-queue/cancel",
+                    route,
                     json!({"request_id": request_id}),
                     &CancellationToken::new(),
                 ),
@@ -520,7 +653,11 @@ impl DirectClient {
                 protocol: PROTOCOL,
                 worker: worker.identity(),
                 expires_at: expiry,
-                max_sequences: 4,
+                max_sequences: if worker.supports("video") && !worker.supports("chat") {
+                    2
+                } else {
+                    4
+                },
                 token_budget: 65536,
             },
             &self.issuer()?,
@@ -622,19 +759,43 @@ impl DirectClient {
         let mut timings = DirectTimings::default();
         limits.validate(now())?;
         let request_id = execution_request_id(options.request_id)?;
+        let operation = input.operation();
+        let video_operation = operation == Operation::Video;
+        let image_operation = operation == Operation::Image;
         ensure!(
-            limits.deadline <= now() + 180,
-            "direct request deadline exceeds fresh proof window"
+            limits.deadline <= now() + if video_operation { 480 } else { 180 },
+            "direct execution deadline exceeds limit"
         );
-        let image_operation = matches!(&input, Input::Image { .. });
-        let queue_deadline = options.image_queue_deadline;
+        let proof_horizon = if video_operation {
+            limits.deadline.min(now() + 90)
+        } else {
+            limits.deadline
+        };
         ensure!(
-            queue_deadline.is_none() || (image_operation && self.account.is_some()),
-            "image queue position requires an account image request"
+            options.image_queue_deadline.is_none() || image_operation && self.account.is_some(),
+            "invalid image queue offer"
         );
-        let (verified, client, reused) =
-            before_image_queue_expiry(queue_deadline, self.verified_until(limits.deadline, cancel))
-                .await?;
+        ensure!(
+            options.video_queue_deadline.is_none() || video_operation && self.account.is_some(),
+            "invalid video queue offer"
+        );
+        let queue_deadline = options
+            .image_queue_deadline
+            .or(options.video_queue_deadline);
+        let (mut verified, client, reused) = before_queue_expiry(
+            operation,
+            queue_deadline,
+            self.verified_until(proof_horizon, cancel),
+        )
+        .await?;
+        ensure!(
+            !video_operation || self.config.video_generation && verified.supports("video"),
+            "video capability required"
+        );
+        ensure!(
+            operation != Operation::Chat || self.config.chat && verified.supports("chat"),
+            "chat capability required"
+        );
         timings.verification_ms = elapsed_ms(started);
         timings.proof_reused = reused;
         ensure!(
@@ -642,8 +803,7 @@ impl DirectClient {
             "image generation requires installed and signed authorization"
         );
         let has_images = matches!(&input, Input::Chat { messages, .. }
-            if messages.iter().any(|message| !message.images.is_empty()))
-            || matches!(&input, Input::Image { references, .. } if !references.is_empty());
+            if messages.iter().any(|message| !message.images.is_empty()));
         ensure!(
             !has_images || (self.config.vision && verified.supports("vision")),
             "vision requires installed capability and fresh signed workload authorization"
@@ -670,7 +830,7 @@ impl DirectClient {
         let admission_started = Instant::now();
         if self.account.is_none() {
             timings.admission_reused = self
-                .ensure_admitted(&verified, &client, limits.deadline)
+                .ensure_admitted(&verified, &client, proof_horizon)
                 .await?;
         }
         let key = if let Some(account) = &self.account {
@@ -688,14 +848,19 @@ impl DirectClient {
             let key = ClientKey::from_signing(&key);
             let mut request = json!({
                 "request_id":request_id,"model_manifest":cfg.model_manifest,
-                "operation":if image_operation {"image"} else {"chat"},"limits":limits,
+                "operation":operation,"limits":limits,
                 "client_key":key,"challenge":axiom_pool_protocol::random_challenge(),
                 "preferred_worker":expected,"include_evidence":false
             });
             if queue_deadline.is_some() {
-                request["require_image_queue"] = json!(true);
+                request[if video_operation {
+                    "require_video_queue"
+                } else {
+                    "require_image_queue"
+                }] = json!(true);
             }
-            let value = before_image_queue_expiry(
+            let value = before_queue_expiry(
+                operation,
                 queue_deadline,
                 account.metadata("reserve", request, cancel),
             )
@@ -713,12 +878,7 @@ impl DirectClient {
                     && ticket.binding.request_id == request_id
                     && ticket.binding.client_jkt == key.thumbprint()?
                     && ticket.binding.limits == limits
-                    && ticket.binding.operation
-                        == if image_operation {
-                            Operation::Image
-                        } else {
-                            Operation::Chat
-                        },
+                    && ticket.binding.operation == operation,
                 "account reservation binding differs from the verified request"
             );
             let value = account
@@ -733,14 +893,15 @@ impl DirectClient {
                 axiom_pool_protocol::verify(&doc, &account.issuer_key, GRANT_DOMAIN)?;
             grant.validate(&account.origin, &expected, now(), false)?;
             let authority = cfg.account.as_ref().context("account authority missing")?;
+            let price = match operation {
+                Operation::Chat => authority.chat_price.as_ref(),
+                Operation::Image => Some(&authority.image_price),
+                Operation::Video => authority.video_price.as_ref(),
+            }
+            .context("installed price required")?;
             ensure!(
                 grant.binding == ticket.binding
-                    && grant.pricing.as_ref()
-                        == Some(if image_operation {
-                            &authority.image_price
-                        } else {
-                            &authority.chat_price
-                        })
+                    && grant.pricing.as_ref() == Some(price)
                     && grant.max_charge_microusd <= authority.maximum_charge_microusd,
                 "unaccepted account price or grant binding"
             );
@@ -756,11 +917,7 @@ impl DirectClient {
                 fencing: 1,
                 worker: expected.clone(),
                 grant_jti: axiom_pool_protocol::random_id(),
-                operation: if image_operation {
-                    Operation::Image
-                } else {
-                    Operation::Chat
-                },
+                operation,
                 limits,
             };
             let grant = Grant {
@@ -787,7 +944,9 @@ impl DirectClient {
                 .flat_map(|message| &message.images)
                 .map(|image| image.pixels())
                 .sum(),
-            Input::Image { references, .. } => references.iter().map(|image| image.pixels()).sum(),
+            Input::Image { references, .. } | Input::Video { references, .. } => {
+                references.iter().map(|image| image.pixels()).sum()
+            }
         };
         let token = Zeroizing::new(serde_json::to_string(&grant_doc)?);
         let exact_binding = serde_json::to_string(&binding)?;
@@ -811,7 +970,12 @@ impl DirectClient {
         };
         let plaintext = Zeroizing::new(serde_json::to_vec(&envelope)?);
         ensure!(
-            verified.expires_at() > grant.binding.limits.deadline,
+            verified.expires_at()
+                > if video_operation {
+                    now() + 5
+                } else {
+                    grant.binding.limits.deadline
+                },
             "fresh evidence required for the complete bounded request"
         );
         let (sealed, context) = RequestContext::seal(&expected.encryption_key, &plaintext)?;
@@ -841,8 +1005,32 @@ impl DirectClient {
         let mut reader = context.response(nonce)?;
         let mut stream = response.bytes_stream();
         let (mut text, mut reasoning, mut image) = (String::new(), String::new(), Vec::new());
+        let mut video = Vec::new();
         let mut tool_calls = Vec::new();
-        while let Some(bytes) = stream.next().await {
+        loop {
+            let deadline = grant.binding.limits.deadline;
+            ensure!(deadline > now(), "execution expired");
+            if video_operation {
+                if verified.expires_at() <= now() + 60 {
+                    let (fresh, _, _) = self.verified_until(now() + 90, cancel).await?;
+                    ensure!(
+                        fresh.identity() == &expected
+                            && fresh.policy_sequence() >= verified.policy_sequence()
+                            && fresh.supports("video"),
+                        "worker changed during video"
+                    );
+                    verified = fresh;
+                }
+                if self.account.is_none() {
+                    self.ensure_admitted(&verified, &client, deadline.min(now() + 45))
+                        .await?;
+                }
+            }
+            let next = tokio::select! {
+                next = stream.next() => next,
+                _ = tokio::time::sleep(Duration::from_secs(5)), if video_operation => continue,
+            };
+            let Some(bytes) = next else { break };
             ensure!(verified.expires_at() > now(), "proof expired during stream");
             for fragment in bytes?.chunks(axiom_pool_protocol::MAX_FRAME) {
                 for opened in reader.push(fragment)? {
@@ -868,6 +1056,11 @@ impl DirectClient {
                                 .get_or_insert_with(|| elapsed_ms(started));
                             reasoning
                                 .push_str(frame.data["text"].as_str().context("reasoning delta")?);
+                        }
+                        "video_chunk" => {
+                            video.extend(STANDARD.decode(
+                                frame.data["bytes_base64"].as_str().context("video bytes")?,
+                            )?)
                         }
                         "image_chunk" => {
                             image.extend(STANDARD.decode(
@@ -907,7 +1100,9 @@ impl DirectClient {
                 && receipt.charge_microusd == grant.charge(&receipt.usage)?,
             "receipt price differs"
         );
-        if image_operation {
+        if video_operation {
+            ensure!(!video.is_empty(), "video result missing");
+        } else if image_operation {
             ensure!(
                 image.len() >= 24 && image[..8] == *b"\x89PNG\r\n\x1a\n",
                 "PNG result missing"
@@ -940,7 +1135,8 @@ impl DirectClient {
             VerifiedOutput {
                 text,
                 reasoning,
-                image: if image_operation { Some(image) } else { None },
+                image: image_operation.then_some(image),
+                video: video_operation.then_some(video),
                 terminal,
                 tool_calls,
                 direct_timings: Some(timings),
@@ -1172,5 +1368,136 @@ mod tests {
     #[tokio::test]
     async fn other_errors_are_not_retried() {
         check_admission(&[400], false).await;
+    }
+
+    #[test]
+    fn signed_direct_config_update_switches_worker_and_preserves_pinned_roots() {
+        use axiom_pool_protocol::{
+            DIRECT_CONFIG_DOMAIN, direct_config::DirectClientConfigDocument, pricing::Price, sign,
+        };
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let publisher_key = hex::encode(signing.verifying_key().as_bytes());
+        let base: DirectConfig = serde_json::from_value(json!({
+            "origin": "https://worker.axiom.stream:8443",
+            "connect_ip": "95.133.254.84",
+            "model_manifest": "70".repeat(32),
+            "verifier": {
+                "binary": "/usr/local/bin/axiom-direct-verify",
+                "binary_sha256": "aa".repeat(32),
+                "publisher_key": publisher_key,
+                "minimum_policy_sequence": 23
+            },
+            "account": {
+                "origin": "https://api.axiom.stream",
+                "issuer_key": "17".repeat(32),
+                "chat_price": {
+                    "version": "astreaai-chat-v1", "currency": "USD",
+                    "input_microusd_per_million": 250000, "cached_input_microusd_per_million": 50000,
+                    "output_microusd_per_million": 1500000, "image_microusd_per_megapixel_step": 0,
+                    "request_microusd": 0
+                },
+                "image_price": {
+                    "version": "astreaai-image-v1", "currency": "USD",
+                    "input_microusd_per_million": 0, "cached_input_microusd_per_million": 0,
+                    "output_microusd_per_million": 0, "image_microusd_per_megapixel_step": 0,
+                    "request_microusd": 8000
+                },
+                "maximum_charge_microusd": 100000
+            },
+            "vision": true,
+            "tools": true,
+            "image_generation": true
+        }))
+        .unwrap();
+        let now = 1_800_000_000;
+        let doc = DirectClientConfigDocument {
+            schema: DIRECT_CONFIG_DOMAIN.into(),
+            sequence: 1,
+            issued_at: now - 5,
+            expires_at: None,
+            origin: "https://media.axiom.stream:8443".into(),
+            connect_ip: None,
+            model_manifest: "98".repeat(32),
+            minimum_policy_sequence: 24,
+            account_origin: "https://api.axiom.stream".into(),
+            account_issuer_key: "17".repeat(32),
+            chat_price: None,
+            image_price: Price {
+                version: "astreaai-image-v2".into(),
+                currency: "USD".into(),
+                input_microusd_per_million: 0,
+                cached_input_microusd_per_million: 0,
+                output_microusd_per_million: 0,
+                image_microusd_per_megapixel_step: 0,
+                request_microusd: 8000,
+            },
+            video_price: Some(Price {
+                version: "astreaai-video-v1".into(),
+                currency: "USD".into(),
+                input_microusd_per_million: 0,
+                cached_input_microusd_per_million: 0,
+                output_microusd_per_million: 0,
+                image_microusd_per_megapixel_step: 0,
+                request_microusd: 25000,
+            }),
+            maximum_charge_microusd: 150_000,
+            chat: false,
+            vision: false,
+            tools: false,
+            image_generation: true,
+            video_generation: true,
+        };
+        let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();
+        assert_eq!(parsed, doc);
+        assert_eq!(updated.origin, "https://media.axiom.stream:8443");
+        assert_eq!(updated.connect_ip, None);
+        assert_eq!(updated.model_manifest, "98".repeat(32));
+        assert!(!updated.chat && !updated.vision && !updated.tools);
+        assert!(updated.image_generation && updated.video_generation);
+        assert_eq!(updated.verifier.binary, base.verifier.binary);
+        assert_eq!(updated.verifier.binary_sha256, base.verifier.binary_sha256);
+        assert_eq!(updated.verifier.publisher_key, base.verifier.publisher_key);
+        assert_eq!(updated.verifier.minimum_policy_sequence, 24);
+        assert_eq!(
+            updated.account.as_ref().unwrap().origin,
+            "https://api.axiom.stream"
+        );
+        assert_eq!(
+            updated
+                .account
+                .as_ref()
+                .unwrap()
+                .video_price
+                .as_ref()
+                .unwrap()
+                .request_microusd,
+            25000
+        );
+
+        // Downgrading minimum_policy_sequence below installed floor fails.
+        let mut downgraded = doc.clone();
+        downgraded.minimum_policy_sequence = 22;
+        let downgraded_signed = sign(&downgraded, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(
+            base.apply_signed_update(&downgraded_signed, 1, now, false)
+                .is_err()
+        );
+
+        // Changing account origin or issuer key fails.
+        let mut wrong_origin = doc.clone();
+        wrong_origin.account_origin = "https://evil.example".into();
+        let wrong_origin_signed = sign(&wrong_origin, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(
+            base.apply_signed_update(&wrong_origin_signed, 1, now, false)
+                .is_err()
+        );
+        let mut wrong_issuer = doc;
+        wrong_issuer.account_issuer_key = "18".repeat(32);
+        let wrong_issuer_signed = sign(&wrong_issuer, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(
+            base.apply_signed_update(&wrong_issuer_signed, 1, now, false)
+                .is_err()
+        );
     }
 }

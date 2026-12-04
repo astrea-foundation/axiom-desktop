@@ -122,6 +122,31 @@ test("live image references survive tool completion and metadata-only timeline r
   assert.deepEqual(store.snapshot().sessions.thread!.timeline.find(row => row.tool?.callId === "image")!.tool!.content, live.content);
 });
 
+test("live video progress and videoResource survive tool completion without inline data", () => {
+  const store = new AxiomStateStore(); store.replaceTimeline([page(1)]);
+  const proposed = toolUpdate(2, "video");
+  Object.assign(proposed.update, { title: "Generating video: generate_video", kind: "other", rawInput: { prompt: "animate <Picture 1>", reference_image_ids: [`img_${"aa".repeat(16)}`] } });
+  store.standardUpdate(proposed);
+  store.standardUpdate({ ...toolUpdate(3, "video", "in_progress"), update: {
+    sessionUpdate: "tool_call_update", toolCallId: "video", rawOutput: { videoProgress: { stage: "generating", percent: 45 } },
+  } });
+  let live = store.snapshot().sessions.thread!.timeline.find(row => row.tool?.callId === "video")!.tool!;
+  assert.deepEqual(live.videoProgress, { stage: "generating", percent: 45 });
+  const videoResource = { callId: "video", sha256: "cd".repeat(32), mimeType: "video/mp4", width: 768, height: 768, frames: 124, fps: 24, providerId: "axiom-direct" };
+  store.standardUpdate({ ...toolUpdate(4, "video", "in_progress"), update: {
+    sessionUpdate: "tool_call_update", toolCallId: "video", rawOutput: { videoResource },
+  } });
+  store.standardUpdate(toolUpdate(5, "video", "completed"));
+  live = store.snapshot().sessions.thread!.timeline.find(row => row.tool?.callId === "video")!.tool!;
+  assert.equal(live.status, "completed");
+  assert.equal(live.content.length, 1);
+  assert.deepEqual(live.content[0], {
+    type: "video", mimeType: "video/mp4", width: 768, height: 768, frames: 124, fps: 24,
+    videoResource: { callId: "video", sha256: videoResource.sha256, providerId: "axiom-direct" },
+  });
+  assert.ok(!JSON.stringify(live).includes('"data":'));
+});
+
 test("late generated titles update the sidebar without replacing chat or recency", () => {
   const store = new AxiomStateStore();
   const snapshot = page(1, "The answer");

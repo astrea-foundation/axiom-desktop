@@ -1,9 +1,10 @@
 import type { ClientState } from "@axiom/axiom-acp-client";
-import type { AgentImagePacket, AgentStatePacket, AgentStateUpdate } from "../shared/agent-state";
+import type { AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
 import { applyStatePatch, mapStatePatch, type StatePatch } from "../shared/state-patch";
 
-type ImageUrl = { url: string; width: number; height: number; bytes: number; references: number; lazy: boolean };
+type MediaUrl = { url: string; width: number; height: number; frames?: number; fps?: number; bytes: number; references: number; lazy: boolean };
 export type GeneratedImageUrl = { imageUrl: string; width: number; height: number };
+export type GeneratedVideoUrl = { videoUrl: string; width: number; height: number; frames: number; fps: number };
 
 /** Document-local state and Blob URLs loaded through opaque main-process handles.
  * Scope changes revoke resources before exposing the next account's state.
@@ -19,9 +20,9 @@ export class AgentStateImages {
   private generation = -1;
   private revision = -1;
   private context: string | null = null;
-  private urls = new Map<string, ImageUrl>();
+  private urls = new Map<string, MediaUrl>();
   private references = new Set<string>();
-  private pending = new Map<string, Promise<ImageUrl>>();
+  private pending = new Map<string, Promise<MediaUrl>>();
   private activeReads = 0;
   private waitingReads: (() => void)[] = [];
   // `latest` is main's projection (opaque handles); `visible` is the page's
@@ -146,6 +147,21 @@ export class AgentStateImages {
       }
       return { type: "image", mimeType: "image/png", imageUrl: image.url, width: image.width, height: image.height };
     }
+    if (block.type === "video") {
+      const id = typeof block.axiomVideoAsset === "string" ? block.axiomVideoAsset : "";
+      if (this.context && id && block.lazy === true) {
+        return {
+          type: "video",
+          mimeType: "video/mp4",
+          assetId: id,
+          width: block.width,
+          height: block.height,
+          frames: block.frames,
+          fps: block.fps,
+        };
+      }
+      return { type: "video", mimeType: block.mimeType };
+    }
     return Object.fromEntries(Object.entries(block).map(([key, item]) => [key, this.show(item)]));
   }
 
@@ -164,7 +180,7 @@ export class AgentStateImages {
             throw new Error("Image context changed while loading");
           }
           const url = this.resources.create(new Blob([packet.bytes], { type: "image/png" }));
-          const image: ImageUrl = { url, width: packet.width, height: packet.height, bytes: packet.bytes.byteLength, references: 0, lazy: true };
+          const image: MediaUrl = { url, width: packet.width, height: packet.height, bytes: packet.bytes.byteLength, references: 0, lazy: true };
           this.urls.set(id, image);
           return image;
         }).finally(() => { if (this.pending.get(id) === pending) this.pending.delete(id); });
@@ -177,6 +193,51 @@ export class AgentStateImages {
     this.urls.delete(id); this.urls.set(id, entry);
     this.trim();
     return { imageUrl: entry.url, width: entry.width, height: entry.height };
+  }
+
+  async loadVideo(id: string, read: (context: string, id: string) => Promise<AgentVideoPacket>): Promise<GeneratedVideoUrl> {
+    const context = this.context, generation = this.generation;
+    const current = () => context !== null && context === this.context && generation === this.generation && this.references.has(id);
+    if (!current()) throw new Error("Video is no longer available");
+    let entry = this.urls.get(id);
+    if (!entry) {
+      let pending = this.pending.get(id);
+      if (!pending) {
+        pending = this.withReadSlot(async () => {
+          if (!current()) throw new Error("Video context changed while waiting");
+          const packet = await read(context!, id);
+          if (!current() || packet.context !== context || packet.generation !== generation || packet.id !== id) {
+            throw new Error("Video context changed while loading");
+          }
+          const url = this.resources.create(new Blob([packet.bytes], { type: "video/mp4" }));
+          const video: MediaUrl = {
+            url,
+            width: packet.width,
+            height: packet.height,
+            frames: packet.frames,
+            fps: packet.fps,
+            bytes: packet.bytes.byteLength,
+            references: 0,
+            lazy: true,
+          };
+          this.urls.set(id, video);
+          return video;
+        }).finally(() => { if (this.pending.get(id) === pending) this.pending.delete(id); });
+        this.pending.set(id, pending);
+      }
+      entry = await pending;
+    }
+    if (!current() || this.urls.get(id) !== entry) throw new Error("Video is no longer available");
+    entry.references++;
+    this.urls.delete(id); this.urls.set(id, entry);
+    this.trim();
+    return {
+      videoUrl: entry.url,
+      width: entry.width,
+      height: entry.height,
+      frames: entry.frames ?? 124,
+      fps: entry.fps ?? 24,
+    };
   }
 
   release(id: string): void {

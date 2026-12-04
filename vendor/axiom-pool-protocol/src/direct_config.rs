@@ -1,0 +1,237 @@
+//! Publisher-signed dynamic Direct client configuration.
+//!
+//! Clients pin the offline Ed25519 publisher key, verifier executable digest,
+//! account origin/issuer key and minimum policy sequence at install time. This
+//! signed document lets clients discover worker rotations (new origin,
+//! connect_ip, model_manifest, capabilities, prices or higher policy sequence)
+//! from an untrusted API mirror without weakening attestation or trusting the
+//! API server to choose a worker.
+use crate::{
+    DIRECT_CONFIG_DOMAIN, SignedDocument, hex_bytes, origin,
+    pricing::{MAX_MONEY, Price},
+    verify,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+pub const MAX_DIRECT_CONFIG_LIFETIME_SECS: u64 = 365 * 86400;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectClientConfigDocument {
+    pub schema: String,
+    pub sequence: u64,
+    pub issued_at: u64,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ip: Option<IpAddr>,
+    pub model_manifest: String,
+    pub minimum_policy_sequence: u64,
+    pub account_origin: String,
+    pub account_issuer_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_price: Option<Price>,
+    pub image_price: Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price: Option<Price>,
+    pub maximum_charge_microusd: u64,
+    pub chat: bool,
+    pub vision: bool,
+    pub tools: bool,
+    pub image_generation: bool,
+    pub video_generation: bool,
+}
+
+impl DirectClientConfigDocument {
+    pub fn is_valid_at(&self, now: u64) -> bool {
+        self.expires_at.is_none_or(|expires| now < expires)
+    }
+
+    pub fn validate(
+        &self,
+        minimum_sequence: u64,
+        now: u64,
+        permit_expired_for_rollback: bool,
+    ) -> Result<()> {
+        ensure!(
+            self.schema == DIRECT_CONFIG_DOMAIN,
+            "wrong direct client config schema"
+        );
+        ensure!(
+            self.sequence >= minimum_sequence.max(1) && self.sequence <= MAX_MONEY,
+            "direct client config sequence rolled back or out of bounds"
+        );
+        ensure!(
+            self.issued_at <= now.saturating_add(30),
+            "direct client config issued in the future"
+        );
+        if let Some(expires) = self.expires_at {
+            ensure!(
+                expires > self.issued_at
+                    && expires - self.issued_at <= MAX_DIRECT_CONFIG_LIFETIME_SECS,
+                "invalid direct client config lifetime"
+            );
+            ensure!(
+                permit_expired_for_rollback || now < expires,
+                "direct client config expired"
+            );
+        }
+        origin(&self.origin, false)?;
+        hex_bytes(&self.model_manifest, 32)?;
+        ensure!(
+            (1..=MAX_MONEY).contains(&self.minimum_policy_sequence),
+            "invalid direct minimum policy sequence"
+        );
+        origin(&self.account_origin, false)?;
+        hex_bytes(&self.account_issuer_key, 32)?;
+        ensure!(
+            self.chat || self.image_generation || self.video_generation,
+            "direct client config requires at least one primary capability"
+        );
+        ensure!(
+            (!self.vision && !self.tools) || self.chat,
+            "vision and tools require chat capability"
+        );
+        if self.chat {
+            self.chat_price
+                .as_ref()
+                .context("chat price required")?
+                .validate()?;
+        } else if let Some(price) = &self.chat_price {
+            price.validate()?;
+        }
+        self.image_price.validate()?;
+        if self.video_generation {
+            let price = self.video_price.as_ref().context("video price required")?;
+            price.validate()?;
+            ensure!(
+                price.input_microusd_per_million == 0
+                    && price.cached_input_microusd_per_million == 0
+                    && price.output_microusd_per_million == 0
+                    && price.image_microusd_per_megapixel_step == 0,
+                "fixed per-preset video price required"
+            );
+        } else if let Some(price) = &self.video_price {
+            price.validate()?;
+        }
+        ensure!(
+            self.maximum_charge_microusd <= MAX_MONEY,
+            "invalid direct maximum charge"
+        );
+        Ok(())
+    }
+}
+
+pub fn verify_direct_client_config(
+    doc: &SignedDocument,
+    publisher_key_hex: &str,
+    minimum_sequence: u64,
+    now: u64,
+    permit_expired_for_rollback: bool,
+) -> Result<DirectClientConfigDocument> {
+    let key_bytes: [u8; 32] = hex_bytes(publisher_key_hex, 32)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid publisher key length"))?;
+    let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)
+        .context("invalid publisher verifying key")?;
+    let parsed: DirectClientConfigDocument = verify(doc, &verifying_key, DIRECT_CONFIG_DOMAIN)?;
+    parsed.validate(minimum_sequence, now, permit_expired_for_rollback)?;
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sign;
+
+    fn sample_price(version: &str, request_microusd: u64) -> Price {
+        Price {
+            version: version.into(),
+            currency: "USD".into(),
+            input_microusd_per_million: 0,
+            cached_input_microusd_per_million: 0,
+            output_microusd_per_million: 0,
+            image_microusd_per_megapixel_step: 0,
+            request_microusd,
+        }
+    }
+
+    fn media_doc(
+        sequence: u64,
+        issued_at: u64,
+        expires_at: Option<u64>,
+    ) -> DirectClientConfigDocument {
+        DirectClientConfigDocument {
+            schema: DIRECT_CONFIG_DOMAIN.into(),
+            sequence,
+            issued_at,
+            expires_at,
+            origin: "https://media.axiom.stream:8443".into(),
+            connect_ip: None,
+            model_manifest: "98".repeat(32),
+            minimum_policy_sequence: 24,
+            account_origin: "https://api.axiom.stream".into(),
+            account_issuer_key: "17".repeat(32),
+            chat_price: None,
+            image_price: sample_price("astreaai-image-20261203-v1", 8000),
+            video_price: Some(sample_price("astreaai-video-20261203-v1", 25000)),
+            maximum_charge_microusd: 100_000,
+            chat: false,
+            vision: false,
+            tools: false,
+            image_generation: true,
+            video_generation: true,
+        }
+    }
+
+    #[test]
+    fn signed_media_config_verifies_and_rejects_tampering_rollback_and_expiry() {
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let pub_hex = hex::encode(signing.verifying_key().as_bytes());
+        let now = 1_800_000_000;
+        let doc = media_doc(2, now - 10, Some(now + 3600));
+        let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+
+        let verified = verify_direct_client_config(&signed, &pub_hex, 2, now, false).unwrap();
+        assert_eq!(verified, doc);
+        assert!(verified.is_valid_at(now));
+
+        // Rollback rejected
+        assert!(verify_direct_client_config(&signed, &pub_hex, 3, now, false).is_err());
+        // Wrong key rejected
+        let wrong_hex = hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[9u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        assert!(verify_direct_client_config(&signed, &wrong_hex, 1, now, false).is_err());
+        // Tampered signature rejected
+        let mut tampered = signed.clone();
+        tampered.signature = "00".repeat(64);
+        assert!(verify_direct_client_config(&tampered, &pub_hex, 1, now, false).is_err());
+        // Expired rejected normally, accepted only for rollback recovery
+        assert!(verify_direct_client_config(&signed, &pub_hex, 1, now + 3600, false).is_err());
+        let recovered =
+            verify_direct_client_config(&signed, &pub_hex, 1, now + 3600, true).unwrap();
+        assert!(!recovered.is_valid_at(now + 3600));
+
+        // Non-fixed video price rejected
+        let mut bad_video = doc.clone();
+        bad_video
+            .video_price
+            .as_mut()
+            .unwrap()
+            .input_microusd_per_million = 100;
+        let bad_signed = sign(&bad_video, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(verify_direct_client_config(&bad_signed, &pub_hex, 1, now, false).is_err());
+
+        // Tools/vision without chat rejected
+        let mut bad_caps = doc;
+        bad_caps.tools = true;
+        let bad_caps_signed = sign(&bad_caps, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(verify_direct_client_config(&bad_caps_signed, &pub_hex, 1, now, false).is_err());
+    }
+}

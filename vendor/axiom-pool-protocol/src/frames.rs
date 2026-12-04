@@ -112,11 +112,12 @@ pub struct FrameVerifier {
     rejection: Option<Rejection>,
     output_started: bool,
     max_bytes: usize,
-    image: Option<ImageState>,
+    artifact: Option<ArtifactState>,
+    video_steps: u64,
     tool_ids: std::collections::BTreeSet<String>,
     failed: bool,
 }
-struct ImageState {
+struct ArtifactState {
     id: String,
     bytes: usize,
     chunks: u64,
@@ -137,6 +138,21 @@ pub struct ImageManifest {
     pub chunks: u64,
     pub sha256: String,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoManifest {
+    pub artifact_id: String,
+    pub media_type: String,
+    pub bytes: usize,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub fps: u32,
+    pub chunks: u64,
+    pub sha256: String,
+}
+pub type VideoChunk = ImageChunk;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageChunk {
@@ -170,7 +186,8 @@ impl FrameVerifier {
             terminal: None,
             rejection: None,
             output_started: false,
-            image: None,
+            artifact: None,
+            video_steps: 0,
             tool_ids: std::collections::BTreeSet::new(),
             failed: false,
         })
@@ -231,18 +248,19 @@ impl FrameVerifier {
                 (terminal.finish_reason == "tool_calls") == !self.tool_ids.is_empty(),
                 "tool completion differs from authenticated calls"
             );
-            if let Some(image) = &self.image {
+            if let Some(image) = &self.artifact {
                 ensure!(
                     image.bytes == image.expected_bytes
                         && image.chunks == image.expected_chunks
-                        && terminal.usage.image_pixels == image.pixels
+                        && (self.binding.operation == crate::types::Operation::Video
+                            || terminal.usage.image_pixels == image.pixels)
                         && hex::encode(image.hash.clone().finalize()) == image.digest,
                     "incomplete image"
                 );
             }
             ensure!(
-                (self.binding.operation != crate::types::Operation::Image) || self.image.is_some(),
-                "missing image"
+                self.binding.operation == crate::types::Operation::Chat || self.artifact.is_some(),
+                "missing authenticated media"
             );
             self.terminal = Some(terminal);
         } else {
@@ -294,13 +312,58 @@ impl FrameVerifier {
             "usage" => {
                 let _: Usage = strict::decode(&serde_json::to_vec(&f.data)?)?;
             }
+            "video_progress" => {
+                let step = f.data["step"]
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("missing video step"))?;
+                ensure!(
+                    self.binding.operation == crate::types::Operation::Video
+                        && self.artifact.is_none()
+                        && (self.video_steps..=crate::video::STEPS).contains(&step)
+                        && f.data
+                            == json!({"provisional":true, "step":step, "steps":crate::video::STEPS}),
+                    "invalid video progress"
+                );
+                self.video_steps = step;
+            }
+            "video_manifest" => {
+                let m: VideoManifest = serde_json::from_value(f.data.clone())?;
+                crate::hex_bytes(&m.artifact_id, 16)?;
+                crate::hex_bytes(&m.sha256, 32)?;
+                let spec = self
+                    .binding
+                    .limits
+                    .video
+                    .ok_or_else(|| anyhow::anyhow!("missing video grant"))?;
+                spec.validate()?;
+                ensure!(
+                    self.binding.operation == crate::types::Operation::Video
+                        && self.artifact.is_none()
+                        && m.media_type == "video/mp4"
+                        && (1..=crate::video::MAX_BYTES).contains(&m.bytes)
+                        && (m.width, m.height, m.frames, m.fps)
+                            == (spec.width, spec.height, spec.frames, spec.fps)
+                        && m.chunks == m.bytes.div_ceil(crate::video::CHUNK_BYTES) as u64,
+                    "invalid video manifest"
+                );
+                self.artifact = Some(ArtifactState {
+                    id: m.artifact_id,
+                    bytes: 0,
+                    chunks: 0,
+                    expected_bytes: m.bytes,
+                    expected_chunks: m.chunks,
+                    pixels: u64::from(m.width) * u64::from(m.height),
+                    digest: m.sha256,
+                    hash: Sha256::new(),
+                });
+            }
             "image_manifest" => {
                 let m: ImageManifest = strict::decode(&serde_json::to_vec(&f.data)?)?;
                 crate::hex_bytes(&m.artifact_id, 16)?;
                 crate::hex_bytes(&m.sha256, 32)?;
                 ensure!(
                     self.binding.operation == crate::types::Operation::Image
-                        && self.image.is_none()
+                        && self.artifact.is_none()
                         && m.media_type == "image/png"
                         && m.width > 0
                         && m.height > 0
@@ -312,7 +375,7 @@ impl FrameVerifier {
                         && m.chunks <= 1024,
                     "invalid image manifest"
                 );
-                self.image = Some(ImageState {
+                self.artifact = Some(ArtifactState {
                     id: m.artifact_id,
                     bytes: 0,
                     chunks: 0,
@@ -323,18 +386,24 @@ impl FrameVerifier {
                     hash: Sha256::new(),
                 });
             }
-            "image_chunk" => {
+            "image_chunk" | "video_chunk" => {
+                let video = self.binding.operation == crate::types::Operation::Video;
+                ensure!(video == (f.kind == "video_chunk"), "wrong media chunk type");
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 let c: ImageChunk = strict::decode(&serde_json::to_vec(&f.data)?)?;
                 ensure!(c.bytes_base64.len() <= 256 * 1024, "large image chunk");
                 let raw = STANDARD.decode(&c.bytes_base64)?;
                 let image = self
-                    .image
+                    .artifact
                     .as_mut()
                     .ok_or_else(|| anyhow::anyhow!("missing image manifest"))?;
                 ensure!(
                     c.artifact_id == image.id
                         && c.index == image.chunks
+                        && (!video
+                            || raw.len()
+                                == crate::video::CHUNK_BYTES
+                                    .min(image.expected_bytes - image.bytes))
                         && !raw.is_empty()
                         && image.bytes + raw.len() <= image.expected_bytes
                         && image.chunks < image.expected_chunks,

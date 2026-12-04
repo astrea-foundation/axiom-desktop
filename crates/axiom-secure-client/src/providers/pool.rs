@@ -377,6 +377,7 @@ impl Session {
             output_bytes: 16 * 1024 * 1024,
             image_pixels: 0,
             image_steps: 0,
+            video: None,
             deadline: now() + 600,
         };
         let request_id = request

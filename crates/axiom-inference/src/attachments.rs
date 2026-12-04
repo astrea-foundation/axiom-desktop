@@ -11,6 +11,7 @@ use crate::{ChatMessage, ChatRole, MAX_MESSAGE_TEXT_BYTES, ValidationError};
 pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_GENERATED_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_GENERATED_VIDEO_BYTES: usize = 40 * 1024 * 1024;
 pub const MAX_GENERATED_IMAGE_PIXELS: u64 = 2048 * 2048;
 pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_ATTACHMENT_BYTES: usize = 144 * 1024 * 1024;

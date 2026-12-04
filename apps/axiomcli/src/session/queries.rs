@@ -144,6 +144,42 @@ impl SessionStore {
         Ok(image)
     }
 
+    /// Read only the exact completed video tool under this account's owning thread.
+    pub fn generated_video(
+        &self,
+        id: &SessionId,
+        call_id: &str,
+        sha256: &str,
+    ) -> Result<axiom_secure_client::GeneratedVideo> {
+        let connection = self.lock()?;
+        let mut item = connection
+            .query_row(
+                "SELECT id,thread_id,turn_id,sequence,kind,status,client_item_id,external_id,content,metadata,created_at,updated_at
+                 FROM timeline_items WHERE thread_id=?1 AND external_id=?2 AND kind='tool_call' AND status='completed'",
+                params![id.to_string(), call_id],
+                StoredTimelineItem::from_row,
+            )
+            .map_err(storage_error)?
+            .decode()?;
+        if item.metadata["generated_video"]["sha256"] != sha256 {
+            return Err(AxiomError::Storage("saved video identity differs".into()));
+        }
+        super::asset_codec::MediaCodec {
+            assets: connection.assets(),
+            connection: &connection,
+            owner: &super::assets::thread_owner(&id.to_string()),
+            direction: super::asset_codec::Direction::Load,
+        }
+        .timeline(&mut item.metadata)?;
+        let video = super::projection::generated_video(&item)?
+            .ok_or_else(|| AxiomError::Storage("saved video is unavailable".into()))?;
+        if video.sha256 != sha256 || video.mime_type != "video/mp4" {
+            return Err(AxiomError::Storage("saved video identity differs".into()));
+        }
+        let _ = crate::video_tool::validate_generated_video(&video)?;
+        Ok(video)
+    }
+
     pub fn thread_catalog(
         &self,
         query: Option<&str>,
@@ -345,6 +381,17 @@ impl SessionStore {
                                 'imageResource',json_object('callId',external_id,
                                     'sha256',json_extract(metadata,'$.generated_image.sha256'),
                                     'providerId',json_extract(metadata,'$.generated_image.usage.providerId'))))))
+                        WHEN ?4 AND json_valid(metadata) AND json_type(metadata,'$.generated_video')='object'
+                        THEN json_set(metadata,'$.content',json_array(json_object(
+                            'type','content','content',json_object(
+                                'type','video','mimeType',json_extract(metadata,'$.generated_video.mimeType'),
+                                'width',json_extract(metadata,'$.generated_video.width'),
+                                'height',json_extract(metadata,'$.generated_video.height'),
+                                'frames',json_extract(metadata,'$.generated_video.frames'),
+                                'fps',json_extract(metadata,'$.generated_video.fps'),
+                                'videoResource',json_object('callId',external_id,
+                                    'sha256',json_extract(metadata,'$.generated_video.sha256'),
+                                    'providerId',json_extract(metadata,'$.generated_video.usage.providerId'))))))
                         ELSE metadata END, created_at, updated_at
                  FROM timeline_items
                  WHERE thread_id=?1 AND sequence>?2 ORDER BY sequence ASC LIMIT ?3",

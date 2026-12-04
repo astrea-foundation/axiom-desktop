@@ -1,7 +1,9 @@
 pub(crate) mod direct;
+pub(crate) mod direct_config;
 #[cfg(feature = "test-fixture")]
 pub(crate) mod fixture;
 pub(crate) mod images;
 pub(crate) mod near;
 pub(crate) mod pool;
 pub(crate) mod tinfoil;
+pub(crate) mod videos;

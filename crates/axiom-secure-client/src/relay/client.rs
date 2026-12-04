@@ -193,6 +193,42 @@ impl<'a> RelayClient<'a> {
         .await
     }
 
+    pub(crate) async fn signed_direct_config(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Vec<u8>>> {
+        if cancellation.is_cancelled() {
+            return Err(SecureClientError::cancelled());
+        }
+        let endpoint = relay_endpoint(&self.config.relay_base_url, "/api/v1/pool/direct-config")?;
+        let client = relay_client(self.config, &endpoint).await?;
+        let response = tokio::select! {
+            () = cancellation.cancelled() => return Err(SecureClientError::cancelled()),
+            response = client
+                .get(endpoint)
+                .timeout(self.config.attestation_timeout)
+                .header(header::ACCEPT, "application/json")
+                .send() => response.map_err(|_| SecureClientError::new(
+                    axiom_inference::ProviderFailureKind::AttestationUnavailable,
+                    "direct configuration request failed",
+                ))?,
+        };
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if response.status() != StatusCode::OK {
+            tracing::warn!(
+                path = "/api/v1/pool/direct-config",
+                status = response.status().as_u16(),
+                "Axiom direct configuration endpoint rejected request"
+            );
+            return Err(self.error_for_response(response).await);
+        }
+        bounded_body(response, self.config.limits.trust_policy_bytes)
+            .await
+            .map(Some)
+    }
+
     async fn get_json<T: DeserializeOwned>(
         &self,
         path: &str,

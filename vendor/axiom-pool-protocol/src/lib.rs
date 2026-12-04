@@ -3,6 +3,7 @@
 
 pub mod authorization;
 pub mod crypto;
+pub mod direct_config;
 pub mod frames;
 pub mod pricing;
 pub mod strict;
@@ -10,6 +11,7 @@ pub mod strict;
 pub mod test_support;
 pub mod tools;
 pub mod types;
+pub mod video;
 pub mod vision;
 
 use anyhow::{Result, ensure};
@@ -24,6 +26,7 @@ pub const TICKET_DOMAIN: &str = "axiom-pool-ticket-v1";
 pub const RECEIPT_DOMAIN: &str = "axiom-pool-receipt-v1";
 pub const IDENTITY_DOMAIN: &str = "axiom-pool-identity-v1";
 pub const CONTROL_DOMAIN: &str = "axiom-pool-control-v1";
+pub const DIRECT_CONFIG_DOMAIN: &str = "axiom-direct-client-config-v1";
 pub const MAX_FRAME: usize = 1024 * 1024;
 // Five bounded PNG references plus base64 and the signed request envelope.
 pub const MAX_REQUEST: usize = 144 * 1024 * 1024;

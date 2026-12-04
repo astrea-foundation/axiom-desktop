@@ -64,6 +64,27 @@
     "resolveImageResponse": {
       "$ref": "#/$defs/ResolveImageResponse"
     },
+    "generateVideoRequest": {
+      "$ref": "#/$defs/GenerateVideoRequest"
+    },
+    "generateVideoResponse": {
+      "$ref": "#/$defs/GenerateVideoResponse"
+    },
+    "regenerateVideoRequest": {
+      "$ref": "#/$defs/RegenerateVideoRequest"
+    },
+    "regenerateVideoResponse": {
+      "$ref": "#/$defs/RegenerateVideoResponse"
+    },
+    "readVideoRequest": {
+      "$ref": "#/$defs/ReadVideoRequest"
+    },
+    "readVideoResponse": {
+      "$ref": "#/$defs/ReadVideoResponse"
+    },
+    "directCapabilities": {
+      "$ref": "#/$defs/DirectCapabilities"
+    },
     "deliveryMetadata": {
       "$ref": "#/$defs/DeliveryMetadata"
     },
@@ -276,6 +297,13 @@
     "readImageResponse",
     "resolveImageRequest",
     "resolveImageResponse",
+    "generateVideoRequest",
+    "generateVideoResponse",
+    "regenerateVideoRequest",
+    "regenerateVideoResponse",
+    "readVideoRequest",
+    "readVideoResponse",
+    "directCapabilities",
     "deliveryMetadata",
     "listThreadsRequest",
     "listThreadsResponse",
@@ -1178,6 +1206,22 @@
           "maximum": 65535,
           "default": 0
         },
+        "videoGeneration": {
+          "description": "Conversation-local attested video generation and regeneration.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0
+        },
+        "videoResources": {
+          "description": "Metadata-only video presentation with account-scoped on-demand MP4 reads.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0
+        },
         "steering": {
           "type": "integer",
           "format": "uint16",
@@ -1659,6 +1703,168 @@
         "data",
         "mimeType"
       ]
+    },
+    "GenerateVideoRequest": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "referenceImageIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "openingReferenceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "threadId",
+        "prompt",
+        "referenceImageIds"
+      ]
+    },
+    "GenerateVideoResponse": {
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "callId"
+      ]
+    },
+    "RegenerateVideoRequest": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "threadId",
+        "callId"
+      ]
+    },
+    "RegenerateVideoResponse": {
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "callId"
+      ]
+    },
+    "ReadVideoRequest": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "threadId",
+        "callId",
+        "sha256"
+      ]
+    },
+    "ReadVideoResponse": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "frames": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "fps": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "mimeType",
+        "width",
+        "height",
+        "frames",
+        "fps",
+        "sha256"
+      ]
+    },
+    "DirectCapabilities": {
+      "description": "Live capabilities of the installed or publisher-updated Direct worker.",
+      "type": "object",
+      "properties": {
+        "chat": {
+          "type": "boolean",
+          "default": false
+        },
+        "imageGeneration": {
+          "type": "boolean",
+          "default": false
+        },
+        "videoGeneration": {
+          "type": "boolean",
+          "default": false
+        },
+        "videoPriceMicrousd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "videoPriceVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "DeliveryMetadata": {
       "description": "Durable identity attached beneath `_meta.axiom` on standard ACP\nnotifications. Content still belongs exclusively to standard ACP; this\nmetadata lets a client reconcile it with an authoritative timeline page.",
@@ -2297,6 +2503,17 @@
           "items": {
             "$ref": "#/$defs/ModelInfo"
           }
+        },
+        "directCapabilities": {
+          "description": "Live Direct media capabilities from the verified baseline or signed update.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

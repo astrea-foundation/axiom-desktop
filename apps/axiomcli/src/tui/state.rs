@@ -823,6 +823,19 @@ impl TuiState {
                 self.status = label;
                 self.status_tone = StatusTone::Active;
             }
+            AppEvent::VideoGenerationProgress { call_id, progress } => {
+                let action = match progress.stage {
+                    axiom_inference::VideoGenerationStage::Queued => "Waiting for video GPU",
+                    axiom_inference::VideoGenerationStage::Generating => "Generating video",
+                    axiom_inference::VideoGenerationStage::Finishing => "Finishing video",
+                };
+                let label = format!("{action} · {}%", progress.percent);
+                if let Some(task) = self.task_for_call_mut(call_id) {
+                    task.activity = TaskActivity::Working(label.clone());
+                }
+                self.status = label;
+                self.status_tone = StatusTone::Active;
+            }
             AppEvent::ToolOutput {
                 call_id,
                 content,

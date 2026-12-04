@@ -133,6 +133,11 @@ impl AxiomPaths {
         self.data_root.join("shared").join("trust-policy.json")
     }
 
+    #[must_use]
+    pub fn direct_config_cache_path(&self) -> PathBuf {
+        self.data_root.join("shared").join("direct-config.json")
+    }
+
     /// Create and resolve the account-isolated workspace used by Desktop.
     pub fn account_desktop_chat_cwd(&self, account_id: &str) -> Result<PathBuf> {
         let desktop_root = self.account_frontend_data_dir(account_id, FrontendKind::DesktopChat)?;
@@ -277,7 +282,11 @@ impl AxiomPaths {
         if let Some(parent) = self.identity_path().parent() {
             prepare_owned_directory(parent)?;
         }
-        for path in [self.identity_path(), self.trust_policy_cache_path()] {
+        for path in [
+            self.identity_path(),
+            self.trust_policy_cache_path(),
+            self.direct_config_cache_path(),
+        ] {
             ensure_regular_file_if_present(&path)?;
         }
         Ok(())

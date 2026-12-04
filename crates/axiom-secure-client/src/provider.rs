@@ -108,6 +108,28 @@ pub trait SecureProvider: sealed::Provider + Send + Sync {
             "image generation unavailable for this provider",
         ))
     }
+
+    async fn video_capabilities(
+        &self,
+        _policy: &TrustPolicy,
+        _cancel: CancellationToken,
+    ) -> Result<axiom_inference::VideoRuntimePolicy> {
+        Err(SecureClientError::capability(
+            "video generation unavailable for this provider",
+        ))
+    }
+
+    async fn video_request(
+        &self,
+        _policy: &TrustPolicy,
+        _request: axiom_inference::VideoGenerationRequest<'_>,
+        _progress: Option<mpsc::Sender<axiom_inference::VideoGenerationProgress>>,
+        _cancel: CancellationToken,
+    ) -> Result<crate::GeneratedVideo> {
+        Err(SecureClientError::capability(
+            "video generation unavailable for this provider",
+        ))
+    }
 }
 
 #[derive(Default)]
@@ -123,6 +145,15 @@ impl ProviderRegistry {
         config: crate::SecureClientConfig,
         credential: Arc<ApiCredential>,
     ) -> Result<Self> {
+        let shared_direct = config.build_shared_direct_config()?;
+        Self::production_with_direct(config, credential, shared_direct)
+    }
+
+    pub(crate) fn production_with_direct(
+        config: crate::SecureClientConfig,
+        credential: Arc<ApiCredential>,
+        shared_direct: Option<Arc<crate::SharedDirectConfig>>,
+    ) -> Result<Self> {
         #[cfg(not(feature = "test-fixture"))]
         {
             let near = Arc::new(crate::providers::near::NearProvider::new(
@@ -133,7 +164,7 @@ impl ProviderRegistry {
                 config.clone(),
                 Arc::clone(&credential),
             )) as Arc<dyn SecureProvider>;
-            let direct = crate::providers::direct::provider(&config, &credential)?;
+            let direct = crate::providers::direct::provider(shared_direct, &credential)?;
             let pool = Arc::new(crate::providers::pool::PoolProvider::new(
                 config, credential,
             )) as Arc<dyn SecureProvider>;
@@ -162,7 +193,9 @@ impl ProviderRegistry {
                 providers.push(Arc::new(crate::providers::fixture::FixtureProvider::new(
                     config, credential,
                 )) as Arc<dyn SecureProvider>);
-            } else if let Some(direct) = crate::providers::direct::provider(&config, &credential)? {
+            } else if let Some(direct) =
+                crate::providers::direct::provider(shared_direct, &credential)?
+            {
                 providers.push(direct);
             }
             Self::new(providers)

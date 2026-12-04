@@ -6,15 +6,16 @@
     "Cargo.toml": "794b301e13a2d0d0934255644f771fec524f5ea201e553a2ea6b7be050363963",
     "src/authorization.rs": "7e8b9b264a1491da53c1bb02c8d844277609ce25a8fd237bb76be1e7f94f92f3",
     "src/crypto.rs": "44d631ed676328601e0cd43a9bdec6b4af6faf33d61626cdca16615f0a12e107",
-    "src/frames.rs": "2d969088120591461e1c34a88ba8a6d8d59a125e0063da8238126b19923d3d53",
-    "src/lib.rs": "2b7f403b0d0f2e20b2c8d36e3e3a8f925da190d0973f1da51eea43377c4eba8f",
-    "src/pricing.rs": "26bbb1c8fad7580e53557a1c54232d5f35a8a5cd3e4646fabb94a1d94b3f1184",
+    "src/direct_config.rs": "9b93e953565dc592a2f231bb61955b9f284785009f46c17262251bf905145df4",
+    "src/frames.rs": "ba5dd1e0254f8fe4886decc0382ace7d442ce725f4be593cfdf10024b00c3e0b",
+    "src/lib.rs": "af78eeebbdb50804f72612d7db327041d98fb43eda80ddaa8ca6f84097244f87",
+    "src/pricing.rs": "5aff5c71081a6b196208278a2166d8203faef9dd154fea0359a74efdc9e0f4da",
     "src/strict.rs": "e1cee46660ae266bab4c4c1e96a3b5854f9601b68e09f97b9c2d368c2093e953",
-    "src/test_support.rs": "4ef68b65bc77a079643aca91c9e5fccdb6abf6edb39bd244bd2227252b355cd4",
+    "src/test_support.rs": "b866fbb23082a7aae0ec43586d53945d2c5cdb5740456f9d6684e11f4c2da7ab",
     "src/tools.rs": "6698e2f818fdacf00befc5e3e20dc8efe2b254f3b8cbe2273df8c3564c06fd21",
-    "src/types.rs": "d5c974b856cd731b63894a45377578b2d877f0c94ce76ec638005f4281df8434",
+    "src/types.rs": "44acaa86f2c9600a614a25dda2b6fb72f0c5f4ea57b4297d6f43decc2e21e1c8",
+    "src/video.rs": "96d59e5e2a211c1f8ae261816ddcf4fa4606691deb5e77ee1435b0a021759dce",
     "src/vision.rs": "876108febd874801313296071ddb5779538f306ad7f5a48c2c25d38be532dfea",
     "examples/generate_vectors.rs": "574e4cfdbec81f69484b922d2b3d0acf21c61ba3f7894216e302f79812c13fdb"
-  },
-  "canonical_revision": "4d85c5c8aa002663db164e7b39393c58abc9bf40"
+  }
 }

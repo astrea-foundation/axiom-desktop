@@ -1,21 +1,38 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ClientState, StateChange } from "@axiom/axiom-acp-client";
-import type { AgentImagePacket, AgentStatePacket } from "../shared/agent-state";
+import type { ClientState, ReadImageResponse, ReadVideoResponse, StateChange } from "@axiom/axiom-acp-client";
+import type { AgentImagePacket, AgentStatePacket, AgentVideoPacket } from "../shared/agent-state";
 import { diffState, type StatePatch } from "../shared/state-patch";
-import type { ReadImageResponse } from "@axiom/axiom-acp-client";
 
 type ImageRequest = { threadId: string; callId: string; sha256: string };
 type Image = { id: string; width: number; height: number; sent: boolean; request?: ImageRequest };
+type Video = { id: string; width: number; height: number; frames: number; fps: number; request: ImageRequest };
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+const MAX_VIDEO_BYTES = 40 * 1024 * 1024;
 
 function validDimensions(width: unknown, height: unknown): width is number {
   return typeof width === "number" && typeof height === "number" && width >= 256 && height >= 256
     && width <= 8192 && height <= 8192 && width % 32 === 0 && height % 32 === 0 && width * height <= 2048 * 2048;
 }
 
-// An image block is replaced as a whole, never patched field by field: preload
+function validVideoDims(width: unknown, height: unknown, frames: unknown, fps: unknown): boolean {
+  return typeof width === "number" && typeof height === "number" && typeof frames === "number" && typeof fps === "number"
+    && Number.isInteger(width) && Number.isInteger(height) && Number.isInteger(frames) && Number.isInteger(fps)
+    && width >= 128 && width <= 4096 && height >= 128 && height <= 4096 && frames >= 1 && frames <= 1000 && fps >= 1 && fps <= 120;
+}
+
+function validMp4Header(bytes: Buffer): boolean {
+  if (bytes.length < 12 || bytes.length > MAX_VIDEO_BYTES) return false;
+  if (bytes.subarray(4, 8).toString("ascii") !== "ftyp") return false;
+  const boxSize = bytes.readUInt32BE(0);
+  return boxSize >= 12 && boxSize <= bytes.length;
+}
+
+// Media blocks are replaced as a whole, never patched field by field: preload
 // maps complete blocks to document-local resources.
-const imageBlock = (value: object) => (value as { type?: unknown }).type === "image";
+const mediaBlock = (value: object) => {
+  const type = (value as { type?: unknown }).type;
+  return type === "image" || type === "video";
+};
 const define = (target: object, key: string, value: unknown) =>
   Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
 
@@ -32,12 +49,43 @@ export class AgentStateTransport {
   private generation = 0;
   private revision = 0;
   private images = new Map<string, Image>();
+  private videos = new Map<string, Video>();
   private sent: ClientState | null = null;
-  // Image keys referenced by each sent session and by everything outside sessions.
+  // Media keys referenced by each sent session and by everything outside sessions.
   private sessionImages = new Map<string, Set<string>>();
   private live = "";
   private source: object | null = null;
   private sourceRevision = 0;
+
+  async readVideo(context: string, id: string, read: (request: ImageRequest) => Promise<ReadVideoResponse>): Promise<AgentVideoPacket> {
+    const current = () => context === this.context && this.context !== null
+      ? [...this.videos.values()].find(video => video.id === id) : undefined;
+    const video = current();
+    if (!video?.request) throw new Error("Video is no longer available in this document");
+    const result = await read(video.request);
+    if (current() !== video) throw new Error("Video context changed while loading");
+    if (result.mimeType !== "video/mp4" || result.sha256 !== video.request.sha256
+      || result.width !== video.width || result.height !== video.height
+      || result.frames !== video.frames || result.fps !== video.fps
+      || result.data.length > 56_000_000) {
+      throw new Error("Saved video identity differs");
+    }
+    const bytes = Buffer.from(result.data, "base64");
+    if (!validMp4Header(bytes) || bytes.toString("base64") !== result.data
+      || createHash("sha256").update(bytes).digest("hex") !== video.request.sha256) {
+      throw new Error("Saved video content differs");
+    }
+    return {
+      generation: this.generation,
+      context,
+      id,
+      bytes: Uint8Array.from(bytes).buffer,
+      width: video.width,
+      height: video.height,
+      frames: video.frames,
+      fps: video.fps,
+    };
+  }
 
   async readImage(context: string, id: string, read: (request: ImageRequest) => Promise<ReadImageResponse>): Promise<AgentImagePacket> {
     const current = () => context === this.context && this.context !== null
@@ -82,6 +130,7 @@ export class AgentStateTransport {
       this.context = identity ? randomUUID() : null;
       this.generation++;
       this.images.clear();
+      this.videos.clear();
       // The next document state is never derived from the previous identity's.
       this.sent = null;
       this.sessionImages.clear();
@@ -150,6 +199,40 @@ export class AgentStateTransport {
         }
         return { type: "image", mimeType: "image/png", axiomImageAsset: image.id, width: image.width, height: image.height };
       }
+      if (block.type === "video") {
+        const empty = { type: "video", mimeType: block.mimeType };
+        const resource = block.videoResource as Record<string, unknown> | undefined;
+        if (this.context && threadId && block.mimeType === "video/mp4" && resource
+          && typeof resource.callId === "string" && resource.callId.length > 0 && resource.callId.length <= 512
+          && typeof resource.sha256 === "string" && /^[a-f0-9]{64}$/.test(resource.sha256)
+          && validVideoDims(block.width, block.height, block.frames, block.fps)) {
+          const key = `video\0${threadId}\0${resource.callId}\0${resource.sha256}`;
+          let video = this.videos.get(key);
+          if (!video) {
+            video = {
+              id: randomUUID(),
+              width: block.width as number,
+              height: block.height as number,
+              frames: block.frames as number,
+              fps: block.fps as number,
+              request: { threadId, callId: resource.callId, sha256: resource.sha256 },
+            };
+            this.videos.set(key, video);
+          }
+          used.add(key);
+          return {
+            type: "video",
+            mimeType: "video/mp4",
+            axiomVideoAsset: video.id,
+            lazy: true,
+            width: video.width,
+            height: video.height,
+            frames: video.frames,
+            fps: video.fps,
+          };
+        }
+        return empty;
+      }
       const result: Record<string, unknown> = {};
       seen.set(value, result);
       for (const [key, item] of Object.entries(block)) define(result, key, copy(item, used, threadId, seen));
@@ -175,11 +258,12 @@ export class AgentStateTransport {
       define(next, key, sessions);
     }
     for (const key of this.images.keys()) if (!used.has(key)) this.images.delete(key);
+    for (const key of this.videos.keys()) if (!used.has(key)) this.videos.delete(key);
     this.sessionImages = sessionImages;
 
-    const patch: StatePatch | undefined = previous ? diffState(previous, next, imageBlock) : undefined;
+    const patch: StatePatch | undefined = previous ? diffState(previous, next, mediaBlock) : undefined;
     if (!previous || patch) { this.revision++; this.sent = next; }
-    const handles = [...used].map(key => this.images.get(key)!.id).sort();
+    const handles = [...used].map(key => (this.images.get(key) ?? this.videos.get(key))!.id).sort();
     const live = handles.join("\n");
     const liveChanged = live !== this.live;
     this.live = live;

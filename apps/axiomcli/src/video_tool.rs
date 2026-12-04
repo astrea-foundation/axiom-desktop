@@ -1,0 +1,519 @@
+//! Conversation-local attested video generation (reference-to-video + audio).
+use crate::{
+    AxiomError, Result,
+    app::AppEvent,
+    image_tool::valid_image_id,
+    policy::{Effect, ToolAccess},
+    provider::InferenceProvider,
+    tools::{Tool, ToolContext, ToolResult},
+};
+use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::{collections::BTreeSet, sync::Arc};
+use tokio_util::sync::CancellationToken;
+
+pub struct VideoGenerationTool {
+    pub provider: Arc<dyn InferenceProvider>,
+}
+
+pub(crate) fn configure_runtime_definition(
+    tool: &mut axiom_inference::ToolDefinition,
+    runtime: &axiom_inference::VideoRuntimePolicy,
+) {
+    if tool.function.name != "generate_video" {
+        return;
+    }
+    tool.function.parameters["properties"]["reference_image_ids"]["maxItems"] =
+        json!(runtime.max_references);
+    let price_note = runtime.price_microusd.map_or_else(String::new, |microusd| {
+        let cents = microusd / 10_000;
+        format!(
+            " Fixed price: ${}.{:02} per clip.",
+            cents / 100,
+            cents % 100
+        )
+    });
+    tool.function.description = format!(
+        "Create one {}×{} video clip with synchronized audio ({} frames at {} fps, ~5 seconds) from 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact conversation-local image IDs in reference_image_ids in order; refer to them in the prompt as <Picture 1> and <Picture 2>. Optionally pass opening_reference_id (must be one of reference_image_ids) to guide the opening frame.{price_note} The video appears automatically in the conversation; do not invent a download URL.",
+        runtime.width, runtime.height, runtime.frames, runtime.fps, runtime.max_references,
+    );
+}
+
+pub(crate) fn valid_mp4_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || bytes.len() > axiom_inference::MAX_GENERATED_VIDEO_BYTES {
+        return false;
+    }
+    if &bytes[4..8] != b"ftyp" {
+        return false;
+    }
+    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    box_size >= 12 && box_size <= bytes.len()
+}
+
+pub(crate) fn validate_generated_video(
+    video: &axiom_secure_client::GeneratedVideo,
+) -> Result<Vec<u8>> {
+    if video.request_id.len() != 32
+        || !video
+            .request_id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || !video.usage.response_verified
+        || !video.usage.settled
+        || video.mime_type != "video/mp4"
+    {
+        return Err(AxiomError::Storage(
+            "verified generated MP4 video required".into(),
+        ));
+    }
+    let raw = STANDARD
+        .decode(&video.data)
+        .map_err(|_| AxiomError::Storage("invalid video bytes".into()))?;
+    if !valid_mp4_bytes(&raw) {
+        return Err(AxiomError::Storage("invalid MP4 container".into()));
+    }
+    if hex::encode(Sha256::digest(&raw)) != video.sha256 {
+        return Err(AxiomError::Storage("video hash differs".into()));
+    }
+    Ok(raw)
+}
+
+async fn report_progress(
+    context: &ToolContext,
+    progress: axiom_inference::VideoGenerationProgress,
+) -> Result<()> {
+    if let Some(output) = &context.progress {
+        output
+            .events
+            .send(AppEvent::VideoGenerationProgress {
+                call_id: output.call_id.clone(),
+                progress,
+            })
+            .await
+            .map_err(|_| AxiomError::Cancelled)?;
+    }
+    Ok(())
+}
+
+fn video_result(video: axiom_secure_client::GeneratedVideo) -> Result<ToolResult> {
+    let _ = validate_generated_video(&video)?;
+    let video_id = format!("vid_{}", video.request_id);
+    let mut result = ToolResult::success(format!(
+        "Created one {}×{} video ({} frames at {} fps). Video ID: {video_id}. It is displayed in this conversation with audio. Cost: {} microUSD. Do not invent a download URL.",
+        video.width,
+        video.height,
+        video.frames,
+        video.fps,
+        video.usage.cost_microusd.as_deref().unwrap_or("unknown"),
+    ));
+    result.events.push(AppEvent::RequestUsageUpdated {
+        usage: video.usage.clone(),
+    });
+    result.events.push(AppEvent::VideoGenerated {
+        call_id: String::new(),
+        video: Box::new(video),
+    });
+    Ok(result)
+}
+
+#[async_trait]
+impl Tool for VideoGenerationTool {
+    fn name(&self) -> &'static str {
+        "generate_video"
+    }
+
+    fn description(&self) -> &'static str {
+        "Create one 768×768 video clip with audio (~5 seconds) from 1 or 2 conversation-local reference images only when the user explicitly requests a video. Supply exact conversation-local image IDs in reference_image_ids and refer to them as <Picture 1> and <Picture 2> in order. Optionally set opening_reference_id to one of those IDs to guide the opening frame. The video appears automatically in the conversation."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8192,
+                    "description": "Motion, scene, and audio instructions. Refer to reference_image_ids in order as <Picture 1> and <Picture 2>."
+                },
+                "reference_image_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "uniqueItems": true,
+                    "items": { "type": "string", "pattern": "^img_[0-9a-f]{32}$" },
+                    "description": "1 or 2 distinct conversation-local image IDs. First is <Picture 1>, second is <Picture 2>."
+                },
+                "opening_reference_id": {
+                    "type": "string",
+                    "pattern": "^img_[0-9a-f]{32}$",
+                    "description": "Optional image ID (must appear in reference_image_ids) to guide the opening frame."
+                }
+            },
+            "required": ["prompt", "reference_image_ids"],
+            "additionalProperties": false
+        })
+    }
+
+    fn access(&self) -> ToolAccess {
+        ToolAccess::Image
+    }
+
+    fn effects(&self, _: &ToolContext, _: &Value) -> Result<Vec<Effect>> {
+        Ok(vec![])
+    }
+
+    async fn execute(
+        &self,
+        context: &ToolContext,
+        arguments: Value,
+        cancellation: CancellationToken,
+    ) -> Result<ToolResult> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Arguments {
+            prompt: String,
+            reference_image_ids: Vec<String>,
+            #[serde(default)]
+            opening_reference_id: Option<String>,
+        }
+        let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
+            AxiomError::Tool(
+                "generate_video requires a prompt and 1 or 2 conversation-local reference_image_ids"
+                    .into(),
+            )
+        })?;
+        if args.prompt.trim().is_empty() || args.prompt.len() > 8192 {
+            return Err(AxiomError::Tool(
+                "Video instructions must contain 1–8192 UTF-8 bytes.".into(),
+            ));
+        }
+        let runtime = self
+            .provider
+            .video_capabilities(cancellation.child_token())
+            .await?;
+        runtime
+            .validate()
+            .map_err(|e| AxiomError::Provider(e.into()))?;
+        if args.reference_image_ids.is_empty()
+            || args.reference_image_ids.len() > runtime.max_references
+        {
+            return Err(AxiomError::Tool(format!(
+                "Provide 1 to {} reference images from this conversation.",
+                runtime.max_references
+            )));
+        }
+        let mut unique = BTreeSet::new();
+        let mut sources = Vec::with_capacity(args.reference_image_ids.len());
+        for id in &args.reference_image_ids {
+            if !valid_image_id(id) || !unique.insert(id.as_str()) {
+                return Err(AxiomError::Tool(
+                    "Use distinct valid image IDs from this conversation.".into(),
+                ));
+            }
+            sources.push(context.images.resolve(id)?);
+        }
+        let opening_reference_index = if let Some(opening_id) = args.opening_reference_id.as_deref()
+        {
+            if !valid_image_id(opening_id) {
+                return Err(AxiomError::Tool(
+                    "opening_reference_id must be a valid conversation image ID.".into(),
+                ));
+            }
+            let Some(index) = args
+                .reference_image_ids
+                .iter()
+                .position(|id| id == opening_id)
+            else {
+                return Err(AxiomError::Tool(
+                    "opening_reference_id must match one of the supplied reference_image_ids."
+                        .into(),
+                ));
+            };
+            Some(u32::try_from(index).unwrap_or(0))
+        } else {
+            None
+        };
+        for tail in args.prompt.split("<Picture ").skip(1) {
+            let Some((label, _)) = tail.split_once('>') else {
+                continue;
+            };
+            if label.is_empty() || !label.bytes().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            let index = label.parse::<usize>().unwrap_or(0);
+            if index == 0 || index > sources.len() || index.to_string() != label {
+                return Err(AxiomError::Tool(
+                    "Each <Picture N> label must refer to the supplied reference_image_ids.".into(),
+                ));
+            }
+        }
+        let references = sources
+            .iter()
+            .map(|source| (source.id.as_str(), source.image.as_ref()))
+            .collect::<Vec<_>>();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
+        let request = axiom_inference::VideoGenerationRequest {
+            chat_model_id: &context.model_id,
+            prompt: &args.prompt,
+            references: &references,
+            opening_reference_index,
+            seed: None,
+            allow_long_queue: true,
+        };
+        let operation =
+            self.provider
+                .video_request_with_progress(request, sender, cancellation.clone());
+        tokio::pin!(operation);
+        let mut open = true;
+        let video = loop {
+            tokio::select! {
+                result = &mut operation => {
+                    while let Ok(progress) = receiver.try_recv() {
+                        report_progress(context, progress).await?;
+                    }
+                    break result?;
+                }
+                update = receiver.recv(), if open => {
+                    if let Some(progress) = update {
+                        report_progress(context, progress).await?;
+                    } else {
+                        open = false;
+                    }
+                }
+            }
+        };
+        video_result(video)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{PermissionProfile, SessionId},
+        image_tool::ImageCatalog,
+        provider::InferenceProvider,
+    };
+    use tokio::sync::mpsc;
+
+    struct DummyVideoProvider {
+        dispatched: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl InferenceProvider for DummyVideoProvider {
+        async fn video_capabilities(
+            &self,
+            _cancellation: CancellationToken,
+        ) -> Result<axiom_inference::VideoRuntimePolicy> {
+            Ok(axiom_inference::VideoRuntimePolicy::default())
+        }
+
+        async fn video_request_with_progress(
+            &self,
+            _request: axiom_inference::VideoGenerationRequest<'_>,
+            _progress: mpsc::Sender<axiom_inference::VideoGenerationProgress>,
+            _cancellation: CancellationToken,
+        ) -> Result<axiom_secure_client::GeneratedVideo> {
+            self.dispatched
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Err(AxiomError::Provider("unexpected dispatch".into()))
+        }
+
+        async fn stream(
+            &self,
+            _request: axiom_inference::InferenceRequest,
+            _events: mpsc::Sender<axiom_inference::ProviderEvent>,
+            _cancellation: CancellationToken,
+        ) -> Result<axiom_inference::AssistantTurn> {
+            Err(AxiomError::Provider("unused".into()))
+        }
+    }
+
+    #[test]
+    fn mp4_header_validation_accepts_ftyp_and_rejects_arbitrary_bytes() {
+        let mut valid = vec![0, 0, 0, 20];
+        valid.extend_from_slice(b"ftypisom\0\0\x02\0isom");
+        assert!(valid_mp4_bytes(&valid));
+        assert!(!valid_mp4_bytes(b"not-an-mp4-payload"));
+        assert!(!valid_mp4_bytes(&valid[..8]));
+    }
+
+    #[tokio::test]
+    async fn video_tool_rejects_foreign_duplicate_and_mismatched_opening_references_pre_dispatch() {
+        let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tool = VideoGenerationTool {
+            provider: Arc::new(DummyVideoProvider {
+                dispatched: Arc::clone(&dispatched),
+            }),
+        };
+        let context = ToolContext {
+            session_id: SessionId::new(),
+            model_id: "near-model".into(),
+            cwd: std::env::temp_dir(),
+            permission_profile: PermissionProfile::Web,
+            images: ImageCatalog::default(),
+            progress: None,
+        };
+        let foreign = format!("img_{}", "aa".repeat(16));
+        for args in [
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": []}),
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign]}),
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign, foreign]}),
+        ] {
+            assert!(
+                tool.execute(&context, args, CancellationToken::new())
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn video_storage_persists_mp4_out_of_line_and_projects_lazy_video_resource() {
+        use crate::app::{AppCommand, Origin, Runtime, TurnId};
+        use crate::session::SessionStore;
+
+        let runtime = Runtime::new(64);
+        let store = SessionStore::in_memory().unwrap();
+        let session_id = SessionId::new();
+        let turn_id = TurnId::new();
+        store
+            .append_all(
+                &runtime
+                    .dispatch(AppCommand::CreateSession {
+                        session_id: session_id.clone(),
+                        cwd: std::env::temp_dir(),
+                        origin: Origin::Test,
+                        profile: PermissionProfile::Web,
+                    })
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .append_all(
+                &runtime
+                    .dispatch(AppCommand::StartVideoGeneration {
+                        session_id: session_id.clone(),
+                        turn_id: turn_id.clone(),
+                    })
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+        let mut mp4 = vec![0, 0, 0, 20];
+        mp4.extend_from_slice(b"ftypisom\0\0\x02\0isom");
+        let sha256 = hex::encode(Sha256::digest(&mp4));
+        let video = axiom_secure_client::GeneratedVideo {
+            request_id: "aa".repeat(16),
+            data: STANDARD.encode(&mp4),
+            mime_type: "video/mp4".into(),
+            width: 768,
+            height: 768,
+            frames: 124,
+            fps: 24,
+            seed: 7,
+            sha256: sha256.clone(),
+            source_image_ids: vec![format!("img_{}", "bb".repeat(16))],
+            opening_reference_id: Some(format!("img_{}", "bb".repeat(16))),
+            chat_model_id: Some("direct:qwen3.8-27b".into()),
+            evidence: axiom_secure_client::SecurityEvidence {
+                state: axiom_secure_client::SecurityState::Verified,
+                provider_id: "axiom-direct".into(),
+                model_id: "direct:video-generation".into(),
+                attestation_protocol: "axiom-snp-nvidia-v1".into(),
+                e2ee_protocol: "axiom-pool-v2".into(),
+                e2ee_encryption_version: 1,
+                trust_policy_version: "1".into(),
+                verified_at_unix_seconds: 1,
+                attestation_generation: Some(1),
+                hard_expires_at_unix_seconds: Some(2),
+                model_key_fingerprint: "cc".repeat(32),
+                tls_spki_fingerprint: None,
+                checks: Vec::new(),
+                provider_claims: Vec::new(),
+                workload_manifest: None,
+            },
+            usage: axiom_inference::RequestUsage {
+                request_id: "aa".repeat(16),
+                model_id: "direct:video-generation".into(),
+                provider_id: "axiom-direct".into(),
+                settled: true,
+                response_verified: true,
+                ..Default::default()
+            },
+        };
+        let call_id = "video_call_1".to_owned();
+        for event in [
+            AppEvent::ToolProposed {
+                mcp_source: None,
+                turn_id: turn_id.clone(),
+                call_id: call_id.clone(),
+                name: "generate_video".into(),
+                arguments: json!({"prompt": "animate <Picture 1>", "reference_image_ids": [format!("img_{}", "bb".repeat(16))]}),
+            },
+            AppEvent::ToolStarted {
+                call_id: call_id.clone(),
+                name: "generate_video".into(),
+            },
+            AppEvent::VideoGenerationProgress {
+                call_id: call_id.clone(),
+                progress: axiom_inference::VideoGenerationProgress {
+                    stage: axiom_inference::VideoGenerationStage::Generating,
+                    percent: 50,
+                },
+            },
+            AppEvent::VideoGenerated {
+                call_id: call_id.clone(),
+                video: Box::new(video.clone()),
+            },
+            AppEvent::ToolCompleted {
+                call_id: call_id.clone(),
+                success: true,
+            },
+        ] {
+            let env = runtime
+                .emit_for_turn(session_id.clone(), &turn_id, event)
+                .await
+                .unwrap();
+            store.append(&env).unwrap();
+        }
+        store
+            .append_all(
+                &runtime
+                    .dispatch(AppCommand::FinishTurn {
+                        session_id: session_id.clone(),
+                        turn_id,
+                    })
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+
+        let page = store
+            .thread_page_with_image_resources(&session_id, None, None, 50)
+            .unwrap();
+        let tool_item = page
+            .items
+            .iter()
+            .find(|item| item.external_id.as_deref() == Some(call_id.as_str()))
+            .unwrap();
+        let video_block = &tool_item.metadata["content"][0]["content"];
+        assert_eq!(video_block["type"], "video");
+        assert!(video_block.get("data").is_none());
+        assert_eq!(video_block["videoResource"]["sha256"], sha256);
+
+        let loaded = store
+            .generated_video(&session_id, &call_id, &sha256)
+            .unwrap();
+        assert_eq!(loaded.data, video.data);
+        assert_eq!(loaded.frames, 124);
+        assert_eq!(loaded.fps, 24);
+    }
+}
