@@ -9,6 +9,15 @@ import test from 'node:test';
 const desktop = fileURLToPath(new URL('..', import.meta.url));
 const posix = process.platform !== 'win32';
 
+test('the packaged renderer can play conversation-local video blobs', () => {
+  const html = readFileSync(path.join(desktop, 'src/renderer/index.html'), 'utf8');
+  const policy = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i.exec(html)?.[1];
+  assert.ok(policy, 'renderer content policy is present');
+  const directives = policy.split(';').map(directive => directive.trim().split(/\s+/));
+  const media = directives.find(([name]) => name === 'media-src')?.slice(1);
+  assert.deepEqual(media?.sort(), ["'self'", 'blob:']);
+});
+
 test('AppImage CLI bypasses Electron and preserves arguments and exit status', { skip: !posix }, () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'axiom package '));
   try {
