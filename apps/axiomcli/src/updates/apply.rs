@@ -150,11 +150,6 @@ fn exclusive(job: &Job) -> anyhow::Result<File> {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 fn install(job: &Job, artifact: &Path) -> anyhow::Result<()> {
     let owner = &job.installation;
     match owner.format.as_str() {
@@ -211,30 +206,14 @@ fn install(job: &Job, artifact: &Path) -> anyhow::Result<()> {
         }
         #[cfg(target_os = "macos")]
         "pkg" => {
-            let path = artifact.to_str().context("Invalid installer path")?;
-            ensure!(
-                !path.chars().any(char::is_control),
-                "Invalid installer path"
-            );
-            let command = format!("/usr/sbin/installer -pkg {} -target /", shell_quote(path));
-            let script = format!(
-                "do shell script {} with administrator privileges",
-                serde_json::to_string(&command)?
-            );
-            ensure!(
-                Command::new("/usr/bin/osascript")
-                    .args(["-e", &script])
-                    .status()?
-                    .success(),
-                "Package installation was cancelled or failed"
-            );
+            super::macos::install_pkg(job, artifact)?;
         }
         _ => anyhow::bail!("This package cannot be installed automatically"),
     }
     Ok(())
 }
 
-fn cli_command(job: &Job) -> Command {
+pub(super) fn cli_command(job: &Job) -> Command {
     if let Some(image) = &job.installation.app_image {
         let mut command = Command::new(image);
         command

@@ -67,7 +67,7 @@ uuid = { version = "1.18.1", features = ["v4", "serde"] }
 zeroize = "1.8.2"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", features = ["process", "signal"] }
+nix = { version = "0.31.3", features = ["fs", "process", "signal", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10.1"

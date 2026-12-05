@@ -1,8 +1,22 @@
 #!/bin/sh
 set -eu
-volume=${3:-/}
+volume="${3:-/}"
+volume="${volume%/}"
+app="$volume/Applications/Axiom.app"
 target=/Applications/Axiom.app/Contents/Resources/bin/axiomcli
-test -x "$volume/$target"
+test -x "$volume$target"
 mkdir -p "$volume/usr/local/bin"
 ln -sfn "$target" "$volume/usr/local/bin/axiomcli"
+# Allow local administrators to swap Axiom.app in user space on subsequent
+# updates without invoking AppleScript administrator elevation. Keep files and
+# Mach-O binaries non-group-writable and never follow symlinks.
+if [ -d "$app" ] && [ ! -L "$app" ]; then
+  owner="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+  if [ -n "$owner" ] && [ "$owner" != "root" ] && id -Gn "$owner" 2>/dev/null | tr ' ' '\n' | grep -qx admin; then
+    chown -Rh "$owner:admin" "$app"
+  else
+    chgrp -Rh admin "$app"
+  fi
+  find "$app" -type d -exec chmod g+rwx {} +
+fi
 echo "Axiom and axiomcli are installed. Open a terminal and run axiomcli."

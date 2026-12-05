@@ -106,7 +106,25 @@ try {
       installed,process.env.AXIOM_DIRECT_BUNDLE,runtimeOptions);
     const scripts = path.join(temporary,'scripts'); await mkdir(scripts);
     await writeFile(path.join(scripts,'preinstall'), '#!/bin/sh\nset -eu\nfor n in axiomcli axiom-proxy; do p=/usr/local/bin/$n; if [ -e "$p" ] || [ -L "$p" ]; then [ -L "$p" ] && [ "$(readlink "$p")" = "/usr/local/lib/axiom-cli/bin/$n" ] || { echo "$p belongs to another installation" >&2; exit 1; }; fi; done\n');
-    await writeFile(path.join(scripts,'postinstall'), '#!/bin/sh\nset -eu\nmkdir -p /usr/local/bin\nfor n in axiomcli axiom-proxy; do ln -sfn /usr/local/lib/axiom-cli/bin/$n /usr/local/bin/$n; done\n');
+    await writeFile(path.join(scripts,'postinstall'), [
+      '#!/bin/sh',
+      'set -eu',
+      'volume="${3:-/}"',
+      'volume="${volume%/}"',
+      'root="$volume/usr/local/lib/axiom-cli"',
+      'mkdir -p "$volume/usr/local/bin"',
+      'for n in axiomcli axiom-proxy; do ln -sfn "/usr/local/lib/axiom-cli/bin/$n" "$volume/usr/local/bin/$n"; done',
+      'if [ -d "$root" ] && [ ! -L "$root" ]; then',
+      '  owner="$(stat -f \'%Su\' /dev/console 2>/dev/null || true)"',
+      '  if [ -n "$owner" ] && [ "$owner" != "root" ] && id -Gn "$owner" 2>/dev/null | tr \' \' \'\\n\' | grep -qx admin; then',
+      '    chown -Rh "$owner:admin" "$root"',
+      '  else',
+      '    chgrp -Rh admin "$root"',
+      '  fi',
+      '  find "$root" -type d -exec chmod g+rwx {} +',
+      'fi',
+      '',
+    ].join('\n'));
     for (const name of ['preinstall','postinstall']) await chmod(path.join(scripts,name),0o755);
     let identities = '';
     if (!unsigned) identities = run('security',['find-identity','-v'],{stdio:'pipe',encoding:'utf8'}).stdout;
