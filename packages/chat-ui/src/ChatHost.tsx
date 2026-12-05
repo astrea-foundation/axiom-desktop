@@ -13,15 +13,12 @@ export interface ConversationImage {
 
 export interface ChatHost {
   chrome?: { isMac: boolean; fullScreen: boolean; trafficLightInsetClass: string };
-  videoCapabilities?: { enabled: boolean; priceMicrousd?: number | null };
   getAttachments?(threadId: string, userItemId: string): Promise<{ attachments: PromptAttachment[] }>;
   regenerateImage?(threadId: string, callId: string): Promise<{ callId: string }>;
   /** Resolve a conversation-local `img_…` ID to the exact image that image tools receive. */
   resolveImage?(threadId: string, imageId: string): Promise<ConversationImage>;
   loadGeneratedImage?(assetId: string): Promise<{ imageUrl: string; width: number; height: number }>;
   releaseGeneratedImage?(assetId: string): void;
-  generateVideo?(threadId: string, prompt: string, referenceImageIds: string[], openingReferenceId?: string): Promise<{ callId: string }>;
-  regenerateVideo?(threadId: string, callId: string): Promise<{ callId: string }>;
   loadGeneratedVideo?(assetId: string): Promise<{ videoUrl: string; width: number; height: number; frames: number; fps: number }>;
   releaseGeneratedVideo?(assetId: string): void;
   usageSummary?(accountId: string, request: Pick<UsageSummaryRequest, 'period' | 'timezone'>): Promise<{ summary: UsageSummary }>;

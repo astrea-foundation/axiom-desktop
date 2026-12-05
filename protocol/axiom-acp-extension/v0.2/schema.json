@@ -1724,6 +1724,16 @@
             "string",
             "null"
           ]
+        },
+        "aspectRatio": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoAspectRatio"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -1731,6 +1741,14 @@
         "threadId",
         "prompt",
         "referenceImageIds"
+      ]
+    },
+    "VideoAspectRatio": {
+      "type": "string",
+      "enum": [
+        "1:1",
+        "16:9",
+        "9:16"
       ]
     },
     "GenerateVideoResponse": {
@@ -1849,6 +1867,12 @@
         "videoGeneration": {
           "type": "boolean",
           "default": false
+        },
+        "videoAspectRatios": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VideoAspectRatio"
+          }
         },
         "videoPriceMicrousd": {
           "type": [

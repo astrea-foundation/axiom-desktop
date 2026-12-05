@@ -260,10 +260,6 @@ export class AgentSidecar {
 
   getAttachments(threadId: string, userItemId: string) { return this.requireClient().getAttachments(threadId, userItemId); }
   regenerateImage(threadId: string, callId: string) { return this.requireClient().regenerateImage(threadId, callId); }
-  generateVideo(threadId: string, prompt: string, referenceImageIds: string[], openingReferenceId?: string) {
-    return this.requireClient().generateVideo(threadId, prompt, referenceImageIds, openingReferenceId);
-  }
-  regenerateVideo(threadId: string, callId: string) { return this.requireClient().regenerateVideo(threadId, callId); }
   continueSession(threadId: string, webEnabled: boolean, agentRevision: number, mcpRevision?: number) {
     return this.requireClient().continueSession(threadId, webEnabled, agentRevision, mcpRevision);
   }

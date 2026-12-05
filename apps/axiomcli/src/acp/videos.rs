@@ -1,5 +1,4 @@
-//! Explicit user-requested video reads, generation ("Make video"), and
-//! regeneration ("Try another seed") scoped strictly to one conversation.
+//! Conversation-local video reads and legacy direct generation requests.
 use super::{
     APP_EVENT_QUEUE_CAPACITY, AppCommand, AppEvent, Client, ConnectionTo, EventDelivery,
     ExtensionFeature, FrontendKind, Responder, ServerContext, SessionWork, SessionWorkKind, TurnId,
@@ -114,6 +113,13 @@ fn recipe(
         "prompt": prompt,
         "reference_image_ids": video.source_image_ids,
     });
+    if let Some(ratio) = arguments.get("aspect_ratio") {
+        let ratio: axiom_inference::VideoAspectRatio = serde_json::from_value(ratio.clone())
+            .map_err(|_| {
+                crate::AxiomError::Tool("The saved video aspect ratio is invalid.".into())
+            })?;
+        payload["aspect_ratio"] = serde_json::json!(ratio);
+    }
     if let Some(opening_id) = &video.opening_reference_id {
         payload["opening_reference_id"] = serde_json::json!(opening_id);
     }
@@ -349,6 +355,9 @@ pub(super) async fn generate(
     });
     if let Some(opening) = request.opening_reference_id {
         arguments["opening_reference_id"] = serde_json::json!(opening);
+    }
+    if let Some(ratio) = request.aspect_ratio {
+        arguments["aspect_ratio"] = serde_json::json!(ratio);
     }
     run_video_turn(
         context,

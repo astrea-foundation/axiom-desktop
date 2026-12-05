@@ -1056,16 +1056,19 @@ impl DirectProvider {
             .as_millis()
             .to_string();
         if let Some(tx) = &progress {
-            let queued = axiom_inference::VideoGenerationProgress {
-                stage: axiom_inference::VideoGenerationStage::Queued,
-                percent: 0,
-            };
+            let queued = axiom_inference::VideoGenerationProgress::queued(None);
             tokio::select! {
                 () = cancel.cancelled() => return Err(SecureClientError::cancelled()),
                 _ = tx.send(queued) => {}
             }
         }
-        let runtime = self.video_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        video_runtime_with_policy_for(&cfg, policy)?;
+        let preset = video_preset(
+            cfg.video_multi_aspect,
+            request.aspect_ratio,
+            request.duration_seconds,
+        )?;
         let mut references = Vec::with_capacity(request.references.len());
         let mut source_image_ids = Vec::with_capacity(request.references.len());
         for (id, image) in request.references {
@@ -1088,7 +1091,6 @@ impl DirectProvider {
         let seed = request
             .seed
             .unwrap_or_else(|| rand_core::RngCore::next_u32(&mut rand_core::OsRng));
-        let preset = axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1;
         let spec = preset.spec();
         let input = Input::Video {
             prompt: request.prompt.into(),
@@ -1098,7 +1100,6 @@ impl DirectProvider {
             seed,
         };
         let input_bytes = request_input_budget(&input)?;
-        let (cfg, client) = self.active_client().await?;
         let retry_until = Instant::now() + VIDEO_ADMISSION_WAIT;
         let wait_until = now() + VIDEO_ADMISSION_WAIT.as_secs();
         let logical_request_id = axiom_pool_protocol::random_id();
@@ -1166,17 +1167,34 @@ impl DirectProvider {
                 let client = Arc::clone(&client);
                 let request_id = logical_request_id.as_str();
                 let cancel = cancel.clone();
+                let progress = progress.as_ref();
                 async move {
-                    let queued = tokio::time::timeout_at(
+                    use axiom_pool_client::direct::QueueStatus;
+                    let status = tokio::time::timeout_at(
                         retry_until,
-                        client.video_queue_turn(request_id, wait_until, &cancel),
+                        client.video_queue_status(request_id, wait_until, &cancel),
                     )
                     .await
-                    .map_err(|_| CapacityUnavailable::QueuedVideo)??;
-                    if queued {
-                        execute(Some(retry_until)).await.map(Ok)
-                    } else {
-                        Ok(execute(None).await)
+                    .map_err(|_| CapacityUnavailable::QueuedVideo)?;
+                    if let Some(tx) = progress {
+                        let queue = match &status {
+                            Ok(QueueStatus::Waiting {
+                                position: Some(position),
+                                estimated_wait_seconds,
+                            }) => Some(axiom_inference::VideoQueueEstimate {
+                                position: *position,
+                                estimated_wait_seconds: *estimated_wait_seconds,
+                            }),
+                            _ => None,
+                        };
+                        let _ = tx
+                            .send(axiom_inference::VideoGenerationProgress::queued(queue))
+                            .await;
+                    }
+                    match status? {
+                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedVideo.into()),
+                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
+                        QueueStatus::Disabled => Ok(execute(None).await),
                     }
                 }
             })
@@ -1223,10 +1241,10 @@ impl DirectProvider {
             request_id: request_id.clone(),
             data,
             mime_type: "video/mp4".into(),
-            width: runtime.width,
-            height: runtime.height,
-            frames: runtime.frames,
-            fps: runtime.fps,
+            width: spec.width,
+            height: spec.height,
+            frames: spec.frames,
+            fps: spec.fps,
             seed,
             sha256: axiom_pool_protocol::sha256(&bytes),
             source_image_ids,
@@ -1293,11 +1311,13 @@ fn video_progress(
             VideoGenerationProgress {
                 stage: VideoGenerationStage::Generating,
                 percent: u8::try_from(1 + step * 94 / total)?,
+                queue: None,
             }
         }
         "video_manifest" => VideoGenerationProgress {
             stage: VideoGenerationStage::Finishing,
             percent: 99,
+            queue: None,
         },
         _ => return Ok(None),
     };
@@ -1368,6 +1388,33 @@ pub(crate) fn image_runtime_with_policy_for(
     Ok(runtime)
 }
 
+fn video_preset(
+    multi_aspect: bool,
+    ratio: axiom_inference::VideoAspectRatio,
+    duration_seconds: Option<u32>,
+) -> Result<axiom_pool_protocol::video::VideoPreset> {
+    use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
+    use axiom_pool_protocol::video::VideoPreset;
+    let preset = match (multi_aspect, ratio) {
+        (true, Square) => VideoPreset::Square5s,
+        (true, Landscape) => VideoPreset::Landscape5s,
+        (true, Portrait) => VideoPreset::Portrait5s,
+        (false, Square) => VideoPreset::H3Ref2va768V1,
+        (false, _) => {
+            return Err(SecureClientError::capability(
+                "This video worker supports only square clips.",
+            ));
+        }
+    };
+    let spec = preset.spec();
+    if duration_seconds.is_some_and(|seconds| seconds.checked_mul(spec.fps) != Some(spec.frames)) {
+        return Err(SecureClientError::capability(
+            "The requested video duration is unavailable on this worker.",
+        ));
+    }
+    Ok(preset)
+}
+
 pub(crate) fn installed_video_policy_for(
     cfg: &DirectConfig,
 ) -> Result<axiom_inference::VideoRuntimePolicy> {
@@ -1380,7 +1427,11 @@ pub(crate) fn installed_video_policy_for(
     let runtime = axiom_inference::VideoRuntimePolicy {
         price_microusd: video_price.map(|p| p.request_microusd),
         price_version: video_price.map(|p| p.version.clone()),
-        ..axiom_inference::VideoRuntimePolicy::default()
+        ..if cfg.video_multi_aspect {
+            axiom_inference::VideoRuntimePolicy::five_second_presets()
+        } else {
+            axiom_inference::VideoRuntimePolicy::default()
+        }
     };
     runtime.validate().map_err(SecureClientError::capability)?;
     Ok(runtime)
@@ -1936,6 +1987,34 @@ fn evidence(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn qualified_video_ratios_select_exact_area_and_duration() {
+        use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
+        for (ratio, width, height) in [
+            (Square, 768, 768),
+            (Portrait, 576, 1024),
+            (Landscape, 1024, 576),
+        ] {
+            let spec = super::video_preset(true, ratio, Some(5)).unwrap().spec();
+            assert_eq!(
+                (spec.width, spec.height, spec.frames, spec.fps),
+                (width, height, 120, 24)
+            );
+            assert_eq!(spec.width * spec.height, 768 * 768);
+        }
+        assert_eq!(
+            super::video_preset(false, Square, None)
+                .unwrap()
+                .spec()
+                .frames,
+            124
+        );
+        assert!(super::video_preset(false, Landscape, None).is_err());
+        assert!(super::video_preset(false, Portrait, None).is_err());
+        assert!(super::video_preset(false, Square, Some(5)).is_err());
+        assert!(super::video_preset(true, Portrait, Some(10)).is_err());
+    }
+
     use super::*;
     use crate::SecureClientConfig;
 
@@ -1957,10 +2036,7 @@ mod tests {
     #[test]
     fn authenticated_video_steps_advance_until_the_manifest() {
         use axiom_inference::{VideoGenerationProgress, VideoGenerationStage};
-        let mut previous = Some(VideoGenerationProgress {
-            stage: VideoGenerationStage::Queued,
-            percent: 0,
-        });
+        let mut previous = Some(VideoGenerationProgress::queued(None));
         for (step, expected) in [(0, 1), (1, 12), (4, 48), (8, 95)] {
             let mut frame = progress_frame("video_progress", 0);
             frame.data = serde_json::json!({"provisional":true,"step":step,"steps":8});

@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 #[serde(deny_unknown_fields)]
 struct Request {
     prompt: String,
+    preset: Option<VideoPreset>,
     references: Vec<PathBuf>,
     opening_reference_index: Option<u32>,
     seed: u32,
@@ -54,7 +55,11 @@ async fn main() -> Result<()> {
             InlineImage::from_reference_upload("image/png", &STANDARD.encode(std::fs::read(path)?))
         })
         .collect::<Result<Vec<_>>>()?;
-    let preset = VideoPreset::H3Ref2va768V1;
+    let preset = job.preset.unwrap_or(if cfg.video_multi_aspect {
+        VideoPreset::Square5s
+    } else {
+        VideoPreset::H3Ref2va768V1
+    });
     let limits = Limits {
         context_tokens: 1,
         output_tokens: 1,

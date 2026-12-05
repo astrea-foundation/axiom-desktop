@@ -209,6 +209,30 @@ impl ImageRuntimePolicy {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+pub enum VideoAspectRatio {
+    #[default]
+    #[serde(rename = "1:1")]
+    Square,
+    #[serde(rename = "16:9")]
+    Landscape,
+    #[serde(rename = "9:16")]
+    Portrait,
+}
+
+impl VideoAspectRatio {
+    #[must_use]
+    pub fn available(video_enabled: bool, multi_aspect: bool) -> &'static [Self] {
+        match (video_enabled, multi_aspect) {
+            (false, _) => &[],
+            (true, false) => &[Self::Square],
+            (true, true) => &[Self::Square, Self::Landscape, Self::Portrait],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VideoRuntimePolicy {
@@ -240,12 +264,35 @@ impl Default for VideoRuntimePolicy {
 }
 
 impl VideoRuntimePolicy {
+    #[must_use]
+    pub fn five_second_presets() -> Self {
+        Self {
+            preset: "h3-ref2va-1x1-5s-v2".into(),
+            frames: 120,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn aspect_ratios(&self) -> &'static [VideoAspectRatio] {
+        VideoAspectRatio::available(true, self.preset == "h3-ref2va-1x1-5s-v2")
+    }
+
+    /// Exact whole-second duration advertised by this worker, when available.
+    #[must_use]
+    pub fn duration_seconds(&self) -> Option<u32> {
+        self.frames
+            .checked_div(self.fps)
+            .filter(|seconds| *seconds * self.fps == self.frames)
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         let bad = "Unsupported video runtime policy. Update Axiom before generating.";
-        if self.preset != "h3-ref2va-768-v1"
-            || self.width != 768
+        if !matches!(
+            (self.preset.as_str(), self.frames),
+            ("h3-ref2va-768-v1", 124) | ("h3-ref2va-1x1-5s-v2", 120)
+        ) || self.width != 768
             || self.height != 768
-            || self.frames != 124
             || self.fps != 24
             || self.max_references != 2
         {
@@ -261,6 +308,8 @@ pub struct DirectMediaCapabilities {
     pub chat: bool,
     pub image_generation: bool,
     pub video_generation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_aspect_ratios: Vec<VideoAspectRatio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_price_microusd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

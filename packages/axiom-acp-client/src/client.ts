@@ -80,7 +80,6 @@ const EXTENSION_CAPABILITIES = {
     webConsent: 1,
     imageGeneration: 4,
     imageResources: 2,
-    videoGeneration: 1,
     videoResources: 1,
     steering: 1,
     messageRevision: 1,
@@ -183,7 +182,6 @@ export class AxiomAcpClient extends EventEmitter {
   private supportsImageRegeneration = false;
   private supportsImageResources = false;
   private supportsImageResolution = false;
-  private supportsVideoGeneration = false;
   private supportsVideoResources = false;
   private supportsCryptoInvoices = false;
   private supportsCreditBilling = false;
@@ -277,7 +275,6 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsImageRegeneration = (meta?.features?.imageGeneration ?? 0) >= 4;
     this.supportsImageResources = (meta?.features?.imageResources ?? 0) >= 1;
     this.supportsImageResolution = (meta?.features?.imageResources ?? 0) >= 2;
-    this.supportsVideoGeneration = (meta?.features?.videoGeneration ?? 0) >= 1;
     this.supportsVideoResources = (meta?.features?.videoResources ?? 0) >= 1;
     this.state.setImageGenerationAvailable(this.supportsImageGeneration);
     this.supportsCryptoInvoices = (meta?.features?.billing ?? 0) >= 5;
@@ -595,74 +592,6 @@ export class AxiomAcpClient extends EventEmitter {
       throw new ProtocolError("Conversation image identity differs");
     }
     return result;
-  }
-
-  async generateVideo(
-    threadId: string,
-    prompt: string,
-    referenceImageIds: string[],
-    openingReferenceId?: string,
-  ): Promise<{ callId: string }> {
-    if (!this.supportsVideoGeneration) throw new ProtocolError("Restart Axiom to generate videos.");
-    if (!threadId || threadId.length > 128 || !prompt.trim() || prompt.length > 8192) {
-      throw new ProtocolError("Invalid video request");
-    }
-    if (!Array.isArray(referenceImageIds) || referenceImageIds.length < 1 || referenceImageIds.length > 2
-      || referenceImageIds.some((id) => !/^img_[0-9a-f]{32}$/.test(id))) {
-      throw new ProtocolError("Invalid video reference images");
-    }
-    if (openingReferenceId !== undefined && !referenceImageIds.includes(openingReferenceId)) {
-      throw new ProtocolError("Opening reference must match one of the selected references");
-    }
-    if (this.state.snapshot().sessions[threadId]?.running) {
-      throw new ProtocolError("Wait for the current response or stop it first.");
-    }
-    const context = this.state.accountContextToken();
-    const cancellation = new AbortController();
-    this.pendingImageRequests.set(threadId, cancellation);
-    this.state.setRunning(threadId, true);
-    try {
-      const result = await this.process.request<{ callId: string }>(
-        "_axiom/video/generate",
-        {
-          threadId,
-          prompt,
-          referenceImageIds,
-          ...(openingReferenceId ? { openingReferenceId } : {}),
-        },
-        0,
-        cancellation.signal,
-      );
-      this.assertAccountContext(context);
-      return result;
-    } finally {
-      if (this.pendingImageRequests.get(threadId) === cancellation) this.pendingImageRequests.delete(threadId);
-      if (this.state.accountContextToken() === context) {
-        this.state.setRunning(threadId, false);
-        await this.refreshThread(threadId, true).catch(() => undefined);
-      }
-    }
-  }
-
-  async regenerateVideo(threadId: string, callId: string): Promise<{ callId: string }> {
-    if (!this.supportsVideoGeneration) throw new ProtocolError("Restart Axiom to regenerate videos.");
-    if (!callId || callId.length > 512 || !threadId || threadId.length > 128) throw new ProtocolError("Invalid video identity");
-    if (this.state.snapshot().sessions[threadId]?.running) throw new ProtocolError("Wait for the current response or stop it first.");
-    const context = this.state.accountContextToken();
-    const cancellation = new AbortController();
-    this.pendingImageRequests.set(threadId, cancellation);
-    this.state.setRunning(threadId, true);
-    try {
-      const result = await this.process.request<{ callId: string }>("_axiom/video/regenerate", { threadId, callId }, 0, cancellation.signal);
-      this.assertAccountContext(context);
-      return result;
-    } finally {
-      if (this.pendingImageRequests.get(threadId) === cancellation) this.pendingImageRequests.delete(threadId);
-      if (this.state.accountContextToken() === context) {
-        this.state.setRunning(threadId, false);
-        await this.refreshThread(threadId, true).catch(() => undefined);
-      }
-    }
   }
 
   async readVideo(threadId: string, callId: string, sha256: string): Promise<ReadVideoResponse> {

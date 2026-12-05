@@ -454,6 +454,11 @@ impl InferenceProvider for SecureAxiomProvider {
                 chat: direct.chat,
                 image_generation: direct.image_generation,
                 video_generation: direct.video_generation,
+                video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
+                    direct.video_generation,
+                    direct.video_multi_aspect,
+                )
+                .to_vec(),
                 video_price_microusd: direct
                     .video_generation
                     .then(|| video_price.map(|p| p.request_microusd))

@@ -3,7 +3,6 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ToolActivity } from "@axiom/axiom-acp-client";
-import { ChatHostProvider } from "@axiom/chat-ui/ChatHost";
 import { ToolCallCard } from "../src/renderer/src/components/ToolCallCard";
 import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, viewedImageId } from "../src/renderer/src/components/toolPresentation";
 
@@ -12,19 +11,21 @@ const search: ToolActivity = {
   input: { query: "current news" }, content: [], locations: [],
 };
 
-test("existing video cards follow the current generation capability for retries", () => {
-  const tool: ToolActivity = {
-    callId: "clip", title: "generate_video", kind: "other", status: "completed",
-    content: [{ type: "video", mimeType: "video/mp4", assetId: "saved-clip", width: 768, height: 768 }],
-    locations: [],
+test("video queue shows time to start only while waiting", () => {
+  const video: ToolActivity = {
+    callId: "video", name: "generate_video", title: "generate_video", kind: "other",
+    status: "in_progress", input: {}, content: [], locations: [],
   };
-  const card = createElement(ToolCallCard, { tool, threadId: "conversation" });
-  for (const enabled of [true, false]) {
-    const host = { videoCapabilities: { enabled }, regenerateVideo: async () => ({ callId: "retry" }) };
-    const html = renderToStaticMarkup(createElement(ChatHostProvider, { host, children: card }));
-    assert.match(html, /aria-label="Generated video"/);
-    assert.equal(html.includes('aria-label="Try another seed"'), enabled);
-  }
+  const queued = (position: number, estimatedWaitSeconds?: number): ToolActivity => ({
+    ...video, videoProgress: { stage: "queued", percent: 0, queue: { position, estimatedWaitSeconds } },
+  });
+  assert.equal(toolLabel(queued(2, 120)), "Video queue · #2 in line · About 2 min to start");
+  assert.equal(toolLabel(queued(1, 23)), "Video queue · Next in line · About 25 sec to start");
+  assert.equal(toolLabel(queued(1)), "Video queue · Next in line");
+  assert.equal(toolLabel({ ...video, videoProgress: { stage: "queued", percent: 0 } }), "Waiting for video GPU");
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ToolCallCard, { tool: queued(2, 120) })), /role="progressbar"/);
+  assert.doesNotMatch(toolLabel({ ...queued(2, 120), status: "cancelled" }), /in line|to start/);
+  assert.equal(toolLabel({ ...video, videoProgress: { stage: "generating", percent: 24 } }), "Generating video (24%)");
 });
 
 test("image sampling shows percentages, delivery is indeterminate, and completion clears progress", () => {

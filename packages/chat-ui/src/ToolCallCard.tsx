@@ -2,7 +2,7 @@
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
-import { generatedImageIdFromTool, imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, viewedImageId } from "./toolPresentation";
+import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, viewedImageId } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
 import { ImageRequestDetails, ViewedImageDetails } from "./ImageToolDetails";
@@ -15,12 +15,6 @@ const SENSITIVE_KEY = /authorization|api.?key|password|secret|token|cookie/i;
 
 type ToolImage = {type:"image"; mimeType:"image/png"; data?:string; imageUrl?:string; assetId?:string; width?:number; height?:number; providerId?:string};
 type ToolVideo = {type:"video"; mimeType:"video/mp4"; assetId?:string; width?:number; height?:number; frames?:number; fps?:number};
-
-function formatMicrousdPrice(microusd: number | null | undefined): string | null {
-  if (typeof microusd !== "number" || !Number.isSafeInteger(microusd) || microusd <= 0) return null;
-  const cents = Math.round(microusd / 10_000);
-  return `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
-}
 
 function videoBlock(value: unknown): ToolVideo | null {
   if (!value || typeof value !== "object") return null;
@@ -48,11 +42,9 @@ function imageBlock(value: unknown): ToolImage | null {
     ? image as ToolImage : null;
 }
 
-function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrousd, regenerationDisabled}: {
+function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
   image:ToolImage;
   onRegenerate?:()=>Promise<unknown>;
-  onMakeVideo?:(prompt: string)=>Promise<unknown>;
-  videoPriceMicrousd?: number | null;
   regenerationDisabled?:boolean;
 }) {
   const {data, imageUrl, assetId, width, height} = image;
@@ -65,12 +57,7 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
   const [preview, setPreview] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [regenerationError, setRegenerationError] = useState("");
-  const [makingVideoOpen, setMakingVideoOpen] = useState(false);
-  const [videoPrompt, setVideoPrompt] = useState("");
-  const [makingVideo, setMakingVideo] = useState(false);
-  const [videoError, setVideoError] = useState("");
   const [loaded, setLoaded] = useState<{identity:string;url:string;width:number;height:number} | null>(null);
-  const priceLabel = formatMicrousdPrice(videoPriceMicrousd);
   useEffect(() => {
     if (!assetId || !figure.current) return;
     if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
@@ -124,15 +111,8 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
         <p>{loadError}</p><button type="button" className="mt-2 underline" onClick={() => setLoadAttempt(value => value + 1)}>Retry loading image</button>
       </div> : visible || !assetId ? <span role="status" className="flex items-center gap-2 text-[12px]"><LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />Loading image…</span> : null}
     </div>}
-    {onRegenerate || onMakeVideo ? <div className="mt-2 flex items-center justify-end gap-2">
-      {onMakeVideo ? <button type="button" aria-label="Make video" disabled={makingVideo || regenerationDisabled}
-        title={priceLabel ? `Generate a 5s 768×768 video with audio (${priceLabel})` : "Generate a 5s 768×768 video with audio"}
-        onClick={() => { setMakingVideoOpen((open) => !open); setVideoError(""); }}
-        className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-40">
-        {makingVideo ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <Film size={13} />}
-        {makingVideo ? "Generating video…" : priceLabel ? `Make video (${priceLabel})` : "Make video"}
-      </button> : null}
-      {onRegenerate ? <button type="button" aria-label="Regenerate image" disabled={regenerating || regenerationDisabled}
+    {onRegenerate ? <div className="mt-2 flex items-center justify-end">
+      <button type="button" aria-label="Regenerate image" disabled={regenerating || regenerationDisabled}
         title="Generate a new image with the same prompt, references and size"
         onClick={() => {
           if (regenerating || regenerationDisabled) return;
@@ -142,39 +122,8 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
         }} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-40">
         {regenerating ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <RotateCcw size={13} />}
         {regenerating ? "Regenerating…" : "Regenerate"}
-      </button> : null}
+      </button>
     </div> : null}
-    {onMakeVideo && makingVideoOpen ? <form className="mt-2 flex flex-col gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--wash-row)] p-2.5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const trimmed = videoPrompt.trim();
-        if (!trimmed || makingVideo || regenerationDisabled) return;
-        setMakingVideo(true); setVideoError("");
-        void onMakeVideo(trimmed).then(() => {
-          setMakingVideoOpen(false);
-          setVideoPrompt("");
-        }).catch(() => setVideoError("Couldn’t start video generation. Check your balance or try again."))
-          .finally(() => setMakingVideo(false));
-      }}>
-      <textarea
-        rows={2}
-        value={videoPrompt}
-        onChange={(event) => setVideoPrompt(event.target.value)}
-        placeholder="Describe motion and audio for <Picture 1>…"
-        className="w-full resize-none rounded-md border border-[var(--color-border)] bg-[var(--color-bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--color-text-primary)] focus:outline-none"
-      />
-      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--color-text-tertiary)]">
-        <span>768×768 · ~5s with audio{priceLabel ? ` · Fixed price ${priceLabel}` : ""}</span>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => setMakingVideoOpen(false)} className="rounded px-2 py-1 hover:bg-[var(--wash-chip-hover)]">Cancel</button>
-          <button type="submit" disabled={!videoPrompt.trim() || makingVideo || regenerationDisabled}
-            className="rounded bg-[var(--color-text-primary)] px-2.5 py-1 font-medium text-[var(--color-bg-surface)] disabled:opacity-40">
-            Generate{priceLabel ? ` (${priceLabel})` : ""}
-          </button>
-        </div>
-      </div>
-    </form> : null}
-    {videoError ? <p role="alert" className="mt-1 text-[12px] text-[var(--color-danger-strong)]">{videoError}</p> : null}
     {regenerationError ? <p role="alert" className="mt-1 text-[12px] text-[var(--color-danger-strong)]">{regenerationError}</p> : null}
     <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
       <span>{image.providerId === "chutes" ? "Chutes" : "AstreaAI"}</span>{source ? <a href={source.url} download={downloadName}
@@ -184,11 +133,7 @@ function GeneratedToolImage({image, onRegenerate, onMakeVideo, videoPriceMicrous
   </figure>;
 }
 
-function GeneratedToolVideo({ video, onRegenerate, regenerationDisabled }: {
-  video: ToolVideo;
-  onRegenerate?: () => Promise<unknown>;
-  regenerationDisabled?: boolean;
-}) {
+function GeneratedToolVideo({ video }: { video: ToolVideo }) {
   const { assetId, width, height } = video;
   const host = useChatHost();
   const figure = useRef<HTMLElement>(null);
@@ -196,8 +141,6 @@ function GeneratedToolVideo({ video, onRegenerate, regenerationDisabled }: {
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [downloadName] = useState(() => `${crypto.randomUUID()}.mp4`);
-  const [regenerating, setRegenerating] = useState(false);
-  const [regenerationError, setRegenerationError] = useState("");
   const [loaded, setLoaded] = useState<{ identity: string; url: string; width: number; height: number } | null>(null);
 
   useEffect(() => {
@@ -263,28 +206,6 @@ function GeneratedToolVideo({ video, onRegenerate, regenerationDisabled }: {
           ) : null}
         </div>
       )}
-      {onRegenerate ? (
-        <div className="mt-2 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            aria-label="Try another seed"
-            disabled={regenerating || regenerationDisabled}
-            title="Generate a new video with the same prompt and references"
-            onClick={() => {
-              if (regenerating || regenerationDisabled) return;
-              setRegenerating(true); setRegenerationError("");
-              void onRegenerate()
-                .catch(() => setRegenerationError("Couldn’t regenerate this video. Check the result before trying again."))
-                .finally(() => setRegenerating(false));
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-40"
-          >
-            {regenerating ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <RotateCcw size={13} />}
-            {regenerating ? "Generating…" : "Try another seed"}
-          </button>
-        </div>
-      ) : null}
-      {regenerationError ? <p role="alert" className="mt-1 text-[12px] text-[var(--color-danger-strong)]">{regenerationError}</p> : null}
       <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
         <span>AstreaAI</span>
         {source ? (
@@ -358,6 +279,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const label = useMemo(() => toolLabel(tool), [tool]);
   const progress = toolImageProgress(tool);
   const videoProgress = toolVideoProgress(tool);
+  const videoQueued = videoProgress?.stage === "queued";
   const activeProgress = progress ?? videoProgress;
   const activeProgressKind = videoProgress ? "Video" : "Image";
   const sources = useMemo(() => toolSearchSources(tool), [tool]);
@@ -365,7 +287,6 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
     ? tool.content.map(imageBlock).filter((image): image is NonNullable<typeof image> => image !== null) : [];
   const videos = isVideoGenerationTool(tool) && tool.status === "completed"
     ? tool.content.map(videoBlock).filter((video): video is NonNullable<typeof video> => video !== null) : [];
-  const generatedImageId = useMemo(() => generatedImageIdFromTool(tool), [tool]);
   const remoteHost = mcpHost(tool.mcpSource?.destination);
   // Image tools get purpose-built details instead of their raw arguments and
   // tool-result text. A request's prompt stays viewable even if it failed.
@@ -389,7 +310,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const rowClass = "flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-left leading-5 text-[var(--color-text-secondary)]";
   const row = <>
     <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true">{toolIcon(tool)}</span>
-    <span className="min-w-0 truncate">{label}</span>
+    <span className={videoQueued ? "min-w-0 whitespace-normal" : "min-w-0 truncate"}>{label}</span>
     {tool.mcpSource ? <McpSourceLabel source={tool.mcpSource} /> : null}
     {sources ? <span className="shrink-0 text-[11px] text-[var(--color-text-tertiary)]">{sources.length} {sources.length === 1 ? "source" : "sources"}</span> : null}
     {hasDetails ? <ChevronDown aria-hidden="true" size={12} className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform ${open ? "rotate-0" : "-rotate-90"}`} /> : null}
@@ -409,7 +330,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         {row}
       </button> : <div className={rowClass} title={label}>{row}</div>}
       {activeProgress?.stage === "finishing" ? <LoadProgressBar label={`${activeProgressKind} generation progress`} valueText={videoProgress ? "Receiving video" : "Receiving image"}
-        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress ? <div role="progressbar" aria-label={`${activeProgressKind} generation progress`} aria-valuemin={0} aria-valuemax={100}
+        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress && !videoQueued ? <div role="progressbar" aria-label={`${activeProgressKind} generation progress`} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={activeProgress.percent} className="mx-1.5 mt-1 h-1 max-w-[32rem] overflow-hidden rounded-full bg-[var(--color-border)]">
         <div className="h-full rounded-full bg-[var(--color-text-secondary)] transition-[width] motion-reduce:transition-none" style={{width: `${activeProgress.percent}%`}} />
       </div> : null}
@@ -422,14 +343,8 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
       ) : null}
       {images.map((image,index)=><GeneratedToolImage key={index} image={image}
         regenerationDisabled={responseActive}
-        videoPriceMicrousd={host.videoCapabilities?.priceMicrousd}
-        onMakeVideo={threadId && generatedImageId && host.videoCapabilities?.enabled && host.generateVideo
-          ? (prompt) => host.generateVideo!(threadId, prompt, [generatedImageId], generatedImageId) : undefined}
         onRegenerate={threadId && host.regenerateImage ? () => host.regenerateImage!(threadId, tool.callId) : undefined} />)}
-      {videos.map((video, index) => <GeneratedToolVideo key={index} video={video}
-        regenerationDisabled={responseActive}
-        onRegenerate={threadId && host.videoCapabilities?.enabled && host.regenerateVideo
-          ? () => host.regenerateVideo!(threadId, tool.callId) : undefined} />)}
+      {videos.map((video, index) => <GeneratedToolVideo key={index} video={video} />)}
       {hasDetails && open && !imageDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 max-h-80 overflow-auto border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {remoteHost ? <div className="mb-2 space-y-1 pt-1 text-[12px] leading-5">

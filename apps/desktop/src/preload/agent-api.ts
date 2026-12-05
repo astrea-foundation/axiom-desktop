@@ -68,8 +68,6 @@ export interface AgentApi {
   resolveImage: (threadId: string, imageId: string) => Promise<ResolveImageResponse>;
   loadGeneratedImage: (assetId: string) => Promise<GeneratedImageUrl>;
   releaseGeneratedImage: (assetId: string) => void;
-  generateVideo: (threadId: string, prompt: string, referenceImageIds: string[], openingReferenceId?: string) => Promise<{ callId: string }>;
-  regenerateVideo: (threadId: string, callId: string) => Promise<{ callId: string }>;
   loadGeneratedVideo: (assetId: string) => Promise<GeneratedVideoUrl>;
   releaseGeneratedVideo: (assetId: string) => void;
   revisePrompt: (sessionId: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean, agentRevision: number, mcpRevision?: number) => Promise<PromptResult>;
@@ -197,8 +195,6 @@ export const agentApi: AgentApi = {
   resolveImage: (threadId, imageId) => invoke("image-resolve", threadId, imageId),
   loadGeneratedImage: (assetId) => stateImages.load(assetId, (context, id) => invoke<AgentImagePacket>("image-read", context, id)),
   releaseGeneratedImage: (assetId) => stateImages.release(assetId),
-  generateVideo: (threadId, prompt, referenceImageIds, openingReferenceId) => invoke("video-generate", threadId, prompt, referenceImageIds, openingReferenceId),
-  regenerateVideo: (threadId, callId) => invoke("video-regenerate", threadId, callId),
   loadGeneratedVideo: (assetId) => stateImages.loadVideo(assetId, (context, id) => invoke<AgentVideoPacket>("video-read", context, id)),
   releaseGeneratedVideo: (assetId) => stateImages.release(assetId),
   revisePrompt: (sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision) => invoke("prompt-revise", sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision),

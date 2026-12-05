@@ -257,6 +257,11 @@ pub(crate) fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
         chat: cfg.chat,
         image_generation: cfg.image_generation,
         video_generation: cfg.video_generation,
+        video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
+            cfg.video_generation,
+            cfg.video_multi_aspect,
+        )
+        .to_vec(),
         video_price_microusd: cfg
             .video_generation
             .then(|| video_price.map(|p| p.request_microusd))
@@ -574,6 +579,7 @@ mod tests {
             tools: false,
             image_generation: true,
             video_generation: true,
+            video_multi_aspect: true,
         };
         let signed = sign(&doc, key, DIRECT_CONFIG_DOMAIN).unwrap();
         serde_json::to_string(&signed).unwrap()
@@ -673,8 +679,14 @@ mod tests {
         );
         let caps = client.current_direct_capabilities();
         assert!(!caps.chat && caps.image_generation && caps.video_generation);
+        assert_eq!(
+            caps.video_aspect_ratios,
+            axiom_inference::VideoAspectRatio::available(true, true)
+        );
         assert_eq!(caps.video_price_microusd, Some(250_000));
         let video_policy = client.video_planning_policy().unwrap();
+        assert_eq!(video_policy.frames, 120);
+        assert_eq!(video_policy.aspect_ratios().len(), 3);
         assert_eq!(video_policy.price_microusd, Some(250_000));
 
         // 3. Restarting a client recovers persisted sequence=1 without network contact.

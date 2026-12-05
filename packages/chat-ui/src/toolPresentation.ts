@@ -104,20 +104,6 @@ export function isVideoGenerationTool(tool: ToolActivity): boolean {
   return toolName(tool) === "generate_video";
 }
 
-export function generatedImageIdFromTool(tool: ToolActivity): string | null {
-  if (!isImageGenerationTool(tool) || tool.status !== "completed") return null;
-  for (const entry of tool.content) {
-    const text = contentText(entry);
-    const match = text.match(/Image ID:\s*(img_[0-9a-f]{32})\b/);
-    if (match) return match[1]!;
-  }
-  const rawMeta = object(object(tool.content.find((e) => object(e)?.generated_image))?.generated_image);
-  if (typeof rawMeta?.requestId === "string" && /^[0-9a-f]{32}$/.test(rawMeta.requestId)) {
-    return `img_${rawMeta.requestId}`;
-  }
-  return null;
-}
-
 export function validImageId(value: unknown): value is string {
   return typeof value === "string" && IMAGE_ID.test(value);
 }
@@ -267,10 +253,15 @@ export function toolLabel(tool: ToolActivity): string {
   const vProgress = toolVideoProgress(tool);
   if (vProgress) {
     if (vProgress.stage === "finishing") label = "Receiving video…";
-    else {
-      if (vProgress.stage === "queued") label = "Waiting for video GPU";
-      label += ` (${vProgress.percent}%)`;
-    }
+    else if (vProgress.stage === "queued") {
+      const queue = vProgress.queue;
+      label = queue ? `Video queue · ${queue.position === 1 ? "Next in line" : `#${queue.position} in line`}` : "Waiting for video GPU";
+      const seconds = queue?.estimatedWaitSeconds;
+      if (seconds !== undefined) {
+        const wait = seconds < 60 ? `${Math.ceil(seconds / 5) * 5} sec` : `${Math.round(seconds / 60)} min`;
+        label += ` · About ${wait} to start`;
+      }
+    } else label += ` (${vProgress.percent}%)`;
   }
   return compact(label, 220);
 }

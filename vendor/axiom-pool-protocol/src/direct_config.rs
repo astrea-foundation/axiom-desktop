@@ -43,6 +43,9 @@ pub struct DirectClientConfigDocument {
     pub tools: bool,
     pub image_generation: bool,
     pub video_generation: bool,
+    /// The publisher qualified the five-second square, landscape and portrait presets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_multi_aspect: bool,
 }
 
 impl DirectClientConfigDocument {
@@ -104,6 +107,10 @@ impl DirectClientConfigDocument {
             price.validate()?;
         }
         self.image_price.validate()?;
+        ensure!(
+            !self.video_multi_aspect || self.video_generation,
+            "video presets require video generation"
+        );
         if self.video_generation {
             let price = self.video_price.as_ref().context("video price required")?;
             price.validate()?;
@@ -184,6 +191,7 @@ mod tests {
             tools: false,
             image_generation: true,
             video_generation: true,
+            video_multi_aspect: false,
         }
     }
 

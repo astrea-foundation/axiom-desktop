@@ -1,8 +1,7 @@
 import { Folder, PanelLeftOpen } from "lucide-react";
-import { ChatHostProvider, useChatHost } from "@axiom/chat-ui";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { isChatPreparation } from "@axiom/chat-core/account";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
 import { ChatView } from "./components/ChatView";
@@ -58,15 +57,7 @@ export function App() {
   const navigation = useConversationNavigation();
   const { surface, setSurface, activeThreadId, cancelThreadPreparation } = navigation;
   const catalog = useModelCatalog(agentState, navigation, setUiError);
-  const { models, unavailableModels, directCapabilities, modelId, effectiveReasoningEffort, modelCatalogError, modelStatusLabel, updateSettings } = catalog;
-  const baseHost = useChatHost();
-  const effectiveHost = useMemo(() => ({
-    ...baseHost,
-    videoCapabilities: {
-      enabled: Boolean(directCapabilities?.videoGeneration),
-      priceMicrousd: directCapabilities?.videoPriceMicrousd ?? null,
-    },
-  }), [baseHost, directCapabilities]);
+  const { models, unavailableModels, modelId, effectiveReasoningEffort, modelCatalogError, modelStatusLabel, updateSettings } = catalog;
   const closeAccountScreen = useCallback(() => setAccountScreen(null), []);
   useEffect(() => {
     if (accountScreenOpen) return;
@@ -214,7 +205,6 @@ export function App() {
   </div>;
 
   return (
-    <ChatHostProvider host={effectiveHost}>
     <div className="app-canvas flex h-full overflow-hidden p-2.5 text-[var(--color-text-primary)]">
       <TrafficLightGhost />
       {windowControlsCutout ? <WindowControls /> : null}
@@ -514,6 +504,5 @@ export function App() {
         />
       ) : null}
     </div>
-    </ChatHostProvider>
   );
 }

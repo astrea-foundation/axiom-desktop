@@ -359,6 +359,15 @@ the native diagnostic to the chat model. The model is instructed to briefly say
 not claim that the selected chat model cannot generate images or recommend
 switching models to resolve an image-service failure.
 
+To make a video, send a message in the chat with one or two reference images from that conversation. For example, “Animate this image as a vertical 9:16 clip with a slow camera tilt.” You can ask for another take in chat. Use **Save MP4** beneath a finished clip to download it.
+
+Workers with five-second presets support square (1:1), landscape (16:9), and portrait (9:16). Square is the default. The duration option is currently 5 seconds. Each completed five-second MP4 with audio costs $0.05 and contains 120 frames at 24 fps. Workers using the original preset produce a 768 × 768 clip lasting about five seconds.
+
+When a video request waits for a GPU, its tool row shows your place in
+the video queue. When the service can estimate the delay, the row also shows
+approximately how long until rendering starts. The estimate refreshes as the
+queue moves. Once rendering starts, the row switches to sampling progress.
+
 Opening an image-heavy conversation loads its messages and image dimensions
 first. Original generated images load as they approach the visible part of the
 conversation. Reserved image space keeps scrolling stable, and recently viewed

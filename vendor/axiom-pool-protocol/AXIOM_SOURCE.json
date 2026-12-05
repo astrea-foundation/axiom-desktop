@@ -6,7 +6,7 @@
     "Cargo.toml": "794b301e13a2d0d0934255644f771fec524f5ea201e553a2ea6b7be050363963",
     "src/authorization.rs": "7e8b9b264a1491da53c1bb02c8d844277609ce25a8fd237bb76be1e7f94f92f3",
     "src/crypto.rs": "44d631ed676328601e0cd43a9bdec6b4af6faf33d61626cdca16615f0a12e107",
-    "src/direct_config.rs": "9b93e953565dc592a2f231bb61955b9f284785009f46c17262251bf905145df4",
+    "src/direct_config.rs": "4ae8919f263084ed7f680b633bdbf349adfd2082bf9203cb453ce621629231e7",
     "src/frames.rs": "ba5dd1e0254f8fe4886decc0382ace7d442ce725f4be593cfdf10024b00c3e0b",
     "src/lib.rs": "af78eeebbdb50804f72612d7db327041d98fb43eda80ddaa8ca6f84097244f87",
     "src/pricing.rs": "5aff5c71081a6b196208278a2166d8203faef9dd154fea0359a74efdc9e0f4da",
@@ -14,7 +14,7 @@
     "src/test_support.rs": "b866fbb23082a7aae0ec43586d53945d2c5cdb5740456f9d6684e11f4c2da7ab",
     "src/tools.rs": "6698e2f818fdacf00befc5e3e20dc8efe2b254f3b8cbe2273df8c3564c06fd21",
     "src/types.rs": "44acaa86f2c9600a614a25dda2b6fb72f0c5f4ea57b4297d6f43decc2e21e1c8",
-    "src/video.rs": "96d59e5e2a211c1f8ae261816ddcf4fa4606691deb5e77ee1435b0a021759dce",
+    "src/video.rs": "d5f5f2c4fcb7e4991611f4a8dffbe6c789fa7ab0bc5751f27cd632cf78f4d97c",
     "src/vision.rs": "876108febd874801313296071ddb5779538f306ad7f5a48c2c25d38be532dfea",
     "examples/generate_vectors.rs": "574e4cfdbec81f69484b922d2b3d0acf21c61ba3f7894216e302f79812c13fdb"
   }

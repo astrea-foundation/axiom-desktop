@@ -1886,9 +1886,7 @@ impl ExtensionState {
         if features.image_generation >= 4 {
             mask |= ExtensionFeature::ImageRegeneration as u64;
         }
-        if features.video_generation >= 1 {
-            mask |= ExtensionFeature::VideoGeneration as u64;
-        }
+        // Direct video actions are disabled, including for clients that still request them.
         if features.video_resources >= 1 {
             mask |= ExtensionFeature::VideoResources as u64;
         }
@@ -2651,6 +2649,17 @@ mod tests {
         assert!(state.feature_enabled(ExtensionFeature::ImageGeneration));
         state.negotiate(None);
         assert!(!state.feature_enabled(ExtensionFeature::ImageGeneration));
+    }
+
+    #[test]
+    fn chat_only_video_generation_preserves_reads_for_older_clients() {
+        let state = ExtensionState::new();
+        let mut features = FeatureVersions::all();
+        assert_eq!(features.video_generation, 0);
+        features.video_generation = 1;
+        state.negotiate(Some(features));
+        assert!(!state.feature_enabled(ExtensionFeature::VideoGeneration));
+        assert!(state.feature_enabled(ExtensionFeature::VideoResources));
     }
 
     #[test]

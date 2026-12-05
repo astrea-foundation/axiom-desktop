@@ -125,7 +125,8 @@ impl FeatureVersions {
             web_consent: 1,
             image_generation: 4,
             image_resources: 2,
-            video_generation: 1,
+            // Desktop requests videos through the chat tool.
+            video_generation: 0,
             video_resources: 1,
             steering: 1,
             message_revision: 1,
@@ -1219,6 +1220,8 @@ pub struct GenerateVideoRequest {
     pub reference_image_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_reference_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<axiom_inference::VideoAspectRatio>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
@@ -1307,6 +1310,8 @@ pub struct DirectCapabilities {
     pub image_generation: bool,
     #[serde(default)]
     pub video_generation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_aspect_ratios: Vec<axiom_inference::VideoAspectRatio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_price_microusd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
