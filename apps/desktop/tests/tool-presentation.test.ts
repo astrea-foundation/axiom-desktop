@@ -3,7 +3,6 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ToolActivity } from "@axiom/axiom-acp-client";
-import { ChatHostProvider } from "@axiom/chat-ui/ChatHost";
 import { ToolCallCard } from "../src/renderer/src/components/ToolCallCard";
 import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, viewedImageId } from "../src/renderer/src/components/toolPresentation";
 
@@ -11,21 +10,6 @@ const search: ToolActivity = {
   callId: "search", title: "web_search", kind: "search", status: "completed",
   input: { query: "current news" }, content: [], locations: [],
 };
-
-test("existing video cards follow the current generation capability for retries", () => {
-  const tool: ToolActivity = {
-    callId: "clip", title: "generate_video", kind: "other", status: "completed",
-    content: [{ type: "video", mimeType: "video/mp4", assetId: "saved-clip", width: 768, height: 768 }],
-    locations: [],
-  };
-  const card = createElement(ToolCallCard, { tool, threadId: "conversation" });
-  for (const enabled of [true, false]) {
-    const host = { videoCapabilities: { enabled }, regenerateVideo: async () => ({ callId: "retry" }) };
-    const html = renderToStaticMarkup(createElement(ChatHostProvider, { host, children: card }));
-    assert.match(html, /aria-label="Generated video"/);
-    assert.equal(html.includes('aria-label="Try another seed"'), enabled);
-  }
-});
 
 test("video queue shows time to start only while waiting", () => {
   const video: ToolActivity = {

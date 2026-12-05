@@ -315,7 +315,7 @@ impl Tool for VideoGenerationTool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         app::{PermissionProfile, SessionId},
@@ -427,6 +427,51 @@ mod tests {
         assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    pub(crate) fn generated_fixture() -> axiom_secure_client::GeneratedVideo {
+        let mut mp4 = vec![0, 0, 0, 20];
+        mp4.extend_from_slice(b"ftypisom\0\0\x02\0isom");
+        let sha256 = hex::encode(Sha256::digest(&mp4));
+        axiom_secure_client::GeneratedVideo {
+            request_id: "aa".repeat(16),
+            data: STANDARD.encode(&mp4),
+            mime_type: "video/mp4".into(),
+            width: 768,
+            height: 768,
+            frames: 124,
+            fps: 24,
+            seed: 7,
+            sha256,
+            source_image_ids: vec![format!("img_{}", "bb".repeat(16))],
+            opening_reference_id: Some(format!("img_{}", "bb".repeat(16))),
+            chat_model_id: Some("direct:qwen3.8-27b".into()),
+            evidence: axiom_secure_client::SecurityEvidence {
+                state: axiom_secure_client::SecurityState::Verified,
+                provider_id: "axiom-direct".into(),
+                model_id: "direct:video-generation".into(),
+                attestation_protocol: "axiom-snp-nvidia-v1".into(),
+                e2ee_protocol: "axiom-pool-v2".into(),
+                e2ee_encryption_version: 1,
+                trust_policy_version: "1".into(),
+                verified_at_unix_seconds: 1,
+                attestation_generation: Some(1),
+                hard_expires_at_unix_seconds: Some(2),
+                model_key_fingerprint: "cc".repeat(32),
+                tls_spki_fingerprint: None,
+                checks: Vec::new(),
+                provider_claims: Vec::new(),
+                workload_manifest: None,
+            },
+            usage: axiom_inference::RequestUsage {
+                request_id: "aa".repeat(16),
+                model_id: "direct:video-generation".into(),
+                provider_id: "axiom-direct".into(),
+                settled: true,
+                response_verified: true,
+                ..Default::default()
+            },
+        }
+    }
+
     #[tokio::test]
     async fn video_storage_persists_mp4_out_of_line_and_projects_lazy_video_resource() {
         use crate::app::{AppCommand, Origin, Runtime, TurnId};
@@ -460,48 +505,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-        let mut mp4 = vec![0, 0, 0, 20];
-        mp4.extend_from_slice(b"ftypisom\0\0\x02\0isom");
-        let sha256 = hex::encode(Sha256::digest(&mp4));
-        let video = axiom_secure_client::GeneratedVideo {
-            request_id: "aa".repeat(16),
-            data: STANDARD.encode(&mp4),
-            mime_type: "video/mp4".into(),
-            width: 768,
-            height: 768,
-            frames: 124,
-            fps: 24,
-            seed: 7,
-            sha256: sha256.clone(),
-            source_image_ids: vec![format!("img_{}", "bb".repeat(16))],
-            opening_reference_id: Some(format!("img_{}", "bb".repeat(16))),
-            chat_model_id: Some("direct:qwen3.8-27b".into()),
-            evidence: axiom_secure_client::SecurityEvidence {
-                state: axiom_secure_client::SecurityState::Verified,
-                provider_id: "axiom-direct".into(),
-                model_id: "direct:video-generation".into(),
-                attestation_protocol: "axiom-snp-nvidia-v1".into(),
-                e2ee_protocol: "axiom-pool-v2".into(),
-                e2ee_encryption_version: 1,
-                trust_policy_version: "1".into(),
-                verified_at_unix_seconds: 1,
-                attestation_generation: Some(1),
-                hard_expires_at_unix_seconds: Some(2),
-                model_key_fingerprint: "cc".repeat(32),
-                tls_spki_fingerprint: None,
-                checks: Vec::new(),
-                provider_claims: Vec::new(),
-                workload_manifest: None,
-            },
-            usage: axiom_inference::RequestUsage {
-                request_id: "aa".repeat(16),
-                model_id: "direct:video-generation".into(),
-                provider_id: "axiom-direct".into(),
-                settled: true,
-                response_verified: true,
-                ..Default::default()
-            },
-        };
+        let video = generated_fixture();
         let call_id = "video_call_1".to_owned();
         let queued = axiom_inference::VideoGenerationProgress::queued(Some(
             axiom_inference::VideoQueueEstimate {
@@ -589,10 +593,10 @@ mod tests {
         let video_block = &tool_item.metadata["content"][0]["content"];
         assert_eq!(video_block["type"], "video");
         assert!(video_block.get("data").is_none());
-        assert_eq!(video_block["videoResource"]["sha256"], sha256);
+        assert_eq!(video_block["videoResource"]["sha256"], video.sha256);
 
         let loaded = store
-            .generated_video(&session_id, &call_id, &sha256)
+            .generated_video(&session_id, &call_id, &video.sha256)
             .unwrap();
         assert_eq!(loaded.data, video.data);
         assert_eq!(loaded.frames, 124);

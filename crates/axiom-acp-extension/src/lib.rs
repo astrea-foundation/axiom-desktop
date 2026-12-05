@@ -125,7 +125,8 @@ impl FeatureVersions {
             web_consent: 1,
             image_generation: 4,
             image_resources: 2,
-            video_generation: 1,
+            // Desktop requests videos through the chat tool.
+            video_generation: 0,
             video_resources: 1,
             steering: 1,
             message_revision: 1,

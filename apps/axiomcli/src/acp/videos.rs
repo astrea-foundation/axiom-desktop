@@ -1,5 +1,4 @@
-//! Explicit user-requested video reads, generation ("Make video"), and
-//! regeneration ("Try another seed") scoped strictly to one conversation.
+//! Conversation-local video reads and legacy direct generation requests.
 use super::{
     APP_EVENT_QUEUE_CAPACITY, AppCommand, AppEvent, Client, ConnectionTo, EventDelivery,
     ExtensionFeature, FrontendKind, Responder, ServerContext, SessionWork, SessionWorkKind, TurnId,

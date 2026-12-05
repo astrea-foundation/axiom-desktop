@@ -2,7 +2,6 @@ import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
 import {LocalStateLifecycle} from './local-state-lifecycle';
 import { validatePrompt } from "@axiom/axiom-acp-client";
-import { isVideoAspectRatio } from "@axiom/chat-core/videoAspectRatios";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -239,26 +238,6 @@ function installAgentIpc(): void {
     if (!/^img_[0-9a-f]{32}$/.test(id)) throw new Error("Invalid image ID");
     return sidecar.resolveImage(boundedString(threadId, "thread ID", 128), id);
   });
-  agentHandle("agent:video-generate", (_event, threadId: unknown, prompt: unknown, referenceImageIds: unknown, openingReferenceId: unknown, aspectRatio: unknown) => {
-    const thread = boundedString(threadId, "thread ID", 128);
-    const text = boundedString(prompt, "video prompt", 8192);
-    if (!Array.isArray(referenceImageIds) || referenceImageIds.length < 1 || referenceImageIds.length > 2) {
-      throw new Error("Provide 1 or 2 reference images");
-    }
-    const refs = referenceImageIds.map((value) => {
-      const id = boundedString(value, "image ID", 36);
-      if (!/^img_[0-9a-f]{32}$/.test(id)) throw new Error("Invalid image ID");
-      return id;
-    });
-    const opening = openingReferenceId === undefined || openingReferenceId === null
-      ? undefined
-      : boundedString(openingReferenceId, "opening reference ID", 36);
-    if (opening !== undefined && !refs.includes(opening)) throw new Error("Opening reference must match a selected reference image");
-    if (aspectRatio !== undefined && !isVideoAspectRatio(aspectRatio)) throw new Error("Invalid video aspect ratio");
-    return sidecar.generateVideo(thread, text, refs, opening, aspectRatio);
-  });
-  agentHandle("agent:video-regenerate", (_event, threadId: unknown, callId: unknown) =>
-    sidecar.regenerateVideo(boundedString(threadId, "thread ID", 128), boundedString(callId, "video call ID", 512)));
   agentHandle("agent:prompt-revise", (_event, sessionId: unknown, text: unknown, userItemId: unknown, expectedRevision: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown) => {
     if (typeof webEnabled !== "boolean") throw new Error("webEnabled must be a boolean");
     if (typeof text !== "string") throw new Error("Invalid prompt input");

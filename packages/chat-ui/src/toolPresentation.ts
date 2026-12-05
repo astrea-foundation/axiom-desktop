@@ -104,20 +104,6 @@ export function isVideoGenerationTool(tool: ToolActivity): boolean {
   return toolName(tool) === "generate_video";
 }
 
-export function generatedImageIdFromTool(tool: ToolActivity): string | null {
-  if (!isImageGenerationTool(tool) || tool.status !== "completed") return null;
-  for (const entry of tool.content) {
-    const text = contentText(entry);
-    const match = text.match(/Image ID:\s*(img_[0-9a-f]{32})\b/);
-    if (match) return match[1]!;
-  }
-  const rawMeta = object(object(tool.content.find((e) => object(e)?.generated_image))?.generated_image);
-  if (typeof rawMeta?.requestId === "string" && /^[0-9a-f]{32}$/.test(rawMeta.requestId)) {
-    return `img_${rawMeta.requestId}`;
-  }
-  return null;
-}
-
 export function validImageId(value: unknown): value is string {
   return typeof value === "string" && IMAGE_ID.test(value);
 }
