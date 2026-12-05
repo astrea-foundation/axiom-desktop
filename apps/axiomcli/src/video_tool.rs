@@ -29,6 +29,14 @@ pub(crate) fn configure_runtime_definition(
     tool.function.parameters["properties"]["reference_image_ids"]["maxItems"] =
         json!(runtime.max_references);
     tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(runtime.aspect_ratios());
+    if let Some(seconds) = runtime.duration_seconds() {
+        tool.function.parameters["properties"]["duration_seconds"] = json!({
+            "type": "integer", "enum": [seconds], "default": seconds,
+            "description": "Length of the video in seconds."
+        });
+    } else if let Some(properties) = tool.function.parameters["properties"].as_object_mut() {
+        properties.remove("duration_seconds");
+    }
     let price_note = runtime.price_microusd.map_or_else(String::new, |microusd| {
         let cents = microusd / 10_000;
         format!(
@@ -192,6 +200,7 @@ impl Tool for VideoGenerationTool {
         struct Arguments {
             #[serde(default)]
             aspect_ratio: axiom_inference::VideoAspectRatio,
+            duration_seconds: Option<u32>,
             prompt: String,
             reference_image_ids: Vec<String>,
             #[serde(default)]
@@ -218,6 +227,12 @@ impl Tool for VideoGenerationTool {
         if !runtime.aspect_ratios().contains(&args.aspect_ratio) {
             return Err(AxiomError::Tool(
                 "This video worker supports only square clips.".into(),
+            ));
+        }
+        let duration_seconds = runtime.duration_seconds();
+        if args.duration_seconds.is_some() && args.duration_seconds != duration_seconds {
+            return Err(AxiomError::Tool(
+                "The requested video duration is unavailable on this worker.".into(),
             ));
         }
         if args.reference_image_ids.is_empty()
@@ -280,6 +295,7 @@ impl Tool for VideoGenerationTool {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
         let request = axiom_inference::VideoGenerationRequest {
             aspect_ratio: args.aspect_ratio,
+            duration_seconds,
             chat_model_id: &context.model_id,
             prompt: &args.prompt,
             references: &references,
@@ -380,6 +396,12 @@ pub(crate) mod tests {
             ),
         ] {
             configure_runtime_definition(&mut tool, &runtime);
+            assert_eq!(
+                tool.function.parameters["properties"]
+                    .get("duration_seconds")
+                    .map(|s| (s["enum"].clone(), s["default"].clone())),
+                runtime.duration_seconds().map(|_| (json!([5]), json!(5))),
+            );
             assert_eq!(
                 tool.function.parameters["properties"]["aspect_ratio"]["enum"],
                 ratios

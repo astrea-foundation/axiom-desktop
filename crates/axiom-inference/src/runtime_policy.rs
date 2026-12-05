@@ -278,6 +278,14 @@ impl VideoRuntimePolicy {
         VideoAspectRatio::available(true, self.preset == "h3-ref2va-1x1-5s-v2")
     }
 
+    /// Exact whole-second duration advertised by this worker, when available.
+    #[must_use]
+    pub fn duration_seconds(&self) -> Option<u32> {
+        self.frames
+            .checked_div(self.fps)
+            .filter(|seconds| *seconds * self.fps == self.frames)
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         let bad = "Unsupported video runtime policy. Update Axiom before generating.";
         if !matches!(

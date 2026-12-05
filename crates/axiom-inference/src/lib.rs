@@ -37,6 +37,7 @@ pub struct ImageGenerationRequest<'a> {
 
 pub struct VideoGenerationRequest<'a> {
     pub aspect_ratio: VideoAspectRatio,
+    pub duration_seconds: Option<u32>,
     pub chat_model_id: &'a str,
     pub prompt: &'a str,
     pub references: &'a [(&'a str, &'a ImageContent)],

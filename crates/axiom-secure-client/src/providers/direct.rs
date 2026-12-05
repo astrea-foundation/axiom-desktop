@@ -1064,7 +1064,11 @@ impl DirectProvider {
         }
         let (cfg, client) = self.active_client().await?;
         video_runtime_with_policy_for(&cfg, policy)?;
-        let preset = video_preset(cfg.video_multi_aspect, request.aspect_ratio)?;
+        let preset = video_preset(
+            cfg.video_multi_aspect,
+            request.aspect_ratio,
+            request.duration_seconds,
+        )?;
         let mut references = Vec::with_capacity(request.references.len());
         let mut source_image_ids = Vec::with_capacity(request.references.len());
         for (id, image) in request.references {
@@ -1387,18 +1391,28 @@ pub(crate) fn image_runtime_with_policy_for(
 fn video_preset(
     multi_aspect: bool,
     ratio: axiom_inference::VideoAspectRatio,
+    duration_seconds: Option<u32>,
 ) -> Result<axiom_pool_protocol::video::VideoPreset> {
     use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
     use axiom_pool_protocol::video::VideoPreset;
-    match (multi_aspect, ratio) {
-        (true, Square) => Ok(VideoPreset::Square5s),
-        (true, Landscape) => Ok(VideoPreset::Landscape5s),
-        (true, Portrait) => Ok(VideoPreset::Portrait5s),
-        (false, Square) => Ok(VideoPreset::H3Ref2va768V1),
-        (false, _) => Err(SecureClientError::capability(
-            "This video worker supports only square clips.",
-        )),
+    let preset = match (multi_aspect, ratio) {
+        (true, Square) => VideoPreset::Square5s,
+        (true, Landscape) => VideoPreset::Landscape5s,
+        (true, Portrait) => VideoPreset::Portrait5s,
+        (false, Square) => VideoPreset::H3Ref2va768V1,
+        (false, _) => {
+            return Err(SecureClientError::capability(
+                "This video worker supports only square clips.",
+            ));
+        }
+    };
+    let spec = preset.spec();
+    if duration_seconds.is_some_and(|seconds| seconds.checked_mul(spec.fps) != Some(spec.frames)) {
+        return Err(SecureClientError::capability(
+            "The requested video duration is unavailable on this worker.",
+        ));
     }
+    Ok(preset)
 }
 
 pub(crate) fn installed_video_policy_for(
@@ -1981,7 +1995,7 @@ mod tests {
             (Portrait, 576, 1024),
             (Landscape, 1024, 576),
         ] {
-            let spec = super::video_preset(true, ratio).unwrap().spec();
+            let spec = super::video_preset(true, ratio, Some(5)).unwrap().spec();
             assert_eq!(
                 (spec.width, spec.height, spec.frames, spec.fps),
                 (width, height, 120, 24)
@@ -1989,11 +2003,16 @@ mod tests {
             assert_eq!(spec.width * spec.height, 768 * 768);
         }
         assert_eq!(
-            super::video_preset(false, Square).unwrap().spec().frames,
+            super::video_preset(false, Square, None)
+                .unwrap()
+                .spec()
+                .frames,
             124
         );
-        assert!(super::video_preset(false, Landscape).is_err());
-        assert!(super::video_preset(false, Portrait).is_err());
+        assert!(super::video_preset(false, Landscape, None).is_err());
+        assert!(super::video_preset(false, Portrait, None).is_err());
+        assert!(super::video_preset(false, Square, Some(5)).is_err());
+        assert!(super::video_preset(true, Portrait, Some(10)).is_err());
     }
 
     use super::*;
