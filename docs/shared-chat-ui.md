@@ -46,6 +46,20 @@ accessible bar: determinate only for a supplied observed value, otherwise
 indeterminate. Storage failures keep recovery in that same
 surface, and the host retains drafts and focus outside it until ready.
 
+Above the greeting, `WelcomeView` shows a time-of-day line that includes
+`greetingName` when the host supplies one. Three starters (Create an image,
+Animate a photo, Edit a photo) prefill the draft. If the selected model does
+not accept images, a starter switches to the first one that does, because the
+image and video tools are only offered to those models; with none available the
+starters are disabled. Animate and Edit open the file picker in the same tap.
+On wide screens the starters sit under the composer. At most 760px wide, the
+home becomes a phone layout: the greeting, starters and, when the host passes
+`recentThreads` and `onOpenThread`, the latest threads scroll above a composer
+docked at the bottom (`onShowAllThreads` adds a See all action). The composer's
+lock icon and the encryption footer are hidden there because the host header
+carries the privacy cue. `ChatComposer.controlRef` lets a host focus the field
+with the caret at the end of the draft.
+
 `VaultScreen` supplies callback-driven first-use password confirmation, recovery
 code download/copy and saved-code acknowledgment, password unlock, recovery with
 a new password/code, and destructive reset confirmation. Native local storage
@@ -71,6 +85,12 @@ Tailwind 4 and include both packages in the consumer's source scan. Theme,
 keyboard/focus, Markdown/code/math, provider logos and privacy states retain
 Desktop behavior. The provider proof dialog distinguishes gateway evidence from
 upstream verification when a gateway adapter supplies that scope.
+
+The light theme uses the Daylight palette: warm paper surfaces, ink text and
+Axiom coral for primary actions; tertiary text stays at least 4.5:1 on paper and
+white. Sent messages are ink bubbles in light mode, and their Markdown, code and
+syntax colours switch to dark-surface values inside the bubble. Dark mode keeps
+its existing palette.
 
 Sidebar hosts may supply `aboveAccount` content immediately above the account
 menu. Its rendering, media and dismissal lifecycle belong to the host; the

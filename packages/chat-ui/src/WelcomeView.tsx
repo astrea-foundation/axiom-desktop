@@ -1,15 +1,47 @@
 /** @jsxRuntime automatic */
 import { useChatLocale } from "./ChatLocale";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { LogIn, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { Clapperboard, ImagePlus, LogIn, MessageSquare, RefreshCw, ShieldAlert, ShieldCheck, Wand2 } from "lucide-react";
+import { attachmentAccept } from "@axiom/chat-core/attachments";
 import { AxiomMark } from "./AxiomLogo";
 import { GreetingHeadline } from "./GreetingHeadline";
 import { isChatPreparation, type AccountPresentation } from "@axiom/chat-core/account";
 import { ChatPreparationScreen } from "./ChatPreparationScreen";
 import type { ProviderModel, ReasoningEffort } from "@axiom/chat-core/types";
 import type { AttachmentControl } from "./Attachments";
-import { ChatComposer } from "./ChatComposer";
+import { ChatComposer, type ChatComposerHandle } from "./ChatComposer";
+import type { ChatMessageKey } from "./messages";
 import type { AgentControlOptions } from "./AgentModeControl";
+
+export interface WelcomeRecentThread {
+  id: string;
+  title: string;
+  updatedAt: string;
+}
+
+type Starter = { id: "image" | "animate" | "edit"; label: ChatMessageKey; prompt: ChatMessageKey; attach: boolean };
+const STARTERS: Starter[] = [
+  { id: "image", label: "welcome.startImage", prompt: "welcome.startImagePrompt", attach: false },
+  { id: "animate", label: "welcome.startAnimate", prompt: "welcome.startAnimatePrompt", attach: true },
+  { id: "edit", label: "welcome.startEdit", prompt: "welcome.startEditPrompt", attach: true },
+];
+const STARTER_ICONS = { image: ImagePlus, animate: Clapperboard, edit: Wand2 } as const;
+
+function daypart(hour: number): ChatMessageKey {
+  return hour >= 5 && hour < 12 ? "welcome.morning" : hour >= 12 && hour < 18 ? "welcome.afternoon" : "welcome.evening";
+}
+
+/** "2 min. ago" style stamp in the active language; null for unparseable dates. */
+function relativeTime(iso: string, locale: string, now: number): string | null {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return null;
+  const minutes = Math.max(0, Math.round((now - then) / 60000));
+  const format = new Intl.RelativeTimeFormat(locale, { style: "narrow", numeric: "auto" });
+  if (minutes < 60) return format.format(-minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return format.format(-hours, "hour");
+  return format.format(-Math.round(hours / 24), "day");
+}
 
 interface WelcomeViewProps {
   attachments?: AttachmentControl;
@@ -33,6 +65,12 @@ interface WelcomeViewProps {
   webEnabled: boolean;
   webDisabled: boolean;
   onWebToggle: () => void;
+  /** First name for the time-of-day greeting; omitted when the account has none. */
+  greetingName?: string;
+  /** Latest threads, shown on phone-sized screens where the sidebar is hidden. */
+  recentThreads?: WelcomeRecentThread[];
+  onOpenThread?: (id: string) => void;
+  onShowAllThreads?: () => void;
 }
 
 export function WelcomeView({
@@ -57,9 +95,34 @@ export function WelcomeView({
   webEnabled,
   webDisabled,
   onWebToggle,
+  greetingName,
+  recentThreads,
+  onOpenThread,
+  onShowAllThreads,
 }: WelcomeViewProps) {
-  const { t } = useChatLocale();
+  const { locale, t } = useChatLocale();
   const root = useRef<HTMLDivElement>(null);
+  const composer = useRef<ChatComposerHandle>(null);
+  const starterFiles = useRef<HTMLInputElement>(null);
+  const now = useMemo(() => Date.now(), []);
+  const greeting = t(daypart(new Date(now).getHours()));
+  const kicker = greetingName ? t("welcome.greetingName", { greeting, name: greetingName }) : greeting;
+  // Media starters need a model that sees images; the image and video tools are only offered to those.
+  const selectedModel = models.find((model) => model.id === selectedModelId);
+  const mediaModel = selectedModel?.supportsImages === true ? selectedModel : models.find((model) => model.supportsImages === true);
+  const canStartMedia = account.kind === "valid" && !!mediaModel;
+  const canAttachMedia = canStartMedia && !!attachments && !attachments.busy;
+  const startWith = (starter: Starter) => {
+    if (!mediaModel) return;
+    if (mediaModel.id !== selectedModelId) onModelChange(mediaModel.id);
+    const prompt = t(starter.prompt);
+    // Replace an earlier starter's prefix instead of stacking them; keep what the user typed.
+    const typed = STARTERS.map((item) => t(item.prompt)).reduce((text, prefix) => text.startsWith(prefix) ? text.slice(prefix.length) : text, draft);
+    onDraftChange(prompt + typed);
+    // The picker must open inside the tap; otherwise focus the field so the keyboard comes up.
+    if (starter.attach && canAttachMedia) starterFiles.current?.click();
+    else composer.current?.focus();
+  };
   const prepared = useRef(false);
   const preparing = isChatPreparation(account);
   useLayoutEffect(() => { if (preparing) prepared.current = true; }, [preparing]);
@@ -85,15 +148,17 @@ export function WelcomeView({
         </div>
       </div>
 
-      <div className="relative z-10 my-auto flex w-full max-w-[760px] flex-col items-center animate-fade-in">
+      <div className="welcome-content relative z-10 my-auto flex w-full max-w-[760px] flex-col items-center animate-fade-in">
         {isChatPreparation(account) ? <ChatPreparationScreen key={agentControl?.scope} account={account} onRetry={onRefreshAccount} onOpenSettings={onOpenSettings} /> : <>
         {/* Short touch screens drop the intro while a draft is open. */}
+        <div className="welcome-scroll contents">
         <div className="welcome-intro contents">
-          <AxiomMark className="mb-7 h-10 w-auto" />
+          <AxiomMark className="welcome-mark mb-7 h-10 w-auto" />
+          <p className="welcome-kicker">{kicker}</p>
           <GreetingHeadline />
         </div>
         {!signInActive && account.kind !== "valid" ? (
-          <div role={account.kind === "unavailable" ? "alert" : undefined} className="shadow-glass-card mb-3 flex w-full items-center gap-3 rounded-[14px] bg-[var(--surface-card)] px-4 py-3">
+          <div role={account.kind === "unavailable" ? "alert" : undefined} className="welcome-notice shadow-glass-card mb-3 flex w-full items-center gap-3 rounded-[14px] bg-[var(--surface-card)] px-4 py-3">
             <div
               className={[
                 "flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]",
@@ -122,9 +187,38 @@ export function WelcomeView({
             </button>
           </div>
         ) : null}
-        <div className="w-full">
+        <div className="welcome-starters" role="group" aria-label={t("welcome.starters")}>
+          {STARTERS.map((starter) => {
+            const Icon = STARTER_ICONS[starter.id];
+            return (
+              <button key={starter.id} type="button" data-starter={starter.id} className="welcome-starter" disabled={!canStartMedia} onClick={() => startWith(starter)}>
+                <span className="welcome-starter-icon" aria-hidden="true"><Icon size={20} strokeWidth={1.9} /></span>
+                <span className="welcome-starter-label">{t(starter.label)}</span>
+              </button>
+            );
+          })}
+          {attachments ? <input ref={starterFiles} type="file" accept={attachmentAccept(mediaModel)} hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) attachments.onAddFiles(files); composer.current?.focus(); }} /> : null}
+        </div>
+        {recentThreads?.length && onOpenThread ? (
+          <section className="welcome-recent" aria-labelledby="welcome-recent-title">
+            <div className="welcome-recent-head">
+              <h2 id="welcome-recent-title">{t("welcome.recent")}</h2>
+              {onShowAllThreads ? <button type="button" onClick={onShowAllThreads}>{t("welcome.seeAll")}</button> : null}
+            </div>
+            {recentThreads.map((thread) => (
+              <button key={thread.id} type="button" className="welcome-recent-row" onClick={() => onOpenThread(thread.id)}>
+                <span className="welcome-recent-icon" aria-hidden="true"><MessageSquare size={17} /></span>
+                <span className="welcome-recent-title">{thread.title}</span>
+                <span className="welcome-recent-time">{relativeTime(thread.updatedAt, locale, now)}</span>
+              </button>
+            ))}
+          </section>
+        ) : null}
+        </div>
+        <div className="welcome-composer w-full">
           <div className="w-full">{savedMessages}</div>
         <ChatComposer
+            controlRef={composer}
             attachments={attachments}
             agentControl={agentControl}
             webEnabled={webEnabled}
@@ -146,7 +240,7 @@ export function WelcomeView({
             onReasoningEffortChange={onReasoningEffortChange}
           />
         </div>
-        <div className="mt-3.5 flex items-center justify-center text-[11.5px] text-[var(--color-text-tertiary)]">
+        <div className="welcome-encryption mt-3.5 flex items-center justify-center text-[11.5px] text-[var(--color-text-tertiary)]">
           <span className="inline-flex items-center gap-1.5" title={t("welcome.searchDisclosure")}>
             <ShieldCheck size={12} className="shrink-0 text-[var(--color-text-muted)]" />
             {t("welcome.encryption")}

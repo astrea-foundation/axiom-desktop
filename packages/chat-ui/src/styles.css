@@ -21,41 +21,43 @@
 
 
 @theme {
-  --color-bg-base: #f2f2f4;
-  --color-bg-sidebar: #ececef;
-  --color-bg-surface: #ffffff;
-  --color-bg-surface-hover: #ececef;
-  --color-bg-elevated: #ffffff;
-  --color-bg-input: #f7f7f8;
+  /* Daylight: warm paper, ink and Axiom coral. */
+  --color-bg-base: #f6f1ea;
+  --color-bg-sidebar: #f1ebe2;
+  --color-bg-surface: #fffdfa;
+  --color-bg-surface-hover: #f1eae0;
+  --color-bg-elevated: #fffdfa;
+  --color-bg-input: #fbf7f2;
 
-  --color-border: rgba(16, 16, 20, 0.08);
-  --color-border-strong: rgba(16, 16, 20, 0.15);
-  --color-border-accent: rgba(16, 16, 20, 0.3);
+  --color-border: rgba(31, 27, 23, 0.09);
+  --color-border-strong: rgba(31, 27, 23, 0.16);
+  --color-border-accent: rgba(31, 27, 23, 0.32);
 
   /* Ink family (formerly cherry). Names kept so consumers don't churn. */
-  --color-cherry: #101014;
-  --color-cherry-bright: #33333b;
-  --color-cherry-soft: #26262b;
-  --color-cherry-deep: #a6a6af;
-  --color-cherry-glow: rgba(16, 16, 20, 0.05);
+  --color-cherry: #1f1b17;
+  --color-cherry-bright: #3b342d;
+  --color-cherry-soft: #2c2621;
+  --color-cherry-deep: #a99f93;
+  --color-cherry-glow: rgba(31, 27, 23, 0.05);
 
   --color-danger: #d93036;
   --color-danger-strong: #b8262c;
   --color-danger-soft: rgba(217, 48, 54, 0.08);
   --color-danger-border: rgba(217, 48, 54, 0.28);
 
-  --color-text-primary: #101014;
-  --color-text-secondary: #56565f;
-  --color-text-tertiary: #84848e;
-  --color-text-muted: #a6a6af;
+  /* Tertiary stays at least 4.5:1 on the paper and white surfaces. */
+  --color-text-primary: #1f1b17;
+  --color-text-secondary: #5f574e;
+  --color-text-tertiary: #71695f;
+  --color-text-muted: #a1978b;
 
-  --color-success: #3f9b46;
-  --color-success-glow: rgba(63, 155, 70, 0.1);
+  --color-success: #2e6a39;
+  --color-success-glow: rgba(46, 106, 57, 0.12);
 
   --color-brand: #ff7653;
   --color-brand-hover: #ff8b6e;
-  --color-on-brand: #1f1f1f;
-  --color-on-accent: #ffffff;
+  --color-on-brand: #1f1b17;
+  --color-on-accent: #fffdfa;
 
   --color-warning: #d97706;
   --color-warning-strong: #92400e;
@@ -85,54 +87,54 @@
    names carry both — components never reach for white or ink directly. */
 :root {
   color-scheme: light;
-  --chrome-ghost-dot: #d9d9d9;
+  --chrome-ghost-dot: #dcd3c7;
   --chrome-ghost-ring: rgba(0, 0, 0, 0.12);
 
-  --surface-stage: rgba(255, 255, 255, 0.72);
-  --surface-card: rgba(255, 255, 255, 0.7);
-  --surface-card-hover: #ffffff;
-  --surface-tile: #ffffff;
-  --surface-float: rgba(255, 255, 255, 0.85);
-  --surface-pill: rgba(255, 255, 255, 0.62);
-  --surface-pill-hover: #e3e3e7;
-  --surface-bubble-user: rgba(255, 255, 255, 0.82);
-  --surface-button-secondary: rgba(255, 255, 255, 0.6);
-  --surface-button-secondary-hover: #ffffff;
-  --surface-glass: rgba(255, 255, 255, 0.72);
-  --surface-glass-hover: rgba(255, 255, 255, 0.78);
-  --surface-glass-focus: rgba(255, 255, 255, 0.8);
+  --surface-stage: rgba(255, 253, 250, 0.7);
+  --surface-card: rgba(255, 253, 250, 0.78);
+  --surface-card-hover: #fffdfa;
+  --surface-tile: #fffdfa;
+  --surface-float: rgba(255, 253, 250, 0.92);
+  --surface-pill: rgba(255, 253, 250, 0.66);
+  --surface-pill-hover: #ece4d8;
+  --surface-bubble-user: #1f1b17;
+  --surface-button-secondary: rgba(255, 253, 250, 0.62);
+  --surface-button-secondary-hover: #fffdfa;
+  --surface-glass: rgba(255, 254, 252, 0.9);
+  --surface-glass-hover: rgba(255, 254, 252, 0.94);
+  --surface-glass-focus: #fffefc;
 
-  --wash-chip: rgba(16, 16, 20, 0.045);
-  --wash-chip-hover: rgba(16, 16, 20, 0.1);
-  --wash-hover: rgba(16, 16, 20, 0.055);
-  --wash-hover-strong: rgba(16, 16, 20, 0.07);
-  --wash-row: rgba(16, 16, 20, 0.025);
-  --wash-code: rgba(16, 16, 20, 0.055);
-  --wash-table-head: rgba(16, 16, 20, 0.04);
+  --wash-chip: rgba(31, 27, 23, 0.045);
+  --wash-chip-hover: rgba(31, 27, 23, 0.1);
+  --wash-hover: rgba(31, 27, 23, 0.055);
+  --wash-hover-strong: rgba(31, 27, 23, 0.07);
+  --wash-row: rgba(31, 27, 23, 0.025);
+  --wash-code: rgba(31, 27, 23, 0.055);
+  --wash-table-head: rgba(31, 27, 23, 0.04);
 
-  --ring-hairline: rgba(16, 16, 20, 0.045);
-  --ring-hairline-hover: rgba(16, 16, 20, 0.14);
-  --ring-focus-halo: rgba(16, 16, 20, 0.06);
-  --ring-focus-visible: rgba(16, 16, 20, 0.4);
-  --border-hover: rgba(16, 16, 20, 0.16);
-  --border-quote: rgba(16, 16, 20, 0.18);
-  --link-underline: rgba(16, 16, 20, 0.35);
-  --link-underline-hover: rgba(16, 16, 20, 0.7);
-  --scrollbar-thumb: rgba(16, 16, 20, 0.16);
-  --scrollbar-thumb-hover: rgba(16, 16, 20, 0.28);
+  --ring-hairline: rgba(31, 27, 23, 0.045);
+  --ring-hairline-hover: rgba(31, 27, 23, 0.14);
+  --ring-focus-halo: rgba(31, 27, 23, 0.06);
+  --ring-focus-visible: rgba(31, 27, 23, 0.4);
+  --border-hover: rgba(31, 27, 23, 0.16);
+  --border-quote: rgba(31, 27, 23, 0.18);
+  --link-underline: rgba(31, 27, 23, 0.35);
+  --link-underline-hover: rgba(31, 27, 23, 0.7);
+  --scrollbar-thumb: rgba(31, 27, 23, 0.16);
+  --scrollbar-thumb-hover: rgba(31, 27, 23, 0.28);
 
-  --shade-xs: rgba(16, 16, 20, 0.03);
-  --shade-soft: rgba(16, 16, 20, 0.06);
-  --shade-button: rgba(16, 16, 20, 0.24);
+  --shade-xs: rgba(60, 40, 20, 0.04);
+  --shade-soft: rgba(60, 40, 20, 0.09);
+  --shade-button: rgba(60, 40, 20, 0.24);
   --glass-inset: rgba(255, 255, 255, 0.85);
   --glass-inset-strong: rgba(255, 255, 255, 0.9);
   --glass-inset-soft: rgba(255, 255, 255, 0.7);
 
-  --dot-idle: #c9c9ce;
-  --stage-ring: rgba(16, 16, 20, 0.045);
-  --blob-fill: rgba(255, 255, 255, 0.92);
-  --surface-track: rgba(16, 16, 20, 0.05);
-  --surface-scrim: rgba(16, 16, 20, 0.28);
+  --dot-idle: #cfc6ba;
+  --stage-ring: rgba(31, 27, 23, 0.045);
+  --blob-fill: rgba(255, 250, 243, 0.92);
+  --surface-track: rgba(31, 27, 23, 0.05);
+  --surface-scrim: rgba(31, 27, 23, 0.28);
 }
 
 /* Dark theme: overrides the @theme tokens by name. Utilities resolve them at
@@ -323,10 +325,10 @@ input {
 /* The frosted-glass canvas the whole app sits on. */
 .app-canvas {
   background:
-    radial-gradient(1200px 700px at 12% -8%, #ffffff 0%, rgba(255, 255, 255, 0) 62%),
-    radial-gradient(900px 620px at 88% 4%, #f4f3f6 0%, rgba(244, 243, 246, 0) 60%),
-    radial-gradient(1100px 900px at 70% 92%, #edecef 0%, rgba(237, 236, 239, 0) 65%),
-    linear-gradient(168deg, #f7f7f8 0%, #edecef 48%, #e8e7eb 100%);
+    radial-gradient(900px 560px at 94% -10%, #fbdccb 0%, rgba(251, 220, 203, 0) 62%),
+    radial-gradient(1200px 700px at 8% -8%, #fffaf3 0%, rgba(255, 250, 243, 0) 62%),
+    radial-gradient(1100px 900px at 70% 96%, #efe6da 0%, rgba(239, 230, 218, 0) 65%),
+    linear-gradient(168deg, #f8f3ec 0%, #f4eee6 48%, #f0e9e0 100%);
 }
 :root[data-theme="dark"] .app-canvas {
   background:
@@ -370,8 +372,8 @@ input {
    inside the notch, and the offset keeps the top edge shadow-free anyway. */
 .stage-shadow {
   box-shadow:
-    0 1px 1px rgba(16, 16, 20, 0.03),
-    0 12px 26px -14px rgba(16, 16, 20, 0.12);
+    0 1px 1px rgba(60, 40, 20, 0.04),
+    0 12px 26px -14px rgba(60, 40, 20, 0.16);
 }
 :root[data-theme="dark"] .stage-shadow {
   box-shadow:
@@ -519,12 +521,12 @@ input {
    toasts) — its backdrop-filter makes it the containing block for fixed
    descendants. Modal-scale panels use .glass-panel-solid. */
 .glass-panel {
-  background: linear-gradient(178deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.68) 100%);
+  background: linear-gradient(178deg, rgba(255, 253, 250, 0.9) 0%, rgba(255, 251, 246, 0.74) 100%);
   -webkit-backdrop-filter: blur(30px) saturate(175%);
   backdrop-filter: blur(30px) saturate(175%);
 }
 .glass-panel-solid {
-  background: linear-gradient(178deg, rgba(255, 255, 255, 0.97) 0%, rgba(255, 255, 255, 0.92) 100%);
+  background: linear-gradient(178deg, rgba(255, 253, 250, 0.98) 0%, rgba(255, 251, 246, 0.94) 100%);
 }
 :root[data-theme="dark"] .glass-panel {
   background: linear-gradient(178deg, rgba(40, 40, 45, 0.9) 0%, rgba(32, 32, 36, 0.84) 100%);
@@ -535,22 +537,22 @@ input {
 
 .shadow-glass-card {
   box-shadow:
-    0 0 0 1px rgba(16, 16, 20, 0.045),
-    0 1px 1px rgba(16, 16, 20, 0.03),
-    0 12px 26px -14px rgba(16, 16, 20, 0.12),
+    0 0 0 1px rgba(31, 27, 23, 0.05),
+    0 1px 1px rgba(60, 40, 20, 0.04),
+    0 12px 26px -14px rgba(60, 40, 20, 0.16),
     inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 .shadow-glass-pop {
   box-shadow:
-    0 0 0 1px rgba(16, 16, 20, 0.05),
-    0 2px 4px rgba(16, 16, 20, 0.03),
-    0 18px 40px -20px rgba(16, 16, 20, 0.18),
+    0 0 0 1px rgba(31, 27, 23, 0.06),
+    0 2px 4px rgba(60, 40, 20, 0.04),
+    0 18px 40px -20px rgba(60, 40, 20, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 .shadow-glass-tile {
   box-shadow:
-    0 0 0 1px rgba(16, 16, 20, 0.04),
-    0 1px 1px rgba(16, 16, 20, 0.02),
+    0 0 0 1px rgba(31, 27, 23, 0.05),
+    0 1px 1px rgba(60, 40, 20, 0.03),
     inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 :root[data-theme="dark"] .shadow-glass-card {
@@ -661,16 +663,75 @@ input {
   .thread-menu-trigger { width: 40px; height: 40px; }
   .sidebar-icon-button { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
   .message-action { min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; }
-  .composer-root { --composer-control: 34px; }
+  .composer-root { --composer-control: 40px; }
   .composer-model-button, .composer-thinking, .composer-web, .composer-attach, .tee-badge { height: var(--composer-control); }
   .composer-attach { width: var(--composer-control); display: inline-flex; align-items: center; justify-content: center; }
   .context-usage-button { width: var(--composer-control); height: var(--composer-control); }
   .tee-badge-refresh { height: 100%; }
   .markdown-prose .code-block__copy { min-height: 36px; }
-  .composer-send { min-width: 40px; height: 40px; }
+  .composer-send { min-width: 44px; height: 44px; }
   /* A long draft scrolls inside the field instead of pushing Send off screen. */
   textarea[data-chat-input] { max-height: min(240px, 30dvh); }
 }
+/* Daylight welcome: a time-of-day line above the greeting, media starters
+   under the composer on wide screens, and a phone home with starters, recent
+   threads and the composer docked above the keyboard. */
+:root { --link-accent: #b9472a; }
+:root[data-theme="dark"] { --link-accent: #ff9a7e; }
+.welcome-kicker { margin: 0 0 10px; font-size: 14.5px; font-weight: 500; color: var(--color-text-secondary); }
+.welcome-composer { order: 1; }
+.welcome-encryption { order: 2; }
+.welcome-starters { order: 3; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; margin-top: 22px; }
+.welcome-starter {
+  --starter-bg: #fbe2d5; --starter-ink: #a53f24;
+  display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 60px; padding: 10px 14px 10px 10px;
+  border: 0; border-radius: 18px; background: var(--starter-bg); color: var(--color-text-primary);
+  font-size: 14px; font-weight: 600; text-align: left;
+  transition: transform 160ms var(--ease-out-expo), box-shadow 160ms var(--ease-out-expo);
+}
+.welcome-starter[data-starter="animate"] { --starter-bg: #e3ebdb; --starter-ink: #2e6a39; }
+.welcome-starter[data-starter="edit"] { --starter-bg: #eae3f3; --starter-ink: #5e4596; }
+.welcome-starter:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 20px -14px rgba(60, 40, 20, 0.45); }
+.welcome-starter:active:not(:disabled) { transform: scale(0.98); }
+.welcome-starter:disabled { opacity: 0.5; cursor: default; }
+.welcome-starter-icon { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center; border-radius: 13px; background: rgba(255, 253, 250, 0.78); color: var(--starter-ink); }
+.welcome-starter-label { min-width: 0; line-height: 1.2; }
+:root[data-theme="dark"] .welcome-starter { --starter-bg: rgba(255, 118, 83, 0.13); --starter-ink: #ff9a7e; }
+:root[data-theme="dark"] .welcome-starter[data-starter="animate"] { --starter-bg: rgba(120, 200, 140, 0.11); --starter-ink: #8fd6a0; }
+:root[data-theme="dark"] .welcome-starter[data-starter="edit"] { --starter-bg: rgba(170, 140, 255, 0.13); --starter-ink: #c4b2ff; }
+:root[data-theme="dark"] .welcome-starter-icon { background: rgba(255, 255, 255, 0.07); }
+.welcome-recent { display: none; }
+.welcome-recent-head { display: flex; align-items: center; justify-content: space-between; margin: 0 2px; }
+.welcome-recent-head h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--color-text-secondary); }
+.welcome-recent-head button { min-height: 44px; padding: 0 2px; border: 0; background: none; font-size: 13.5px; font-weight: 600; color: var(--link-accent); }
+.welcome-recent-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px; border: 0; border-radius: 14px; background: none; color: var(--color-text-primary); text-align: left; }
+.welcome-recent-row:hover, .welcome-recent-row:active { background: var(--wash-hover); }
+.welcome-recent-icon { width: 38px; height: 38px; flex-shrink: 0; display: grid; place-items: center; border-radius: 12px; background: var(--wash-chip); color: var(--color-text-secondary); }
+.welcome-recent-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.welcome-recent-time { flex-shrink: 0; font-size: 12.5px; color: var(--color-text-tertiary); }
+@media (prefers-reduced-motion: reduce) { .welcome-starter { transition: none; } }
+
+@media (max-width: 760px) {
+  /* Only the home scrolls inside; the preparation screen keeps the page scroll. */
+  .welcome-view:has(.welcome-scroll) { align-items: stretch; overflow: hidden; padding: 0; }
+  .welcome-content:has(> .welcome-scroll) { height: 100%; max-width: none; margin: 0; align-items: stretch; }
+  .welcome-scroll { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; padding: 10px 16px 18px; }
+  .welcome-mark, .welcome-encryption { display: none; }
+  .welcome-kicker { margin: 0; text-align: left; }
+  .welcome-intro h1 { margin: 4px 0 0; text-align: left; font-size: 34px; line-height: 1.05; letter-spacing: -0.03em; }
+  .welcome-notice { margin: 20px 0 0; }
+  .welcome-starters { order: 0; margin-top: 22px; }
+  .welcome-starter { flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 16px; min-height: 112px; padding: 12px; border-radius: 20px; }
+  .welcome-starter-icon { width: 44px; height: 44px; border-radius: 14px; }
+  .welcome-recent { display: block; margin-top: 22px; }
+  .welcome-composer { flex-shrink: 0; padding: 6px 12px calc(10px + env(safe-area-inset-bottom)); }
+  /* The header's Private pill carries the privacy promise on phones. */
+  .composer-lock { display: none; }
+  .composer-shell { border-radius: 26px; }
+  .composer-model-button, .composer-thinking, .composer-web, .composer-attach { border-radius: 9999px; }
+  .composer-attach, .composer-web[aria-pressed="false"] { background: var(--wash-chip); color: var(--color-text-primary); }
+}
+
 /* Short touch screens (small phones, landscape): the welcome intro gives way
    to the draft, and to everything in landscape. */
 @media (pointer: coarse) and (max-height: 760px) {
@@ -1302,6 +1363,34 @@ input {
   --syntax-type: #e3bd7c;
   --syntax-property: #72c6d0;
   --syntax-tag: #ffa198;
+}
+/* Daylight's user bubble is ink on paper, so in the light theme its text,
+   inline code, code blocks and syntax colours use the dark-surface values. */
+:root:not([data-theme="dark"]) .user-bubble {
+  --color-text-primary: #f6f1ea;
+  --color-text-secondary: #d9d0c5;
+  --color-text-tertiary: #b9afa3;
+  --color-text-muted: #9a9085;
+  --color-bg-input: rgba(255, 255, 255, 0.06);
+  --color-border: rgba(255, 255, 255, 0.12);
+  --wash-code: rgba(255, 255, 255, 0.12);
+  --wash-chip: rgba(255, 255, 255, 0.08);
+  --wash-chip-hover: rgba(255, 255, 255, 0.14);
+  --wash-table-head: rgba(255, 255, 255, 0.07);
+  --border-quote: rgba(255, 255, 255, 0.24);
+  --link-underline: rgba(246, 241, 234, 0.45);
+  --link-underline-hover: rgba(246, 241, 234, 0.85);
+  box-shadow: 0 1px 2px rgba(60, 40, 20, 0.12);
+}
+:root:not([data-theme="dark"]) .user-bubble .markdown-prose {
+  --syntax-comment: #a9a196;
+  --syntax-keyword: #d2b0ff;
+  --syntax-string: #9bd9a8;
+  --syntax-number: #f0bf8a;
+  --syntax-title: #94c2ff;
+  --syntax-type: #ecc98d;
+  --syntax-property: #86d3dc;
+  --syntax-tag: #ffaea6;
 }
 .markdown-prose .hljs-comment,
 .markdown-prose .hljs-quote { color: var(--syntax-comment); }
