@@ -12,7 +12,7 @@ import {
   Paperclip,
   Square,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel, ReasoningEffort } from "@axiom/chat-core/types";
 import { explicitReasoningEfforts, reconcileReasoningEffort } from "@axiom/chat-core/reasoningSettings";
@@ -27,6 +27,11 @@ import { AgentModeControl, type AgentControlOptions } from "./AgentModeControl";
 let previousComposerBounds: DOMRect | undefined;
 
 type OpenMenu = "model" | "thinking" | "agent" | null;
+
+/** Lets a host surface (welcome starters) put the caret at the end of a prefilled draft. */
+export interface ChatComposerHandle {
+  focus(): void;
+}
 
 interface ChatComposerProps {
   attachments?: AttachmentControl;
@@ -62,6 +67,7 @@ interface ChatComposerProps {
   webEnabled?: boolean;
   webDisabled?: boolean;
   onWebToggle?: () => void;
+  controlRef?: Ref<ChatComposerHandle>;
 }
 
 export function ChatComposer({
@@ -97,6 +103,7 @@ export function ChatComposer({
   webEnabled = false,
   webDisabled = false,
   onWebToggle,
+  controlRef,
 }: ChatComposerProps) {
   const { t } = useChatLocale();
   const composerRoot = useRef<HTMLDivElement>(null);
@@ -127,6 +134,15 @@ export function ChatComposer({
   const imageMismatch = attachments?.items.some((file) => !acceptsAttachment(selectedModel, file));
   const canSend = !preparing && (accountReady || requiresSignIn) && (Boolean(value.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
   const responseActive = isStreaming || isStopping;
+  useImperativeHandle(controlRef, () => ({
+    focus: () => {
+      const field = ref.current;
+      if (!field) return;
+      // Focus inside the tap so phone keyboards open; the new draft renders a frame later.
+      field.focus();
+      requestAnimationFrame(() => { const end = field.value.length; field.setSelectionRange(end, end); });
+    },
+  }), []);
   const modelSelectionLocked = preparing || responseActive || (!accountReady && !requiresSignIn);
 
   useEffect(() => {
@@ -181,7 +197,7 @@ export function ChatComposer({
         {imageMismatch ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.incompatibleFiles")}</p> : null}
         <div className="composer-layout">
           <div className="composer-input flex items-start gap-3">
-            <Lock size={13} aria-hidden="true" className="mt-[5.5px] shrink-0 text-[var(--color-text-muted)]" />
+            <Lock size={13} aria-hidden="true" className="composer-lock mt-[5.5px] shrink-0 text-[var(--color-text-muted)]" />
             <textarea
               ref={ref}
               data-chat-input

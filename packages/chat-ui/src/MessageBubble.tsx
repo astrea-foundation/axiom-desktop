@@ -52,7 +52,7 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
     return (
       <div className={`group flex min-w-0 justify-end${message.status === "pending" ? "" : " animate-fade-in-up"}`}>
         <div className="flex min-w-0 max-w-[min(80%,48rem)] flex-col items-end gap-1">
-          {message.content ? <div className="shadow-glass-tile min-w-0 max-w-full overflow-hidden rounded-[19px] rounded-br-[8px] bg-[var(--surface-bubble-user)] px-4 py-2.5 text-[15px] leading-6 text-[var(--color-text-primary)]">
+          {message.content ? <div className="user-bubble shadow-glass-tile min-w-0 max-w-full overflow-hidden rounded-[19px] rounded-br-[8px] bg-[var(--surface-bubble-user)] px-4 py-2.5 text-[15px] leading-6 text-[var(--color-text-primary)]">
             <ChatMarkdown text={message.content} />
           </div> : null}
           {message.status === "pending" ? (
