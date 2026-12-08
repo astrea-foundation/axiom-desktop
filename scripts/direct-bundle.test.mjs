@@ -99,3 +99,13 @@ for(const native of [false,true]) test(`Windows ARM64 ${native?'prefers its nati
   await bundle.copyBundles(resources,source,{platform:'win32',architecture:'arm64',signed:false});
   await bundle.inspectBundle(path.join(resources,'direct',native?'win32-arm64':'win32-x64'),native?'win32-arm64':'win32-x64');
 });
+
+test('signWindowsBundles fails closed on non-Windows hosts and missing win32-x64 bundles', async (t) => {
+  const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-direct-win-sign-empty-'));
+  t.after(() => fs.rm(empty, { recursive: true, force: true }));
+  if (process.platform !== 'win32') {
+    await assert.rejects(bundle.signWindowsBundles(empty, empty, 'sign.ps1'), /Native Windows signing script required/);
+  } else {
+    await assert.rejects(bundle.signWindowsBundles(empty, empty, 'sign.ps1'), /Missing win32-x64/);
+  }
+});

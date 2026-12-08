@@ -1,0 +1,45 @@
+name: Setup prebuilt static OpenSSL 4.0.3
+description: Restore or build the pinned vendored OpenSSL static libraries once per runner OS/arch and export OPENSSL_NO_VENDOR/OPENSSL_STATIC/OPENSSL_DIR.
+inputs:
+  os-id:
+    description: Runner image identifier (for example ubuntu-24.04, ubuntu-22.04, macos-15, macos-15-intel, windows-2025, windows-11-arm)
+    required: true
+  save-cache:
+    description: Whether to save the prebuilt OpenSSL cache on a miss (disable on tag runs)
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Compute OpenSSL cache key and directory
+      id: meta
+      shell: bash
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const os = require("node:os");
+          const path = require("node:path");
+          const { execFileSync } = require("node:child_process");
+          const key = execFileSync(process.execPath, ["scripts/prepare-openssl.mjs", "--key"], { encoding: "utf8" }).trim();
+          const dir = path.join(process.env.RUNNER_TEMP || os.tmpdir(), "axiom-openssl-prebuilt");
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${key}\ndir=${dir}\n`);
+        '
+
+    - name: Restore prebuilt OpenSSL cache
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.meta.outputs.dir }}
+        key: v1-openssl-${{ inputs.os-id }}-${{ steps.meta.outputs.key }}
+
+    - name: Prepare static OpenSSL 4.0.3
+      shell: bash
+      run: node scripts/prepare-openssl.mjs --dir "${{ steps.meta.outputs.dir }}"
+
+    - name: Save prebuilt OpenSSL cache
+      if: inputs.save-cache == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.meta.outputs.dir }}
+        key: v1-openssl-${{ inputs.os-id }}-${{ steps.meta.outputs.key }}

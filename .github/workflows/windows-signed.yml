@@ -39,16 +39,24 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
+          shared-key: release-${{ matrix.runner }}
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cargo build --locked --release -p axiomcli -p axiom-proxy
+      - uses: ./.github/actions/setup-openssl
+        with:
+          os-id: ${{ matrix.runner }}
+          save-cache: false
+      - env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+        run: cargo build --locked --release -p axiomcli -p axiom-proxy
       - name: Build the static website setup input once
         if: matrix.arch == 'x64'
         shell: pwsh
         env:
           AXIOM_SIGNING_PUBLISHER: ${{ vars.AXIOM_SIGNING_PUBLISHER }}
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: node scripts/package-setup.mjs --build-only
       - uses: actions/upload-artifact@v4
         if: matrix.arch == 'x64'
@@ -66,9 +74,44 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  verifier:
+    name: Build Windows AstreaAI verifier (x64)
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require promoted stable tag
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          node apps/desktop/scripts/set-release-version.mjs "${GITHUB_REF_NAME#v}" --check-only
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.97.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/setup-direct-verifier-cache
+        with:
+          os-id: windows-2025
+          save-cache: false
+      - name: Build and self-test the unsigned Windows AstreaAI verifier
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+        run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-direct-verifier-x64
+          path: .local/direct/bundle/
+          retention-days: 7
+          if-no-files-found: error
+
   sign:
     name: Sign combined Windows installers
-    needs: build
+    needs: [build, verifier]
     # Microsoft's signing toolchain runs on x64, even for ARM64 payloads.
     runs-on: windows-2025
     timeout-minutes: 45
@@ -122,24 +165,22 @@ jobs:
         with:
           name: windows-setup-input-x64
           path: target/setup-input
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-direct-verifier-x64
+          path: target/direct-inputs
       - name: Authenticate using the release-only federated identity
         uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          architecture: x64
-      - uses: astral-sh/setup-uv@v6
-      - name: Build and sign the pinned AstreaAI verifier
-        env:
-          AXIOM_HELPER_PYTHON: python
-        run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle --windows-sign-script apps/desktop/scripts/sign-windows.ps1
+      - name: Sign the prebuilt AstreaAI verifier bundle
+        run: node scripts/sign-direct-bundles.mjs --input target/direct-inputs --output .local/direct/bundle --windows-sign-script apps/desktop/scripts/sign-windows.ps1
       - name: Build and sign combined Desktop and CLI installers
         env:
           AXIOM_DIRECT_BUNDLE: .local/direct/bundle
+          RUSTUP_TOOLCHAIN: 1.97.1
         shell: pwsh
         run: |
           choco install nsis --version=3.11 --no-progress -y

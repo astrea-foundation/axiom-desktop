@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const args = process.argv.slice(2);
-const flags = new Set(['--linux','--win','--mac','--x64','--arm64','--universal','--unsigned']);
+const flags = new Set(['--linux','--win','--mac','--x64','--arm64','--universal','--unsigned','--defer-notarize']);
 for (let i=0;i<args.length;i++) {
   if (['--input','--output'].includes(args[i])) { if (!args[++i] || args[i].startsWith('--')) throw new Error('Missing directory argument'); }
   else if (!flags.has(args[i])) throw new Error(`Unknown packaging argument: ${args[i]}`);
@@ -18,6 +18,8 @@ if (args.filter(a=>['--linux','--win','--mac'].includes(a)).length !== 1 || args
 const arch = args.includes('--universal') ? 'universal' : args.includes('--arm64') ? 'arm64' : 'x64';
 const platform = args.includes('--win') ? 'win' : args.includes('--mac') ? 'mac' : 'linux';
 const unsigned = args.includes('--unsigned');
+const deferNotarize = args.includes('--defer-notarize');
+if (deferNotarize && (platform !== 'mac' || unsigned)) throw new Error('--defer-notarize is only for signed macOS PKG builds');
 if (arch === 'universal' && platform === 'linux') throw new Error('Linux installers are architecture-specific');
 const inputIndex = args.indexOf('--input'), outputIndex = args.indexOf('--output');
 const input = inputIndex >= 0 ? path.resolve(args[inputIndex + 1]) : path.join(root, 'target/release');
@@ -35,6 +37,7 @@ try {
   const format = {linux:'sh',mac:'pkg',win:'exe'}[platform];
   const payload = path.join(temporary, 'payload');
   const signScript = path.join(root,'apps/desktop/scripts/sign-windows.ps1');
+  const pendingWindowsSign = [];
   async function prepare(arch, input, payload) {
     await mkdir(path.join(payload, 'bin'), {recursive:true}); await mkdir(output, {recursive:true});
     const extension = platform === 'win' ? '.exe' : '';
@@ -71,9 +74,9 @@ try {
       await copyFile(path.join(root,'apps/desktop/build/windows-cli-path.ps1'),path.join(payload,'windows-cli-path.ps1'));
       if (!unsigned) {
         for (const folder of ['bin','launchers']) for (const name of await readdir(path.join(payload,folder))) {
-          if (/\.(exe|dll|ps1)$/.test(name)) run('pwsh',['-NoProfile','-NonInteractive','-File',signScript,'-FilePath',path.join(payload,folder,name)]);
+          if (/\.(exe|dll|ps1)$/i.test(name)) pendingWindowsSign.push(path.join(payload,folder,name));
         }
-        run('pwsh',['-NoProfile','-NonInteractive','-File',signScript,'-FilePath',path.join(payload,'windows-cli-path.ps1')]);
+        pendingWindowsSign.push(path.join(payload,'windows-cli-path.ps1'));
       }
     }
   }
@@ -85,6 +88,9 @@ try {
     }
   } else {
     await prepare(arch, input, payload);
+  }
+  if (platform === 'win' && !unsigned && pendingWindowsSign.length > 0) {
+    createRequire(import.meta.url)('../apps/desktop/scripts/windows-signing.cjs').signFiles(pendingWindowsSign);
   }
   const destination = path.join(output, `AxiomCLI-${version}-${platform}-${arch}.${format}`);
   if (platform === 'linux') {
@@ -134,7 +140,7 @@ try {
     };
     if (!unsigned) for (const name of ['axiomcli','axiom-proxy']) run('codesign',['--force','--options','runtime','--timestamp','--sign',identity('Application'),path.join(installed,'bin',name)]);
     run('pkgbuild',['--root',packageRoot,'--scripts',scripts,'--identifier','stream.axiom.cli','--version',version,...(!unsigned ? ['--sign',identity('Installer'),'--timestamp'] : []),destination]);
-    if (!unsigned) {
+    if (!unsigned && !deferNotarize) {
       run('xcrun',['notarytool','submit',destination,'--apple-id',process.env.APPLE_ID,'--password',process.env.APPLE_APP_SPECIFIC_PASSWORD,'--team-id',process.env.APPLE_TEAM_ID,'--wait']);
       run('xcrun',['stapler','staple',destination]); run('pkgutil',['--check-signature',destination]);
     }

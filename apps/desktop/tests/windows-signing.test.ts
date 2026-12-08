@@ -31,6 +31,27 @@ test('production signer requires complete, regional Azure configuration', () => 
   assert.throws(() => signingSettings({ ...settings, AXIOM_SIGNING_PROFILE: '../other-profile' }));
 });
 
+test('batch Windows signer exports signFiles and validates host and input paths', () => {
+  const signer = require('../scripts/windows-signing.cjs');
+  assert.equal(typeof signer.signFiles, 'function');
+  const prev = Object.fromEntries(Object.keys(settings).map(k => [k, process.env[k]]));
+  Object.assign(process.env, settings);
+  try {
+    if (process.platform !== 'win32' || process.arch !== 'x64') {
+      assert.throws(() => signer.signFiles(['a.exe']), /x64 Windows signing host/);
+    } else {
+      assert.throws(() => signer.signFiles([]), /At least one file path/);
+      assert.throws(() => signer.signFiles(['bad,path.exe']), /Invalid Windows signing path/);
+      assert.throws(() => signer.signFiles(['bad\npath.exe']), /Invalid Windows signing path/);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
 test('unsigned packaging strips every signing credential family without mutating its caller', () => {
   const source = { ...settings, PATH: '/bin', CSC_LINK: 'pfx', WIN_CSC_LINK: 'pfx', WIN_CSC_KEY_PASSWORD: 'password', AZURE_CLIENT_SECRET: 'secret', APPLE_ID: 'apple', CSC_IDENTITY_AUTO_DISCOVERY: 'true' };
   assert.deepEqual(unsignedEnvironment(source), { PATH: '/bin', CSC_IDENTITY_AUTO_DISCOVERY: 'false' });
@@ -46,23 +67,28 @@ test('electron-builder config loads its real SHA256 signing hook and fails witho
   assert.notEqual(missing.status, 0);
 });
 
-test('afterPack signs added Windows runtime and launcher files and propagates signing failure', async () => {
+test('afterPack batch-signs root DLLs, added Windows runtime and launcher files and propagates signing failure', async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'axiom signing '));
+  const resources = path.join(directory, 'resources');
   const modules = ['../../../scripts/package-licenses.cjs', '../scripts/bundle-windows-runtime.cjs'];
   const saved = modules.map(name => { const id=require.resolve(name); require(id); return [id, require.cache[id]!.exports] as const; });
   const signer = require('../scripts/windows-signing.cjs');
-  const originalSign = signer.sign;
+  const originalSignFiles = signer.signFiles;
   const direct = require('../../../scripts/direct-bundle.cjs');
   const originalCopy = direct.copyBundles;
   const originalBundle = process.env.AXIOM_DIRECT_BUNDLE;
   try {
     for (const [id] of saved) require.cache[id]!.exports = async () => {};
-    mkdirSync(path.join(directory,'bin'), {recursive:true});
-    writeFileSync(path.join(directory,'bin/vcruntime140.dll'),'runtime fixture');
-    writeFileSync(path.join(directory,'bin/axiomcli.exe'),'native executable fixture');
-    mkdirSync(path.join(directory,'installer'), {recursive:true});
-    writeFileSync(path.join(directory,'installer/windows-cli-path.ps1'),'installer fixture');
-    const calls: Array<{path:string;hash:string;isNest:boolean}> = [];
+    writeFileSync(path.join(directory,'Axiom.exe'),'electron executable fixture');
+    writeFileSync(path.join(directory,'ffmpeg.dll'),'electron dll fixture');
+    mkdirSync(path.join(resources,'bin'), {recursive:true});
+    writeFileSync(path.join(resources,'bin/vcruntime140.dll'),'runtime fixture');
+    writeFileSync(path.join(resources,'bin/axiomcli.exe'),'native executable fixture');
+    mkdirSync(path.join(resources,'installer'), {recursive:true});
+    writeFileSync(path.join(resources,'installer/windows-cli-path.ps1'),'installer fixture');
+    mkdirSync(path.join(resources,'direct/win32-x64/runtime'), {recursive:true});
+    writeFileSync(path.join(resources,'direct/win32-x64/runtime/axiom-direct-verify.exe'),'frozen verifier fixture');
+    const batches: string[][] = [];
     let directCopies=0;
     // This fixture isolates afterPack's signing orchestration. The separate
     // direct-bundle suite validates the real inventory and signature checks.
@@ -70,20 +96,20 @@ test('afterPack signs added Windows runtime and launcher files and propagates si
     direct.copyBundles=async (_resources:string,_bundle:string,options:{signed:boolean})=>{
       assert.equal(options.signed,directCopies<2);directCopies++;
     };
-    signer.sign = (configuration: {path:string;hash:string;isNest:boolean}) => calls.push(configuration);
+    signer.signFiles = (files: string[]) => batches.push(files);
     // Deliberately has no private electron-builder signing methods.
-    const context = {electronPlatformName:'win32', appOutDir:directory, packager:{projectDir:desktop, getResourcesDir:()=>directory, config:{forceCodeSigning:true, extraMetadata:{axiomUpdateFormat:'exe'}}}};
+    const context = {electronPlatformName:'win32', appOutDir:directory, packager:{projectDir:desktop, getResourcesDir:()=>resources, config:{forceCodeSigning:true, extraMetadata:{axiomUpdateFormat:'exe'}}}};
     const afterPack = require('../scripts/after-pack.cjs');
     await afterPack(context);
-    assert.deepEqual(calls.map(call=>path.basename(call.path)).sort(), ['axiomcli.exe','axiomcli.ps1','vcruntime140.dll','windows-cli-path.ps1']);
-    assert.ok(calls.every(call=>call.hash==='sha256' && call.isNest===false));
-    signer.sign = () => { throw new Error('signing service rejected'); };
+    assert.equal(batches.length, 1);
+    assert.deepEqual(batches[0]!.map(file=>path.basename(file)).sort(), ['axiomcli.exe','axiomcli.ps1','ffmpeg.dll','vcruntime140.dll','windows-cli-path.ps1']);
+    signer.signFiles = () => { throw new Error('signing service rejected'); };
     await assert.rejects(afterPack(context), /signing service rejected/);
     context.packager.config.forceCodeSigning=false;
     await afterPack(context);
     assert.equal(directCopies,3);
   } finally {
-    signer.sign=originalSign;
+    signer.signFiles=originalSignFiles;
     direct.copyBundles=originalCopy;
     if(originalBundle===undefined)delete process.env.AXIOM_DIRECT_BUNDLE;else process.env.AXIOM_DIRECT_BUNDLE=originalBundle;
     for (const [id, exports] of saved) require.cache[id]!.exports=exports;

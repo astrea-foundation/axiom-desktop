@@ -42,13 +42,36 @@ module.exports = async function afterPack(context) {
     process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
     await require('./bundle-windows-runtime.cjs')(resources, process.env.AXIOM_NATIVE_INPUT);
     if (context.packager.config.forceCodeSigning) {
-      // Sign our copied native payload and scripts explicitly. electron-builder's
-      // root signing walk does not cover these resource directories.
+      // Batch-sign root Electron DLLs/modules plus our copied native payload,
+      // scripts, and unpacked native modules in one Artifact Signing session.
+      // Leave Axiom.exe to electron-builder (which edits its resources after
+      // afterPack) and leave resources/direct untouched (already signed and
+      // digest-pinned by bundle.json).
       const {readdir} = require('node:fs/promises');
-      for (const folder of ['bin','launchers','installer']) {
-        for (const file of await readdir(path.join(resources,folder))) {
-          if (/\.(exe|dll|ps1)$/.test(file)) await require('./windows-signing.cjs').sign({path:path.join(resources,folder,file), hash:'sha256', isNest:false});
+      const files = new Set();
+      async function collectDir(directory, pattern, recursive = false) {
+        let entries;
+        try { entries = await readdir(directory, {withFileTypes: true}); }
+        catch (error) { if (error.code === 'ENOENT') return; throw error; }
+        for (const entry of entries) {
+          const full = path.join(directory, entry.name);
+          if (entry.isDirectory()) {
+            if (recursive) await collectDir(full, pattern, true);
+          } else if (entry.isFile() && pattern.test(entry.name)) {
+            files.add(full);
+          }
         }
+      }
+      await collectDir(context.appOutDir, /\.(dll|node|ps1)$/i, false);
+      for (const folder of ['bin','launchers','installer']) {
+        await collectDir(path.join(resources,folder), /\.(exe|dll|node|ps1)$/i, false);
+      }
+      await collectDir(path.join(resources,'app.asar.unpacked'), /\.(exe|dll|node|ps1)$/i, true);
+      if (files.size > 0) {
+        const signer = require('./windows-signing.cjs');
+        const sorted = [...files].sort();
+        if (typeof signer.signFiles === 'function') await signer.signFiles(sorted);
+        else for (const file of sorted) await signer.sign({path:file, hash:'sha256', isNest:false});
       }
     }
   }

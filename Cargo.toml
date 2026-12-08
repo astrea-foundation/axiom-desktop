@@ -59,6 +59,7 @@ missing_panics_doc = "allow"
 too_many_lines = "allow"
 
 [profile.release]
+# ThinLTO parallelizes across default codegen units (16). Pinning
+# codegen-units = 1 serialized the entire axiomcli crate onto one core.
 lto = "thin"
-codegen-units = 1
 strip = "symbols"

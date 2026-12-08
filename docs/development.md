@@ -89,8 +89,10 @@ pnpm --filter axiom-desktop test:browser
 regression. ACP client tests need the debug AxiomCLI binary built first. Protocol
 generation must leave the committed schema and TypeScript DTOs unchanged unless
 an intentional contract change is part of the patch.
-Browser checks run one test file at a time because fixture servers share Vite's
-development dependency cache; parallel startup can leave a fixture page blank.
+Browser checks give each test file its own Vite dependency cache directory under
+`node_modules/.vite-tests/` so Playwright suites can run concurrently (`--test-concurrency=3`,
+with isolated pages running concurrently inside `deletion-focus.test.ts`)
+without racing on Vite's optimizer cache.
 The generator's banner argument uses double quotes so package scripts preserve
 it as one argument in both Windows `cmd.exe` and Unix shells.
 Broken-pipe fixtures close the child's read end on Unix and the parent's writable
@@ -123,9 +125,9 @@ verified provider E2EE; it is not a prerequisite for a documentation edit.
 
 The [CI workflow](../.github/workflows/ci.yml) runs Rust/security, generated ACP
 contract checks, workspace TypeScript checks, unit/browser tests and all four
-native macOS/Windows portability jobs during normal dev/PR validation. ACP client
-tests build their required debug CLI in each job that runs them. The native
-matrix runs at most two jobs together.
+native macOS/Windows portability jobs in parallel during normal dev/PR validation.
+Portability jobs reuse the debug CLI compiled by workspace tests; `desktop-ui`
+builds the default-feature debug CLI independently.
 
 Manual dispatch accepts `target=all`, `native`, `linux`, `desktop`, `macos-intel`,
 `macos-arm64`, `windows-x64`, or `windows-arm64` so validation and failure retries
