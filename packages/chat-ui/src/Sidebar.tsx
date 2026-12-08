@@ -17,6 +17,7 @@ import {
   EllipsisVertical,
   Folder,
   FolderPlus,
+  ImagePlay,
   PanelLeftClose,
   Plus,
   Search,
@@ -37,6 +38,8 @@ interface SidebarProps {
   proxyActive: boolean;
   showProxy?: boolean;
   welcomeActive: boolean;
+  /** Composer mode replaces the chat with the media composer; the toggle shows only when the host supports it. */
+  onOpenComposer?: () => void;
   onCollapse: () => void;
   onNewChat: () => void;
   onOpenProxy: () => void;
@@ -206,6 +209,7 @@ export function Sidebar({
   proxyActive,
   showProxy = true,
   welcomeActive,
+  onOpenComposer,
   onCollapse,
   onNewChat,
   onOpenProxy,
@@ -282,6 +286,7 @@ export function Sidebar({
         proxyActive={proxyActive}
         showProxy={showProxy}
         welcomeActive={welcomeActive}
+        onOpenComposer={onOpenComposer}
         draggingThread={draggingThread}
         onCollapse={onCollapse}
         onNewChat={onNewChat}
@@ -318,6 +323,7 @@ function SidebarFrame({
   proxyActive,
   showProxy,
   welcomeActive,
+  onOpenComposer,
   draggingThread,
   onCollapse,
   onNewChat,
@@ -348,6 +354,7 @@ function SidebarFrame({
   activeThreadId: string | null;
   proxyActive: boolean;
   welcomeActive: boolean;
+  onOpenComposer?: () => void;
   showProxy: boolean;
   draggingThread: Thread | undefined;
   onCollapse: () => void;
@@ -411,6 +418,20 @@ function SidebarFrame({
 
         <nav className={`no-drag flex flex-col gap-2.5 px-3 pb-2 ${isMac ? "pt-1" : "pt-1.5"}`}>
           <div className="flex flex-col gap-0.5">
+          {onOpenComposer ? (
+            <button
+              type="button"
+              onClick={onOpenComposer}
+              data-composer-mode-toggle
+              title={t("sidebar.composerModeHint")}
+              className="sidebar-mode-toggle flex h-8 w-full items-center gap-2 rounded-[9px] pl-0 text-[13px] text-[var(--color-text-secondary)] transition-[background-color,color,padding-left] duration-200 ease-[var(--ease-out-expo)] hover:bg-[var(--wash-hover)] hover:pl-2 hover:text-[var(--color-text-primary)]"
+            >
+              <span className="flex h-[15px] w-[15px] shrink-0 items-center justify-center">
+                <ImagePlay size={14} aria-hidden="true" />
+              </span>
+              <span>{t("sidebar.composerMode")}</span>
+            </button>
+          ) : null}
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -529,7 +550,7 @@ function SidebarFrame({
 
       <DragOverlay>
         {draggingThread ? (
-          <div className="glass-panel shadow-glass-pop rounded-[8px] px-3 py-1.5 text-[13px] text-[var(--color-text-primary)]">
+          <div className="glass-panel-solid shadow-glass-pop rounded-[8px] px-3 py-1.5 text-[13px] text-[var(--color-text-primary)]">
             {draggingThread.title}
           </div>
         ) : null}

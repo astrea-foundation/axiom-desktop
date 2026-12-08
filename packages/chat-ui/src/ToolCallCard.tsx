@@ -133,11 +133,27 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
   </figure>;
 }
 
+type FullscreenDocument = Document & { webkitFullscreenElement?: Element | null };
+type FullscreenVideoElement = HTMLVideoElement & { webkitDisplayingFullscreen?: boolean };
+
+function isVideoFullscreen(container: HTMLElement | null, video: HTMLVideoElement | null): boolean {
+  if (typeof document !== "undefined") {
+    const doc = document as FullscreenDocument;
+    const active = doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+    if (active && ((video && active === video) || (container && container.contains(active)))) {
+      return true;
+    }
+  }
+  return Boolean((video as FullscreenVideoElement | null)?.webkitDisplayingFullscreen);
+}
+
 function GeneratedToolVideo({ video }: { video: ToolVideo }) {
   const { assetId, width, height } = video;
   const host = useChatHost();
   const figure = useRef<HTMLElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [visible, setVisible] = useState(false);
+  const [inFullscreen, setInFullscreen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [downloadName] = useState(() => `${crypto.randomUUID()}.mp4`);
@@ -145,19 +161,47 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
 
   useEffect(() => {
     if (!assetId || !figure.current) return;
-    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const node = figure.current;
+    const syncFullscreen = () => {
+      setInFullscreen(isVideoFullscreen(node, videoRef.current));
+    };
+    const onWebkitBegin = () => setInFullscreen(true);
+    const onWebkitEnd = () => syncFullscreen();
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    node.addEventListener("webkitbeginfullscreen", onWebkitBegin, true);
+    node.addEventListener("webkitendfullscreen", onWebkitEnd, true);
+    syncFullscreen();
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return () => {
+        document.removeEventListener("fullscreenchange", syncFullscreen);
+        document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+        node.removeEventListener("webkitbeginfullscreen", onWebkitBegin, true);
+        node.removeEventListener("webkitendfullscreen", onWebkitEnd, true);
+      };
+    }
     const observer = new IntersectionObserver((entries) => {
       setVisible(entries.some((entry) => entry.isIntersecting));
+      if (isVideoFullscreen(node, videoRef.current)) setInFullscreen(true);
     }, { rootMargin: "160px" });
-    observer.observe(figure.current);
-    return () => observer.disconnect();
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+      node.removeEventListener("webkitbeginfullscreen", onWebkitBegin, true);
+      node.removeEventListener("webkitendfullscreen", onWebkitEnd, true);
+    };
   }, [assetId]);
+
+  const active = visible || inFullscreen;
 
   useEffect(() => {
     const controller = new AbortController();
     let acquired = false;
     setLoaded(null); setLoadError("");
-    if (assetId && visible) {
+    if (assetId && active) {
       if (!host.loadGeneratedVideo) { setLoadError("Video loading is unavailable. Restart Axiom."); return; }
       void host.loadGeneratedVideo(assetId).then((source) => {
         if (controller.signal.aborted) { host.releaseGeneratedVideo?.(assetId); return; }
@@ -171,46 +215,52 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
       controller.abort();
       if (acquired && assetId) host.releaseGeneratedVideo?.(assetId);
     };
-  }, [assetId, visible, loadAttempt, host.loadGeneratedVideo, host.releaseGeneratedVideo]);
+  }, [assetId, active, loadAttempt, host.loadGeneratedVideo, host.releaseGeneratedVideo]);
 
-  const source = assetId && visible && loaded?.identity === assetId ? loaded : null;
+  const source = assetId && active && loaded?.identity === assetId ? loaded : null;
   const dimsWidth = source?.width ?? width;
   const dimsHeight = source?.height ?? height;
   const hasDims = Boolean(dimsWidth && dimsHeight && dimsWidth > 0 && dimsHeight > 0);
   const videoMaxWidth = hasDims ? `min(32rem, calc(70dvh * ${dimsWidth} / ${dimsHeight}))` : "32rem";
   return (
     <figure ref={figure} className="my-3 w-full" style={{ maxWidth: videoMaxWidth }}>
-      {source ? (
-        <video
-          src={source.url}
-          controls
-          playsInline
-          width={source.width}
-          height={source.height}
-          className="block h-auto max-h-[70dvh] w-full overflow-hidden rounded-xl bg-black object-contain"
-          style={{ maxHeight: "70dvh" }}
-        />
-      ) : (
-        <div
-          className="flex max-h-[70dvh] w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--wash-row)] text-[var(--color-text-tertiary)]"
-          style={{ aspectRatio: `${dimsWidth ?? 1} / ${dimsHeight ?? 1}`, maxHeight: "70dvh" }}
-          aria-label="Generated video"
-        >
-          {loadError ? (
-            <div role="alert" className="text-center text-[12px]">
-              <p>{loadError}</p>
-              <button type="button" className="mt-2 underline" onClick={() => setLoadAttempt((value) => value + 1)}>
-                Retry loading video
-              </button>
-            </div>
-          ) : visible ? (
-            <span role="status" className="flex items-center gap-2 text-[12px]">
-              <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />
-              Loading video…
-            </span>
-          ) : null}
-        </div>
-      )}
+      {/* Reserve the player's layout box so entering fullscreen (top layer) does not
+          collapse <figure>, shift scroll position, or trip the IntersectionObserver. */}
+      <div
+        className="w-full overflow-hidden rounded-xl bg-[var(--wash-row)]"
+        style={{ aspectRatio: `${dimsWidth ?? 1} / ${dimsHeight ?? 1}`, maxHeight: "70dvh" }}
+      >
+        {source ? (
+          <video
+            ref={videoRef}
+            src={source.url}
+            controls
+            playsInline
+            width={source.width}
+            height={source.height}
+            className="block h-full w-full bg-black object-contain"
+          />
+        ) : (
+          <div
+            className="flex h-full w-full items-center justify-center text-[var(--color-text-tertiary)]"
+            aria-label="Generated video"
+          >
+            {loadError ? (
+              <div role="alert" className="text-center text-[12px]">
+                <p>{loadError}</p>
+                <button type="button" className="mt-2 underline" onClick={() => setLoadAttempt((value) => value + 1)}>
+                  Retry loading video
+                </button>
+              </div>
+            ) : active ? (
+              <span role="status" className="flex items-center gap-2 text-[12px]">
+                <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />
+                Loading video…
+              </span>
+            ) : null}
+          </div>
+        )}
+      </div>
       <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
         <span>AstreaAI</span>
         {source ? (

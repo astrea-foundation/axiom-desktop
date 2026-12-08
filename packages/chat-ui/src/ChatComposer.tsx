@@ -215,7 +215,7 @@ export function ChatComposer({
 
   return (
     <div ref={composerRoot} className="composer-root group relative w-full">
-      <fieldset disabled={preparing} aria-busy={preparing || undefined} className="composer-shell relative flex min-w-0 flex-col rounded-[22px] pl-4 pr-2.5 pb-2 pt-3 backdrop-blur">
+      <fieldset disabled={preparing} aria-busy={preparing || undefined} className="composer-shell relative flex min-w-0 flex-col rounded-[22px] pl-4 pr-2.5 pb-2 pt-3">
         {attachments ? <><DraftAttachments control={attachments} /><input ref={fileInput} type="file" accept={attachmentAccept(selectedModel)} multiple hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; attachments.onAddFiles(files); }} /></> : null}
         {imageMismatch ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.incompatibleFiles")}</p> : null}
         <div className="composer-layout">
@@ -238,7 +238,7 @@ export function ChatComposer({
                   role="menu"
                   data-composer-popover
                   aria-label={t("composer.addMenu")}
-                  className="glass-panel shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[216px] origin-bottom-left overflow-hidden rounded-[12px] p-1"
+                  className="glass-panel-solid shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[216px] origin-bottom-left overflow-hidden rounded-[12px] p-1"
                 >
                   {attachments ? (
                     <>
@@ -379,7 +379,7 @@ export function ChatComposer({
                   <div
                     role="menu"
                     aria-label={t("composer.thinking")}
-                    className="glass-panel shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[168px] origin-bottom-left overflow-hidden rounded-[10px] p-1"
+                    className="glass-panel-solid shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[168px] origin-bottom-left overflow-hidden rounded-[10px] p-1"
                   >
                     {supportedReasoningEfforts.map((effort) => (
                       <button
