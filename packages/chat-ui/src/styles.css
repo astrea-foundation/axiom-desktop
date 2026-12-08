@@ -135,6 +135,8 @@
   --blob-fill: rgba(255, 250, 243, 0.92);
   --surface-track: rgba(31, 27, 23, 0.05);
   --surface-scrim: rgba(31, 27, 23, 0.28);
+  --privacy-pill-bg: #e2edda;
+  --privacy-pill-ink: #2e6a39;
 }
 
 /* Dark theme: overrides the @theme tokens by name. Utilities resolve them at
@@ -226,6 +228,8 @@
   --blob-fill: rgba(255, 255, 255, 0.07);
   --surface-track: rgba(0, 0, 0, 0.28);
   --surface-scrim: rgba(0, 0, 0, 0.58);
+  --privacy-pill-bg: rgba(120, 220, 150, 0.13);
+  --privacy-pill-ink: #9de4b2;
 }
 
 html,
@@ -632,12 +636,6 @@ input {
   .composer-model { flex-shrink: 1; min-width: 0; }
   .composer-model-button { max-width: 100%; }
   .composer-model-label { min-width: 0; max-width: none; }
-  .tee-badge-separator, .tee-badge-refresh { display: none; }
-  .tee-badge-open { border-radius: 9999px; padding-inline: 6px; min-width: var(--composer-control, 28px); justify-content: center; }
-  .tee-badge-label {
-    position: absolute; width: 1px; height: 1px; overflow: hidden;
-    clip-path: inset(50%); white-space: nowrap;
-  }
 }
 /* Phone widths keep the model name readable by showing toggle icons only. */
 @container composer (max-width: 30rem) {
@@ -666,10 +664,11 @@ input {
   .sidebar-icon-button { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
   .message-action { min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; justify-content: center; }
   .composer-root { --composer-control: 40px; }
-  .composer-model-button, .composer-thinking, .composer-web, .composer-attach, .tee-badge { height: var(--composer-control); }
-  .composer-attach { width: var(--composer-control); display: inline-flex; align-items: center; justify-content: center; }
+  .composer-model-button, .composer-thinking, .composer-web { height: var(--composer-control); }
+  .composer-plus-button::after { content: ""; position: absolute; inset: -8px; }
   .context-usage-button { width: var(--composer-control); height: var(--composer-control); }
-  .tee-badge-refresh { height: 100%; }
+  .tee-badge { height: 32px; }
+  .tee-badge-open::after { content: ""; position: absolute; inset: -6px -2px; }
   .markdown-prose .code-block__copy { min-height: 36px; }
   .composer-send { min-width: 44px; height: 44px; }
   /* A long draft scrolls inside the field instead of pushing Send off screen. */
@@ -724,10 +723,10 @@ input {
   border: 1px solid var(--color-border); border-radius: 9px; background: var(--wash-chip); color: var(--color-text-primary);
   font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap;
 }
-.starter-pill[data-starter-pill="animate"] { --starter-bg: #e3ebdb; --starter-ink: #2e6a39; }
+.starter-pill[data-starter-pill="animate"], .starter-pill[data-starter-pill="video"] { --starter-bg: #e3ebdb; --starter-ink: #2e6a39; }
 .starter-pill[data-starter-pill="edit"] { --starter-bg: #eae3f3; --starter-ink: #5e4596; }
 :root[data-theme="dark"] .starter-pill { --starter-bg: rgba(255, 118, 83, 0.16); --starter-ink: #ff9a7e; }
-:root[data-theme="dark"] .starter-pill[data-starter-pill="animate"] { --starter-bg: rgba(120, 200, 140, 0.14); --starter-ink: #8fd6a0; }
+:root[data-theme="dark"] .starter-pill[data-starter-pill="animate"], :root[data-theme="dark"] .starter-pill[data-starter-pill="video"] { --starter-bg: rgba(120, 200, 140, 0.14); --starter-ink: #8fd6a0; }
 :root[data-theme="dark"] .starter-pill[data-starter-pill="edit"] { --starter-bg: rgba(170, 140, 255, 0.16); --starter-ink: #c4b2ff; }
 .starter-pill-icon { width: 18px; height: 18px; flex-shrink: 0; display: grid; place-items: center; border-radius: 6px; background: var(--starter-bg); color: var(--starter-ink); }
 .starter-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -748,6 +747,10 @@ input {
 .welcome-recent-time { flex-shrink: 0; font-size: 12.5px; color: var(--color-text-tertiary); }
 @media (prefers-reduced-motion: reduce) { .welcome-starter { transition: none; } }
 
+@media (max-width: 480px) {
+  .tee-badge-separator, .tee-badge-refresh { display: none; }
+  .tee-badge-open { border-radius: 9999px; padding-inline: 10px; }
+}
 @media (max-width: 760px) {
   /* Only the home scrolls inside; the preparation screen keeps the page scroll. */
   .welcome-view:has(.welcome-scroll) { align-items: stretch; overflow: hidden; padding: 0; }
@@ -763,11 +766,10 @@ input {
   .welcome-starter-icon { width: 44px; height: 44px; border-radius: 14px; }
   .welcome-recent { display: block; margin-top: 22px; }
   .welcome-composer { flex-shrink: 0; padding: 6px 12px calc(10px + env(safe-area-inset-bottom)); }
-  /* The header's Private pill carries the privacy promise on phones. */
-  .composer-lock { display: none; }
+  /* The header's TEE badge carries the privacy status on phones. */
   .composer-shell { border-radius: 26px; }
-  .composer-model-button, .composer-thinking, .composer-web, .composer-attach { border-radius: 9999px; }
-  .composer-attach, .composer-web[aria-pressed="false"] { background: var(--wash-chip); color: var(--color-text-primary); }
+  .composer-model-button, .composer-thinking, .composer-web { border-radius: 9999px; }
+  .composer-web[aria-pressed="false"] { background: var(--wash-chip); color: var(--color-text-primary); }
   /* The phone field is narrow: the pill takes its own line and the text keeps the full width, as in sent messages. */
   .composer-input:has(> .starter-pill) { flex-wrap: wrap; row-gap: 8px; }
   .composer-input > .starter-pill + textarea { flex-basis: 100%; }

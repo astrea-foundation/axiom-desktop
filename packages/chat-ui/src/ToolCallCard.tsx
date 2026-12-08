@@ -174,8 +174,12 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
   }, [assetId, visible, loadAttempt, host.loadGeneratedVideo, host.releaseGeneratedVideo]);
 
   const source = assetId && visible && loaded?.identity === assetId ? loaded : null;
+  const dimsWidth = source?.width ?? width;
+  const dimsHeight = source?.height ?? height;
+  const hasDims = Boolean(dimsWidth && dimsHeight && dimsWidth > 0 && dimsHeight > 0);
+  const videoMaxWidth = hasDims ? `min(32rem, calc(70dvh * ${dimsWidth} / ${dimsHeight}))` : "32rem";
   return (
-    <figure ref={figure} className="my-3 w-full max-w-[32rem]">
+    <figure ref={figure} className="my-3 w-full" style={{ maxWidth: videoMaxWidth }}>
       {source ? (
         <video
           src={source.url}
@@ -183,12 +187,13 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
           playsInline
           width={source.width}
           height={source.height}
-          className="h-auto w-full overflow-hidden rounded-xl bg-black"
+          className="block h-auto max-h-[70dvh] w-full overflow-hidden rounded-xl bg-black object-contain"
+          style={{ maxHeight: "70dvh" }}
         />
       ) : (
         <div
-          className="flex w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--wash-row)] text-[var(--color-text-tertiary)]"
-          style={{ aspectRatio: `${width ?? 1} / ${height ?? 1}` }}
+          className="flex max-h-[70dvh] w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--wash-row)] text-[var(--color-text-tertiary)]"
+          style={{ aspectRatio: `${dimsWidth ?? 1} / ${dimsHeight ?? 1}`, maxHeight: "70dvh" }}
           aria-label="Generated video"
         >
           {loadError ? (

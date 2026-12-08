@@ -17,6 +17,13 @@ export function useChatAutoScroll(threadId: string) {
     const el = viewportRef.current;
     return !el || el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
   };
+  const scrolledMoreThanOnePageUp = () => {
+    const el = viewportRef.current;
+    return Boolean(el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight - el.scrollTop > el.clientHeight);
+  };
+  const syncShowJump = useCallback(() => {
+    setShowJump(!following.current && scrolledMoreThanOnePageUp());
+  }, []);
   const scrollToBottom = useCallback(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -24,16 +31,21 @@ export function useChatAutoScroll(threadId: string) {
     previousTop.current = el.scrollTop;
   }, []);
   const scheduleFollow = useCallback(() => {
-    if (!following.current || frame.current !== null) return;
+    if (!following.current) {
+      syncShowJump();
+      return;
+    }
+    if (frame.current !== null) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
       if (following.current) scrollToBottom();
+      else syncShowJump();
     });
-  }, [scrollToBottom]);
+  }, [scrollToBottom, syncShowJump]);
   const pause = () => {
     following.current = false;
     scrollingDown.current = false;
-    setShowJump(true);
+    syncShowJump();
   };
   const resume = () => {
     following.current = true;
@@ -82,6 +94,7 @@ export function useChatAutoScroll(threadId: string) {
     if (scrollbarGesture.current && movedUp) pause();
     if (!following.current && atBottom()
         && (scrollingDown.current || (scrollbarGesture.current && !movedUp))) resume();
+    else if (!following.current) syncShowJump();
     previousTop.current = el.scrollTop;
     // Scroll events also come from our own writes and browser layout/anchoring.
     // Never infer a pause just because new content created a gap at the bottom.

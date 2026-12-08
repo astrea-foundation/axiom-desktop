@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { ClientSessionState } from "@axiom/axiom-acp-client";
+import { McpPrivacyDetails } from "@axiom/chat-ui/McpPrivacy";
+import { splitStarterAction } from "@axiom/chat-ui/starterActions";
 import { outdatedTeeState, proofBadge, proofGroups, proofRefreshDue, proofState } from "../src/renderer/src/privacyProof";
 import { securityEvidence } from "../../../fixtures/desktop-security.mts";
 const session = (): ClientSessionState => ({
@@ -158,4 +162,46 @@ test("short leases renew proportionally and malformed leases require a fresh rep
   assert.equal(proofRefreshDue(current, "test-model", 100_000), true);
   evidence.hardExpiresAtUnixSeconds = Number.NaN;
   assert.equal(proofRefreshDue(current, "test-model", 100_000), true);
+});
+
+test("McpPrivacyDetails hides External services unless MCP tools are enabled or recorded", () => {
+  const empty = renderToStaticMarkup(createElement(McpPrivacyDetails, {
+    servers: [], selectedTools: [], session: { timeline: [] },
+  }));
+  assert.equal(empty, "");
+
+  const enabledRemote = renderToStaticMarkup(createElement(McpPrivacyDetails, {
+    servers: [{
+      name: "tracker", displayName: "Tracker", command: "", args: [],
+      remote: { url: "https://mcp.example.com/mcp", auth: "oauth" },
+      enabled: true, environmentKeys: [], status: "tested",
+      tools: [{ name: "mcp__tracker__search", description: "Search" }],
+    }],
+    selectedTools: ["mcp__tracker__search"],
+    session: { timeline: [] },
+  }));
+  assert.match(enabledRemote, /External services/);
+  assert.match(enabledRemote, /mcp\.example\.com/);
+
+  const historicalRemote = renderToStaticMarkup(createElement(McpPrivacyDetails, {
+    servers: [],
+    selectedTools: [],
+    session: {
+      timeline: [{
+        callId: "c1", name: "mcp__tracker__search", title: "Search", kind: "other", status: "completed",
+        started: true, input: {}, content: [], locations: [],
+        mcpSource: { server: "Tracker", destination: "https://history.example.com/mcp" },
+      }].map((tool) => ({ tool })),
+    },
+  }));
+  assert.match(historicalRemote, /External services/);
+  assert.match(historicalRemote, /history\.example\.com/);
+});
+
+test("splitStarterAction parses Create a video prompts as video pills", () => {
+  const parsed = splitStarterAction("Create a video of a dog running");
+  assert.ok(parsed);
+  assert.equal(parsed.action.id, "video");
+  assert.equal(parsed.prefix, "Create a video of ");
+  assert.equal(parsed.rest, "a dog running");
 });

@@ -41,8 +41,6 @@ interface ChatViewProps {
   reasoningEffort: ReasoningEffort;
   onReasoningEffortChange: (effort: ReasoningEffort) => void;
   pendingUserMessage?: PendingUserMessage | null;
-  onVerifySecurity: () => void | Promise<unknown>;
-  onEnsureSecurity?: () => void | Promise<unknown>;
   onAcceptOutdatedTee?: () => Promise<void>;
   securityScope?: string;
   securityRefreshDisabledReason?: string;
@@ -77,8 +75,6 @@ export function ChatView({
   reasoningEffort,
   onReasoningEffortChange,
   pendingUserMessage,
-  onVerifySecurity,
-  onEnsureSecurity,
   onAcceptOutdatedTee,
   securityScope,
   securityRefreshDisabledReason,
@@ -149,14 +145,9 @@ export function ChatView({
             onSignIn={onSignIn}
             reasoningEffort={reasoningEffort}
             onReasoningEffortChange={onReasoningEffortChange}
-            security={preparation ? undefined : session ?? undefined}
-            securityScope={securityScope}
-            securityRefreshDisabledReason={securityRefreshDisabledReason}
             contextUsage={session?.contextUsage ?? null}
             requestUsage={session?.requestUsage}
             activeTurnId={session?.activeTurnId}
-            onVerifySecurity={onVerifySecurity}
-            onEnsureSecurity={onEnsureSecurity}
           />
         </div>
       </div>

@@ -17,6 +17,7 @@ import { SettingsSheet } from "./components/SettingsSheet";
 import { Sidebar } from "./components/Sidebar";
 import { SignInStatus } from "./components/SignInStatus";
 import { StorageMigrationScreen } from "./components/StorageMigrationScreen";
+import { TeeVerificationBadge } from "./components/TeeVerificationBadge";
 import { TrafficLightGhost } from "./components/TrafficLightGhost";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { WebConsentDialog } from "./components/WebConsentDialog";
@@ -320,11 +321,33 @@ export function App() {
                 ) : null;
               })() : null}
             </div>
-            <UpdateNotice state={updates.state} onOpen={(trigger) => {
-              accountScreenReturnFocus.current = trigger;
-              setSettingsCategory("updates");
-              setAccountScreen("settings");
-            }} />
+            <div className="no-drag flex shrink-0 items-center gap-2 pr-1">
+              {!accountPreparing && surface === "thread" && !preparation && activeSession ? (
+                <TeeVerificationBadge
+                  key={JSON.stringify([agentAccountScope, activeSession.sessionId, modelId || models[0]?.id || ""])}
+                  session={activeSession}
+                  model={models.find((model) => model.id === (modelId || models[0]?.id || ""))}
+                  modelId={modelId || models[0]?.id || ""}
+                  webEnabled={webAccess.enabled}
+                  mcpServers={agentControl?.mcpServers}
+                  selectedMcpTools={agentControl?.selection.mcpTools}
+                  disabledReason={!agentState.connected ? "Reconnect to refresh verification" : requiresSignIn ? "Sign in to refresh verification" : undefined}
+                  onEnsure={async () => {
+                    if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
+                    await window.axiomDesktop.agent.ensureSecurity(activeThreadId);
+                  }}
+                  onVerify={async () => {
+                    if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
+                    await window.axiomDesktop.agent.verifySecurity(activeThreadId);
+                  }}
+                />
+              ) : null}
+              <UpdateNotice state={updates.state} onOpen={(trigger) => {
+                accountScreenReturnFocus.current = trigger;
+                setSettingsCategory("updates");
+                setAccountScreen("settings");
+              }} />
+            </div>
           </header>
 
           {signInState.kind !== "closed" && !agentState.account?.preparationPhase ? (
@@ -381,14 +404,6 @@ export function App() {
                 pendingUserMessage={pendingUserMessage}
                 securityScope={agentAccountScope}
                 securityRefreshDisabledReason={!agentState.connected ? "Reconnect to refresh verification" : requiresSignIn ? "Sign in to refresh verification" : undefined}
-                onEnsureSecurity={async () => {
-                  if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
-                  await window.axiomDesktop.agent.ensureSecurity(activeThreadId);
-                }}
-                onVerifySecurity={async () => {
-                  if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
-                  await window.axiomDesktop.agent.verifySecurity(activeThreadId);
-                }}
                 onAcceptOutdatedTee={() => conversations.acceptOutdatedTee(modelId)}
               />
             ) : !accountPreparing && surface === "thread" ? (
