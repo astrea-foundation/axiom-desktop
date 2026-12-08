@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import {
   appendFile,
   copyFile,
@@ -170,6 +171,13 @@ function cleanOpensslBuildEnv(baseEnv, targetDir) {
   for (const name of Object.keys(env)) {
     if (/(^|_)OPENSSL_(DIR|LIB_DIR|INCLUDE_DIR|NO_VENDOR|STATIC|LIBS)$/.test(name)) {
       delete env[name];
+    }
+  }
+  if (process.platform === 'win32' && !env.OPENSSL_SRC_PERL) {
+    // Git Bash's MSYS2 perl lacks Locale::Maketext::Simple needed by OpenSSL's Configure.
+    const strawberryPerl = 'C:\\Strawberry\\perl\\bin\\perl.exe';
+    if (existsSync(strawberryPerl)) {
+      env.OPENSSL_SRC_PERL = strawberryPerl;
     }
   }
   return env;

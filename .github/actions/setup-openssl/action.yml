@@ -33,7 +33,13 @@ runs:
         path: ${{ steps.meta.outputs.dir }}
         key: v1-openssl-${{ inputs.os-id }}-${{ steps.meta.outputs.key }}
 
-    - name: Prepare static OpenSSL 4.0.3
+    - name: Prepare static OpenSSL 4.0.3 (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: node scripts/prepare-openssl.mjs --dir "${{ steps.meta.outputs.dir }}"
+
+    - name: Prepare static OpenSSL 4.0.3 (Unix)
+      if: runner.os != 'Windows'
       shell: bash
       run: node scripts/prepare-openssl.mjs --dir "${{ steps.meta.outputs.dir }}"
 
