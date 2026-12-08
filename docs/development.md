@@ -90,9 +90,9 @@ regression. ACP client tests need the debug AxiomCLI binary built first. Protoco
 generation must leave the committed schema and TypeScript DTOs unchanged unless
 an intentional contract change is part of the patch.
 Browser checks give each test file its own Vite dependency cache directory under
-`node_modules/.vite-tests/` so Playwright suites can run concurrently (`--test-concurrency=3`,
-with isolated pages running concurrently inside `deletion-focus.test.ts`)
-without racing on Vite's optimizer cache.
+`node_modules/.vite-tests/` so Playwright suites can run concurrently (`--test-concurrency=2`,
+with up to 2 isolated pages running concurrently inside `deletion-focus.test.ts`)
+without racing on Vite's optimizer cache or oversubscribing 4-core CI runners.
 The generator's banner argument uses double quotes so package scripts preserve
 it as one argument in both Windows `cmd.exe` and Unix shells.
 Broken-pipe fixtures close the child's read end on Unix and the parent's writable

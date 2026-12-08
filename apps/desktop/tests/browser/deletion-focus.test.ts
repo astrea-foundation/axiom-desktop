@@ -431,7 +431,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
   return { page, errors, nativeDialogs, nativePayloads };
 }
 
-describe("desktop renderer browser checks", { concurrency: 4 }, () => {
+describe("desktop renderer browser checks", { concurrency: 2 }, () => {
 test("legacy anonymous conflict becomes a saved preparation without overwriting or automatic sending", async () => {
   const { page, errors, nativePayloads } = await openApp("linux", false, [], "medium", false, true, undefined, "test-model", true);
   try {
@@ -2731,8 +2731,7 @@ test("failed balance reads show an error, back off, and recover without blaming 
   const { page, errors } = await openApp("darwin");
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate(() => (window as any).__deletionTest.failBalance(true));
     await openAccountScreen(page, "Billing");
     const panel = page.getByRole("region", { name: "Balance and payments", exact: true });
@@ -2769,8 +2768,7 @@ test("a failed deposit refresh retains loaded credit and stops polling after lea
   const { page, errors } = await openApp();
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate((billing) => {
       (window as any).__deletionTest.setBilling(billing);
       (window as any).__deletionTest.failBalance(true);
@@ -2795,8 +2793,7 @@ test("deposit monitoring resumes when a later refresh enables a payment account"
   const { page, errors } = await openApp();
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate((billing) => (window as any).__deletionTest.setBilling({ ...billing, paymentAccount: null }), depositBilling(1_000_000));
     await openAccountScreen(page, "Billing");
     await page.waitForFunction(() => !(document.querySelector('[aria-label="Refresh balance"]') as HTMLButtonElement)?.disabled);
