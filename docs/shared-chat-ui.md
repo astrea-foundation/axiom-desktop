@@ -46,13 +46,20 @@ accessible bar: determinate only for a supplied observed value, otherwise
 indeterminate. Storage failures keep recovery in that same
 surface, and the host retains drafts and focus outside it until ready.
 
-Above the greeting, `WelcomeView` shows a time-of-day line that includes
-`greetingName` when the host supplies one. Three starters (Create an image,
-Animate a photo, Edit a photo) prefill the draft. If the selected model does
+Above the greeting, `WelcomeView` shows a time-of-day line without the
+account's name. Three starters (Create an image, Animate a photo, Edit a photo)
+put their prompt (for example “Create an image of ”) at the start of the draft.
+The composer and sent user messages show a draft or message that starts with a
+starter prompt, in any supported language, as an attachment-style pill followed
+by the rest of the text (`starterActions.ts`). The pill is only a view: the host
+stores and sends the plain text, so the model receives the prompt as written.
+The pill's × or Backspace at the start of the field removes the prompt, and a
+pill alone cannot be sent without text or an attachment. If the selected model does
 not accept images, a starter switches to the first one that does, because the
 image and video tools are only offered to those models; with none available the
 starters are disabled. Animate and Edit open the file picker in the same tap.
-On wide screens the starters sit under the composer. At most 760px wide, the
+On wide screens the starters sit under the composer and the encryption note
+rests on the bottom edge of the view. At most 760px wide, the
 home becomes a phone layout: the greeting, starters and, when the host passes
 `recentThreads` and `onOpenThread`, the latest threads scroll above a composer
 docked at the bottom (`onShowAllThreads` adds a See all action). The composer's
@@ -91,6 +98,12 @@ Axiom coral for primary actions; tertiary text stays at least 4.5:1 on paper and
 white. Sent messages are ink bubbles in light mode, and their Markdown, code and
 syntax colours switch to dark-surface values inside the bubble. Dark mode keeps
 its existing palette.
+
+`SettingsRow` is the shared Settings row: a title, optional help and its control,
+side by side or, with `stacked`, the control below in plain block flow so tall
+controls size the row in every engine. `ThemePicker` is the Light, Dark and System
+radio group, drawn as small previews of the chat; arrow keys, Home and End move
+the choice. Desktop and browser Settings both use them for Theme.
 
 Sidebar hosts may supply `aboveAccount` content immediately above the account
 menu. Its rendering, media and dismissal lifecycle belong to the host; the

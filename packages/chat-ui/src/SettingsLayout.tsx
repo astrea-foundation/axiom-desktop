@@ -36,7 +36,7 @@ export function SettingsLayout({ category, onCategory, idPrefix, onClose, suppor
         }}>
           {categories.map(({ id: key, label, icon: Icon }) => <button key={key} type="button" role="tab" id={`${idPrefix}-tab-${key}`} data-category={key} aria-controls={`${idPrefix}-panel-${key}`} aria-selected={category === key} tabIndex={category === key ? 0 : -1} onClick={() => open(key)} className={`settings-tab flex w-full items-center gap-2.5 rounded-[9px] px-2 py-2.5 text-left text-[13px] transition-colors sm:px-3 ${category === key ? 'bg-[var(--wash-chip)] font-medium text-[var(--color-text-primary)]' : 'text-[var(--color-text-secondary)] hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]'}`}><Icon size={16} className="shrink-0" aria-hidden="true" />{t(label)}{narrow ? <ChevronRight size={16} className="ml-auto shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" /> : null}</button>)}
         </div>
-        <p className="mt-auto px-3 pb-1 pt-6 text-[11.5px] leading-[18px] text-[var(--color-text-tertiary)]"><LaptopMinimal size={15} className="mb-2" aria-hidden="true" />{storageLabel ?? t("settings.storage")}</p>
+        <p className="mt-auto flex items-start gap-2 px-3 pb-1 pt-6 text-[11.5px] leading-[18px] text-[var(--color-text-tertiary)]"><LaptopMinimal size={14} className="mt-0.5 shrink-0" aria-hidden="true" />{storageLabel ?? t("settings.storage")}</p>
       </aside>
       <div hidden={view === 'list'} className="min-h-0 min-w-0">{children}</div>
     </div>

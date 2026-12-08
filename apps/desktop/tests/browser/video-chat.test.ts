@@ -27,6 +27,40 @@ test("videos are requested in chat and completed media keep their viewing and do
       const download = page.getByRole("link", { name: "Save MP4" });
       assert.match(await download.getAttribute("download") ?? "", /\.mp4$/);
       assert.equal(await page.getByRole("button", { name: /make video|animate|try another seed/i }).count(), 0);
+
+      // The request reads like the image tool's: prompt, shape and the pictures it names, never raw JSON.
+      await page.getByRole("button", { name: "Generated video; show details", exact: true }).click();
+      const details = page.locator("[data-video-request-details]");
+      await details.waitFor();
+      const text = await details.innerText();
+      assert.match(text, /Prompt\s+A sunny green park\. <Picture 1> runs across the lawn toward <Picture 2> while birds sing\./);
+      assert.match(text, /Aspect ratio\s+16:9/);
+      assert.match(text, /Length\s+5\.2 sec/);
+      assert.match(text, /Size\s+1024 × 576/);
+      assert.equal(await page.getByText(/reference_image_ids|"input"|vid_clip/).count(), 0, "raw arguments and tool output stay hidden");
+      assert.deepEqual(await details.locator("section", { hasText: "Prompt" }).locator("p > span").allInnerTexts(),
+        ["<Picture 1>", "<Picture 2>"], "prompt tokens are marked like the card labels");
+      const cards = details.locator("[data-reference-image]");
+      assert.equal(await cards.count(), 2);
+      assert.match(await cards.nth(0).innerText(), /^<Picture 1>\s+img_7{32}$/);
+      assert.match(await cards.nth(1).innerText(), /<Picture 2>\s+img_4{32}/);
+      await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>("[data-reference-image] img")]
+        .filter(image => image.naturalWidth === 320).length === 2);
+      assert.ok(await details.evaluate((element, clip) => Boolean(element.compareDocumentPosition(clip!) & Node.DOCUMENT_POSITION_FOLLOWING),
+        // The clip itself unloads while offscreen, so locate its figure.
+        await page.locator("figure").last().elementHandle()), "request details appear above the clip");
+
+      await page.getByRole("button", { name: "Video queue · #2 in line · About 20 sec to start; show details", exact: true }).click();
+      const waiting = details.nth(1);
+      await waiting.waitFor();
+      const waitingText = await waiting.innerText();
+      assert.match(waitingText, /Prompt\s+Pan across <Picture 1>\.\s+Aspect ratio\s+1:1 \(default\)\s+Length\s+5 sec\s+Reference image\s+<Picture 1>/);
+      assert.doesNotMatch(waitingText, /Size/, "size is known only once the clip exists");
+      assert.doesNotMatch(`${text}\n${waitingText}`, /opening/i, "every reference is just a reference image");
+      if (process.env.AXIOM_VIDEO_DETAILS_CAPTURE) {
+        await details.first().scrollIntoViewIfNeeded();
+        await page.screenshot({ path: process.env.AXIOM_VIDEO_DETAILS_CAPTURE, fullPage: true, animations: "disabled" });
+      }
       const composer = page.getByRole("textbox");
       assert.equal(await composer.count(), 1);
       const prompt = "Make a 5-second vertical video from this image. Slowly tilt the camera up.";

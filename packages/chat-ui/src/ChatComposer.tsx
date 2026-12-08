@@ -12,7 +12,7 @@ import {
   Paperclip,
   Square,
 } from "lucide-react";
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel, ReasoningEffort } from "@axiom/chat-core/types";
 import { explicitReasoningEfforts, reconcileReasoningEffort } from "@axiom/chat-core/reasoningSettings";
@@ -23,6 +23,8 @@ import { COARSE_POINTER_QUERY, useMediaQuery } from "./useMediaQuery";
 import { TeeVerificationBadge } from "./TeeVerificationBadge";
 import { DraftAttachments, type AttachmentControl } from "./Attachments";
 import { AgentModeControl, type AgentControlOptions } from "./AgentModeControl";
+import { splitStarterAction } from "./starterActions";
+import { StarterPill } from "./StarterPill";
 
 let previousComposerBounds: DOMRect | undefined;
 
@@ -132,7 +134,12 @@ export function ChatComposer({
   const attachmentHint = !selectedModel ? t("composer.attachChooseModel") : !canAttach ? t("composer.attachSupportedModel")
     : t("composer.attachForModel", { model: selectedModel.shortLabel });
   const imageMismatch = attachments?.items.some((file) => !acceptsAttachment(selectedModel, file));
-  const canSend = !preparing && (accountReady || requiresSignIn) && (Boolean(value.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
+  // A starter's prompt shows as a pill in front of the field; the draft (and the message) stays plain text.
+  const starter = splitStarterAction(value);
+  const typed = starter ? starter.rest : value;
+  const setTyped = (text: string) => onChange(starter ? starter.prefix + text : text);
+  const starterLabelId = useId();
+  const canSend = !preparing && (accountReady || requiresSignIn) && (Boolean(typed.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
   const responseActive = isStreaming || isStopping;
   useImperativeHandle(controlRef, () => ({
     focus: () => {
@@ -198,16 +205,24 @@ export function ChatComposer({
         <div className="composer-layout">
           <div className="composer-input flex items-start gap-3">
             <Lock size={13} aria-hidden="true" className="composer-lock mt-[5.5px] shrink-0 text-[var(--color-text-muted)]" />
+            {starter ? <StarterPill action={starter.action} labelId={starterLabelId} onRemove={() => { onChange(starter.rest); ref.current?.focus(); }} /> : null}
             <textarea
               ref={ref}
               data-chat-input
-              value={value}
-              onChange={(event) => onChange(event.target.value)}
+              value={typed}
+              aria-describedby={starter ? starterLabelId : undefined}
+              onChange={(event) => setTyped(event.target.value)}
               onPaste={(event) => { if (attachments && event.clipboardData.files.length) { event.preventDefault(); if (canAttach) attachments.onAddFiles(Array.from(event.clipboardData.files)); } }}
               onKeyDown={(event) => {
                 // Enter can commit an IME candidate instead of submitting a message.
                 // Keep the legacy 229 check for confirmation after compositionend.
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                // Backspace at the very start removes the pill, like deleting the text it stands for.
+                if (event.key === "Backspace" && starter && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
+                  event.preventDefault();
+                  onChange(starter.rest);
+                  return;
+                }
                 if (event.key === "Enter" && !event.shiftKey) {
                   // A touch keyboard's Return adds a line; a hardware keyboard can still send with Cmd/Ctrl+Return.
                   if (coarsePointer && !event.metaKey && !event.ctrlKey) return;
@@ -217,7 +232,7 @@ export function ChatComposer({
               }}
               enterKeyHint={coarsePointer ? "enter" : "send"}
               rows={1}
-              placeholder={placeholder ?? t("composer.placeholder")}
+              placeholder={starter ? t(starter.action.hint) : placeholder ?? t("composer.placeholder")}
               className="w-full resize-none bg-transparent p-0 text-[14.5px] leading-6 text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-muted)]"
             />
           </div>

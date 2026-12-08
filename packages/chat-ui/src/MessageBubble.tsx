@@ -5,6 +5,8 @@ import type { Message } from "@axiom/chat-core/types";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CopyButton } from "./CopyButton";
 import { DismissibleNotice } from "./DismissibleNotice";
+import { splitStarterAction } from "./starterActions";
+import { StarterPill } from "./StarterPill";
 
 const actionClass = "message-action rounded-md p-1.5 text-[var(--color-text-secondary)] transition-colors enabled:hover:bg-[var(--color-bg-surface-hover)] enabled:hover:text-[var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-35";
 
@@ -49,11 +51,14 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
   const replyBody = copyContent?.trim() ? copyContent : message.content;
 
   if (message.role === "user") {
+    // A starter's prompt shows as the same pill the composer showed.
+    const starter = splitStarterAction(message.content);
     return (
       <div className={`group flex min-w-0 justify-end${message.status === "pending" ? "" : " animate-fade-in-up"}`}>
         <div className="flex min-w-0 max-w-[min(80%,48rem)] flex-col items-end gap-1">
           {message.content ? <div className="user-bubble shadow-glass-tile min-w-0 max-w-full overflow-hidden rounded-[19px] rounded-br-[8px] bg-[var(--surface-bubble-user)] px-4 py-2.5 text-[15px] leading-6 text-[var(--color-text-primary)]">
-            <ChatMarkdown text={message.content} />
+            {starter ? <StarterPill action={starter.action} /> : null}
+            {starter ? starter.rest.trim() ? <ChatMarkdown text={starter.rest} /> : null : <ChatMarkdown text={message.content} />}
           </div> : null}
           {message.status === "pending" ? (
             <div role="status" aria-label="Sending message" className="flex items-center gap-1.5 px-1 py-1 text-[11px] text-[var(--color-text-tertiary)]">
