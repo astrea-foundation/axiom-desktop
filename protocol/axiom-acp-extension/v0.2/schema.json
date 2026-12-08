@@ -265,6 +265,54 @@
     "steerTurnResponse": {
       "$ref": "#/$defs/SteerTurnResponse"
     },
+    "composerCapabilitiesRequest": {
+      "$ref": "#/$defs/ComposerCapabilitiesRequest"
+    },
+    "composerCapabilitiesResponse": {
+      "$ref": "#/$defs/ComposerCapabilitiesResponse"
+    },
+    "listComposerHistoryRequest": {
+      "$ref": "#/$defs/ListComposerHistoryRequest"
+    },
+    "listComposerHistoryResponse": {
+      "$ref": "#/$defs/ListComposerHistoryResponse"
+    },
+    "readComposerAssetRequest": {
+      "$ref": "#/$defs/ReadComposerAssetRequest"
+    },
+    "readComposerAssetResponse": {
+      "$ref": "#/$defs/ReadComposerAssetResponse"
+    },
+    "deleteComposerItemRequest": {
+      "$ref": "#/$defs/DeleteComposerItemRequest"
+    },
+    "deleteComposerItemResponse": {
+      "$ref": "#/$defs/DeleteComposerItemResponse"
+    },
+    "composerRewriteRequest": {
+      "$ref": "#/$defs/ComposerRewriteRequest"
+    },
+    "composerRewriteResponse": {
+      "$ref": "#/$defs/ComposerRewriteResponse"
+    },
+    "composerRewriteDeltaNotification": {
+      "$ref": "#/$defs/ComposerRewriteDeltaNotification"
+    },
+    "composerGenerateRequest": {
+      "$ref": "#/$defs/ComposerGenerateRequest"
+    },
+    "composerGenerateResponse": {
+      "$ref": "#/$defs/ComposerGenerateResponse"
+    },
+    "composerGenerateProgressNotification": {
+      "$ref": "#/$defs/ComposerGenerateProgressNotification"
+    },
+    "composerCancelRequest": {
+      "$ref": "#/$defs/ComposerCancelRequest"
+    },
+    "composerCancelResponse": {
+      "$ref": "#/$defs/ComposerCancelResponse"
+    },
     "eventNotification": {
       "$ref": "#/$defs/EventNotification"
     },
@@ -364,6 +412,22 @@
     "compactResponse",
     "steerTurnRequest",
     "steerTurnResponse",
+    "composerCapabilitiesRequest",
+    "composerCapabilitiesResponse",
+    "listComposerHistoryRequest",
+    "listComposerHistoryResponse",
+    "readComposerAssetRequest",
+    "readComposerAssetResponse",
+    "deleteComposerItemRequest",
+    "deleteComposerItemResponse",
+    "composerRewriteRequest",
+    "composerRewriteResponse",
+    "composerRewriteDeltaNotification",
+    "composerGenerateRequest",
+    "composerGenerateResponse",
+    "composerGenerateProgressNotification",
+    "composerCancelRequest",
+    "composerCancelResponse",
     "eventNotification",
     "error",
     "metadata"
@@ -1268,6 +1332,14 @@
         },
         "sessionContinuation": {
           "description": "Retry/Continue without submitting a visible user message.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0
+        },
+        "composer": {
+          "description": "Standalone composer mode for image/video generation and prompt rewriting.",
           "type": "integer",
           "format": "uint16",
           "minimum": 0,
@@ -5829,6 +5901,430 @@
       "required": [
         "turnId",
         "clientItemId"
+      ]
+    },
+    "ComposerCapabilitiesRequest": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ComposerCapabilitiesResponse": {
+      "type": "object",
+      "properties": {
+        "imageGeneration": {
+          "type": "boolean"
+        },
+        "imageAspectRatios": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "imagePriceMicrousd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "videoGeneration": {
+          "type": "boolean"
+        },
+        "videoAspectRatios": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "videoDurationSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "videoPriceMicrousd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "imageGeneration",
+        "videoGeneration"
+      ]
+    },
+    "ListComposerHistoryRequest": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ListComposerHistoryResponse": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComposerHistoryItem"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "ComposerHistoryItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ComposerMediaKind"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "aspectRatio": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "frames": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "fps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "prompt",
+        "aspectRatio",
+        "mimeType",
+        "width",
+        "height",
+        "sha256",
+        "createdAt"
+      ]
+    },
+    "ComposerMediaKind": {
+      "type": "string",
+      "enum": [
+        "image",
+        "video"
+      ]
+    },
+    "ReadComposerAssetRequest": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "itemId",
+        "sha256"
+      ]
+    },
+    "ReadComposerAssetResponse": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "frames": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "fps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "mimeType",
+        "width",
+        "height",
+        "sha256"
+      ]
+    },
+    "DeleteComposerItemRequest": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "itemId"
+      ]
+    },
+    "DeleteComposerItemResponse": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ]
+    },
+    "ComposerRewriteRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ComposerMediaKind"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "aspectRatio": {
+          "type": "string"
+        },
+        "referenceCount": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "kind",
+        "prompt",
+        "modelId",
+        "aspectRatio",
+        "referenceCount"
+      ]
+    },
+    "ComposerRewriteResponse": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "ComposerRewriteDeltaNotification": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "text"
+      ]
+    },
+    "ComposerGenerateRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ComposerMediaKind"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "aspectRatio": {
+          "type": "string"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComposerReferenceImage"
+          },
+          "default": []
+        },
+        "modelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "kind",
+        "prompt",
+        "aspectRatio"
+      ]
+    },
+    "ComposerReferenceImage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "mimeType",
+        "data"
+      ]
+    },
+    "ComposerGenerateResponse": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ComposerHistoryItem"
+        }
+      },
+      "required": [
+        "item"
+      ]
+    },
+    "ComposerGenerateProgressNotification": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "percent": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "queuePosition": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "queueEstimatedWaitSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "requestId",
+        "stage",
+        "percent"
+      ]
+    },
+    "ComposerCancelRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requestId"
+      ]
+    },
+    "ComposerCancelResponse": {
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cancelled"
       ]
     },
     "EventNotification": {

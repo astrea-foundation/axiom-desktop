@@ -8,7 +8,7 @@ use crate::{AxiomError, Result};
 use super::SessionStore;
 use super::codec::storage_error;
 
-pub(super) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 // Clean-slate account-scoped storage contract (`AXA3`). Installation-scoped
 // pre-release databases use a different application ID and are never opened.
 pub(super) const APPLICATION_ID: i64 = 0x4158_4133;
@@ -176,6 +176,9 @@ pub(super) fn initialize_schema(connection: &Connection, version: i64) -> Result
     if version < 7 {
         connection.execute_batch("CREATE TABLE binary_assets(id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE, byte_length INTEGER NOT NULL CHECK(byte_length>=0)); CREATE TABLE asset_owners(owner TEXT NOT NULL, asset_id TEXT NOT NULL REFERENCES binary_assets(id) ON DELETE CASCADE, PRIMARY KEY(owner,asset_id)); CREATE INDEX asset_owners_asset ON asset_owners(asset_id); CREATE TABLE local_payloads(id TEXT PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE asset_maintenance(id INTEGER PRIMARY KEY CHECK(id=1), purge_pending INTEGER NOT NULL CHECK(purge_pending IN (0,1))); INSERT INTO asset_maintenance VALUES(1,0); PRAGMA user_version=7;").map_err(storage_error)?;
     }
+    if version < 8 {
+        connection.execute_batch("CREATE TABLE composer_items(id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('image','video')), prompt TEXT NOT NULL, aspect_ratio TEXT NOT NULL, mime_type TEXT NOT NULL, width INTEGER NOT NULL CHECK(width>0), height INTEGER NOT NULL CHECK(height>0), frames INTEGER, fps INTEGER, sha256 TEXT NOT NULL, asset_ref TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE INDEX composer_items_created ON composer_items(created_at DESC); PRAGMA user_version=8;").map_err(storage_error)?;
+    }
     Ok(())
 }
 
@@ -201,6 +204,7 @@ pub(super) fn validate_schema(connection: &Connection) -> Result<()> {
         "asset_owners",
         "local_payloads",
         "asset_maintenance",
+        "composer_items",
     ] {
         let exists: bool = connection
             .query_row(

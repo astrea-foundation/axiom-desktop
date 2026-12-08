@@ -524,10 +524,16 @@ fn migration_requires_exclusive_runtime_lease_but_current_store_allows_other_rea
     assert!(opened.maintenance.is_some());
     assert!(fs2::FileExt::try_lock_shared(&other).is_err());
     verify_fixture(&opened.connection);
-    opened.connection.execute_batch("PRAGMA user_version=7; CREATE TABLE asset_maintenance(id INTEGER PRIMARY KEY, purge_pending INTEGER); INSERT INTO asset_maintenance VALUES(1,1);").unwrap();
+    opened
+        .connection
+        .execute_batch(&format!(
+            "PRAGMA user_version={}; CREATE TABLE asset_maintenance(id INTEGER PRIMARY KEY, purge_pending INTEGER); INSERT INTO asset_maintenance VALUES(1,1);",
+            crate::session::SCHEMA_VERSION
+        ))
+        .unwrap();
     drop(opened);
     fs2::FileExt::try_lock_shared(&other).unwrap();
-    // An encrypted v7 store still needs the fence when purge is incomplete.
+    // An encrypted current-schema store still needs the fence when purge is incomplete.
     assert!(open_database_with_key(&path, key()).is_err());
     fs2::FileExt::unlock(&other).unwrap();
     let opened = open_database_with_key(&path, key()).unwrap();

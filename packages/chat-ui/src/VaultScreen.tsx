@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useChatLocale } from './ChatLocale';
-import { Check, Circle, Copy, Download, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { Check, Circle, Copy, Download, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
 
 type Mode = 'setup' | 'unlock' | 'recover' | 'change-password' | 'reset';
 export interface VaultScreenProps {
@@ -22,6 +22,8 @@ export interface VaultScreenProps {
 const DELETE_PHRASE = 'DELETE ALL CHATS';
 const inputClass = 'w-full rounded-[10px] border border-[var(--color-border)] bg-[var(--wash-row)] px-3 py-2.5 text-[14px] outline-none focus:border-[var(--color-border-accent)]';
 const buttonClass = 'rounded-[10px] bg-[var(--color-cherry)] px-4 py-2.5 text-[13px] font-medium text-on-accent hover:bg-[var(--color-cherry-bright)] disabled:opacity-40';
+const EASE = 'cubic-bezier(.2,.8,.2,1)';
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Secrets stay in transient form state; success, cancellation and navigation clear them. */
 export function VaultScreen(props: VaultScreenProps) {
@@ -40,6 +42,33 @@ export function VaultScreen(props: VaultScreenProps) {
   const operation = useRef(false);
   const lifetime = useRef(0);
   useEffect(() => () => { lifetime.current++; }, []);
+  // One card that morphs between steps instead of swapping abruptly.
+  const card = useRef<HTMLElement>(null), body = useRef<HTMLDivElement>(null);
+  const cardHeight = useRef(0), morphing = useRef(false), firstView = useRef(true);
+  const view = code ? 'code' : mode;
+  useLayoutEffect(() => {
+    if (!reducedMotion()) card.current?.animate([{ opacity: 0, transform: 'translateY(12px) scale(.985)' }, { opacity: 1, transform: 'none' }], { duration: 460, easing: EASE });
+    const element = card.current;
+    if (!element || typeof ResizeObserver !== 'function') return;
+    cardHeight.current = element.offsetHeight;
+    const observer = new ResizeObserver(() => { if (!morphing.current) cardHeight.current = element.offsetHeight; });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (firstView.current) { firstView.current = false; return; }
+    const element = card.current;
+    if (!element) return;
+    const from = cardHeight.current, to = element.offsetHeight;
+    cardHeight.current = to;
+    if (reducedMotion()) return;
+    body.current?.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 320, delay: 60, easing: EASE, fill: 'backwards' });
+    if (!from || Math.abs(from - to) < 2) return;
+    morphing.current = true; element.style.overflow = 'hidden';
+    const morph = element.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 340, easing: EASE });
+    const settle = () => { morphing.current = false; element.style.overflow = ''; cardHeight.current = element.offsetHeight; };
+    morph.onfinish = settle; morph.oncancel = settle;
+  }, [view]);
   const perform = async (action: () => Promise<void>, clearError = true) => {
     if (operation.current) return;
     operation.current = true;
@@ -81,7 +110,7 @@ export function VaultScreen(props: VaultScreenProps) {
   const title = code ? t('vault.saveCode') : mode === 'setup' ? t('vault.setupTitle')
     : mode === 'unlock' ? t('vault.unlockTitle') : mode === 'recover' ? t('vault.recoverTitle')
     : mode === 'change-password' ? t('vault.changeTitle') : t('vault.resetTitle');
-  const description = mode === 'setup' ? t('vault.setupDescription')
+  const description = code ? t('vault.codeHelp') : mode === 'setup' ? t('vault.setupDescription')
     : mode === 'unlock' ? t('vault.unlockDescription')
     : mode === 'recover' ? t('vault.recoverDescription')
     : mode === 'change-password' ? recovered ? t('vault.recoveredDescription') : t('vault.changeDescription') : '';
@@ -94,22 +123,24 @@ export function VaultScreen(props: VaultScreenProps) {
     setDownloaded(true);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  return <div className="flex h-full min-h-0 flex-col overflow-y-auto px-5 py-8">
-    <section className="glass-panel-solid shadow-glass-card m-auto w-full max-w-[440px] shrink-0 rounded-[22px] border border-[var(--color-border)] p-6 sm:p-8" aria-labelledby="vault-title" aria-busy={busy}>
-      <LockKeyhole size={24} className="mb-5 text-[var(--color-cherry)]" aria-hidden="true" />
-      {newPassword && <p className="mb-2 text-[11px] text-[var(--color-text-tertiary)]">{t(code ? 'vault.codeStep' : 'vault.passwordStep')}</p>}
-      <h1 id="vault-title" className="text-[23px] font-medium tracking-tight">{title}</h1>
-      <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">{t('vault.signedInAs', { account: props.accountLabel })}</p>
-      {!code && description && <p className="mt-4 text-[13px] leading-5 text-[var(--color-text-secondary)]">{description}</p>}
+  // pt-16 keeps the card clear of the host's overlaid page header on phones.
+  return <div className="flex h-full min-h-0 flex-col overflow-y-auto px-5 pb-8 pt-16">
+    <section ref={card} className="glass-panel-solid shadow-glass-card m-auto w-full max-w-[440px] shrink-0 rounded-[22px] border border-[var(--color-border)] p-6 sm:p-8" aria-labelledby="vault-title" aria-busy={busy}>
+      <div ref={body}>
+      <div className="mb-4 flex items-center gap-3">
+        <LockKeyhole size={22} className="text-[var(--color-cherry)]" aria-hidden="true" />
+        {newPassword && <p className="text-[11px] text-[var(--color-text-tertiary)]">{t(code ? 'vault.codeStep' : 'vault.passwordStep')}</p>}
+      </div>
+      <h1 id="vault-title" className="text-[30px] font-normal leading-[1.05] tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>{title}</h1>
+      {description && <p className="mt-3 text-[13px] leading-5 text-[var(--color-text-secondary)]">{description}</p>}
       {code ? <div className="mt-5 space-y-4">
-        <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">{t('vault.codeHelp')}</p>
         {mode !== 'setup' && <p className="text-[12px] leading-5 text-[var(--color-text-secondary)]">{t('vault.codeReplacement')}</p>}
-        <div className="flex flex-wrap gap-2">
-          <button type="button" autoFocus disabled={busy} className={buttonClass + ' flex items-center gap-2'} onClick={download}><Download size={14} />{t('vault.downloadCode')}</button>
-          <button type="button" aria-label={t('vault.copyCode')} disabled={busy} className={inputClass + ' !w-auto flex items-center gap-2'} onClick={() => void perform(async () => {
+        <div className="flex gap-2">
+          <button type="button" autoFocus disabled={busy} className={buttonClass + ' flex min-w-0 flex-1 items-center justify-center gap-2'} onClick={download}><Download size={14} aria-hidden="true" />{t('vault.downloadCode')}</button>
+          <button type="button" aria-label={t('vault.copyCode')} title={copied ? t('vault.copied') : t('vault.copy')} disabled={busy} className={inputClass + ' !w-auto grid place-items-center !px-3'} onClick={() => void perform(async () => {
             try { await navigator.clipboard.writeText(code); setCopied(true); }
             catch { throw new Error(t('vault.copyError')); }
-          })}>{copied ? <Check size={14} /> : <Copy size={14} />}<span role="status">{copied ? t('vault.copied') : t('vault.copy')}</span></button>
+          })}>{copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}<span role="status" className="sr-only">{copied ? t('vault.copied') : ''}</span></button>
         </div>
         {downloaded && <p role="status" className="text-[12px] text-[var(--color-text-secondary)]">{t('vault.downloadStarted')}</p>}
         <details className="text-[12px] text-[var(--color-text-secondary)]"><summary className="cursor-pointer">{t('vault.showCode')}</summary><textarea aria-label={t('vault.yourCode')} readOnly spellCheck={false} value={code} onFocus={event => event.currentTarget.select()} className={inputClass + ' mt-2 min-h-24 resize-y font-mono !text-[12px]'} /></details>
@@ -124,7 +155,7 @@ export function VaultScreen(props: VaultScreenProps) {
       </div> : <form className="mt-5 space-y-4" onSubmit={event => {
         event.preventDefault();
         if (busy) return;
-        if (newPassword && (password !== confirmation || password.length < 12 || !acknowledged)) return;
+        if (newPassword && (password !== confirmation || password.length < 12)) return;
         const input = mode === 'recover' ? recovery : password;
         void perform(async () => {
           if (mode === 'unlock') await props.onUnlock(input);
@@ -142,23 +173,21 @@ export function VaultScreen(props: VaultScreenProps) {
             const scope = lifetime.current; void file.text().then(value => { if (scope === lifetime.current) setRecovery(value.trim()); }).catch(() => { if (scope === lifetime.current) setError(t('vault.readRecoveryFailed')); });
           }} /></label>
         </> : <>
-          <label className="block text-[12px]">{t('vault.password')}<input ref={passwordInput} type={showPassword ? 'text' : 'password'} disabled={busy} autoComplete={newPassword ? 'section-chat-encryption new-password' : 'section-chat-encryption current-password'} aria-label={t('vault.password')} aria-describedby={newPassword ? 'vault-password-criteria' : undefined} value={password} onChange={event => { setPassword(event.target.value); setError(''); }} onKeyUp={event => setCapsLock(event.getModifierState('CapsLock'))} onBlur={() => setCapsLock(false)} minLength={newPassword ? 12 : undefined} maxLength={1024} className={inputClass + ' mt-2'} required /></label>
+          <div className="relative">
+            <label className="block text-[12px]">{t('vault.password')}<input ref={passwordInput} type={showPassword ? 'text' : 'password'} disabled={busy} autoComplete={newPassword ? 'section-chat-encryption new-password' : 'section-chat-encryption current-password'} aria-label={t('vault.password')} aria-describedby={newPassword ? 'vault-password-criteria' : undefined} value={password} onChange={event => { setPassword(event.target.value); setError(''); }} onKeyUp={event => setCapsLock(event.getModifierState('CapsLock'))} onBlur={() => setCapsLock(false)} minLength={newPassword ? 12 : undefined} maxLength={1024} className={inputClass + ' mt-2 pr-11'} required /></label>
+            <button type="button" disabled={busy} aria-label={newPassword ? t('vault.showPasswords') : t('vault.showPassword')} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)} className="absolute bottom-[5px] right-[5px] grid size-8 place-items-center rounded-[8px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-border-accent)]">{showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}</button>
+          </div>
           {newPassword && <>
             <label className="block text-[12px]">{t('vault.confirmPassword')}<input type={showPassword ? 'text' : 'password'} disabled={busy} autoComplete="section-chat-encryption new-password" aria-label={t('vault.confirmEncryptionPassword')} aria-invalid={(!!confirmation && !passwordsMatch) || undefined} aria-describedby="vault-password-criteria" value={confirmation} onChange={event => setConfirmation(event.target.value)} onKeyUp={event => setCapsLock(event.getModifierState('CapsLock'))} onBlur={() => { setCapsLock(false); }} maxLength={1024} className={inputClass + ' mt-2'} required /></label>
-            <ul id="vault-password-criteria" aria-label={t('vault.passwordRequirements')} aria-live="polite" className="!mt-2 space-y-1.5 text-[12px]">
+            <ul id="vault-password-criteria" aria-label={t('vault.passwordRequirements')} aria-live="polite" className="!mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[12px]">
               {([['vault.minimumLength', meetsLength], ['vault.passwordMatch', passwordsMatch]] as const).map(([label, met]) => <li key={label} data-met={String(met)} className={'flex items-center gap-2 ' + (met ? 'text-[var(--color-success)]' : 'text-[var(--color-text-tertiary)]')}>
                 {met ? <Check size={14} aria-hidden="true" /> : <Circle size={14} aria-hidden="true" />}<span>{t(label)}</span><span className="sr-only">{met ? t('vault.requirementMet') : t('vault.requirementUnmet')}</span>
               </li>)}
             </ul>
           </>}
-          <label className="flex items-center gap-2 text-[12px] text-[var(--color-text-secondary)]"><input type="checkbox" disabled={busy} checked={showPassword} onChange={event => setShowPassword(event.target.checked)} />{newPassword ? t('vault.showPasswords') : t('vault.showPassword')}</label>
           {capsLock && <p role="status" className="!mt-2 text-[12px] text-[var(--color-text-secondary)]">{t('vault.capsLock')}</p>}
         </>}
-        {newPassword && <>
-          <p className="text-[12px] leading-5 text-[var(--color-text-secondary)]">{t('vault.saveCodeWarning')}</p>
-          <label className="flex items-start gap-2 text-[12px]"><input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} className="mt-0.5" />{t('vault.understandRecovery')}</label>
-        </>}
-        <button type="submit" disabled={busy || (mode === 'recover' ? !recovery.trim() : !password) || (newPassword && (password.length < 12 || password !== confirmation || !acknowledged))} className={buttonClass + ' w-full'}>{busy ? mode === 'unlock' ? t('vault.unlocking') : mode === 'recover' ? t('vault.checkingCode') : t('vault.creatingCode') : mode === 'unlock' ? t('vault.unlock') : mode === 'recover' ? t('vault.recover') : t('vault.continue')}</button>
+        <button type="submit" disabled={busy || (mode === 'recover' ? !recovery.trim() : !password) || (newPassword && (password.length < 12 || password !== confirmation))} className={buttonClass + ' w-full'}>{busy ? mode === 'unlock' ? t('vault.unlocking') : mode === 'recover' ? t('vault.checkingCode') : t('vault.creatingCode') : mode === 'unlock' ? t('vault.unlock') : mode === 'recover' ? t('vault.recover') : t('vault.continue')}</button>
       </form>}
       {error && <p role="alert" className="mt-4 text-[12px] text-[var(--color-danger-strong)]">{error} {sessionExpired && props.onSignIn && <button type="button" disabled={busy} onClick={props.onSignIn} className="underline">{t('action.signIn')}</button>}</p>}
       {error.includes('encrypted local copy was kept') && props.onDownloadUnsynced && props.onUseSynced && <div className="mt-4 space-y-3 text-[12px]">
@@ -168,10 +197,11 @@ export function VaultScreen(props: VaultScreenProps) {
       </div>}
       <div className="mt-5 flex flex-wrap gap-x-4 gap-y-3 text-[12px] text-[var(--color-text-tertiary)]">
         {mode === 'unlock' && !code ? <><button type="button" disabled={busy} onClick={() => { setMode('recover'); setError(''); setPassword(''); setShowPassword(false); setCapsLock(false); }}>{t('vault.useCode')}</button><button type="button" disabled={busy} onClick={() => { setMode('reset'); setError(''); setPassword(''); setShowPassword(false); setCapsLock(false); }}>{t('vault.deleteAll')}</button></>
-          : (mode !== 'setup' || code) && <button type="button" disabled={busy} onClick={cancel}>{t('action.cancel')}</button>}
-        <button type="button" disabled={busy} onClick={() => { cancel(); props.onSignOut(); }}>{t('action.signOut')}</button>
+          : (mode !== 'setup' || code) && <button type="button" disabled={busy} onClick={cancel}>{mode === 'setup' ? t('action.back') : t('action.cancel')}</button>}
+        <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{t('vault.signedInAs', { account: props.accountLabel })}</span><span aria-hidden="true">·</span><button type="button" disabled={busy} onClick={() => { cancel(); props.onSignOut(); }}>{t('action.signOut')}</button></span>
       </div>
-      <p className="mt-6 flex items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]"><ShieldCheck size={12} />{t('vault.localPassword')}</p>
+      {!code && mode !== 'recover' && mode !== 'reset' && <p className="mt-5 flex items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]"><ShieldCheck size={12} aria-hidden="true" />{t('vault.localPassword')}</p>}
+      </div>
     </section>
   </div>;
 }

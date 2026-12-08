@@ -9,6 +9,7 @@ pub mod app;
 pub mod audit;
 pub mod auth;
 pub mod billing;
+pub mod composer;
 pub mod config;
 pub mod desktop_mcp;
 pub mod error;

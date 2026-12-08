@@ -252,10 +252,17 @@ impl SharedDirectConfig {
 
 #[must_use]
 pub(crate) fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
+    let image_price = cfg.account.as_ref().map(|a| &a.image_price).filter(|p| {
+        p.currency == "USD" && p.image_microusd_per_megapixel_step == 0 && p.request_microusd > 0
+    });
     let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
     DirectMediaCapabilities {
         chat: cfg.chat,
         image_generation: cfg.image_generation,
+        image_price_microusd: cfg
+            .image_generation
+            .then(|| image_price.map(|p| p.request_microusd))
+            .flatten(),
         video_generation: cfg.video_generation,
         video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
             cfg.video_generation,

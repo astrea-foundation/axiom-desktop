@@ -70,6 +70,9 @@ pub(super) fn payload_owner(id: &str) -> String {
 pub(super) fn payload_recovery_owner(id: &str) -> String {
     format!("payload-recovery:{id}")
 }
+pub(super) fn composer_owner(id: &str) -> String {
+    format!("composer:{id}")
+}
 fn invalid(message: &str) -> AxiomError {
     AxiomError::Storage(message.into())
 }

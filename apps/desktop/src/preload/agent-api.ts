@@ -24,6 +24,13 @@ import type {
   ClientState,
   CollectionStateResponse,
   CompactResponse,
+  ComposerCapabilitiesResponse,
+  ComposerGenerateProgressNotification,
+  ComposerGenerateRequest,
+  ComposerGenerateResponse,
+  ComposerRewriteRequest,
+  ComposerRewriteResponse,
+  DeleteComposerItemResponse,
   DeleteConfirmResponse,
   DeletePreviewResponse,
   DesktopBootstrapResponse,
@@ -32,6 +39,7 @@ import type {
   DesktopMcpResponse,
   ConfigureDesktopAgentResponse,
   ElicitationOutcome,
+  ListComposerHistoryResponse,
   ListModelsResponse,
   ListThreadsRequest,
   ListThreadsResponse,
@@ -40,6 +48,7 @@ import type {
   PendingInteraction,
   PermissionOutcome,
   PromptResult,
+  ReadComposerAssetResponse,
   RenameThreadResponse,
   SessionStartResult,
   SteerTurnRequest,
@@ -70,6 +79,14 @@ export interface AgentApi {
   releaseGeneratedImage: (assetId: string) => void;
   loadGeneratedVideo: (assetId: string) => Promise<GeneratedVideoUrl>;
   releaseGeneratedVideo: (assetId: string) => void;
+  composerCapabilities?: () => Promise<ComposerCapabilitiesResponse>;
+  listComposerHistory?: () => Promise<ListComposerHistoryResponse>;
+  loadComposerAsset?: (itemId: string, sha256: string) => Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number }>;
+  releaseComposerAsset?: (itemId: string, sha256: string) => void;
+  deleteComposerItem?: (itemId: string) => Promise<DeleteComposerItemResponse>;
+  rewriteComposerPrompt?: (request: ComposerRewriteRequest, onDelta?: (text: string) => void) => Promise<ComposerRewriteResponse>;
+  generateComposerMedia?: (request: ComposerGenerateRequest, onProgress?: (progress: ComposerGenerateProgressNotification) => void) => Promise<ComposerGenerateResponse>;
+  cancelComposerRequest?: (requestId: string) => Promise<void>;
   revisePrompt: (sessionId: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean, agentRevision: number, mcpRevision?: number) => Promise<PromptResult>;
   steer: (request: SteerTurnRequest) => Promise<SteerTurnResponse>;
   cancel: (sessionId: string) => Promise<void>;
@@ -127,6 +144,21 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
 }
 
 const stateImages = new AgentStateImages();
+const composerAssetUrls = new Map<string, { url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number; refs: number }>();
+const composerAssetLoads = new Map<string, Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number }>>();
+const composerRewriteCallbacks = new Map<string, (text: string) => void>();
+const composerProgressCallbacks = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
+ipcRenderer.on("agent:composer-rewrite-delta", (_event, payload: { requestId?: string; text?: string }) => {
+  if (payload?.requestId && typeof payload.text === "string") composerRewriteCallbacks.get(payload.requestId)?.(payload.text);
+});
+ipcRenderer.on("agent:composer-generate-progress", (_event, payload: ComposerGenerateProgressNotification) => {
+  if (payload?.requestId) composerProgressCallbacks.get(payload.requestId)?.(payload);
+});
+function disposeComposerAssets(): void {
+  for (const entry of composerAssetUrls.values()) URL.revokeObjectURL(entry.url);
+  composerAssetUrls.clear();
+  composerAssetLoads.clear();
+}
 const stateListeners = new Set<(state: ClientState) => void>();
 // Each update listener first receives the whole state and patches after that.
 const updateListeners = new Map<(update: AgentStateUpdate) => void, { whole: boolean }>();
@@ -140,7 +172,7 @@ function acceptState(packet: AgentStatePacket): ClientState | null {
   const { state, update } = stateImages.ingest(packet);
   if (state) {
     const identity = (value: ClientState | null) => JSON.stringify([value?.connected, value?.runtimeInstanceId, value?.account?.state, value?.account?.account?.id]);
-    if (identity(state) !== identity(localState)) localEpoch++;
+    if (identity(state) !== identity(localState)) { localEpoch++; disposeComposerAssets(); }
     localState = state;
     // Listeners follow every advance, including one made by a getState reply:
     // a later patch is only meaningful on top of the state it was made from.
@@ -164,7 +196,7 @@ function requestSnapshot(): void {
 }
 
 ipcRenderer.on("agent:state-changed", (_event, packet: AgentStatePacket) => { acceptState(packet); });
-window.addEventListener("unload", () => stateImages.dispose(), { once: true });
+window.addEventListener("unload", () => { stateImages.dispose(); disposeComposerAssets(); }, { once: true });
 
 export const agentApi: AgentApi = {
   localPayload: async (request) => {
@@ -197,6 +229,67 @@ export const agentApi: AgentApi = {
   releaseGeneratedImage: (assetId) => stateImages.release(assetId),
   loadGeneratedVideo: (assetId) => stateImages.loadVideo(assetId, (context, id) => invoke<AgentVideoPacket>("video-read", context, id)),
   releaseGeneratedVideo: (assetId) => stateImages.release(assetId),
+  composerCapabilities: () => invoke("composer-capabilities"),
+  listComposerHistory: () => invoke("composer-history"),
+  loadComposerAsset: async (itemId, sha256) => {
+    const key = `${localEpoch}:${itemId}:${sha256}`;
+    const existing = composerAssetUrls.get(key);
+    if (existing) {
+      existing.refs++;
+      return { url: existing.url, mimeType: existing.mimeType, width: existing.width, height: existing.height, frames: existing.frames, fps: existing.fps };
+    }
+    let pending = composerAssetLoads.get(key);
+    if (!pending) {
+      const epoch = localEpoch;
+      const created = invoke<ReadComposerAssetResponse>("composer-read-asset", itemId, sha256).then((asset) => {
+        if (epoch !== localEpoch) throw new Error("Account changed");
+        const binary = atob(asset.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const url = URL.createObjectURL(new Blob([bytes], { type: asset.mimeType }));
+        bytes.fill(0);
+        const frames = asset.frames ?? undefined;
+        const fps = asset.fps ?? undefined;
+        const entry = { url, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps, refs: 0 };
+        composerAssetUrls.set(key, entry);
+        return { url, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps };
+      }).finally(() => { composerAssetLoads.delete(key); });
+      composerAssetLoads.set(key, created);
+      pending = created;
+    }
+    const loaded = await pending;
+    const entry = composerAssetUrls.get(key);
+    if (entry) entry.refs++;
+    return loaded;
+  },
+  releaseComposerAsset: (itemId, sha256) => {
+    const key = `${localEpoch}:${itemId}:${sha256}`;
+    const entry = composerAssetUrls.get(key);
+    if (!entry) return;
+    entry.refs--;
+    if (entry.refs <= 0) {
+      URL.revokeObjectURL(entry.url);
+      composerAssetUrls.delete(key);
+    }
+  },
+  deleteComposerItem: (itemId) => invoke("composer-delete", itemId),
+  rewriteComposerPrompt: async (request, onDelta) => {
+    if (onDelta) composerRewriteCallbacks.set(request.requestId, onDelta);
+    try {
+      return await invoke<ComposerRewriteResponse>("composer-rewrite", request);
+    } finally {
+      composerRewriteCallbacks.delete(request.requestId);
+    }
+  },
+  generateComposerMedia: async (request, onProgress) => {
+    if (onProgress) composerProgressCallbacks.set(request.requestId, onProgress);
+    try {
+      return await invoke<ComposerGenerateResponse>("composer-generate", request);
+    } finally {
+      composerProgressCallbacks.delete(request.requestId);
+    }
+  },
+  cancelComposerRequest: async (requestId) => { await invoke("composer-cancel", requestId); },
   revisePrompt: (sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision) => invoke("prompt-revise", sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision),
   steer: (request) => invoke("steer", request),
   cancel: (sessionId) => invoke("cancel", sessionId),

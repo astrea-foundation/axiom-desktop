@@ -11,7 +11,7 @@ use axiom_inference::{
 };
 use axiom_pool_client::{
     attestation::VerifiedWorker,
-    direct::{CapacityUnavailable, DirectClient, DirectConfig, ExecutionOptions},
+    direct::{CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions},
 };
 use axiom_pool_protocol::{
     frames::Rejection,
@@ -68,6 +68,21 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
         .with_retry_at(Some(
             i64::try_from(now().saturating_add(2)).unwrap_or(i64::MAX),
         ));
+    }
+    if error.is::<ExchangeRejected>() {
+        // The attested worker refused /v1/exchange at the HTTP boundary (for
+        // example while quarantined, draining, or unleased). Never mislabel
+        // this as failed attestation and never auto-replay.
+        return SecureClientError::with_code(
+            axiom_inference::ProviderFailureKind::ModelUnavailable,
+            crate::error::SecureErrorCode::ModelUnavailable,
+            if image {
+                "AstreaAI media worker is currently unavailable. Your request did not complete; it was not replayed."
+            } else {
+                "AstreaAI worker is currently unavailable. Your request did not complete; it was not replayed."
+            },
+            false,
+        );
     }
     if let Some(refusal) = error.downcast_ref::<Rejection>() {
         // Only the request-bound encrypted refusal followed by clean EOF can
@@ -2261,6 +2276,21 @@ mod tests {
         assert!(!mapped.retryable());
         assert!(mapped.safe_detail().contains("did not complete"));
         assert!(!mapped.safe_detail().contains("not started"));
+    }
+
+    #[test]
+    fn worker_http_403_exchange_rejection_maps_to_model_unavailable_not_attestation_rejected() {
+        let error = anyhow::Error::new(ExchangeRejected { status: 403 });
+        for image in [false, true] {
+            let mapped = exchange_error(&error, false, image);
+            assert_eq!(
+                mapped.code(),
+                crate::error::SecureErrorCode::ModelUnavailable
+            );
+            assert!(!mapped.retryable());
+            assert!(mapped.safe_detail().contains("did not complete"));
+            assert!(!mapped.safe_detail().contains("not started"));
+        }
     }
 
     #[tokio::test(start_paused = true)]

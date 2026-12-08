@@ -236,6 +236,62 @@ pub async fn serve_stdio(
         async,
         builder,
         context,
+        composer::capabilities,
+        extension::ComposerCapabilitiesRequest,
+        extension::ComposerCapabilitiesResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        composer::history,
+        extension::ListComposerHistoryRequest,
+        extension::ListComposerHistoryResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        composer::read_asset,
+        extension::ReadComposerAssetRequest,
+        extension::ReadComposerAssetResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        composer::delete_item,
+        extension::DeleteComposerItemRequest,
+        extension::DeleteComposerItemResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        composer::rewrite,
+        extension::ComposerRewriteRequest,
+        extension::ComposerRewriteResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        composer::generate,
+        extension::ComposerGenerateRequest,
+        extension::ComposerGenerateResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
+        composer::cancel,
+        extension::ComposerCancelRequest,
+        extension::ComposerCancelResponse
+    );
+    let builder = request_handler!(
+        async,
+        builder,
+        context,
         threads::delete_preview,
         DeletePreviewRequest,
         DeletePreviewResponse

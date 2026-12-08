@@ -263,6 +263,7 @@ export type CreditBillingResult =
 export type CryptoInvoiceAction = "cancel" | "check" | "refresh";
 export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
+export type ComposerMediaKind = "image" | "video";
 export type ActivityEvent =
   | {
       turnId?: string | null;
@@ -437,6 +438,22 @@ export interface ProtocolSchema {
   compactResponse: CompactResponse;
   steerTurnRequest: SteerTurnRequest;
   steerTurnResponse: SteerTurnResponse;
+  composerCapabilitiesRequest: ComposerCapabilitiesRequest;
+  composerCapabilitiesResponse: ComposerCapabilitiesResponse;
+  listComposerHistoryRequest: ListComposerHistoryRequest;
+  listComposerHistoryResponse: ListComposerHistoryResponse;
+  readComposerAssetRequest: ReadComposerAssetRequest;
+  readComposerAssetResponse: ReadComposerAssetResponse;
+  deleteComposerItemRequest: DeleteComposerItemRequest;
+  deleteComposerItemResponse: DeleteComposerItemResponse;
+  composerRewriteRequest: ComposerRewriteRequest;
+  composerRewriteResponse: ComposerRewriteResponse;
+  composerRewriteDeltaNotification: ComposerRewriteDeltaNotification;
+  composerGenerateRequest: ComposerGenerateRequest;
+  composerGenerateResponse: ComposerGenerateResponse;
+  composerGenerateProgressNotification: ComposerGenerateProgressNotification;
+  composerCancelRequest: ComposerCancelRequest;
+  composerCancelResponse: ComposerCancelResponse;
   eventNotification: EventNotification;
   error: ExtensionError;
   metadata: {
@@ -628,6 +645,10 @@ export interface FeatureVersions {
    * Retry/Continue without submitting a visible user message.
    */
   sessionContinuation?: number;
+  /**
+   * Standalone composer mode for image/video generation and prompt rewriting.
+   */
+  composer?: number;
   [k: string]: unknown;
 }
 export interface DesktopBootstrapRequest {
@@ -1652,6 +1673,106 @@ export interface SteerTurnRequest {
 export interface SteerTurnResponse {
   turnId: string;
   clientItemId: string;
+  [k: string]: unknown;
+}
+export interface ComposerCapabilitiesRequest {}
+export interface ComposerCapabilitiesResponse {
+  imageGeneration: boolean;
+  imageAspectRatios?: string[];
+  imagePriceMicrousd?: number | null;
+  videoGeneration: boolean;
+  videoAspectRatios?: string[];
+  videoDurationSeconds?: number | null;
+  videoPriceMicrousd?: number | null;
+  [k: string]: unknown;
+}
+export interface ListComposerHistoryRequest {}
+export interface ListComposerHistoryResponse {
+  items: ComposerHistoryItem[];
+  [k: string]: unknown;
+}
+export interface ComposerHistoryItem {
+  id: string;
+  kind: ComposerMediaKind;
+  prompt: string;
+  aspectRatio: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number | null;
+  fps?: number | null;
+  sha256: string;
+  createdAt: number;
+  [k: string]: unknown;
+}
+export interface ReadComposerAssetRequest {
+  itemId: string;
+  sha256: string;
+}
+export interface ReadComposerAssetResponse {
+  data: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number | null;
+  fps?: number | null;
+  sha256: string;
+  [k: string]: unknown;
+}
+export interface DeleteComposerItemRequest {
+  itemId: string;
+}
+export interface DeleteComposerItemResponse {
+  deleted: boolean;
+  [k: string]: unknown;
+}
+export interface ComposerRewriteRequest {
+  requestId: string;
+  kind: ComposerMediaKind;
+  prompt: string;
+  modelId: string;
+  aspectRatio: string;
+  referenceCount: number;
+}
+export interface ComposerRewriteResponse {
+  text: string;
+  [k: string]: unknown;
+}
+export interface ComposerRewriteDeltaNotification {
+  requestId: string;
+  text: string;
+  [k: string]: unknown;
+}
+export interface ComposerGenerateRequest {
+  requestId: string;
+  kind: ComposerMediaKind;
+  prompt: string;
+  aspectRatio: string;
+  references?: ComposerReferenceImage[];
+  modelId?: string | null;
+}
+export interface ComposerReferenceImage {
+  name: string;
+  mimeType: string;
+  data: string;
+}
+export interface ComposerGenerateResponse {
+  item: ComposerHistoryItem;
+  [k: string]: unknown;
+}
+export interface ComposerGenerateProgressNotification {
+  requestId: string;
+  stage: string;
+  percent: number;
+  queuePosition?: number | null;
+  queueEstimatedWaitSeconds?: number | null;
+  [k: string]: unknown;
+}
+export interface ComposerCancelRequest {
+  requestId: string;
+}
+export interface ComposerCancelResponse {
+  cancelled: boolean;
   [k: string]: unknown;
 }
 export interface EventNotification {

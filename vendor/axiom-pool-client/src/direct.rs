@@ -183,6 +183,20 @@ pub enum CapacityUnavailable {
     Exchange,
 }
 
+/// The verified worker explicitly refused `/v1/exchange` at the HTTP boundary
+/// (for example while quarantined, draining, or unleased). Callers must not
+/// replay automatically and must not misreport this as failed attestation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExchangeRejected {
+    pub status: u16,
+}
+impl std::fmt::Display for ExchangeRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AstreaAI worker refused exchange (HTTP {})", self.status)
+    }
+}
+impl std::error::Error for ExchangeRejected {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueueStatus {
     Disabled,
@@ -274,6 +288,18 @@ async fn public_challenge(
     }
     unreachable!("bounded public preparation")
 }
+fn check_exchange_response(response: reqwest::Response) -> Result<reqwest::Response> {
+    if matches!(response.status().as_u16(), 429 | 503) {
+        // Dispatch is ambiguous at the transport boundary. This error
+        // never asserts that inference was not started and never retries.
+        return Err(CapacityUnavailable::Exchange.into());
+    }
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err(ExchangeRejected { status: 403 }.into());
+    }
+    Ok(response.error_for_status()?)
+}
+
 #[derive(Serialize)]
 struct Lease<'a> {
     protocol: &'a str,
@@ -1038,12 +1064,7 @@ impl DirectClient {
             .json(&sealed)
             .send()
             .await?;
-        if matches!(response.status().as_u16(), 429 | 503) {
-            // Dispatch is ambiguous at the transport boundary. This error
-            // never asserts that inference was not started and never retries.
-            return Err(CapacityUnavailable::Exchange.into());
-        }
-        let response = response.error_for_status()?;
+        let response = check_exchange_response(response)?;
         let nonce = response
             .headers()
             .get("axiom-pool-response-nonce")
@@ -1430,6 +1451,47 @@ mod tests {
         assert!(error.downcast_ref::<CapacityUnavailable>().is_none());
         server.join().unwrap();
     }
+    #[tokio::test]
+    async fn exchange_http_403_is_typed_as_exchange_rejected_not_untyped_error() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (origin, server) = preparation_server("/v1/exchange", &[403, 503, 500]);
+
+        let r403 = client
+            .post(format!("{origin}/v1/exchange"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let err403 = check_exchange_response(r403).unwrap_err();
+        assert_eq!(
+            err403.downcast_ref::<ExchangeRejected>(),
+            Some(&ExchangeRejected { status: 403 })
+        );
+
+        let r503 = client
+            .post(format!("{origin}/v1/exchange"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let err503 = check_exchange_response(r503).unwrap_err();
+        assert!(matches!(
+            err503.downcast_ref::<CapacityUnavailable>(),
+            Some(CapacityUnavailable::Exchange)
+        ));
+
+        let r500 = client
+            .post(format!("{origin}/v1/exchange"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        let err500 = check_exchange_response(r500).unwrap_err();
+        assert!(err500.downcast_ref::<ExchangeRejected>().is_none());
+        assert!(err500.downcast_ref::<CapacityUnavailable>().is_none());
+        server.join().unwrap();
+    }
+
     #[tokio::test]
     async fn explicit_admission_backpressure_can_recover_before_dispatch() {
         check_admission(&[429, 200], true).await;

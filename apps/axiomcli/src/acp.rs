@@ -66,6 +66,7 @@ macro_rules! respond_or_return {
 mod account;
 mod catalog;
 mod collections;
+mod composer;
 mod images;
 mod local_payload;
 mod mcp;
@@ -1749,6 +1750,7 @@ enum ExtensionFeature {
     BillingReportOptions = 1 << 31,
     VideoGeneration = 1 << 32,
     VideoResources = 1 << 33,
+    Composer = 1 << 34,
 }
 
 struct ExtensionState {
@@ -1758,6 +1760,7 @@ struct ExtensionState {
     billing_revision: AtomicU64,
     pending_deletes: Mutex<HashMap<String, PendingDelete>>,
     native_logins: Mutex<HashMap<String, crate::auth::NativeLogin>>,
+    composer_tasks: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl ExtensionState {
@@ -1769,7 +1772,29 @@ impl ExtensionState {
             billing_revision: AtomicU64::new(0),
             pending_deletes: Mutex::new(HashMap::new()),
             native_logins: Mutex::new(HashMap::new()),
+            composer_tasks: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn register_composer_task(&self, request_id: String, token: CancellationToken) {
+        let mut tasks = self.composer_tasks.lock().await;
+        if let Some(previous) = tasks.insert(request_id, token) {
+            previous.cancel();
+        }
+    }
+
+    async fn cancel_composer_task(&self, request_id: &str) -> bool {
+        let token = self.composer_tasks.lock().await.remove(request_id);
+        if let Some(token) = token {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn clear_composer_task(&self, request_id: &str) {
+        self.composer_tasks.lock().await.remove(request_id);
     }
 
     fn next_sequence(&self) -> u64 {
@@ -1889,6 +1914,9 @@ impl ExtensionState {
         // Direct video actions are disabled, including for clients that still request them.
         if features.video_resources >= 1 {
             mask |= ExtensionFeature::VideoResources as u64;
+        }
+        if features.composer >= 1 {
+            mask |= ExtensionFeature::Composer as u64;
         }
         self.enabled_features.store(mask, Ordering::Release);
     }

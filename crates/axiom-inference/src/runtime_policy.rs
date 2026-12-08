@@ -307,6 +307,8 @@ impl VideoRuntimePolicy {
 pub struct DirectMediaCapabilities {
     pub chat: bool,
     pub image_generation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_price_microusd: Option<u64>,
     pub video_generation: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_aspect_ratios: Vec<VideoAspectRatio>,

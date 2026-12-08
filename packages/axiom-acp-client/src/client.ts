@@ -21,6 +21,15 @@ import type {
   ApiKeyRevokeResponse,
   CollectionStateResponse,
   CompactResponse,
+  ComposerCancelResponse,
+  ComposerCapabilitiesResponse,
+  ComposerGenerateProgressNotification,
+  ComposerGenerateRequest,
+  ComposerGenerateResponse,
+  ComposerRewriteDeltaNotification,
+  ComposerRewriteRequest,
+  ComposerRewriteResponse,
+  DeleteComposerItemResponse,
   DeleteConfirmResponse,
   DeletePreviewResponse,
   DesktopBootstrapResponse,
@@ -30,6 +39,8 @@ import type {
   ConfigureDesktopAgentResponse,
   EventNotification,
   GetThreadTimelineResponse,
+  ListComposerHistoryResponse,
+  ReadComposerAssetResponse,
   ReadImageResponse,
   ReadVideoResponse,
   ResolveImageResponse,
@@ -88,6 +99,7 @@ const EXTENSION_CAPABILITIES = {
     activity: 2,
     commandInvocation: 1,
     sessionContinuation: 1,
+    composer: 1,
   },
 } as const;
 
@@ -183,6 +195,9 @@ export class AxiomAcpClient extends EventEmitter {
   private supportsImageResources = false;
   private supportsImageResolution = false;
   private supportsVideoResources = false;
+  private supportsComposer = false;
+  private readonly composerRewriteListeners = new Map<string, (text: string) => void>();
+  private readonly composerProgressListeners = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
   private supportsCryptoInvoices = false;
   private supportsCreditBilling = false;
   private supportsBillingReportOptions = false;
@@ -276,6 +291,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsImageResources = (meta?.features?.imageResources ?? 0) >= 1;
     this.supportsImageResolution = (meta?.features?.imageResources ?? 0) >= 2;
     this.supportsVideoResources = (meta?.features?.videoResources ?? 0) >= 1;
+    this.supportsComposer = (meta?.features?.composer ?? 0) >= 1;
     this.state.setImageGenerationAvailable(this.supportsImageGeneration);
     this.supportsCryptoInvoices = (meta?.features?.billing ?? 0) >= 5;
     this.supportsCreditBilling = (meta?.features?.billing ?? 0) >= 7;
@@ -603,6 +619,80 @@ export class AxiomAcpClient extends EventEmitter {
       throw new ProtocolError("Saved video identity differs");
     }
     return result;
+  }
+
+  async composerCapabilities(): Promise<ComposerCapabilitiesResponse> {
+    if (!this.supportsComposer) {
+      return { imageGeneration: false, imageAspectRatios: [], videoGeneration: false, videoAspectRatios: [] };
+    }
+    const context = this.state.accountContextToken();
+    const result = await this.process.request<ComposerCapabilitiesResponse>("_axiom/composer/capabilities", {});
+    this.assertAccountContext(context);
+    return result;
+  }
+
+  async listComposerHistory(): Promise<ListComposerHistoryResponse> {
+    if (!this.supportsComposer) return { items: [] };
+    const context = this.state.accountContextToken();
+    const result = await this.process.request<ListComposerHistoryResponse>("_axiom/composer/history", {});
+    this.assertAccountContext(context);
+    return result;
+  }
+
+  async readComposerAsset(itemId: string, sha256: string): Promise<ReadComposerAssetResponse> {
+    if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to load saved composer media.");
+    const context = this.state.accountContextToken();
+    const result = await this.process.request<ReadComposerAssetResponse>("_axiom/composer/readAsset", { itemId, sha256 });
+    this.assertAccountContext(context);
+    if (result.sha256 !== sha256 || typeof result.data !== "string" || result.data.length > 56_000_000) {
+      throw new ProtocolError("Saved composer asset identity differs");
+    }
+    return result;
+  }
+
+  async deleteComposerItem(itemId: string): Promise<DeleteComposerItemResponse> {
+    if (!this.supportsComposer) return { deleted: false };
+    const context = this.state.accountContextToken();
+    const result = await this.process.request<DeleteComposerItemResponse>("_axiom/composer/delete", { itemId });
+    this.assertAccountContext(context);
+    return result;
+  }
+
+  async rewriteComposerPrompt(
+    request: ComposerRewriteRequest,
+    onDelta?: (text: string) => void,
+  ): Promise<ComposerRewriteResponse> {
+    if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to rewrite prompts in composer mode.");
+    const context = this.state.accountContextToken();
+    if (onDelta) this.composerRewriteListeners.set(request.requestId, onDelta);
+    try {
+      const result = await this.process.request<ComposerRewriteResponse>("_axiom/composer/rewrite", request);
+      this.assertAccountContext(context);
+      return result;
+    } finally {
+      this.composerRewriteListeners.delete(request.requestId);
+    }
+  }
+
+  async generateComposerMedia(
+    request: ComposerGenerateRequest,
+    onProgress?: (progress: ComposerGenerateProgressNotification) => void,
+  ): Promise<ComposerGenerateResponse> {
+    if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to generate media in composer mode.");
+    const context = this.state.accountContextToken();
+    if (onProgress) this.composerProgressListeners.set(request.requestId, onProgress);
+    try {
+      const result = await this.process.request<ComposerGenerateResponse>("_axiom/composer/generate", request);
+      this.assertAccountContext(context);
+      return result;
+    } finally {
+      this.composerProgressListeners.delete(request.requestId);
+    }
+  }
+
+  async cancelComposerRequest(requestId: string): Promise<ComposerCancelResponse> {
+    if (!this.supportsComposer) return { cancelled: false };
+    return this.process.request<ComposerCancelResponse>("_axiom/composer/cancel", { requestId });
   }
 
   async cancel(threadId: string): Promise<void> {
@@ -1218,6 +1308,18 @@ export class AxiomAcpClient extends EventEmitter {
       if (result?.fullResync && !accountChanged) this.fullResyncRequired = true;
       if (this.fullResyncRequired) this.runBackground(this.resyncAll());
       else if (result?.threadId) this.runBackground(this.refreshThread(result.threadId));
+    }
+    if (notification.method === "_axiom/composer/rewriteDelta") {
+      const params = notification.params as ComposerRewriteDeltaNotification | undefined;
+      if (params && typeof params.requestId === "string" && typeof params.text === "string") {
+        this.composerRewriteListeners.get(params.requestId)?.(params.text);
+      }
+    }
+    if (notification.method === "_axiom/composer/generateProgress") {
+      const params = notification.params as ComposerGenerateProgressNotification | undefined;
+      if (params && typeof params.requestId === "string" && typeof params.stage === "string") {
+        this.composerProgressListeners.get(params.requestId)?.(params);
+      }
     }
   }
 

@@ -3,7 +3,12 @@ import { access, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve } from "node:path";
 import { app, BrowserWindow, shell, type WebContents } from "electron";
-import type { DesktopMcpRequest, LocalPayloadRequest } from "@axiom/axiom-acp-client";
+import type {
+  ComposerGenerateRequest,
+  ComposerRewriteRequest,
+  DesktopMcpRequest,
+  LocalPayloadRequest,
+} from "@axiom/axiom-acp-client";
 import {
   AxiomAcpClient,
   DESKTOP_SIDECAR_INHERITED_ENV,
@@ -466,6 +471,50 @@ export class AgentSidecar {
 
   resolveElicitation(interactionId: string, outcome: ElicitationOutcome): void {
     this.requireClient().resolveElicitation(interactionId, outcome);
+  }
+
+  composerCapabilities() {
+    return this.requireClient().composerCapabilities();
+  }
+
+  listComposerHistory() {
+    return this.requireClient().listComposerHistory();
+  }
+
+  readComposerAsset(itemId: string, sha256: string) {
+    return this.requireClient().readComposerAsset(itemId, sha256);
+  }
+
+  deleteComposerItem(itemId: string) {
+    return this.requireClient().deleteComposerItem(itemId);
+  }
+
+  async rewriteComposerPrompt(contents: WebContents, request: ComposerRewriteRequest) {
+    try {
+      return await this.requireClient().rewriteComposerPrompt(request, (text) => {
+        if (!contents.isDestroyed()) {
+          contents.send("agent:composer-rewrite-delta", { requestId: request.requestId, text });
+        }
+      });
+    } catch (error) {
+      throw actionableAcpError(error);
+    }
+  }
+
+  async generateComposerMedia(contents: WebContents, request: ComposerGenerateRequest) {
+    try {
+      return await this.requireClient().generateComposerMedia(request, (progress) => {
+        if (!contents.isDestroyed()) {
+          contents.send("agent:composer-generate-progress", progress);
+        }
+      });
+    } catch (error) {
+      throw actionableAcpError(error);
+    }
+  }
+
+  cancelComposerRequest(requestId: string) {
+    return this.requireClient().cancelComposerRequest(requestId);
   }
 
   private requireClient(): AxiomAcpClient {

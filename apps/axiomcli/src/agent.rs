@@ -493,6 +493,48 @@ pub trait TurnRunner: Send + Sync {
         ))
     }
 
+    async fn composer_capabilities(
+        &self,
+        _cancellation: CancellationToken,
+    ) -> Result<axiom_acp_extension::ComposerCapabilitiesResponse> {
+        Err(AxiomError::InvalidTransition(
+            "this runner does not support composer mode".into(),
+        ))
+    }
+
+    async fn composer_rewrite_prompt(
+        &self,
+        _input: crate::composer::ComposerRewriteInput,
+        _deltas: mpsc::Sender<String>,
+        _cancellation: CancellationToken,
+    ) -> Result<String> {
+        Err(AxiomError::InvalidTransition(
+            "this runner does not support composer prompt rewriting".into(),
+        ))
+    }
+
+    async fn composer_generate_image(
+        &self,
+        _input: crate::composer::ComposerImageInput,
+        _progress: mpsc::Sender<axiom_inference::ImageGenerationProgress>,
+        _cancellation: CancellationToken,
+    ) -> Result<axiom_secure_client::GeneratedImage> {
+        Err(AxiomError::InvalidTransition(
+            "this runner does not support composer image generation".into(),
+        ))
+    }
+
+    async fn composer_generate_video(
+        &self,
+        _input: crate::composer::ComposerVideoInput,
+        _progress: mpsc::Sender<axiom_inference::VideoGenerationProgress>,
+        _cancellation: CancellationToken,
+    ) -> Result<axiom_secure_client::GeneratedVideo> {
+        Err(AxiomError::InvalidTransition(
+            "this runner does not support composer video generation".into(),
+        ))
+    }
+
     /// Store a provider-neutral reasoning preference for this session.
     async fn set_thinking_level(
         &self,
@@ -2329,6 +2371,248 @@ impl TurnRunner for AgentEngine {
             ));
         }
         Ok(title)
+    }
+
+    async fn composer_capabilities(
+        &self,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_acp_extension::ComposerCapabilitiesResponse> {
+        let image_policy = self
+            .provider
+            .image_capabilities(cancellation.child_token())
+            .await
+            .ok();
+        let video_policy = self
+            .provider
+            .video_capabilities(cancellation.child_token())
+            .await
+            .ok();
+        let direct = self.provider.direct_capabilities();
+        let image_generation = image_policy.is_some()
+            && (self.provider.has_image_service() || direct.image_generation);
+        let image_aspect_ratios = image_policy
+            .map(|policy| policy.image.aspect_ratios)
+            .unwrap_or_default();
+        let video_generation = video_policy.is_some() && direct.video_generation;
+        let video_aspect_ratios = video_policy
+            .as_ref()
+            .map(|policy| {
+                policy
+                    .aspect_ratios()
+                    .iter()
+                    .map(|ratio| match ratio {
+                        axiom_inference::VideoAspectRatio::Square => "1:1".to_owned(),
+                        axiom_inference::VideoAspectRatio::Landscape => "16:9".to_owned(),
+                        axiom_inference::VideoAspectRatio::Portrait => "9:16".to_owned(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let video_duration_seconds = video_policy
+            .as_ref()
+            .and_then(axiom_inference::VideoRuntimePolicy::duration_seconds);
+        let video_price_microusd = video_policy
+            .as_ref()
+            .and_then(|policy| policy.price_microusd)
+            .or(direct.video_price_microusd);
+        Ok(axiom_acp_extension::ComposerCapabilitiesResponse {
+            image_generation,
+            image_aspect_ratios,
+            image_price_microusd: image_generation
+                .then_some(direct.image_price_microusd)
+                .flatten(),
+            video_generation,
+            video_aspect_ratios,
+            video_duration_seconds,
+            video_price_microusd,
+        })
+    }
+
+    async fn composer_rewrite_prompt(
+        &self,
+        input: crate::composer::ComposerRewriteInput,
+        deltas: mpsc::Sender<String>,
+        cancellation: CancellationToken,
+    ) -> Result<String> {
+        use axiom_inference::{ReasoningEffort, ThinkingMode};
+        let cancellation = cancellation.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let model = self
+            .provider
+            .models_for_inference(cancellation.child_token())
+            .await?
+            .into_iter()
+            .find(|model| model.id == input.model_id)
+            .ok_or_else(|| AxiomError::Provider("rewrite model is no longer available".into()))?;
+        let effort = [
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::ExtraHigh,
+        ]
+        .into_iter()
+        .find(|effort| model.supported_reasoning_efforts.contains(effort));
+        let can_disable = model
+            .supported_thinking_modes
+            .contains(&ThinkingMode::Disabled);
+        let thinking = if can_disable {
+            ThinkingLevel::Disabled
+        } else {
+            effort.map_or(ThinkingLevel::ProviderDefault, thinking_level)
+        };
+        let (system, user) = crate::composer::rewrite_messages(&input);
+        let mut request = inference_request_for_model(
+            &model,
+            model.id.clone(),
+            vec![
+                ChatMessage::text(ChatRole::System, system),
+                ChatMessage::text(ChatRole::User, user),
+            ],
+            Vec::new(),
+            thinking,
+        );
+        let budget = if can_disable { 1024 } else { 4096 };
+        request.max_output_tokens = Some(if model.max_output_tokens > 0 {
+            model.max_output_tokens.min(budget)
+        } else {
+            budget
+        });
+        let (tx, mut rx) = mpsc::channel(64);
+        let stream_fut = self
+            .provider
+            .stream_for_model(&model, request, tx, cancellation.clone());
+        tokio::pin!(stream_fut);
+        let mut open = true;
+        let mut response_verified = false;
+        let result = loop {
+            tokio::select! {
+                result = &mut stream_fut => break result,
+                event = rx.recv(), if open => match event {
+                    Some(ProviderEvent::TextDelta(chunk)) => {
+                        let _ = deltas.send(chunk).await;
+                    }
+                    Some(ProviderEvent::ResponseVerified) => {
+                        response_verified = true;
+                    }
+                    None => open = false,
+                    _ => {}
+                }
+            }
+        };
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ProviderEvent::TextDelta(chunk) => {
+                    let _ = deltas.send(chunk).await;
+                }
+                ProviderEvent::ResponseVerified => {
+                    response_verified = true;
+                }
+                _ => {}
+            }
+        }
+        let response = result?;
+        if cancellation.is_cancelled() {
+            return Err(AxiomError::Cancelled);
+        }
+        if !response_verified {
+            return Err(AxiomError::Provider(
+                "rewrite response failed cryptographic verification".into(),
+            ));
+        }
+        let cleaned = crate::composer::clean_rewritten_prompt(&response.text);
+        if cleaned.is_empty() {
+            return Err(AxiomError::Provider(
+                "rewrite model returned an empty prompt".into(),
+            ));
+        }
+        Ok(cleaned)
+    }
+
+    async fn composer_generate_image(
+        &self,
+        input: crate::composer::ComposerImageInput,
+        progress: mpsc::Sender<axiom_inference::ImageGenerationProgress>,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_secure_client::GeneratedImage> {
+        let runtime = self
+            .provider
+            .image_capabilities(cancellation.child_token())
+            .await?;
+        if input.references.len() > runtime.image.max_references {
+            return Err(AxiomError::Tool(format!(
+                "Up to {} reference images are supported.",
+                runtime.image.max_references
+            )));
+        }
+        let dimensions = runtime
+            .generation_dimensions(&input.aspect_ratio)
+            .map_err(|e| AxiomError::Tool(e.to_string()))?;
+        let refs: Vec<(&str, &axiom_inference::ImageContent)> = input
+            .references
+            .iter()
+            .map(|(id, image)| (id.as_str(), image))
+            .collect();
+        self.provider
+            .image_request_with_progress(
+                axiom_inference::ImageGenerationRequest {
+                    chat_model_id: &input.chat_model_id,
+                    prompt: &input.prompt,
+                    references: &refs,
+                    dimensions: Some(dimensions),
+                    allow_long_queue: true,
+                },
+                progress,
+                cancellation,
+            )
+            .await
+    }
+
+    async fn composer_generate_video(
+        &self,
+        input: crate::composer::ComposerVideoInput,
+        progress: mpsc::Sender<axiom_inference::VideoGenerationProgress>,
+        cancellation: CancellationToken,
+    ) -> Result<axiom_secure_client::GeneratedVideo> {
+        let runtime = self
+            .provider
+            .video_capabilities(cancellation.child_token())
+            .await?;
+        runtime
+            .validate()
+            .map_err(|e| AxiomError::Provider(e.into()))?;
+        if !runtime.aspect_ratios().contains(&input.aspect_ratio) {
+            return Err(AxiomError::Tool(
+                "Unsupported video aspect ratio for this worker.".into(),
+            ));
+        }
+        if input.references.is_empty() || input.references.len() > runtime.max_references {
+            return Err(AxiomError::Tool(format!(
+                "Provide 1 to {} reference images.",
+                runtime.max_references
+            )));
+        }
+        let refs: Vec<(&str, &axiom_inference::ImageContent)> = input
+            .references
+            .iter()
+            .map(|(id, image)| (id.as_str(), image))
+            .collect();
+        self.provider
+            .video_request_with_progress(
+                axiom_inference::VideoGenerationRequest {
+                    aspect_ratio: input.aspect_ratio,
+                    duration_seconds: runtime.duration_seconds(),
+                    chat_model_id: &input.chat_model_id,
+                    prompt: &input.prompt,
+                    references: &refs,
+                    opening_reference_index: None,
+                    seed: None,
+                    allow_long_queue: true,
+                },
+                progress,
+                cancellation,
+            )
+            .await
     }
 
     fn auto_compact_threshold_tokens(&self, model: &axiom_inference::ModelInfo) -> u32 {

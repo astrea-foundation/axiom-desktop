@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
 import { ChatView } from "./components/ChatView";
+import { BackToChatButton, ComposerModeView } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
@@ -29,6 +30,7 @@ import { setThemePreference, useTheme } from "./lib/theme";
 import { isMac, MAC_TRAFFIC_LIGHT_INSET_CLASS, useFullScreen } from "./lib/window-chrome";
 import { useDesktopUpdates } from "./useDesktopUpdates";
 import { useChatFileDrop } from "./useChatFileDrop";
+import { useComposerMode } from "./useComposerMode";
 
 import { useConversationNavigation } from "./useConversationNavigation";
 import { useConversations } from "./useConversations";
@@ -53,6 +55,24 @@ export function App() {
   const accountScreenOpen = accountScreen !== null;
   const accountScreenReturnFocus = useRef<HTMLElement | null>(null);
   const [proxyInspecting, setProxyInspecting] = useState(false);
+  // Composer mode takes the whole window: the sidebar slides away and the chat underneath keeps its place.
+  const [composerMode, setComposerMode] = useState(false);
+  const [composerMounted, setComposerMounted] = useState(false);
+  const sidebarVisible = sidebarOpen && !composerMode;
+  const composerFocusTarget = useRef<string | null>(null);
+  const switchComposerMode = useCallback((next: boolean) => {
+    // The button that was pressed is about to become inert or unmount; hand focus to its counterpart.
+    composerFocusTarget.current = next ? "[data-composer-mode-exit]" : "[data-composer-mode-toggle], [data-sidebar-open]";
+    if (next) setComposerMounted(true);
+    setComposerMode(next);
+  }, []);
+  useEffect(() => {
+    const selector = composerFocusTarget.current;
+    composerFocusTarget.current = null;
+    if (!selector) return;
+    const target = [...document.querySelectorAll<HTMLElement>(selector)].find((element) => !element.closest("[inert]"));
+    target?.focus({ preventScroll: true });
+  }, [composerMode]);
   const [uiError, setUiError] = useState<string | null>(null);
   const { agentState, errorRevision, connectionContext } = useDesktopState(setUiError);
   const navigation = useConversationNavigation();
@@ -122,10 +142,20 @@ export function App() {
     : agentState.error ? { source: "agent", text: agentState.error }
     : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
   const fileDrop = useChatFileDrop(
-    !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
+    !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
     attachmentDraft.attachmentScope + surface,
     (files) => void attachmentDraft.addFiles(files),
   );
+  const composer = useComposerMode({
+    active: composerMode && !accountPreparing,
+    connected: agentState.connected,
+    accountScope: agentAccountScope,
+    defaultModelId: modelId || models[0]?.id || "",
+  });
+  useEffect(() => {
+    setComposerMounted(false);
+    setComposerMode(false);
+  }, [agentAccountScope]);
 
   const showProxy = useCallback(() => {
     cancelThreadPreparation();
@@ -176,7 +206,7 @@ export function App() {
     return () => { delete window.__axiomDemo; };
   }, [folders, loadThread, showProxy, showWelcome, threads]);
 
-  const title = surface === "proxy"
+  const title = composerMode ? t("composerMode.title") : surface === "proxy"
     ? (proxyInspecting ? copy.attestation : t("sidebar.proxy"))
     : surface === "welcome" || !activeThread
       ? t("sidebar.newThread")
@@ -188,7 +218,7 @@ export function App() {
     });
   };
 
-  const macNotch = isMac && !sidebarOpen && !fullScreen;
+  const macNotch = isMac && !sidebarVisible && !fullScreen;
   const windowControlsCutout = !isMac && !fullScreen;
 
   if (updates.state?.firstLaunch) return <div className="app-canvas flex h-full overflow-hidden p-2.5 text-[var(--color-text-primary)]">
@@ -220,9 +250,9 @@ export function App() {
         className="relative flex h-full w-[260px] shrink-0 flex-col transition-[margin-left,transform] duration-300 ease-[var(--ease-out-expo)]"
         // −260 keeps the card in the 10px gutter; the extra −10px transform takes
         // the wrapper (and its scrollbar) fully off-canvas without moving layout.
-        style={{ marginLeft: sidebarOpen ? 0 : -SIDEBAR_WIDTH, transform: sidebarOpen ? "none" : "translateX(-10px)" }}
-        inert={!sidebarOpen || accountScreenOpen}
-        aria-hidden={!sidebarOpen || accountScreenOpen}
+        style={{ marginLeft: sidebarVisible ? 0 : -SIDEBAR_WIDTH, transform: sidebarVisible ? "none" : "translateX(-10px)" }}
+        inert={!sidebarVisible || accountScreenOpen}
+        aria-hidden={!sidebarVisible || accountScreenOpen}
       >
         <Sidebar
           folders={folders}
@@ -230,6 +260,7 @@ export function App() {
           activeThreadId={surface === "thread" ? activeThreadId : null}
           proxyActive={surface === "proxy"}
           welcomeActive={surface === "welcome"}
+          onOpenComposer={() => switchComposerMode(true)}
           onCollapse={() => setSidebarOpen(false)}
           onNewChat={showWelcome}
           onOpenProxy={showProxy}
@@ -268,7 +299,7 @@ export function App() {
             await window.axiomDesktop?.agent.assignThreadCollection(threadId, folderId);
           })())}
           account={accountView}
-          aboveAccount={accountView.kind === "valid" && sidebarOpen ? <AstreaBanner /> : undefined}
+          aboveAccount={accountView.kind === "valid" && sidebarVisible ? <AstreaBanner /> : undefined}
           onSignIn={openSignIn}
           onLogout={logout}
           connected={agentState.connected}
@@ -308,10 +339,11 @@ export function App() {
               "pr-2",
             ].join(" ")}
           >
-            {!sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
+            {composerMode ? <BackToChatButton onClick={() => switchComposerMode(false)} className="no-drag mr-2" />
+              : !sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} data-sidebar-open className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 text-[13px] font-medium tracking-tight">
               <OverflowTitle text={title} />
-              {surface === "thread" && activeThread?.folderId ? (() => {
+              {!composerMode && surface === "thread" && activeThread?.folderId ? (() => {
                 const folder = folders.find((entry) => entry.id === activeThread.folderId);
                 return folder ? (
                   <span className="pointer-events-none inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] font-normal text-[var(--color-text-tertiary)]">
@@ -322,7 +354,7 @@ export function App() {
               })() : null}
             </div>
             <div className="no-drag flex shrink-0 items-center gap-2 pr-1">
-              {!accountPreparing && surface === "thread" && !preparation && activeSession ? (
+              {!composerMode && !accountPreparing && surface === "thread" && !preparation && activeSession ? (
                 <TeeVerificationBadge
                   key={JSON.stringify([agentAccountScope, activeSession.sessionId, modelId || models[0]?.id || ""])}
                   session={activeSession}
@@ -365,7 +397,22 @@ export function App() {
           ) : null}
 
           <div className="relative min-h-0 flex-1">
-            {!accountPreparing && surface === "proxy" ? <ProxyView accountId={agentState.connected ? billingAccountId : null} runtimeId={agentState.runtimeInstanceId} onInspecting={setProxyInspecting} /> : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
+            {composerMounted && !accountPreparing ? (
+              <div key={agentAccountScope} className={composerMode ? "contents" : "hidden"} hidden={!composerMode} aria-hidden={!composerMode || undefined}>
+                <ComposerModeView
+                  models={models}
+                  history={composer.history}
+                  historyLoading={composer.historyLoading}
+                  onDismissHistoryItem={composer.onDismissHistoryItem}
+                  onRewritePrompt={composer.onRewritePrompt}
+                  onGenerate={composer.onGenerate}
+                  supportedKinds={composer.supportedKinds}
+                  aspectRatios={composer.aspectRatios}
+                  priceLabels={composer.priceLabels}
+                />
+              </div>
+            ) : null}
+            {composerMode && !accountPreparing ? null : !accountPreparing && surface === "proxy" ? <ProxyView accountId={agentState.connected ? billingAccountId : null} runtimeId={agentState.runtimeInstanceId} onInspecting={setProxyInspecting} /> : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
               <ChatView
                 preparation={preparation}
                 attachmentPreviews={conversations.attachmentPreviews}
