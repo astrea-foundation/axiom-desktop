@@ -1,13 +1,14 @@
 import { ArrowUpRight, LogIn, LogOut, RefreshCw, UserRound } from "lucide-react";
 import { useId, useState } from "react";
 import type { AccountStatus } from "@axiom/axiom-acp-client";
-import { useTheme, type ThemePreference } from "../lib/theme";
+import { useTheme } from "../lib/theme";
 import { useInterfaceSize } from "../lib/interfaceSize";
 import { isMac } from "../lib/window-chrome";
 import { INTERFACE_SIZES } from "../../../shared/interface-size";
 import { ChatLanguageSelect, useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { desktopMessages } from "../lib/desktopMessages";
 import { SettingsLayout } from "@axiom/chat-ui/SettingsLayout";
+import { SettingsRow, ThemePicker } from "@axiom/chat-ui/SettingsRow";
 import { SettingsPanel, type SettingsCategory } from "./SettingsPanel";
 import { UsagePanel } from "./UsagePanel";
 import { McpConnectionsPanel } from "./McpConnectionsPanel";
@@ -18,8 +19,6 @@ import { accountAvatar } from "../lib/accountAvatar";
 import { FactoryResetPanel } from "./FactoryResetPanel";
 import { ClearChatsPanel, type ClearChatsOptions } from "./ClearChatsPanel";
 import { accountPresentation } from "../signInFlow";
-
-const THEME_OPTIONS = ["light", "dark", "system"] as const satisfies readonly ThemePreference[];
 
 interface SettingsSheetProps {
   initialCategory?: SettingsCategory;
@@ -70,49 +69,9 @@ export function SettingsSheet({
   return (
     <SettingsLayout category={category} onCategory={setCategory} idPrefix={id} onClose={onClose}>
           <SettingsPanel category="appearance" active={category} idPrefix={id}>
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-4 text-[13px]">
-              <div>
-                <h3 className="font-medium text-[var(--color-text-primary)]">{t("theme.label")}</h3>
-                <p className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">{copy.themeDescription}</p>
-              </div>
-              <div
-                className="flex gap-1 rounded-[8px] bg-[var(--surface-track)] p-0.5"
-                role="radiogroup"
-                aria-label={t("theme.label")}
-                onKeyDown={(event) => {
-                  const current = THEME_OPTIONS.indexOf(theme.preference);
-                  const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1
-                    : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-                  const target = event.key === "Home" ? 0
-                    : event.key === "End" ? THEME_OPTIONS.length - 1
-                    : step ? (current + step + THEME_OPTIONS.length) % THEME_OPTIONS.length : -1;
-                  const next = target < 0 ? undefined : THEME_OPTIONS[target];
-                  if (!next) return;
-                  event.preventDefault();
-                  theme.setPreference(next);
-                  (event.currentTarget.children[target] as HTMLElement | undefined)?.focus();
-                }}
-              >
-                {THEME_OPTIONS.map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    role="radio"
-                    aria-checked={theme.preference === option}
-                    tabIndex={theme.preference === option ? 0 : -1}
-                    onClick={() => theme.setPreference(option)}
-                    className={[
-                      "rounded-[6px] px-2.5 py-1 text-[12.5px] transition-colors",
-                      theme.preference === option
-                        ? "bg-[var(--surface-tile)] text-[var(--color-text-primary)] shadow-glass-tile"
-                        : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]",
-                    ].join(" ")}
-                  >
-                    {t(`theme.${option}`)}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <SettingsRow title={t("theme.label")} description={copy.themeDescription} stacked>
+              <ThemePicker value={theme.preference} onChange={theme.setPreference} />
+            </SettingsRow>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-4 rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-4 text-[13px]">
               <h3 className="font-medium text-[var(--color-text-primary)]">{t("language.label")}</h3>
               <ChatLanguageSelect className="rounded-md border border-[var(--color-border)] bg-[var(--surface-tile)] px-2.5 py-1.5 text-[var(--color-text-primary)]" />

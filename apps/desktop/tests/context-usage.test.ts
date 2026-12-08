@@ -43,6 +43,9 @@ test("context meter shows last provider-reported input plus output and pinned li
   assert.equal(view.breakdownLabel, "75,000 input, 1,000 output");
   assert.equal(view.capacityLabel, "100,000 token context window");
   assert.equal(view.compactionLabel, "Auto-compacts at 85,000 tokens (85%)");
+  assert.equal(view.scaleLabel, "76,000 of 100,000 tokens");
+  assert.equal(view.thresholdShare, 85);
+  assert.equal(view.spokenSummary, "76% used. 76,000 tokens. 100,000 token context window. Auto-compacts at 85,000 tokens (85%).");
   const markup = renderToStaticMarkup(createElement(ContextUsageIndicator, sample));
   assert.match(markup, /aria-label="Usage"/);
   assert.match(markup, /aria-valuenow="76"/);
@@ -89,6 +92,16 @@ test("missing, malformed, and legacy estimated usage never becomes a plausible r
     assert.equal(contextUsagePresentation({ ...sample, usage: { ...sample.usage, inputTokens } }).percentage, null);
   }
   assert.equal(contextUsagePresentation({ ...sample, usage: { ...sample.usage, autoCompactThresholdTokens: 200_000 } }).compactionLabel, "Compaction threshold unavailable");
+  // Nothing unknown is read aloud or drawn: no threshold mark, no "unavailable" filler.
+  const empty = contextUsagePresentation({ ...sample, usage: null, contextWindowTokens: undefined, autoCompactThresholdTokens: undefined });
+  assert.equal(empty.scaleLabel, null);
+  assert.equal(empty.capacityValueLabel, null);
+  assert.equal(empty.spokenSummary, "No usage reported yet.");
+  const noThreshold = contextUsagePresentation({ ...sample, usage: { ...sample.usage, autoCompactThresholdTokens: undefined } });
+  assert.equal(noThreshold.thresholdShare, null);
+  assert.equal(noThreshold.spokenSummary, "76% used. 76,000 tokens. 100,000 token context window.");
+  const html = renderToStaticMarkup(createElement(ContextUsageIndicator, { ...sample, usage: null, contextWindowTokens: undefined, autoCompactThresholdTokens: undefined }));
+  assert.doesNotMatch(html, /unavailable|Not available/);
 });
 
 test("zero reported usage and over-capacity reports remain honest", () => {

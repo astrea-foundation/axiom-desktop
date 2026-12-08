@@ -1091,8 +1091,8 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.match(await viewport.evaluate((element) => getComputedStyle(element).maskImage), /linear-gradient/);
       assert.equal(await track.evaluate((element) => getComputedStyle(element).animationName), "none");
       assert.equal(await row.getAttribute("aria-label"), `Viewed ${fullTitle}`);
-      // Hover the trailing empty slot, not just the text.
-      await row.locator("[data-thread-indicator]").hover();
+      // Hover the row's padding, not just the text. An idle row has no trailing indicator slot.
+      await row.hover({ position: { x: 3, y: 10 } });
       await page.waitForFunction(() => document.querySelector('[data-thread-id="old-thread"] .overflow-title-track')!.getAnimations().length > 0);
       const atEnd = await track.evaluate((element) => {
         const animation = element.getAnimations()[0]!;
@@ -1910,26 +1910,25 @@ test("usage distinguishes a failed partial request, exact turn totals, and auxil
     await page.locator("[data-context-usage]").hover();
     const tooltip = page.getByRole("dialog", { name: "Usage", exact: true });
     await tooltip.waitFor();
-    assert.doesNotMatch(await tooltip.innerText(), /This turn|158,499|Titles:/);
+    assert.doesNotMatch(await tooltip.innerText(), /This reply|158,499|Titles/);
     const trigger = page.getByRole("button", { name: "Usage", exact: true });
     await trigger.focus();
     await page.keyboard.press("Tab");
-    const details = tooltip.getByText("Usage details", { exact: true });
+    const details = tooltip.getByText("Details", { exact: true });
     assert.equal(await details.evaluate(element => element === document.activeElement), true);
     await page.keyboard.press("Enter");
     const text = await tooltip.innerText();
     assert.match(text, /Partial request usage/);
-    assert.match(text, /84,668 tokens/);
-    assert.match(text, /158,499 input, 3,761 output/);
-    assert.match(text, /This turn \(2 model requests\)/);
-    assert.match(text, /\$0\.010285 settled/);
-    assert.match(text, /Titles: \$0\.000100 settled/);
+    assert.match(text, /84,668 of 1,000,000 tokens/);
+    assert.match(text, /Model requests\s+2\s+Input\s+158,499\s+Output\s+3,761\s+Cost\s+\$0\.010285\s+Time\s+3s/);
+    assert.doesNotMatch(text, /pending/);
+    assert.match(text, /Titles\s+\$0\.000100/);
     await page.keyboard.press("Escape");
     await tooltip.waitFor({ state: "detached" });
     assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
     await trigger.click();
     await tooltip.waitFor();
-    assert.doesNotMatch(await tooltip.innerText(), /This turn|158,499|Titles:/);
+    assert.doesNotMatch(await tooltip.innerText(), /This reply|158,499|Titles/);
     await page.locator("textarea").click();
     await tooltip.waitFor({ state: "detached" });
     assert.deepEqual(errors, []);
@@ -1959,10 +1958,9 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.equal(await indicator.getAttribute("aria-label"), "Usage");
       assert.equal(await tooltip.getByText("Usage", { exact: true }).count(), 1);
       assert.doesNotMatch(await tooltip.innerText(), /Last reported usage|Provider counts from|Edits and compaction/);
-      assert.match(await tooltip.innerText(), /76,000 tokens/);
+      assert.match(await tooltip.innerText(), /76,000 of 100,000 tokens/);
       assert.doesNotMatch(await tooltip.innerText(), /75,000 input|1,000 output/);
       assert.doesNotMatch(await tooltip.innerText(), /About |Estimated/);
-      assert.match(await tooltip.innerText(), /100,000 token context window/);
       assert.match(await tooltip.innerText(), /76% used/);
       assert.match(await tooltip.innerText(), /85,000 tokens \(85%\)/);
       const tooltipBox = await tooltip.boundingBox();
@@ -1985,7 +1983,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await tooltip.waitFor();
       assert.doesNotMatch(await tooltip.innerText(), /Provider counts from|Edits and compaction|Updates when the current request finishes/);
       await setUsage(3_000); // new provider report after compaction
-      await page.getByText("3,000 tokens", { exact: true }).waitFor();
+      await page.getByText("3,000 of 100,000 tokens", { exact: true }).waitFor();
       assert.equal(await indicator.getAttribute("aria-valuenow"), "3");
       await page.evaluate(() => (window as any).__deletionTest.setTimeline([]));
       await setUsage(76_000, "previous-model");
@@ -2600,7 +2598,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
     try {
       await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), depositBilling(12_345_678));
       const trigger = page.getByRole("button", { name: "Account menu", exact: true });
-      assert.equal(await trigger.getByText("TU", {exact: true}).count(), 1, "Avatar comes from the account username");
+      assert.equal(await trigger.innerText(), "Settings", "The account row says Settings instead of the account's name");
       assert.equal(await page.getByRole("button", { name: "Open settings" }).count(), 0, "no separate settings gear");
       await trigger.click();
       const menu = page.getByRole("menu", { name: "Account actions", exact: true });
@@ -3790,7 +3788,7 @@ test("direct file bytes are sent intact through the attachment-aware bridge and 
   const { page, errors } = await openApp();
   try {
     const content = "local private content\n".repeat(10_000);
-    await page.locator('input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from(content) });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from(content) });
     await page.getByRole("button", { name: "Remove notes.txt" }).waitFor();
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "attachments"));
@@ -3807,7 +3805,7 @@ for (const vision of [false, true]) {
   test(`image-only input respects model capability (${vision})`, async () => {
     const { page, errors } = await openApp("linux", false, [], "medium", vision);
     try {
-      await page.locator('input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
+      await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
       await page.getByRole("button", { name: "Remove pixel.png" }).waitFor();
       const send = page.getByRole("button", { name: "Send", exact: true });
       if (!vision) {
@@ -3856,14 +3854,14 @@ function textPdf(text: string): Buffer {
 test("PDF bytes upload directly and unsupported documents keep the draft", async () => {
   const { page, errors } = await openApp("linux", false, [], "medium", false, false);
   try {
-    await page.locator('input[type="file"]').setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: textPdf("Local PDF fact") });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: textPdf("Local PDF fact") });
     await page.getByRole("button", { name: "Remove notes.pdf" }).waitFor();
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "attachments"));
     const call = (await calls(page)).find((call) => call.method === "attachments")!;
     assert.equal(JSON.parse(call.text!).attachments[0].file.data, textPdf("Local PDF fact").toString("base64"));
     await page.locator("textarea[data-chat-input]").fill("Keep this draft");
-    await page.locator('input[type="file"]').setInputFiles({ name: "binary.docx", mimeType: "application/octet-stream", buffer: Buffer.from("binary") });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "binary.docx", mimeType: "application/octet-stream", buffer: Buffer.from("binary") });
     await page.getByRole("alert").filter({ hasText: "Choose a model that supports these image or file uploads." }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Send", exact: true }).isDisabled());
     assert.equal(await page.locator("textarea[data-chat-input]").inputValue(), "Keep this draft");
@@ -4362,7 +4360,7 @@ for (const existing of [false, true]) {
           throw new Error("Newly sent attachments must use their local previews");
         };
       }, existing);
-      await page.locator('input[type="file"]').setInputFiles([
+      await page.locator('.composer-shell input[type="file"]').setInputFiles([
         { name: "pixel.png", mimeType: "image/png", buffer: tinyPng },
         { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Original file bytes") },
       ]);
@@ -4517,7 +4515,7 @@ test("the composer has no Images toggle and image uploads follow the selected mo
     const { page, errors } = await openApp("linux", false, [], "medium", vision);
     try {
       assert.equal(await page.getByRole("button", { name: "Images", exact: true }).count(), 0);
-      const accept = await page.locator('input[type="file"]').getAttribute("accept");
+      const accept = await page.locator('.composer-shell input[type="file"]').getAttribute("accept");
       if (vision) assert.match(accept!, /image\/png/);
       else assert.doesNotMatch(accept!, /image\//);
       assert.match(accept!, /application\/pdf/, "document capability remains separate from vision");
@@ -5066,9 +5064,9 @@ test("vision uploads accept ten normalized images and reject an eleventh", async
   const { page, errors } = await openApp("linux", false, [], "medium", true, false);
   try {
     const files = Array.from({ length: 10 }, (_, index) => ({ name: `reference-${index}.png`, mimeType: "image/png", buffer: tinyPng }));
-    await page.locator('input[type="file"]').setInputFiles(files);
+    await page.locator('.composer-shell input[type="file"]').setInputFiles(files);
     await page.waitForFunction(() => document.querySelectorAll("[data-attachment-card]").length === 10);
-    await page.locator('input[type="file"]').setInputFiles({ name: "extra.png", mimeType: "image/png", buffer: tinyPng });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "extra.png", mimeType: "image/png", buffer: tinyPng });
     await page.getByText("Attach at most 10 files per message.", { exact: true }).waitFor();
     assert.equal(await page.locator("[data-attachment-card]").count(), 10);
     assert.deepEqual(errors, []);
@@ -5087,7 +5085,7 @@ test("image card viewer enlarges local images, fits the window, and restores key
       context.fillStyle = "white"; context.font = "72px sans-serif"; context.fillText("Image preview", 120, 450);
       return canvas.toDataURL("image/png").split(",")[1]!;
     });
-    await page.locator('input[type="file"]').setInputFiles({ name: "landscape.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "landscape.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") });
     const trigger = page.getByRole("button", { name: "View image landscape.png", exact: true });
     await trigger.waitFor();
     const thumbnail = await page.locator("[data-attachment-card] img").boundingBox();
@@ -5151,7 +5149,7 @@ test("image card viewer opens during sending and after acknowledgement without r
       (window as any).__previewReads = 0;
       (window as any).axiomDesktop.agent.getAttachments = async () => { (window as any).__previewReads++; throw new Error("Unexpected preview read"); };
     });
-    await page.locator('input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "attachments"));
     const transcript = page.getByRole("region", { name: "Chat messages", exact: true });
@@ -5199,7 +5197,7 @@ test("attachment cards wrap within narrow windows and the draft tray scrolls wit
   const { page, errors } = await openApp("linux", false, [], "medium", true);
   try {
     await page.setViewportSize({ width: 640, height: 800 });
-    await page.locator('input[type="file"]').setInputFiles(Array.from({ length: 8 }, (_, index) => ({
+    await page.locator('.composer-shell input[type="file"]').setInputFiles(Array.from({ length: 8 }, (_, index) => ({
       name: `long-attachment-name-${index}-with-extra-words.png`, mimeType: "image/png", buffer: tinyPng,
     })));
     await page.getByRole("button", { name: "Remove long-attachment-name-7-with-extra-words.png" }).waitFor();

@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ToolActivity } from "@axiom/axiom-acp-client";
 import { ToolCallCard } from "../src/renderer/src/components/ToolCallCard";
-import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, viewedImageId } from "../src/renderer/src/components/toolPresentation";
+import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, videoLengthSeconds, videoRequestSummary, viewedImageId } from "../src/renderer/src/components/toolPresentation";
 
 const search: ToolActivity = {
   callId: "search", title: "web_search", kind: "search", status: "completed",
@@ -123,6 +123,48 @@ test("image requests summarize prompt, aspect ratio and ordered references witho
   assert.equal(imageRequestSummary({ ...tool, name: "web_search", input: { prompt: "x" } }), null);
   const failed = renderToStaticMarkup(createElement(ToolCallCard, { tool: { ...tool, status: "failed" } }));
   assert.match(failed, /aria-expanded="false"/, "a failed request keeps its prompt viewable");
+});
+
+test("video requests summarize prompt, shape, length and numbered references without raw arguments", () => {
+  const first = `img_${"a".repeat(32)}`, second = `img_${"b".repeat(32)}`;
+  const tool: ToolActivity = { callId: "clip", name: "generate_video", title: "generate_video", kind: "other", status: "completed",
+    input: { prompt: "<Picture 1> walks toward <Picture 2>", reference_image_ids: [first, second], opening_reference_id: second,
+      aspect_ratio: "16:9", duration_seconds: 5 },
+    content: [{ type: "video", mimeType: "video/mp4", assetId: "clip", width: 1024, height: 576, frames: 124, fps: 24 }], locations: [] };
+  assert.deepEqual(videoRequestSummary(tool), {
+    prompt: "<Picture 1> walks toward <Picture 2>", aspectRatio: "16:9", durationSeconds: 5,
+    references: [{ id: first, number: 1 }, { id: second, number: 2 }],
+  });
+  // A rejected call keeps each valid image at the position its <Picture N> names.
+  assert.deepEqual(videoRequestSummary({ ...tool, input: { prompt: "x", reference_image_ids: ["bad", second], duration_seconds: 2.5 } }),
+    { prompt: "x", aspectRatio: null, durationSeconds: null, references: [{ id: second, number: 2 }] });
+  assert.equal(videoRequestSummary({ ...tool, input: {} }), null);
+  assert.equal(videoRequestSummary({ ...tool, name: "generate" }), null);
+  assert.equal(videoLengthSeconds(124, 24), 124 / 24);
+  assert.equal(videoLengthSeconds(124, 0), null);
+  assert.equal(videoLengthSeconds(undefined, 24), null);
+
+  const html = renderToStaticMarkup(createElement(ToolCallCard, { tool, threadId: "thread" }));
+  assert.match(html, /aria-label="Generated video; show details"/);
+  assert.doesNotMatch(html, /&quot;input&quot;|reference_image_ids/, "collapsed details never fall back to raw JSON");
+  const failed = renderToStaticMarkup(createElement(ToolCallCard, { tool: { ...tool, status: "failed", content: [] } }));
+  assert.match(failed, /aria-expanded="false"/, "a failed request keeps its prompt viewable");
+});
+
+test("video failures name the cause once instead of a generic action failure", () => {
+  const tool: ToolActivity = { callId: "clip", name: "generate_video", title: "generate_video", kind: "other", status: "failed",
+    input: { prompt: "x", reference_image_ids: [] }, content: [], locations: [] };
+  const failure = (error: string) => toolLabel({ ...tool, content: [{ type: "text", text: JSON.stringify({ error }) }] });
+  assert.equal(failure("Something unexpected"), "Video generation failed");
+  assert.equal(failure("AstreaAI is temporarily busy. Try again shortly."), "Video generation failed: Video service busy");
+  assert.equal(failure("The gateway could not complete the video request (REQUEST_FAILED)."), "Video generation failed: Gateway did not confirm completion");
+  assert.equal(failure("Axiom could not verify the final gateway response for this video."), "Video generation failed: Response verification failed");
+  assert.equal(failure("The requested video duration is unavailable on this worker."), "Video generation failed: Duration unavailable");
+  assert.equal(failure("Unsupported aspect ratio. Choose one of: 1:1, 16:9."), "Video generation failed: Aspect ratio unavailable");
+  assert.equal(failure("This video worker supports only square clips."), "Video generation failed: Aspect ratio unavailable");
+  assert.equal(failure("Provide 1 to 3 reference images from this conversation."), "Video generation failed: Invalid reference images");
+  assert.equal(failure("Each <Picture N> label must refer to the supplied reference_image_ids."), "Video generation failed: Invalid reference images");
+  assert.equal(toolLabel({ ...tool, status: "cancelled" }), "Video generation failed: Cancelled");
 });
 
 test("web tools use phase-aware TUI-style action and target labels", () => {

@@ -597,11 +597,13 @@ input {
     0 2px 6px -2px var(--shade-soft),
     inset 0 1px 0 var(--glass-inset-strong);
 }
+/* The welcome composer is focused on arrival, so focus is its resting look:
+   one stronger ring, not a ring plus a halo that reads as a double border. */
 .composer-shell:focus-within {
   background: var(--surface-glass-focus);
   box-shadow:
     0 0 0 1px var(--color-border-accent),
-    0 0 0 4px var(--ring-focus-halo),
+    0 0 0 0 transparent,
     0 2px 6px -2px var(--shade-soft),
     inset 0 1px 0 var(--glass-inset-strong);
 }
@@ -680,8 +682,10 @@ input {
 :root[data-theme="dark"] { --link-accent: #ff9a7e; }
 .welcome-kicker { margin: 0 0 10px; font-size: 14.5px; font-weight: 500; color: var(--color-text-secondary); }
 .welcome-composer { order: 1; }
-.welcome-encryption { order: 2; }
-.welcome-starters { order: 3; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; margin-top: 22px; }
+/* The encryption note sits at the bottom of the view, so the view keeps only a small bottom margin. */
+.welcome-view:has(> .welcome-encryption) { padding-bottom: 18px; }
+.welcome-encryption { margin-top: 40px; }
+.welcome-starters { order: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; margin-top: 22px; }
 .welcome-starter {
   --starter-bg: #fbe2d5; --starter-ink: #a53f24;
   display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 60px; padding: 10px 14px 10px 10px;
@@ -696,10 +700,43 @@ input {
 .welcome-starter:disabled { opacity: 0.5; cursor: default; }
 .welcome-starter-icon { width: 40px; height: 40px; flex-shrink: 0; display: grid; place-items: center; border-radius: 13px; background: rgba(255, 253, 250, 0.78); color: var(--starter-ink); }
 .welcome-starter-label { min-width: 0; line-height: 1.2; }
+/* Unrestricted is a selling point: say it under the headline and on the media tiles. */
+.welcome-tagline { margin: -22px 0 30px; max-width: 36ch; font-size: 15px; line-height: 1.4; color: var(--color-text-secondary); text-align: center; text-wrap: balance; }
+.welcome-starter { position: relative; }
+.welcome-starter-badge {
+  position: absolute; top: -8px; left: 50%; transform: translateX(-50%); padding: 0 8px; border-radius: 9999px; white-space: nowrap;
+  background: var(--starter-ink); color: #fffdfa; box-shadow: 0 0 0 2px var(--color-bg-base);
+  font-size: 10.5px; font-weight: 700; line-height: 18px; letter-spacing: 0.02em; pointer-events: none;
+}
+:root[data-theme="dark"] .welcome-starter-badge { color: #1b1410; }
+/* Narrow phone tiles are under 90px wide. */
+@media (max-width: 360px) { .welcome-starter-badge { padding: 0 6px; font-size: 9.5px; letter-spacing: 0; } }
+/* Desktop tiles are rows: the badge lines up with the icon instead of floating over the label. */
+@media (min-width: 761px) { .welcome-starter-badge { left: 10px; transform: none; } }
 :root[data-theme="dark"] .welcome-starter { --starter-bg: rgba(255, 118, 83, 0.13); --starter-ink: #ff9a7e; }
 :root[data-theme="dark"] .welcome-starter[data-starter="animate"] { --starter-bg: rgba(120, 200, 140, 0.11); --starter-ink: #8fd6a0; }
 :root[data-theme="dark"] .welcome-starter[data-starter="edit"] { --starter-bg: rgba(170, 140, 255, 0.13); --starter-ink: #c4b2ff; }
 :root[data-theme="dark"] .welcome-starter-icon { background: rgba(255, 255, 255, 0.07); }
+/* A starter's prompt as an attachment-style pill, in the composer and in sent messages. */
+.starter-pill {
+  --starter-bg: #fbe2d5; --starter-ink: #a53f24;
+  display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; height: 26px; max-width: 100%; padding: 0 9px 0 4px;
+  border: 1px solid var(--color-border); border-radius: 9px; background: var(--wash-chip); color: var(--color-text-primary);
+  font-size: 12.5px; font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.starter-pill[data-starter-pill="animate"] { --starter-bg: #e3ebdb; --starter-ink: #2e6a39; }
+.starter-pill[data-starter-pill="edit"] { --starter-bg: #eae3f3; --starter-ink: #5e4596; }
+:root[data-theme="dark"] .starter-pill { --starter-bg: rgba(255, 118, 83, 0.16); --starter-ink: #ff9a7e; }
+:root[data-theme="dark"] .starter-pill[data-starter-pill="animate"] { --starter-bg: rgba(120, 200, 140, 0.14); --starter-ink: #8fd6a0; }
+:root[data-theme="dark"] .starter-pill[data-starter-pill="edit"] { --starter-bg: rgba(170, 140, 255, 0.16); --starter-ink: #c4b2ff; }
+.starter-pill-icon { width: 18px; height: 18px; flex-shrink: 0; display: grid; place-items: center; border-radius: 6px; background: var(--starter-bg); color: var(--starter-ink); }
+.starter-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.starter-pill-remove { position: relative; width: 18px; height: 18px; margin-right: -5px; flex-shrink: 0; display: grid; place-items: center; border-radius: 9999px; color: var(--color-text-tertiary); }
+.starter-pill-remove::after { content: ""; position: absolute; inset: -7px; }
+.starter-pill-remove:hover { background: var(--wash-hover); color: var(--color-text-primary); }
+.composer-input .starter-pill { margin-top: -1px; }
+.user-bubble > .starter-pill { display: flex; width: fit-content; margin: 1px 0 6px -6px; }
+.user-bubble > .starter-pill:last-child { margin-bottom: 1px; }
 .welcome-recent { display: none; }
 .welcome-recent-head { display: flex; align-items: center; justify-content: space-between; margin: 0 2px; }
 .welcome-recent-head h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--color-text-secondary); }
@@ -719,6 +756,7 @@ input {
   .welcome-mark, .welcome-encryption { display: none; }
   .welcome-kicker { margin: 0; text-align: left; }
   .welcome-intro h1 { margin: 4px 0 0; text-align: left; font-size: 34px; line-height: 1.05; letter-spacing: -0.03em; }
+  .welcome-tagline { margin: 8px 0 0; max-width: none; text-align: left; }
   .welcome-notice { margin: 20px 0 0; }
   .welcome-starters { order: 0; margin-top: 22px; }
   .welcome-starter { flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 16px; min-height: 112px; padding: 12px; border-radius: 20px; }
@@ -730,6 +768,9 @@ input {
   .composer-shell { border-radius: 26px; }
   .composer-model-button, .composer-thinking, .composer-web, .composer-attach { border-radius: 9999px; }
   .composer-attach, .composer-web[aria-pressed="false"] { background: var(--wash-chip); color: var(--color-text-primary); }
+  /* The phone field is narrow: the pill takes its own line and the text keeps the full width, as in sent messages. */
+  .composer-input:has(> .starter-pill) { flex-wrap: wrap; row-gap: 8px; }
+  .composer-input > .starter-pill + textarea { flex-basis: 100%; }
 }
 
 /* Short touch screens (small phones, landscape): the welcome intro gives way
@@ -887,7 +928,20 @@ input {
     opacity: 0;
     pointer-events: none;
   }
+  /* The hidden menu button takes no room: titles run to the row's edge and
+     give way only while the button shows. Touch keeps it visible in place. */
+  .thread-row > .thread-menu-trigger {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .thread-row:is(:hover, :has(:focus-visible), :has(> .thread-menu-trigger[aria-expanded="true"])) > .title-scroll-trigger {
+    padding-right: 36px;
+  }
 }
+/* An idle thread has no dot, so its slot and gap give the title that width. */
+[data-thread-indicator]:empty { display: none; }
 
 .overflow-title {
   display: block;
@@ -1538,3 +1592,76 @@ input {
 .desktop-api-keys .field input { min-width:0; width:100%; padding:10px 12px; border:1px solid var(--color-border); border-radius:8px; background:var(--surface-track); color:var(--color-text-primary); }
 .desktop-api-keys .center-loading { display:flex; align-items:center; gap:8px; padding:20px 0; color:var(--color-text-tertiary); font-size:12px; }
 .desktop-api-keys .key-notice { margin:12px 0; font-size:12px; line-height:1.7; color:var(--color-danger-strong); }
+
+/* Settings rows and the theme picker, shared by Desktop and browser Settings. */
+.settings-stack { display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.settings-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; padding: 16px; border: 1px solid var(--color-border); border-radius: 13px; background: var(--wash-row); font-size: 13px; }
+/* A stacked row is plain block flow: a wrapping column flexbox sizes its height before
+   stretching the control, so the theme picker overflowed in Chromium and WebKit. */
+.settings-row[data-stacked] { display: block; }
+/* The text gives way first, so a short control stays beside it even on a phone. */
+.settings-row-text { flex: 1 1 0; min-width: 140px; }
+.settings-row-title { margin: 0; font-size: 13.5px; font-weight: 500; color: var(--color-text-primary); }
+.settings-row-description { margin: 3px 0 0; font-size: 12px; line-height: 18px; color: var(--color-text-tertiary); }
+.settings-row-control { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
+.settings-row[data-stacked] .settings-row-control { display: block; margin-top: 14px; }
+.settings-action { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--surface-tile); color: var(--color-text-primary); font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: background-color 150ms, border-color 150ms; }
+.settings-action:hover { background: var(--wash-hover); }
+.settings-signout { align-self: flex-start; margin-top: 6px; padding: 8px 2px; border: 0; background: none; font-size: 13px; font-weight: 500; color: var(--color-danger-strong); }
+.settings-signout:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.theme-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; max-width: 560px; }
+.theme-choice { display: flex; min-width: 0; flex-direction: column; gap: 9px; padding: 0; border: 0; border-radius: 12px; background: none; color: var(--color-text-secondary); text-align: left; }
+.theme-choice:hover, .theme-choice[aria-checked="true"] { color: var(--color-text-primary); }
+.theme-choice:focus-visible { outline: 2px solid var(--link-accent); outline-offset: 3px; }
+.theme-preview { position: relative; display: block; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 11px; box-shadow: 0 0 0 1px var(--color-border); transition: box-shadow 160ms var(--ease-out-expo); }
+.theme-choice:hover .theme-preview { box-shadow: 0 0 0 1px var(--color-text-tertiary); }
+.theme-choice[aria-checked="true"] .theme-preview { box-shadow: 0 0 0 2px var(--link-accent); }
+.theme-choice-label { display: flex; align-items: center; gap: 6px; padding: 0 2px; font-size: 13px; font-weight: 500; }
+.theme-choice-label svg { color: var(--link-accent); }
+/* The sketches show each look whatever the current theme is, so their colours are fixed. */
+.theme-sketch { position: absolute; inset: 0; display: flex; gap: 7%; padding: 8%; background: var(--sketch-page); }
+.theme-sketch[data-look="light"] { --sketch-page: #f6f1ea; --sketch-card: #fffdfa; --sketch-line: #e4d9cc; --sketch-bubble: #ece1d4; --sketch-accent: #ff7a59; }
+.theme-sketch[data-look="dark"] { --sketch-page: #141416; --sketch-card: #232327; --sketch-line: #38383e; --sketch-bubble: #303036; --sketch-accent: #ff9a7e; }
+.theme-preview > .theme-sketch + .theme-sketch { clip-path: polygon(60% 0, 100% 0, 100% 100%, 40% 100%); }
+.theme-sketch-side { display: flex; flex: 0 0 22%; flex-direction: column; gap: 14%; padding-top: 3%; }
+.theme-sketch-side i { display: block; height: 7%; min-height: 3px; border-radius: 3px; background: var(--sketch-line); }
+.theme-sketch-side i:first-child { width: 72%; background: var(--sketch-accent); }
+.theme-sketch-main { position: relative; flex: 1; border-radius: 7px; background: var(--sketch-card); }
+.theme-sketch-main > i { position: absolute; display: block; border-radius: 3px; }
+.theme-sketch-main > .theme-sketch-bubble { top: 12%; right: 9%; width: 44%; height: 14%; border-radius: 6px; background: var(--sketch-bubble); }
+.theme-sketch-main > .theme-sketch-line { top: 38%; left: 9%; width: 72%; height: 7%; background: var(--sketch-line); }
+.theme-sketch-main > .theme-sketch-line[data-short] { top: 52%; width: 50%; }
+.theme-sketch-main > .theme-sketch-composer { right: 9%; bottom: 10%; left: 9%; height: 18%; border-radius: 6px; background: var(--sketch-page); box-shadow: inset 0 0 0 1px var(--sketch-line); }
+.theme-sketch-composer b { position: absolute; top: 50%; right: 5%; width: 12%; aspect-ratio: 1; border-radius: 50%; background: var(--sketch-accent); transform: translateY(-50%); }
+@media (prefers-reduced-motion: reduce) { .theme-preview { transition: none; } }
+
+/* Usage popover above the composer's context ring: a meter with the compaction mark, then
+   label/value rows. Values are right-aligned tabular numbers so columns line up. */
+.usage-panel { width: 300px; max-width: calc(100vw - 48px); max-height: 65vh; overflow-y: auto; padding: 14px 14px 12px; border-radius: 14px; font-size: 12.5px; line-height: 18px; color: var(--color-text-secondary); }
+.usage-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.usage-title { font-size: 13px; font-weight: 600; color: var(--color-text-primary); }
+.usage-percent { font-weight: 500; color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.usage-bar { position: relative; height: 6px; margin-top: 10px; border-radius: 999px; background: var(--surface-track); }
+.usage-bar-fill { position: absolute; top: 0; bottom: 0; left: 0; max-width: 100%; border-radius: inherit; background: var(--link-accent); transition: width 240ms var(--ease-out-expo, ease-out); }
+.usage-bar[data-over] .usage-bar-fill { background: var(--color-danger-strong); }
+.usage-bar-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--color-text-tertiary); }
+.usage-scale { margin: 8px 0 0; color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.usage-empty { margin: 6px 0 0; color: var(--color-text-tertiary); }
+.usage-note { margin: 4px 0 0; font-size: 11.5px; line-height: 16px; color: var(--color-text-tertiary); }
+.usage-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; margin: 8px 0 0; }
+.usage-rows dt { min-width: 0; color: var(--color-text-secondary); }
+.usage-rows dd { margin: 0; text-align: right; color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
+.usage-rows .is-sub { color: var(--color-text-tertiary); }
+.usage-rows dt.is-sub { padding-left: 12px; }
+.usage-pending { color: var(--color-text-tertiary); }
+.usage-details { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--ring-hairline); }
+.usage-details > summary { display: flex; align-items: center; justify-content: space-between; border-radius: 6px; font-weight: 500; color: var(--color-text-primary); list-style: none; cursor: pointer; }
+.usage-details > summary::-webkit-details-marker { display: none; }
+.usage-details > summary:focus-visible { outline: 2px solid var(--color-text-muted); outline-offset: 2px; }
+.usage-details > summary svg { color: var(--color-text-tertiary); transition: transform 160ms ease; }
+.usage-details[open] > summary svg { transform: rotate(90deg); }
+.usage-section { margin-top: 12px; }
+.usage-section h4 { margin: 0; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--color-text-tertiary); }
+.usage-section .usage-rows { margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .usage-bar-fill, .usage-details > summary svg { transition: none; } }

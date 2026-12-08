@@ -3,7 +3,7 @@ import { LoaderCircle } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useChatHost, type ChatHost } from "./ChatHost";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
-import type { ImageRequestSummary } from "./toolPresentation";
+import type { ImageRequestSummary, VideoRequestSummary } from "./toolPresentation";
 
 type ResolvedImage = { url: string; name: string; origin: string };
 
@@ -13,6 +13,11 @@ const ORIGIN_LABELS: Record<string, string> = { uploaded: "Uploaded image", gene
 // card again (or another card showing the same reference) reuses the bytes.
 const MAX_CACHED_IMAGES = 12;
 const cache = new Map<string, Promise<ResolvedImage>>();
+
+/** Forget decrypted previews, e.g. when a web vault locks or changes account. */
+export function clearConversationImages(): void {
+  cache.clear();
+}
 
 function resolveCached(host: ChatHost, threadId: string, imageId: string): Promise<ResolvedImage> {
   const key = `${threadId}\0${imageId}`;
@@ -95,14 +100,17 @@ export function ViewedImageDetails({ threadId, imageId }: { threadId?: string; i
   </figure>;
 }
 
-function ReferenceImageCard({ threadId, imageId, index }: { threadId?: string; imageId: string; index: number }) {
+/** `number` is the 1-based position the prompt's token refers to. */
+function ReferenceImageCard({ threadId, imageId, number, token }: {
+  threadId?: string; imageId: string; number: number; token: string;
+}) {
   const { image, error, retry } = useConversationImage(threadId, imageId);
   return <li data-reference-image={imageId}
     className="w-36 min-w-0 shrink-0 overflow-hidden rounded-[12px] border border-[var(--color-border)] bg-[var(--wash-chip)]">
-    <ImageSlot image={image} error={error} retry={retry} alt={`Reference image ${index + 1}`}
-      label={`View reference image ${index + 1}`} className="h-24 w-full bg-[var(--surface-track)]" />
+    <ImageSlot image={image} error={error} retry={retry} alt={`Reference image ${number}`}
+      label={`View reference image ${number}`} className="h-24 w-full bg-[var(--surface-track)]" />
     <div className="flex flex-col gap-1 px-2 py-1.5">
-      <span className="text-[11.5px] font-medium text-[var(--color-text-primary)]">{`<image${index + 1}>`}</span>
+      <span className="text-[11.5px] font-medium text-[var(--color-text-primary)]">{token}</span>
       <ImageId id={imageId} />
     </div>
   </li>;
@@ -115,14 +123,22 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
   </section>;
 }
 
-/** Show `<imageN>` references in the prompt as the same labels the cards use. */
-function PromptText({ text }: { text: string }) {
-  const parts = text.split(/(<image[1-9]\d?>)/g);
+// Image prompts name references `<image1>`; video prompts name them `<Picture 1>`.
+const REFERENCE_TOKENS = { image: /(<image[1-9]\d?>)/, video: /(<Picture [1-9]\d?>)/ } as const;
+
+/** Show reference tokens in the prompt as the same labels the cards use. */
+function PromptText({ text, kind }: { text: string; kind: keyof typeof REFERENCE_TOKENS }) {
+  // Splitting on a capturing pattern puts every token at an odd index.
+  const parts = text.split(REFERENCE_TOKENS[kind]);
   return <p className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-5 text-[var(--color-text-primary)]">
-    {parts.map((part, index) => /^<image[1-9]\d?>$/.test(part)
-      ? <span key={index} className="rounded bg-[var(--wash-chip)] px-1 py-px font-medium">{part}</span>
+    {parts.map((part, index) => index % 2
+      ? <span key={index} className="whitespace-nowrap rounded bg-[var(--wash-chip)] px-1 py-px font-medium">{part}</span>
       : <Fragment key={index}>{part}</Fragment>)}
   </p>;
+}
+
+function Value({ children }: { children: ReactNode }) {
+  return <p className="text-[12.5px] tabular-nums text-[var(--color-text-primary)]">{children}</p>;
 }
 
 /** Expanded image-request details, shown above the resulting image. */
@@ -132,16 +148,45 @@ export function ImageRequestDetails({ threadId, request, outputSize }: {
   const aspect = request.aspectRatio
     ?? (request.references.length ? "Same as <image1>" : "Default");
   return <div className="flex min-w-0 flex-col gap-3 py-1.5" data-image-request-details>
-    <Section label="Prompt"><PromptText text={request.prompt} /></Section>
+    <Section label="Prompt"><PromptText text={request.prompt} kind="image" /></Section>
     <div className="flex flex-wrap gap-x-8 gap-y-3">
-      <Section label="Aspect ratio"><p className="text-[12.5px] text-[var(--color-text-primary)]">{aspect}</p></Section>
-      {outputSize ? <Section label="Size">
-        <p className="text-[12.5px] tabular-nums text-[var(--color-text-primary)]">{outputSize.width} × {outputSize.height}</p>
-      </Section> : null}
+      <Section label="Aspect ratio"><Value>{aspect}</Value></Section>
+      {outputSize ? <Section label="Size"><Value>{outputSize.width} × {outputSize.height}</Value></Section> : null}
     </div>
     {request.references.length ? <Section label={request.references.length === 1 ? "Reference image" : "Reference images"}>
       <ul className="flex max-w-full flex-wrap gap-2">
-        {request.references.map((id, index) => <ReferenceImageCard key={id} threadId={threadId} imageId={id} index={index} />)}
+        {request.references.map((id, index) => <ReferenceImageCard key={id} threadId={threadId} imageId={id}
+          number={index + 1} token={`<image${index + 1}>`} />)}
+      </ul>
+    </Section> : null}
+  </div>;
+}
+
+function seconds(value: number): string {
+  // 124 frames at 24 fps is 5.17 s; one decimal is enough for a clip length.
+  const rounded = Math.round(value * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)} sec`;
+}
+
+/** Expanded video-request details, shown above the resulting clip. */
+export function VideoRequestDetails({ threadId, request, output }: {
+  threadId?: string; request: VideoRequestSummary;
+  /** The finished clip, which settles the real size and length. */
+  output?: { width: number; height: number; lengthSeconds: number | null } | null;
+}) {
+  const length = output?.lengthSeconds ?? request.durationSeconds;
+  return <div className="flex min-w-0 flex-col gap-3 py-1.5" data-video-request-details>
+    <Section label="Prompt"><PromptText text={request.prompt} kind="video" /></Section>
+    <div className="flex flex-wrap gap-x-8 gap-y-3">
+      {/* Both video tools fill in a square clip when the call names no ratio. */}
+      <Section label="Aspect ratio"><Value>{request.aspectRatio ?? "1:1 (default)"}</Value></Section>
+      {length !== null ? <Section label="Length"><Value>{seconds(length)}</Value></Section> : null}
+      {output ? <Section label="Size"><Value>{output.width} × {output.height}</Value></Section> : null}
+    </div>
+    {request.references.length ? <Section label={request.references.length === 1 ? "Reference image" : "Reference images"}>
+      <ul className="flex max-w-full flex-wrap gap-2">
+        {request.references.map((reference) => <ReferenceImageCard key={reference.number} threadId={threadId}
+          imageId={reference.id} number={reference.number} token={`<Picture ${reference.number}>`} />)}
       </ul>
     </Section> : null}
   </div>;

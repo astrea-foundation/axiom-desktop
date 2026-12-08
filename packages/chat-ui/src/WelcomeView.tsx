@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { useChatLocale } from "./ChatLocale";
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { Clapperboard, ImagePlus, LogIn, MessageSquare, RefreshCw, ShieldAlert, ShieldCheck, Wand2 } from "lucide-react";
+import { LogIn, MessageSquare, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { attachmentAccept } from "@axiom/chat-core/attachments";
 import { AxiomMark } from "./AxiomLogo";
 import { GreetingHeadline } from "./GreetingHeadline";
@@ -12,20 +12,13 @@ import type { AttachmentControl } from "./Attachments";
 import { ChatComposer, type ChatComposerHandle } from "./ChatComposer";
 import type { ChatMessageKey } from "./messages";
 import type { AgentControlOptions } from "./AgentModeControl";
+import { STARTER_ACTIONS, splitStarterAction, type StarterAction } from "./starterActions";
 
 export interface WelcomeRecentThread {
   id: string;
   title: string;
   updatedAt: string;
 }
-
-type Starter = { id: "image" | "animate" | "edit"; label: ChatMessageKey; prompt: ChatMessageKey; attach: boolean };
-const STARTERS: Starter[] = [
-  { id: "image", label: "welcome.startImage", prompt: "welcome.startImagePrompt", attach: false },
-  { id: "animate", label: "welcome.startAnimate", prompt: "welcome.startAnimatePrompt", attach: true },
-  { id: "edit", label: "welcome.startEdit", prompt: "welcome.startEditPrompt", attach: true },
-];
-const STARTER_ICONS = { image: ImagePlus, animate: Clapperboard, edit: Wand2 } as const;
 
 function daypart(hour: number): ChatMessageKey {
   return hour >= 5 && hour < 12 ? "welcome.morning" : hour >= 12 && hour < 18 ? "welcome.afternoon" : "welcome.evening";
@@ -65,8 +58,6 @@ interface WelcomeViewProps {
   webEnabled: boolean;
   webDisabled: boolean;
   onWebToggle: () => void;
-  /** First name for the time-of-day greeting; omitted when the account has none. */
-  greetingName?: string;
   /** Latest threads, shown on phone-sized screens where the sidebar is hidden. */
   recentThreads?: WelcomeRecentThread[];
   onOpenThread?: (id: string) => void;
@@ -95,7 +86,6 @@ export function WelcomeView({
   webEnabled,
   webDisabled,
   onWebToggle,
-  greetingName,
   recentThreads,
   onOpenThread,
   onShowAllThreads,
@@ -106,19 +96,16 @@ export function WelcomeView({
   const starterFiles = useRef<HTMLInputElement>(null);
   const now = useMemo(() => Date.now(), []);
   const greeting = t(daypart(new Date(now).getHours()));
-  const kicker = greetingName ? t("welcome.greetingName", { greeting, name: greetingName }) : greeting;
   // Media starters need a model that sees images; the image and video tools are only offered to those.
   const selectedModel = models.find((model) => model.id === selectedModelId);
   const mediaModel = selectedModel?.supportsImages === true ? selectedModel : models.find((model) => model.supportsImages === true);
   const canStartMedia = account.kind === "valid" && !!mediaModel;
   const canAttachMedia = canStartMedia && !!attachments && !attachments.busy;
-  const startWith = (starter: Starter) => {
+  const startWith = (starter: StarterAction) => {
     if (!mediaModel) return;
     if (mediaModel.id !== selectedModelId) onModelChange(mediaModel.id);
-    const prompt = t(starter.prompt);
-    // Replace an earlier starter's prefix instead of stacking them; keep what the user typed.
-    const typed = STARTERS.map((item) => t(item.prompt)).reduce((text, prefix) => text.startsWith(prefix) ? text.slice(prefix.length) : text, draft);
-    onDraftChange(prompt + typed);
+    // The composer shows the prompt as a pill. Replace an earlier starter's pill instead of stacking them; keep what the user typed.
+    onDraftChange(t(starter.prompt) + (splitStarterAction(draft)?.rest ?? draft));
     // The picker must open inside the tap; otherwise focus the field so the keyboard comes up.
     if (starter.attach && canAttachMedia) starterFiles.current?.click();
     else composer.current?.focus();
@@ -128,7 +115,7 @@ export function WelcomeView({
   useLayoutEffect(() => { if (preparing) prepared.current = true; }, [preparing]);
   const focusComposer = !prepared.current || document.activeElement === document.body || !!root.current?.contains(document.activeElement);
   return (
-    <div ref={root} className="welcome-view relative flex h-full min-h-0 w-full items-start justify-center overflow-y-auto px-4 py-16 sm:px-6">
+    <div ref={root} className="welcome-view relative flex h-full min-h-0 w-full flex-col items-center overflow-y-auto px-4 py-16 sm:px-6">
       {/* A fixed 2000×1400 composition pinned to the view's centre: the window
           reveals more or less of it instead of moving the blooms around. */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -154,8 +141,9 @@ export function WelcomeView({
         <div className="welcome-scroll contents">
         <div className="welcome-intro contents">
           <AxiomMark className="welcome-mark mb-7 h-10 w-auto" />
-          <p className="welcome-kicker">{kicker}</p>
+          <p className="welcome-kicker">{greeting}</p>
           <GreetingHeadline />
+          <p className="welcome-tagline">{t("welcome.tagline")}</p>
         </div>
         {!signInActive && account.kind !== "valid" ? (
           <div role={account.kind === "unavailable" ? "alert" : undefined} className="welcome-notice shadow-glass-card mb-3 flex w-full items-center gap-3 rounded-[14px] bg-[var(--surface-card)] px-4 py-3">
@@ -188,12 +176,13 @@ export function WelcomeView({
           </div>
         ) : null}
         <div className="welcome-starters" role="group" aria-label={t("welcome.starters")}>
-          {STARTERS.map((starter) => {
-            const Icon = STARTER_ICONS[starter.id];
+          {STARTER_ACTIONS.map((starter) => {
+            const Icon = starter.icon;
             return (
               <button key={starter.id} type="button" data-starter={starter.id} className="welcome-starter" disabled={!canStartMedia} onClick={() => startWith(starter)}>
                 <span className="welcome-starter-icon" aria-hidden="true"><Icon size={20} strokeWidth={1.9} /></span>
                 <span className="welcome-starter-label">{t(starter.label)}</span>
+                <span className="welcome-starter-badge">{t("welcome.unrestricted")}</span>
               </button>
             );
           })}
@@ -240,14 +229,15 @@ export function WelcomeView({
             onReasoningEffortChange={onReasoningEffortChange}
           />
         </div>
-        <div className="welcome-encryption mt-3.5 flex items-center justify-center text-[11.5px] text-[var(--color-text-tertiary)]">
-          <span className="inline-flex items-center gap-1.5" title={t("welcome.searchDisclosure")}>
-            <ShieldCheck size={12} className="shrink-0 text-[var(--color-text-muted)]" />
-            {t("welcome.encryption")}
-          </span>
-        </div>
         </>}
       </div>
+      {/* Rests on the window's bottom edge, below the centred content. */}
+      {preparing ? null : <div className="welcome-encryption relative z-10 flex shrink-0 items-center justify-center text-[11.5px] text-[var(--color-text-tertiary)]">
+        <span className="inline-flex items-center gap-1.5" title={t("welcome.searchDisclosure")}>
+          <ShieldCheck size={12} className="shrink-0 text-[var(--color-text-muted)]" />
+          {t("welcome.encryption")}
+        </span>
+      </div>}
     </div>
   );
 }

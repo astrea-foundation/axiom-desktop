@@ -8,7 +8,6 @@ import type { BillingStatus } from "@axiom/chat-core/viewTypes";
 import type { AccountPresentation } from "@axiom/chat-core/account";
 import { creditAmount, hasWeeklyAllowance } from "@axiom/chat-core/creditBalances";
 import { usdFromMicrousd } from "./currency";
-import { accountAvatar } from "./accountAvatar";
 
 export interface AccountMenuProps {
   account: AccountPresentation;
@@ -34,7 +33,6 @@ export function balanceLabel(billing: BillingStatus, t: ChatTranslator = chatTra
 
 export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance }: AccountMenuProps) {
   const { t } = useChatLocale();
-  const avatar = accountAvatar(account.kind === "valid" ? account.title : null);
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState<"loading" | "ready" | "failed">("ready");
   const trigger = useRef<HTMLButtonElement>(null);
@@ -93,13 +91,13 @@ export function AccountMenu({ account, accountId, billing, connected, onRefreshB
       onClick={() => setOpen((value) => !value)}
       onKeyDown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setOpen(true); } }}
       className={`flex w-full min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-[var(--wash-hover)] ${open ? "bg-[var(--wash-hover)]" : ""}`}>
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${account.kind === "starting" ? "bg-[var(--wash-chip)] text-[var(--color-text-secondary)]" : "bg-[var(--color-cherry)] text-on-accent"}`}
-        style={account.kind === "valid" ? {background: avatar.background, color: avatar.color} : undefined} aria-hidden="true">
-        {account.kind === "valid" ? avatar.initials : account.kind === "starting" ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" /> : <LogIn size={13} strokeWidth={2.3} />}
+      {/* A signed-in row says Settings, not the account's name: the sidebar stays anonymous on a shared screen. */}
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${account.kind === "valid" ? "text-[var(--color-text-secondary)]" : account.kind === "starting" ? "bg-[var(--wash-chip)] text-[var(--color-text-secondary)]" : "bg-[var(--color-cherry)] text-on-accent"}`} aria-hidden="true">
+        {account.kind === "valid" ? <Settings size={16} /> : account.kind === "starting" ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" /> : <LogIn size={13} strokeWidth={2.3} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col items-start leading-tight">
-        <span className="max-w-full truncate text-[12.5px] text-[var(--color-text-primary)]">{account.title}</span>
-        {account.detail ? <span className="max-w-full truncate text-[11px] text-[var(--color-text-tertiary)]">{account.detail}</span> : null}
+        <span className="max-w-full truncate text-[12.5px] text-[var(--color-text-primary)]">{account.kind === "valid" ? t("settings.title") : account.title}</span>
+        {account.kind !== "valid" && account.detail ? <span className="max-w-full truncate text-[11px] text-[var(--color-text-tertiary)]">{account.detail}</span> : null}
       </span>
       <ChevronUp size={13} aria-hidden="true" className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
     </button>

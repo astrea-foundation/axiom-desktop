@@ -82,8 +82,9 @@ fresh sign-in. This also removes local data shared with AxiomCLI. Online account
 balances, hosted API keys and files outside Axiom are kept. Close other CLI
 windows first. See [recovery and deletion scope](troubleshooting.md#completely-reset-local-data).
 
-The sidebar account button shows the avatar and display name. If the account
-has no display name, the button uses “Axiom account”.
+The signed-in sidebar account button says **Settings** with a gear icon instead
+of the account's name, so the sidebar does not identify the user on a shared
+screen; it opens the menu with Settings, Billing and Log out.
 The Account pane keeps the avatar, name, email and current status together in a
 compact column. Linked sign-in methods have their own row. **Manage account**
 opens the hosted account app; **Sign out** stays available as a separate action.
@@ -367,6 +368,11 @@ When a video request waits for a GPU, its tool row shows your place in
 the video queue. When the service can estimate the delay, the row also shows
 approximately how long until rendering starts. The estimate refreshes as the
 queue moves. Once rendering starts, the row switches to sampling progress.
+Expand a video request, queued or finished, to see its prompt, aspect ratio,
+length and the reference images as cards labelled `<Picture 1>` and
+`<Picture 2>`, matching the prompt. A finished clip adds its real size and length. The row
+never shows raw tool arguments. A failed request keeps these details and names
+a recognized cause, such as a busy video service or an unavailable duration.
 
 Opening an image-heavy conversation loads its messages and image dimensions
 first. Original generated images load as they approach the visible part of the
@@ -533,10 +539,12 @@ to the provider.
 A verified `length` finish reason is shown as an output-limit notice, with the
 option to ask for continuation. The usage meter is not a draft estimate or cumulative charge. Reports
 survive reload, and model switches do not rescale old counts against a new model.
-The ring stays empty until a usage percentage is available; the usage panel
-describes missing reports as unavailable.
+The ring stays empty until a usage percentage is available.
 
-Hover, focus or click the meter to see context use and the compaction threshold.
+Hover, focus or click the meter to see context use: a bar of tokens used out of the
+model's context window, marked where it compacts automatically when the model reports
+that threshold. Before the first reply it shows the context window alone; values a
+model doesn't report are left out rather than listed as unavailable.
 Request records are selected by their start timestamps, independent of the random
 request IDs used for accounting pagination. During compaction, a spinner shows
 cumulative generated tokens and the current pass when multiple passes are needed.
@@ -544,8 +552,9 @@ A `~` marks counts estimated from
 streamed summary text and available reasoning; provider output-token reports
 replace those estimates when available. Counts describe work completed, not a
 percentage or a promise of the final summary length.
-Expand **Usage details** for input/output counts, turn totals, cache and reasoning
-subsets, settlement state, elapsed time and other thread charges. Tab reaches the
+Expand **Details** for this reply's model requests, input and output tokens (cached
+input and reasoning indented beneath them as subsets), cost (marked pending until
+settled), elapsed time, and other thread charges such as titles. Tab reaches the
 disclosure; Escape closes the panel and returns focus to the meter. Partial or
 unavailable usage and reports from a different model remain visible above it.
 
@@ -650,7 +659,9 @@ Highlighting preserves all whitespace and never executes code or loads remote as
 To keep streamed replies responsive, blocks over 50,000 characters (10,000 for
 automatic language detection), or beyond a 100,000-character per-message highlighting
 budget, remain plain text without truncation. Scrolling up or selecting transcript content pauses
-automatic following; Scroll to latest resumes it. Theme is light, dark or system.
+automatic following; Scroll to latest resumes it.
+**Settings → Appearance → Theme** shows Light, Dark and System as small previews
+of the chat; System follows the operating system.
 **Settings → Appearance → Language** switches between English and Japanese.
 Axiom checks the operating system's preferred language list on launch and uses
 the first supported language. An explicit choice in the Desktop profile takes

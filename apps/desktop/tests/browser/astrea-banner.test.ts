@@ -61,7 +61,7 @@ async function open(reducedMotion: "reduce" | "no-preference" = "no-preference",
   await page.goto(origin);
   try {
     if (visible) await page.locator(".astrea-banner").waitFor({ timeout: 8_000 });
-    else await page.getByRole("button", { name: "Account menu", exact: true }).filter({ hasText: "Preview account" }).waitFor({ timeout: 8_000 });
+    else await page.getByRole("button", { name: "Account menu", exact: true }).filter({ hasText: "Settings" }).waitFor({ timeout: 8_000 });
   }
   catch (error) { console.error(errors, await page.locator("body").innerText()); await context.close(); throw error; }
   await page.clock.runFor(400);

@@ -2,10 +2,10 @@
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
-import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, viewedImageId } from "./toolPresentation";
+import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
-import { ImageRequestDetails, ViewedImageDetails } from "./ImageToolDetails";
+import { ImageRequestDetails, VideoRequestDetails, ViewedImageDetails } from "./ImageToolDetails";
 import { decodeGeneratedPng } from "./generatedImage";
 import { McpSourceLabel, mcpHost } from "./McpPrivacy";
 import { useChatHost } from "./ChatHost";
@@ -288,14 +288,15 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const videos = isVideoGenerationTool(tool) && tool.status === "completed"
     ? tool.content.map(videoBlock).filter((video): video is NonNullable<typeof video> => video !== null) : [];
   const remoteHost = mcpHost(tool.mcpSource?.destination);
-  // Image tools get purpose-built details instead of their raw arguments and
-  // tool-result text. A request's prompt stays viewable even if it failed.
+  // Image and video tools get purpose-built details instead of their raw
+  // arguments and tool-result text. A request's prompt stays viewable even if it failed.
   const imageRequest = useMemo(() => imageRequestSummary(tool), [tool]);
+  const videoRequest = useMemo(() => videoRequestSummary(tool), [tool]);
   const viewedImage = toolFailed(tool) ? null : viewedImageId(tool);
-  const imageDetails = imageRequest !== null || viewedImage !== null;
-  const rawDetails = !isImageGenerationTool(tool) && toolName(tool) !== "view_image";
+  const mediaDetails = imageRequest !== null || videoRequest !== null || viewedImage !== null;
+  const rawDetails = !isImageGenerationTool(tool) && !isVideoGenerationTool(tool) && toolName(tool) !== "view_image";
   const failedProcess = toolFailed(tool) && isLocalProcessTool(tool);
-  const hasDetails = imageDetails || (failedProcess && tool.content.length > 0)
+  const hasDetails = mediaDetails || (failedProcess && tool.content.length > 0)
     || (rawDetails && !isFetchTool(tool) && (!toolFailed(tool) || !!remoteHost)
       && (tool.input != null || tool.content.length > 0 || tool.locations.length > 0));
   const details = useMemo(
@@ -307,6 +308,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
     [tool, open, hasDetails, rawDetails, sources, failedProcess],
   );
   const outputSize = images.find((image) => image.width && image.height);
+  const outputVideo = videos.find((video) => video.width && video.height);
   const rowClass = "flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-left leading-5 text-[var(--color-text-secondary)]";
   const row = <>
     <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true">{toolIcon(tool)}</span>
@@ -334,10 +336,13 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         aria-valuenow={activeProgress.percent} className="mx-1.5 mt-1 h-1 max-w-[32rem] overflow-hidden rounded-full bg-[var(--color-border)]">
         <div className="h-full rounded-full bg-[var(--color-text-secondary)] transition-[width] motion-reduce:transition-none" style={{width: `${activeProgress.percent}%`}} />
       </div> : null}
-      {hasDetails && open && imageDetails ? (
+      {hasDetails && open && mediaDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {imageRequest ? <ImageRequestDetails threadId={threadId} request={imageRequest}
             outputSize={outputSize ? { width: outputSize.width!, height: outputSize.height! } : null} />
+            : videoRequest ? <VideoRequestDetails threadId={threadId} request={videoRequest}
+              output={outputVideo ? { width: outputVideo.width!, height: outputVideo.height!,
+                lengthSeconds: videoLengthSeconds(outputVideo.frames, outputVideo.fps) } : null} />
             : viewedImage ? <ViewedImageDetails threadId={threadId} imageId={viewedImage} /> : null}
         </div>
       ) : null}
@@ -345,7 +350,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         regenerationDisabled={responseActive}
         onRegenerate={threadId && host.regenerateImage ? () => host.regenerateImage!(threadId, tool.callId) : undefined} />)}
       {videos.map((video, index) => <GeneratedToolVideo key={index} video={video} />)}
-      {hasDetails && open && !imageDetails ? (
+      {hasDetails && open && !mediaDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 max-h-80 overflow-auto border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {remoteHost ? <div className="mb-2 space-y-1 pt-1 text-[12px] leading-5">
             <p className="break-all"><strong>Destination:</strong> {remoteHost}</p>

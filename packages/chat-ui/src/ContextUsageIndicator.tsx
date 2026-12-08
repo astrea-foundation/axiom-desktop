@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
-import { useEffect, useId, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 
 interface ContextUsageIndicatorProps {
@@ -34,11 +35,29 @@ export function contextUsagePresentation({ usage, contextWindowTokens, autoCompa
   const percentageLabel = percentage === null ? "Not available" : `${percent.format(percentage)}% used`;
   const compactionLabel = threshold === null ? "Compaction threshold unavailable"
     : `Auto-compacts at ${tokens.format(threshold)} tokens (${percent.format(threshold / capacity! * 100)}%)`;
-  return { percentage, usageLabel, breakdownLabel, capacityLabel, percentageLabel, compactionLabel };
+  // One line under the bar: what is used out of what fits.
+  const scaleLabel = used === null ? null : capacity === null ? usageLabel : `${tokens.format(used)} of ${tokens.format(capacity)} tokens`;
+  const thresholdShare = threshold === null ? null : threshold / capacity! * 100;
+  const capacityValueLabel = capacity === null ? null : `${tokens.format(capacity)} tokens`;
+  // Screen readers get only what is known; unavailable parts are left out rather than read aloud.
+  const spokenSummary = [used === null ? null : percentageLabel, usageLabel, capacity === null ? null : capacityLabel, threshold === null ? null : compactionLabel]
+    .filter(Boolean).join(". ") + ".";
+  return { percentage, usageLabel, breakdownLabel, capacityLabel, percentageLabel, compactionLabel, scaleLabel, thresholdShare, capacityValueLabel, spokenSummary };
 }
 
 type RequestUsage = NonNullable<ClientSessionState["requestUsage"]>[number];
 const money = (value: bigint) => `$${value / 1000000n}.${(value % 1000000n).toString().padStart(6, "0")}`;
+const duration = (ms: number) => {
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+};
+
+/** One label/value row; `sub` rows are subsets of the row above them (cached input, reasoning). */
+function Row({ label, value, sub = false }: { label: ReactNode; value: ReactNode; sub?: boolean }) {
+  return <><dt className={sub ? "is-sub" : undefined}>{label}</dt><dd className={sub ? "is-sub" : undefined}>{value}</dd></>;
+}
+const Cost = ({ value, pending }: { value: bigint; pending: boolean }) =>
+  <>{money(value)}{pending ? <span className="usage-pending"> pending</span> : null}</>;
 
 export function requestUsageTotals(records: RequestUsage[]) {
   // Snapshots replace cumulative counters; duplicate deliveries are not charges.
@@ -119,7 +138,7 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
           aria-valuemin={view.percentage === null ? undefined : 0}
           aria-valuemax={view.percentage === null ? undefined : 100}
           aria-valuenow={view.percentage === null ? undefined : fill}
-          aria-valuetext={`Usage: ${view.percentageLabel}. ${view.usageLabel}. ${view.capacityLabel}. ${view.compactionLabel}.`}
+          aria-valuetext={`Usage: ${view.spokenSummary}`}
           className="flex h-full w-full items-center justify-center">
           <svg aria-hidden="true" className="absolute h-7 w-7 -rotate-90" viewBox="0 0 32 32" fill="none">
             <circle cx="16" cy="16" r="13" stroke="currentColor" strokeWidth="2.5" opacity="0.2" />
@@ -130,36 +149,64 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
           </span>
         </span>
       </button>
-      <span id={`${panelId}-summary`} className="sr-only">{view.percentageLabel}. {view.usageLabel}. {view.capacityLabel}. {view.compactionLabel}.</span>
+      <span id={`${panelId}-summary`} className="sr-only">{view.spokenSummary}</span>
       {open ? (
-        <div className="absolute bottom-full right-0 z-50 w-[276px] max-w-[calc(100vw-48px)] pb-2">
-          <div id={panelId} role="dialog" aria-label="Usage" className="max-h-[65vh] overflow-y-auto rounded-xl bg-[var(--surface-float)] p-3 text-[12px] leading-5 text-[var(--color-text-secondary)] shadow-glass-pop backdrop-blur-xl">
-            <div className="mb-1 flex items-center justify-between gap-3 font-medium text-[var(--color-text-primary)]">
-              <span>Usage</span><span>{view.percentageLabel}</span>
+        <div className="absolute bottom-full right-0 z-50 pb-2">
+          <div id={panelId} role="dialog" aria-label="Usage" className="usage-panel glass-panel-solid shadow-glass-pop animate-pop-in origin-bottom-right">
+            <div className="usage-head">
+              <span className="usage-title">Usage</span>
+              {view.percentage === null ? null : <span className="usage-percent">{view.percentageLabel}</span>}
             </div>
-            {contextState ? <div className="text-[11px] text-[var(--color-text-tertiary)]">{contextState}</div> : null}
-            <div>{view.usageLabel}</div>
-            <div>{view.capacityLabel}</div>
+            {view.scaleLabel === null ? (
+              <>
+                <p className="usage-empty">Shows after the first reply.</p>
+                {view.capacityValueLabel ? <dl className="usage-rows"><Row label="Context window" value={view.capacityValueLabel} /></dl> : null}
+              </>
+            ) : (
+              <>
+                {view.capacityValueLabel === null ? null : (
+                  <div className="usage-bar" aria-hidden="true" data-over={(view.percentage ?? 0) > 100 || undefined}>
+                    <span className="usage-bar-fill" style={{ width: fill > 0 ? `max(4px, ${fill}%)` : 0 }} />
+                    {view.thresholdShare === null ? null : <span className="usage-bar-mark" style={{ left: `${view.thresholdShare}%` }} />}
+                  </div>
+                )}
+                <p className="usage-scale">{view.scaleLabel}</p>
+                {view.capacityValueLabel === null ? <p className="usage-note">{view.capacityLabel}</p> : null}
+              </>
+            )}
+            {view.thresholdShare === null ? null : <p className="usage-note">{view.compactionLabel}</p>}
+            {contextState ? <p className="usage-note">{contextState}</p> : null}
             {usage && usage.modelId !== props.selectedModelId ? (
-              <div className="mt-1 break-words text-[11px]">Reported for {usage.modelId === props.usage?.modelId ? props.reportedModelLabel ?? usage.modelId : usage.modelId}</div>
+              <p className="usage-note break-words">Reported for {usage.modelId === props.usage?.modelId ? props.reportedModelLabel ?? usage.modelId : usage.modelId}</p>
             ) : null}
-            <div className="mt-2 border-t border-[var(--ring-hairline)] pt-2">{view.compactionLabel}</div>
-            {view.breakdownLabel || turn.length || overhead.some((item) => item.records.length) ? <details className="mt-2 border-t border-[var(--ring-hairline)] pt-2 text-[11px]">
-              <summary className="cursor-pointer font-medium text-[var(--color-text-primary)]">Usage details</summary>
-              {view.breakdownLabel ? <div className="mt-2"><div className="font-medium">Last request</div><div>{view.breakdownLabel}</div></div> : null}
-              {turn.length ? <div className="mt-2">
-                <div className="font-medium text-[var(--color-text-primary)]">This turn ({turn.length} model {turn.length === 1 ? "request" : "requests"})</div>
-                <div>{unknown ? "At least " : ""}{tokens.format(sum("inputTokens"))} input, {tokens.format(sum("outputTokens"))} output</div>
-                {sum("cachedInputTokens") > 0n ? <div>{tokens.format(sum("cachedInputTokens"))} cached input (included above)</div> : null}
-                {sum("reasoningTokens") > 0n ? <div>{tokens.format(sum("reasoningTokens"))} reasoning output (included above)</div> : null}
-                <div>{money(cost)} {pending ? "reported (settlement pending)" : "settled"}</div>
-                {elapsed != null ? <div>{Math.round(elapsed / 1000)} seconds elapsed</div> : null}
-                {unknown ? <div>Some token counts are unavailable.</div> : null}
-                {turn.some((request) => request.errorCode === "CANCELLED_USAGE_WAIVED") ? <div>Cancelled requests without final usage weren’t charged.</div> : null}
-              </div> : null}
-              {overhead.some((item) => item.records.length) ? <div className="mt-2"><div className="font-medium">Other thread usage</div>
-                {overhead.filter((item) => item.records.length).map((item) => <div key={item.purpose}>{item.purpose === "title" ? "Titles" : "Compaction"}: {money(item.cost)}{item.pending ? " reported (settlement pending)" : " settled"}</div>)}
-              </div> : null}
+            {turn.length || (view.breakdownLabel && usage) || overhead.some((item) => item.records.length) ? <details className="usage-details">
+              <summary>Details<ChevronRight size={14} aria-hidden="true" /></summary>
+              {turn.length ? <section className="usage-section">
+                <h4>This reply</h4>
+                <dl className="usage-rows">
+                  {turn.length > 1 ? <Row label="Model requests" value={turn.length} /> : null}
+                  <Row label="Input" value={`${unknown ? "at least " : ""}${tokens.format(sum("inputTokens"))}`} />
+                  {sum("cachedInputTokens") > 0n ? <Row sub label="Cached" value={tokens.format(sum("cachedInputTokens"))} /> : null}
+                  <Row label="Output" value={`${unknown ? "at least " : ""}${tokens.format(sum("outputTokens"))}`} />
+                  {sum("reasoningTokens") > 0n ? <Row sub label="Reasoning" value={tokens.format(sum("reasoningTokens"))} /> : null}
+                  <Row label="Cost" value={<Cost value={cost} pending={pending} />} />
+                  {elapsed != null ? <Row label="Time" value={duration(elapsed)} /> : null}
+                </dl>
+                {unknown ? <p className="usage-note">Some token counts are unavailable.</p> : null}
+                {turn.some((request) => request.errorCode === "CANCELLED_USAGE_WAIVED") ? <p className="usage-note">Cancelled requests without final usage weren’t charged.</p> : null}
+              </section> : usage && view.breakdownLabel ? <section className="usage-section">
+                <h4>Last request</h4>
+                <dl className="usage-rows">
+                  <Row label="Input" value={tokens.format(usage.inputTokens)} />
+                  <Row label="Output" value={tokens.format(usage.outputTokens)} />
+                </dl>
+              </section> : null}
+              {overhead.some((item) => item.records.length) ? <section className="usage-section">
+                <h4>Other usage</h4>
+                <dl className="usage-rows">
+                  {overhead.filter((item) => item.records.length).map((item) => <Row key={item.purpose} label={item.purpose === "title" ? "Titles" : "Compaction"} value={<Cost value={item.cost} pending={item.pending} />} />)}
+                </dl>
+              </section> : null}
             </details> : null}
           </div>
         </div>
