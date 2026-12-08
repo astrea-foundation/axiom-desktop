@@ -101,7 +101,7 @@ test("reply and tool history never determine environment attestation", () => {
     }
   }
   current.security = { state: "failed" };
-  assert.deepEqual(proofBadge(current, "failed"), { label: "Privacy check failed", tone: "danger" });
+  assert.deepEqual(proofBadge(current, "failed"), { label: "Paused for privacy", tone: "warning" });
 });
 
 test("completed replies cannot hide an expired or failed environment report", () => {
@@ -115,7 +115,7 @@ test("completed replies cannot hide an expired or failed environment report", ()
     { label: "Verifying privacy", tone: "muted" });
   current.securityVerificationPending = false;
   current.security = { state: "failed" };
-  assert.deepEqual(proofBadge(current, "failed"), { label: "Privacy check failed", tone: "danger" });
+  assert.deepEqual(proofBadge(current, "failed"), { label: "Paused for privacy", tone: "warning" });
 });
 
 test("rate limits and reply bookkeeping do not change the environment badge", () => {

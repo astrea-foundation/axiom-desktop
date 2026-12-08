@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { McpPrivacyDetails } from "./McpPrivacy";
 import type { DesktopMcpServer } from "@axiom/chat-core/viewTypes";
-import { Check, ChevronRight, CircleHelp, Copy, FileCode2, Globe2, Minus, RotateCcw, Shield, ShieldCheck, ShieldX, X } from "lucide-react";
+import { Check, ChevronRight, CircleHelp, Copy, FileCode2, Globe2, Minus, RotateCcw, Shield, ShieldCheck, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel } from "@axiom/chat-core/types";
@@ -13,7 +13,7 @@ const explanation: Record<ProofState, string> = {
   outdated: "The provider’s private environment is missing security updates. Generation is paused until you accept this warning or choose another provider.",
   degraded: "You accepted this provider’s outdated privacy environment until Axiom restarts. Messages are still encrypted and authenticated, but the environment is missing security updates and may be vulnerable.",
   verifying: "Checking the model’s confidential-computing evidence on this device.",
-  failed: "Verification failed. Model traffic requires valid evidence before it can be sent.",
+  failed: "We couldn’t confirm the server’s privacy proof right now, so no messages are sent until it passes. Your privacy is still protected—try refreshing in a moment.",
   expired: "This environment report has expired. Axiom checks fresh hardware evidence and the encryption key before sending new model messages.",
   unavailable: "A current verification report isn’t available. Refresh to inspect the model’s proof.",
   unverified: "Check the model’s hardware evidence and encryption key before sending model messages.",
@@ -163,8 +163,8 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
       <div className="min-h-0 overflow-y-auto px-6 pb-5 sm:px-7">
         <h3 className="mb-3 text-[12px] font-medium text-[var(--color-text-secondary)]">Model inference and environment attestation</h3>
         <div className="flex items-center gap-3">
-          <div className={`shadow-glass-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-[var(--surface-tile)] ${verified ? "text-[var(--color-success)]" : state === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
-            {verified ? <ShieldCheck size={21} aria-hidden="true" /> : state === "failed" ? <ShieldX size={21} aria-hidden="true" /> : <Shield size={21} aria-hidden="true" />}
+          <div className={`shadow-glass-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-[var(--surface-tile)] ${verified ? "text-[var(--color-success)]" : state === "failed" || state === "outdated" || state === "degraded" || state === "expired" ? "text-[var(--color-warning-strong)]" : "text-[var(--color-text-tertiary)]"}`}>
+            {verified ? <ShieldCheck size={21} aria-hidden="true" /> : <Shield size={21} aria-hidden="true" />}
           </div>
           <div className="min-w-0 flex-1">
             {verified ? <VerifiedStatus gateway={gateway} /> : <p role="status" className="text-[15px] font-medium">{proofLabels[state]}</p>}

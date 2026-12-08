@@ -31,7 +31,7 @@ export function proofState(session: ClientSessionState, modelId: string, now: nu
 export const proofLabels: Record<ProofState, string> = {
   idle: "Idle",
   degraded: "Privacy updates needed", outdated: "Privacy updates required",
-  verified: "Privacy verified", verifying: "Verifying privacy", failed: "Privacy check failed",
+  verified: "Privacy verified", verifying: "Verifying privacy", failed: "Paused for privacy",
   expired: "Report needs refresh", unavailable: "Proof unavailable", unverified: "Verify privacy", development: "Unattested dev",
 };
 
@@ -98,7 +98,7 @@ export function proofGroups(evidence: SecurityEvidence) {
 
 /** The composer describes environment attestation, independently of reply/tool history. */
 export function proofBadge(session: ClientSessionState, reportState: ProofState): { label: string; tone: "success" | "danger" | "warning" | "muted" } {
-  if (reportState === "failed") return { label: proofLabels.failed, tone: "danger" };
+  if (reportState === "failed") return { label: proofLabels.failed, tone: "warning" };
   if (outdatedTeeState(session, session.settings?.model ?? session.securityEvidence?.modelId ?? "") === "degraded") return { label: proofLabels.degraded, tone: "warning" };
   if (reportState === "outdated") return { label: proofLabels.outdated, tone: "warning" };
   return { label: proofLabels[reportState], tone: reportState === "verified" ? "success"
