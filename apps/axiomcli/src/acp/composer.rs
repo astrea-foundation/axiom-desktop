@@ -200,6 +200,17 @@ pub(super) async fn rewrite(
     if request.aspect_ratio.trim().is_empty() || request.aspect_ratio.len() > 16 {
         return responder.respond_with_internal_error("invalid aspect ratio");
     }
+    let max_refs = match request.kind {
+        ComposerMediaKind::Image => 5,
+        ComposerMediaKind::Video => 2,
+    };
+    let references = match decode_composer_references(&request.references, 0, max_refs) {
+        Ok(decoded) => decoded
+            .into_iter()
+            .map(|(_, image)| image)
+            .collect::<Vec<_>>(),
+        Err(error) => return responder.respond_with_error(agent_error(error)),
+    };
     let cancellation = CancellationToken::new();
     let guard = match context.account_work.register(cancellation.clone()) {
         Ok(guard) => guard,
@@ -214,12 +225,18 @@ pub(super) async fn rewrite(
     let request_cancellation = responder.cancellation();
     let task_connection = connection.clone();
     let request_id = request.request_id.clone();
+    let reference_count = if references.is_empty() {
+        request.reference_count
+    } else {
+        u8::try_from(references.len()).unwrap_or(u8::MAX)
+    };
     let input = ComposerRewriteInput {
         kind: request.kind,
         prompt,
         model_id: request.model_id,
         aspect_ratio: request.aspect_ratio,
-        reference_count: request.reference_count,
+        reference_count,
+        references,
     };
     connection.spawn(async move {
         let _guard = guard;

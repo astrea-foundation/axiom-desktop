@@ -6159,6 +6159,12 @@
           "format": "uint8",
           "minimum": 0,
           "maximum": 255
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComposerReferenceImage"
+          }
         }
       },
       "additionalProperties": false,
@@ -6169,6 +6175,26 @@
         "modelId",
         "aspectRatio",
         "referenceCount"
+      ]
+    },
+    "ComposerReferenceImage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "mimeType",
+        "data"
       ]
     },
     "ComposerRewriteResponse": {
@@ -6232,26 +6258,6 @@
         "kind",
         "prompt",
         "aspectRatio"
-      ]
-    },
-    "ComposerReferenceImage": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "mimeType": {
-          "type": "string"
-        },
-        "data": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "mimeType",
-        "data"
       ]
     },
     "ComposerGenerateResponse": {

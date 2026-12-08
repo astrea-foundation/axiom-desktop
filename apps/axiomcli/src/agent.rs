@@ -2461,14 +2461,16 @@ impl TurnRunner for AgentEngine {
         } else {
             effort.map_or(ThinkingLevel::ProviderDefault, thinking_level)
         };
-        let (system, user) = crate::composer::rewrite_messages(&input);
+        let attach_images = model.supports_images && !input.references.is_empty();
+        let (system, user) = crate::composer::rewrite_messages(&input, attach_images);
+        let mut user_message = ChatMessage::text(ChatRole::User, user);
+        if attach_images {
+            user_message.images = input.references;
+        }
         let mut request = inference_request_for_model(
             &model,
             model.id.clone(),
-            vec![
-                ChatMessage::text(ChatRole::System, system),
-                ChatMessage::text(ChatRole::User, user),
-            ],
+            vec![ChatMessage::text(ChatRole::System, system), user_message],
             Vec::new(),
             thinking,
         );
@@ -2478,6 +2480,12 @@ impl TurnRunner for AgentEngine {
         } else {
             budget
         });
+        if attach_images {
+            request = self
+                .provider
+                .prepare_request(&model, request, cancellation.child_token())
+                .await?;
+        }
         let (tx, mut rx) = mpsc::channel(64);
         let stream_fut = self
             .provider
@@ -6473,7 +6481,7 @@ mod engine_tests {
         for expected in [
             "AxiomAI is an AI company within Astrea",
             "Trusted Execution Environment (TEE)",
-            "TEE verified",
+            "Privacy verified",
             "stored locally on the user's device",
             "neither is end-to-end encrypted",
         ] {
@@ -12020,6 +12028,126 @@ mod engine_tests {
                 }
                 assert_eq!(messages[1].content, "first prompt");
                 assert_eq!(messages.last().unwrap().content, "next prompt");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn composer_rewrite_attaches_reference_images_for_vision_models_only() {
+        struct RewriteTestProvider {
+            model: axiom_inference::ModelInfo,
+            requests: Arc<Mutex<Vec<InferenceRequest>>>,
+            prepared: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl InferenceProvider for RewriteTestProvider {
+            async fn models(
+                &self,
+                _cancellation: CancellationToken,
+            ) -> Result<Vec<axiom_inference::ModelInfo>> {
+                Ok(vec![self.model.clone()])
+            }
+
+            async fn prepare_request(
+                &self,
+                _model: &axiom_inference::ModelInfo,
+                request: InferenceRequest,
+                _cancellation: CancellationToken,
+            ) -> Result<InferenceRequest> {
+                self.prepared.fetch_add(1, Ordering::SeqCst);
+                Ok(request)
+            }
+
+            async fn stream(
+                &self,
+                request: InferenceRequest,
+                events: mpsc::Sender<ProviderEvent>,
+                _cancellation: CancellationToken,
+            ) -> Result<AssistantTurn> {
+                self.requests.lock().await.push(request);
+                let _ = events
+                    .send(ProviderEvent::TextDelta(
+                        "Detailed prompt for <image1> and <image2>.".into(),
+                    ))
+                    .await;
+                let _ = events.send(ProviderEvent::ResponseVerified).await;
+                Ok(AssistantTurn {
+                    reasoning: None,
+                    text: "Detailed prompt for <image1> and <image2>.".into(),
+                    tool_calls: Vec::new(),
+                })
+            }
+        }
+
+        for supports_images in [true, false] {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let prepared = Arc::new(AtomicUsize::new(0));
+            let provider = Arc::new(RewriteTestProvider {
+                model: axiom_inference::ModelInfo {
+                    id: "rewrite-model".into(),
+                    supports_images,
+                    ..Default::default()
+                },
+                requests: Arc::clone(&requests),
+                prepared: Arc::clone(&prepared),
+            });
+            let engine =
+                AgentEngine::new(provider, Arc::new(ToolRegistry::new()), "rewrite-model", 2);
+            let (delta_tx, mut delta_rx) = mpsc::channel(16);
+            let refs = vec![
+                axiom_inference::ImageContent {
+                    mime_type: "image/png".into(),
+                    data: "aGVsbG8=".into(),
+                },
+                axiom_inference::ImageContent {
+                    mime_type: "image/jpeg".into(),
+                    data: "d29ybGQ=".into(),
+                },
+            ];
+            let rewritten = engine
+                .composer_rewrite_prompt(
+                    crate::composer::ComposerRewriteInput {
+                        kind: axiom_acp_extension::ComposerMediaKind::Image,
+                        prompt: "these two girls squabbling".into(),
+                        model_id: "rewrite-model".into(),
+                        aspect_ratio: "1:1".into(),
+                        reference_count: 2,
+                        references: refs.clone(),
+                    },
+                    delta_tx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(rewritten, "Detailed prompt for <image1> and <image2>.");
+            assert_eq!(
+                delta_rx.recv().await.as_deref(),
+                Some("Detailed prompt for <image1> and <image2>.")
+            );
+            let captured = requests.lock().await;
+            assert_eq!(captured.len(), 1);
+            let user_msg = captured[0]
+                .messages
+                .iter()
+                .find(|m| m.role == ChatRole::User)
+                .expect("user message");
+            if supports_images {
+                assert_eq!(user_msg.images, refs);
+                assert_eq!(prepared.load(Ordering::SeqCst), 1);
+                assert!(
+                    user_msg
+                        .content
+                        .contains("Attached reference images in order: <image1>, <image2>")
+                );
+            } else {
+                assert!(user_msg.images.is_empty());
+                assert_eq!(prepared.load(Ordering::SeqCst), 0);
+                assert!(
+                    !user_msg
+                        .content
+                        .contains("Attached reference images in order")
+                );
             }
         }
     }

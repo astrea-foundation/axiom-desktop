@@ -30,9 +30,9 @@ export function proofState(session: ClientSessionState, modelId: string, now: nu
 
 export const proofLabels: Record<ProofState, string> = {
   idle: "Idle",
-  degraded: "TEE updates needed", outdated: "TEE updates required",
-  verified: "TEE verified", verifying: "Verifying TEE", failed: "TEE check failed",
-  expired: "Report needs refresh", unavailable: "Proof unavailable", unverified: "Verify TEE", development: "Unattested dev",
+  degraded: "Privacy updates needed", outdated: "Privacy updates required",
+  verified: "Privacy verified", verifying: "Verifying privacy", failed: "Privacy check failed",
+  expired: "Report needs refresh", unavailable: "Proof unavailable", unverified: "Verify privacy", development: "Unattested dev",
 };
 
 /** Renew the selected environment report shortly before its lease expires. */

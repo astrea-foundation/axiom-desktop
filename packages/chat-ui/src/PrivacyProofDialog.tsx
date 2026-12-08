@@ -10,14 +10,14 @@ import { proofGroups, proofLabels, verificationAge, type ProofState } from "./pr
 const explanation: Record<ProofState, string> = {
   idle: "Verification is paused after 30 minutes without activity. It resumes when you return; model traffic still requires fresh evidence.",
   verified: "Model messages are encrypted on your device to a key verified through hardware attestation.",
-  outdated: "The provider’s TEE is missing security updates. Generation is paused until you accept this warning or choose another provider.",
-  degraded: "You accepted this provider’s outdated TEE until Axiom restarts. Messages are still encrypted and authenticated, but the environment is missing security updates and may be vulnerable.",
+  outdated: "The provider’s private environment is missing security updates. Generation is paused until you accept this warning or choose another provider.",
+  degraded: "You accepted this provider’s outdated privacy environment until Axiom restarts. Messages are still encrypted and authenticated, but the environment is missing security updates and may be vulnerable.",
   verifying: "Checking the model’s confidential-computing evidence on this device.",
   failed: "Verification failed. Model traffic requires valid evidence before it can be sent.",
   expired: "This environment report has expired. Axiom checks fresh hardware evidence and the encryption key before sending new model messages.",
   unavailable: "A current verification report isn’t available. Refresh to inspect the model’s proof.",
   unverified: "Check the model’s hardware evidence and encryption key before sending model messages.",
-  development: "This development session has no production TEE proof.",
+  development: "This development session has no production privacy proof.",
 };
 
 function VerifiedStatus({ gateway = false }: { gateway?: boolean }) {
@@ -46,7 +46,7 @@ function VerifiedStatus({ gateway = false }: { gateway?: boolean }) {
     onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setOpen(false); }}
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     <p role="status" className="text-[15px] font-medium">{proofLabels.verified}</p>
-    <button type="button" aria-label="What does TEE verified mean?" aria-describedby={open ? id : undefined}
+    <button type="button" aria-label="What does Privacy verified mean?" aria-describedby={open ? id : undefined}
       onMouseEnter={() => setOpen(true)} onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)]">
       <CircleHelp size={14} aria-hidden="true" />
@@ -54,8 +54,8 @@ function VerifiedStatus({ gateway = false }: { gateway?: boolean }) {
     <div id={id} role="tooltip" aria-hidden={!open}
       className={`absolute left-0 top-full z-50 w-[340px] max-w-full pt-2 transition-[opacity,transform,visibility] duration-150 motion-reduce:transition-none ${open ? "visible translate-y-0 opacity-100" : "pointer-events-none invisible -translate-y-1 opacity-0"}`}>
       <div className="glass-panel-solid shadow-glass-pop rounded-xl border border-[var(--color-border)] p-3.5 text-[12px] leading-[19px] text-[var(--color-text-secondary)]">
-        <p className="mb-1 font-medium text-[var(--color-text-primary)]">What does TEE verified mean?</p>
-        <p>{gateway ? "A TEE is a protected space on the server. Your browser checks the server’s hardware and Axiom gateway code before encrypting messages to it. The gateway checks the AI provider’s secure environment and encrypts your messages again for that provider." : "A TEE (Trusted Execution Environment) is a protected space on the provider’s servers. Axiom checks security evidence from the server’s hardware before sending your encrypted messages there. This helps keep your messages private while the AI processes them."}</p>
+        <p className="mb-1 font-medium text-[var(--color-text-primary)]">What does Privacy verified mean?</p>
+        <p>{gateway ? "Your browser verified the server’s hardware-protected private environment and Axiom gateway code before encrypting your messages to it. The gateway verifies the AI provider’s private environment and encrypts your messages again for that provider." : "Axiom verified security evidence from the provider’s hardware-protected private server environment before sending your encrypted messages there. This helps keep your messages private while the AI processes them."}</p>
       </div>
     </div>
   </div>;

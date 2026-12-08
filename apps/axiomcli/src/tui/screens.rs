@@ -1456,7 +1456,7 @@ pub(super) fn security_overlay_lines(
         Line::from(Span::styled(
             match report {
                 ReportStatus::Verified => {
-                    "Current TEE environment and encryption key verified locally."
+                    "Current private environment and encryption key verified locally."
                 }
                 ReportStatus::Expired => {
                     "This report has expired. Renewal resumes when active and available; press R to retry."
@@ -1468,10 +1468,10 @@ pub(super) fn security_overlay_lines(
                     "Verification failed. This retained report is not current proof."
                 }
                 ReportStatus::Degraded => {
-                    "TEE updates needed. Accepted for this provider until restart; other checks still apply."
+                    "Privacy updates needed. Accepted for this provider until restart; other checks still apply."
                 }
                 ReportStatus::Outdated => {
-                    "TEE updates needed. To continue: /security accept-outdated (until restart)."
+                    "Privacy updates needed. To continue: /security accept-outdated (until restart)."
                 }
                 _ => "Current proof is unavailable. This is a previous report; press R to verify.",
             },

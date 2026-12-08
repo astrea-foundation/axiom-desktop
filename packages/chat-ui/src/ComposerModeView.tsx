@@ -101,6 +101,8 @@ export interface PromptRewriteRequest {
   modelId: string;
   aspectRatio: string;
   referenceCount: number;
+  /** Attached reference images in order (1, 2, …) so vision-capable rewrite models can inspect them. */
+  references?: File[];
 }
 
 export interface PromptRewriteOptions {
@@ -321,7 +323,10 @@ function RewriteModelMenu({ anchor, models, selectedId, onSelect, onClose }: {
             >
               <span className="cm-menu-item-icon" aria-hidden="true"><ModelBrandIcon model={model} className="h-[14px] w-[14px]" /></span>
               <span className="cm-menu-item-text">
-                <span className="cm-menu-item-label">{model.label}</span>
+                <span className="cm-menu-item-label inline-flex items-center gap-1.5">
+                  <span className="truncate">{model.label}</span>
+                  {model.supportsImages ? <ImageIcon size={12} aria-hidden="true" className="shrink-0 opacity-60" /> : null}
+                </span>
                 <span className="cm-menu-item-detail">
                   {model.providerLabel}
                   {defaultModelRank(model) === 0 ? <span className="cm-default-tag">{t("composerMode.default")}</span> : null}
@@ -572,8 +577,13 @@ export function ComposerModeView({
 
   const rewriteModels = useMemo(() => [...models].sort(compareModelPreference), [models]);
   const [chosenRewriteModelId, setChosenRewriteModelId] = useState<string | null>(null);
+  const hasReferences = draft.references.length > 0;
+  const preferredRewriteDefault = rewriteModels.find((model) => model.id === defaultRewriteModelId);
   const rewriteModel = rewriteModels.find((model) => model.id === chosenRewriteModelId)
-    ?? rewriteModels.find((model) => model.id === defaultRewriteModelId)
+    ?? (hasReferences
+      ? (preferredRewriteDefault?.supportsImages ? preferredRewriteDefault : rewriteModels.find((model) => model.supportsImages))
+      : preferredRewriteDefault)
+    ?? preferredRewriteDefault
     ?? rewriteModels[0];
 
   const [menu, setMenu] = useState<"rewrite-model" | "aspect" | null>(null);
@@ -654,9 +664,11 @@ export function ComposerModeView({
     setRewriteError(null);
     setMenu(null);
     try {
+      const references = drafts[target].references.map((reference) => reference.file);
       const result = await onRewritePrompt(
         {
-          kind: target, prompt: original, modelId: rewriteModel.id, aspectRatio: drafts[target].aspectRatio, referenceCount: drafts[target].references.length,
+          kind: target, prompt: original, modelId: rewriteModel.id, aspectRatio: drafts[target].aspectRatio,
+          referenceCount: references.length, references,
         },
         { signal: controller.signal, onText: (text) => { if (!controller.signal.aborted) updateDraft(target, { prompt: text }); } },
       );
@@ -853,7 +865,8 @@ export function ComposerModeView({
               <span>{t(kind === "image" ? "composerMode.generateImage" : "composerMode.generateVideo")}</span>
               {priceLabels[kind] ? <span className="cm-generate-price">{priceLabels[kind]}</span> : null}
             </button>
-            {generateBlocker && (onGenerate && kindSupported ? !missingPrompt : true) ? <p className="cm-generate-hint">{generateBlocker}</p> : null}
+            {generateBlocker && (!onGenerate || !kindSupported || (!missingPrompt && (missingReference || !rewritingHere)))
+              ? <p className="cm-generate-hint">{generateBlocker}</p> : null}
           </div>
         </div>
 

@@ -22,7 +22,7 @@ test("outdated and accepted degraded environments stay yellow even with an authe
   current.securityEvidence!.status.state = "degraded";
   current.timeline = [{ id: "answer", turnId: "turn", kind: "assistant", text: "Authenticated answer", status: "completed", terminalVerified: true }];
   assert.equal(proofState(current, "test-model", Date.now()), "degraded");
-  assert.deepEqual(proofBadge(current, "degraded"), { label: "TEE updates needed", tone: "warning" });
+  assert.deepEqual(proofBadge(current, "degraded"), { label: "Privacy updates needed", tone: "warning" });
   assert.equal(proofState(current, "test-model", current.securityEvidence!.hardExpiresAtUnixSeconds * 1000), "expired");
   current.security = { state: "verifying" };
   assert.equal(outdatedTeeState(current, "test-model"), "degraded");
@@ -84,7 +84,7 @@ test("successful image and view steps cannot turn an environment badge into an i
     { id: "answer", turnId: "turn", kind: "assistant", text: "Done.", status: "completed", terminalVerified: true },
   ];
   assert.deepEqual(proofBadge(current, proofState(current, "test-model", Date.now())),
-    { label: "TEE verified", tone: "success" });
+    { label: "Privacy verified", tone: "success" });
 });
 
 test("reply and tool history never determine environment attestation", () => {
@@ -97,11 +97,11 @@ test("reply and tool history never determine environment attestation", () => {
     ];
     for (const running of [true, false]) {
       current.running = running;
-      assert.deepEqual(proofBadge(current, "verified"), { label: "TEE verified", tone: "success" });
+      assert.deepEqual(proofBadge(current, "verified"), { label: "Privacy verified", tone: "success" });
     }
   }
   current.security = { state: "failed" };
-  assert.deepEqual(proofBadge(current, "failed"), { label: "TEE check failed", tone: "danger" });
+  assert.deepEqual(proofBadge(current, "failed"), { label: "Privacy check failed", tone: "danger" });
 });
 
 test("completed replies cannot hide an expired or failed environment report", () => {
@@ -112,10 +112,10 @@ test("completed replies cannot hide an expired or failed environment report", ()
     { label: "Report needs refresh", tone: "warning" });
   current.securityVerificationPending = true;
   assert.deepEqual(proofBadge(current, proofState(current, "test-model", expiry)),
-    { label: "Verifying TEE", tone: "muted" });
+    { label: "Verifying privacy", tone: "muted" });
   current.securityVerificationPending = false;
   current.security = { state: "failed" };
-  assert.deepEqual(proofBadge(current, "failed"), { label: "TEE check failed", tone: "danger" });
+  assert.deepEqual(proofBadge(current, "failed"), { label: "Privacy check failed", tone: "danger" });
 });
 
 test("rate limits and reply bookkeeping do not change the environment badge", () => {
@@ -123,7 +123,7 @@ test("rate limits and reply bookkeeping do not change the environment badge", ()
   current.requestUsage = [{ requestId: "request", modelId: "test-model", providerId: "test", turnId: "turn",
     purpose: "conversation", state: "failed", errorCode: "RATE_LIMITED", responseVerified: false }];
   current.timeline = [{ id: "error", turnId: "turn", kind: "error", text: "Rate limited", status: "failed" }];
-  assert.equal(proofBadge(current, "verified").label, "TEE verified");
+  assert.equal(proofBadge(current, "verified").label, "Privacy verified");
   current.needsResync = true;
   assert.equal(proofBadge(current, proofState(current, "test-model", Date.now())).label, "Proof unavailable");
 });

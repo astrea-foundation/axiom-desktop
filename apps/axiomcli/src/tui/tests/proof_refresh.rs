@@ -87,7 +87,7 @@ fn idle_header_is_neutral_and_waking_never_verifies_expired_evidence() {
     let rendered = render_symbols(100, 30, &state);
     assert!(rendered.contains("IDLE"));
     assert!(!rendered.contains("PROOF EXPIRED"));
-    assert!(!rendered.contains("TEE VERIFIED"));
+    assert!(!rendered.contains("PRIVACY VERIFIED"));
     assert!(!state.security_refresh_due(now, 5_000));
     state.proof_refresh.record_activity(now);
     assert_eq!(state.report_status(), ReportStatus::Expired);

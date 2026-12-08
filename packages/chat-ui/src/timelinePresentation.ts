@@ -140,16 +140,47 @@ function routineNotice(item: ClientTimelineItem): boolean {
   return code === "provider_status" || code === "security_status" || code === "permission";
 }
 
-export function hasActiveResponse(rows: TimelinePresentationRow[]): boolean {
+function pendingContinuationOrRetry(item: ClientTimelineItem): boolean {
+  if (item.text === "Continuing…") return true;
+  if (item.raw && typeof item.raw === "object") {
+    const metadata = (item.raw as { metadata?: { code?: unknown } }).metadata;
+    if (metadata?.code === "generation_recovery") return true;
+  }
+  return false;
+}
+
+export function hasActiveResponse(
+  rows: TimelinePresentationRow[],
+  activeTurnId?: string | null,
+  turnsByItem?: ReadonlyMap<string, string | undefined>,
+): boolean {
   // A trailing notice or tool row must not create another pending bubble.
   // Stop at the latest user message so an older turn cannot suppress it.
+  let sawContinuation = false;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
-    if (row?.kind === "tool" && ["pending", "in_progress"].includes(row.item.tool?.status ?? "")) return true;
+    if (row?.kind === "tool") {
+      return ["pending", "in_progress"].includes(row.item.tool?.status ?? "");
+    }
+    if (row?.kind === "activity") {
+      if (pendingContinuationOrRetry(row.item)) sawContinuation = true;
+      continue;
+    }
     if (row?.kind !== "message") continue;
     if (row.message.role === "user") return false;
     if (row.message.continues) continue;
     if (row.message.status === "pending" || row.message.status === "streaming") return true;
+    // Once the active turn's final assistant reply is complete (and not waiting
+    // on a tool call, continuation, or retry), do not flash a phantom
+    // "Generating" bubble below it while persistence/turn cleanup finishes.
+    if (!sawContinuation
+      && row.message.status === "complete"
+      && row.message.finishReason !== "length"
+      && row.message.finishReason !== "tool_calls") {
+      const rowTurnId = turnsByItem?.get(row.message.id);
+      if (!rowTurnId || !activeTurnId || rowTurnId === activeTurnId) return true;
+    }
+    return false;
   }
   return false;
 }

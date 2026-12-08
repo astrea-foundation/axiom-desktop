@@ -688,10 +688,10 @@ test("Desktop automatic TEE renewal uses its cached-report action and explicit R
       };
     }, securityEvidence());
     await page.locator('[data-thread-id="old-thread"]').click();
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.equal((await calls(page)).filter(call => call.method === "ensureSecurity").length, 1);
     assert.equal((await calls(page)).filter(call => call.method === "verifySecurity").length, 0);
-    await page.getByRole("button", { name: "Refresh TEE verification", exact: true }).click();
+    await page.getByRole("button", { name: "Refresh privacy verification", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "verifySecurity"));
     assert.equal((await calls(page)).filter(call => call.method === "ensureSecurity").length, 1);
     assert.deepEqual(errors, []);

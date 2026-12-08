@@ -32,7 +32,7 @@ function ActivityRow({ item, onRetry, onUpgrade }: {
   if (error && item.text.includes("Intel TDX environment is OutOfDate")) return <div role="status" data-timeline-kind="activity"
     className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[12.5px] text-[var(--color-warning)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
-    <span>Generation paused because the provider’s TEE needs security updates.</span>
+    <span>Generation paused because the provider’s private environment needs security updates.</span>
   </div>;
   const failure = error ? replyErrorPresentation(item.text) : null;
   if (failure) return (
@@ -152,7 +152,7 @@ export const TimelineView = memo(function TimelineView({
     );
   }
   const lastAlreadyShowsGeneration = !showPendingUser
-    && (hasThinking || hasActiveResponse(presentation));
+    && (hasThinking || hasActiveResponse(presentation, activeTurnId, turnsByItem));
 
   return (
     <div className="chat-timeline">

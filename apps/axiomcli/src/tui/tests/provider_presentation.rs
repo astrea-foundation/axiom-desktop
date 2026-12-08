@@ -123,16 +123,16 @@ fn idle_expired_report_has_no_current_verified_claim_even_without_animation() {
     state.security_evidence = Some(evidence);
     let header = render_symbols(100, 30, &state);
     assert!(header.contains("PROOF EXPIRED"));
-    assert!(!header.contains("TEE VERIFIED"));
+    assert!(!header.contains("PRIVACY VERIFIED"));
     state.open_security();
     let overlay = render_symbols(120, 42, &state);
     assert!(overlay.contains("report has expired"));
     assert!(overlay.contains("Expires"));
-    assert!(!overlay.contains("TEE VERIFIED"));
+    assert!(!overlay.contains("PRIVACY VERIFIED"));
     state.security = "SECURITY FAILED";
     let failed = render_symbols(120, 42, &state);
     assert!(failed.contains("Verification failed"));
-    assert!(!failed.contains("TEE VERIFIED"));
+    assert!(!failed.contains("PRIVACY VERIFIED"));
 }
 
 #[test]

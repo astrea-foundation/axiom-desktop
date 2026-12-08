@@ -126,6 +126,8 @@ pub struct ComposerRewriteRequest {
     pub model_id: String,
     pub aspect_ratio: String,
     pub reference_count: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<ComposerReferenceImage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]

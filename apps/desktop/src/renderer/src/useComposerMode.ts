@@ -146,6 +146,8 @@ export function useComposerMode(params: {
     if (options.signal.aborted) throw new DOMException("Aborted", "AbortError");
     options.signal.addEventListener("abort", onAbort, { once: true });
     try {
+      const references = await Promise.all((request.references ?? []).map(encodeReferenceFile));
+      if (options.signal.aborted) throw new DOMException("Aborted", "AbortError");
       const response = await api.rewriteComposerPrompt(
         {
           requestId,
@@ -153,7 +155,8 @@ export function useComposerMode(params: {
           prompt: request.prompt,
           modelId: request.modelId,
           aspectRatio: request.aspectRatio,
-          referenceCount: request.referenceCount,
+          referenceCount: references.length || request.referenceCount,
+          ...(references.length ? { references } : {}),
         },
         (text) => {
           if (!options.signal.aborted) options.onText(text);

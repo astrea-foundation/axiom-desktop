@@ -196,28 +196,9 @@ function installAgentIpc(): void {
   });
   agentHandle("agent:composer-delete", (_event, itemId: unknown) =>
     sidecar.deleteComposerItem(boundedString(itemId, "composer item ID", 128)));
-  agentHandle("agent:composer-rewrite", (event, value: unknown) => {
-    if (!value || typeof value !== "object") throw new Error("Invalid composer rewrite request");
-    const request = value as Record<string, unknown>;
-    if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
-    if (typeof request.referenceCount !== "number" || !Number.isInteger(request.referenceCount) || request.referenceCount < 0 || request.referenceCount > 5) {
-      throw new Error("Invalid reference count");
-    }
-    return sidecar.rewriteComposerPrompt(event.sender, {
-      requestId: boundedString(request.requestId, "request ID", 128),
-      kind: request.kind,
-      prompt: boundedString(request.prompt, "prompt", 8192),
-      modelId: boundedString(request.modelId, "model ID", 256),
-      aspectRatio: boundedString(request.aspectRatio, "aspect ratio", 16),
-      referenceCount: request.referenceCount,
-    });
-  });
-  agentHandle("agent:composer-generate", (event, value: unknown) => {
-    if (!value || typeof value !== "object") throw new Error("Invalid composer generation request");
-    const request = value as Record<string, unknown>;
-    if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
-    if (!Array.isArray(request.references) || request.references.length > 5) throw new Error("Invalid reference images");
-    const references = request.references.map((entry) => {
+  const parseComposerReferences = (raw: unknown) => {
+    if (!Array.isArray(raw) || raw.length > 5) throw new Error("Invalid reference images");
+    return raw.map((entry) => {
       if (!entry || typeof entry !== "object") throw new Error("Invalid reference image");
       const ref = entry as Record<string, unknown>;
       const mimeType = boundedString(ref.mimeType, "reference MIME type", 32);
@@ -228,6 +209,30 @@ function installAgentIpc(): void {
         data: boundedString(ref.data, "reference bytes", 28_000_000),
       };
     });
+  };
+  agentHandle("agent:composer-rewrite", (event, value: unknown) => {
+    if (!value || typeof value !== "object") throw new Error("Invalid composer rewrite request");
+    const request = value as Record<string, unknown>;
+    if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
+    if (typeof request.referenceCount !== "number" || !Number.isInteger(request.referenceCount) || request.referenceCount < 0 || request.referenceCount > 5) {
+      throw new Error("Invalid reference count");
+    }
+    const references = request.references === undefined ? [] : parseComposerReferences(request.references);
+    return sidecar.rewriteComposerPrompt(event.sender, {
+      requestId: boundedString(request.requestId, "request ID", 128),
+      kind: request.kind,
+      prompt: boundedString(request.prompt, "prompt", 8192),
+      modelId: boundedString(request.modelId, "model ID", 256),
+      aspectRatio: boundedString(request.aspectRatio, "aspect ratio", 16),
+      referenceCount: request.referenceCount,
+      ...(references.length ? { references } : {}),
+    });
+  });
+  agentHandle("agent:composer-generate", (event, value: unknown) => {
+    if (!value || typeof value !== "object") throw new Error("Invalid composer generation request");
+    const request = value as Record<string, unknown>;
+    if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
+    const references = parseComposerReferences(request.references);
     return sidecar.generateComposerMedia(event.sender, {
       requestId: boundedString(request.requestId, "request ID", 128),
       kind: request.kind,

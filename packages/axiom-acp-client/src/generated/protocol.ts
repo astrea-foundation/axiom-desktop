@@ -1733,6 +1733,12 @@ export interface ComposerRewriteRequest {
   modelId: string;
   aspectRatio: string;
   referenceCount: number;
+  references?: ComposerReferenceImage[];
+}
+export interface ComposerReferenceImage {
+  name: string;
+  mimeType: string;
+  data: string;
 }
 export interface ComposerRewriteResponse {
   text: string;
@@ -1750,11 +1756,6 @@ export interface ComposerGenerateRequest {
   aspectRatio: string;
   references?: ComposerReferenceImage[];
   modelId?: string | null;
-}
-export interface ComposerReferenceImage {
-  name: string;
-  mimeType: string;
-  data: string;
 }
 export interface ComposerGenerateResponse {
   item: ComposerHistoryItem;
