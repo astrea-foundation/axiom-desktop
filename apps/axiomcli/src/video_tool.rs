@@ -198,6 +198,10 @@ impl Tool for VideoGenerationTool {
             duration_seconds: Option<u32>,
             prompt: String,
             reference_image_ids: Vec<String>,
+            // Older chats show calls with this field. A model copying one must not
+            // fail, so it is accepted and ignored: every reference stays equal.
+            #[serde(default, rename = "opening_reference_id")]
+            _legacy_opening_reference_id: Option<serde::de::IgnoredAny>,
         }
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             AxiomError::Tool(
@@ -405,7 +409,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn video_tool_rejects_foreign_duplicate_and_frame_pinning_references_pre_dispatch() {
+    async fn video_tool_rejects_foreign_and_duplicate_references_pre_dispatch() {
         let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tool = VideoGenerationTool {
             provider: Arc::new(DummyVideoProvider {
@@ -429,8 +433,6 @@ pub(crate) mod tests {
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": []}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign]}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign, foreign]}),
-            // All references are equal; the frame-zero guide is not part of the tool.
-            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": own}),
         ] {
             assert!(
                 tool.execute(&context, args, CancellationToken::new())
@@ -439,11 +441,12 @@ pub(crate) mod tests {
             );
         }
         assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
-        // Control: the same reference alone passes validation and reaches the provider.
+        // A legacy opening_reference_id copied from an older chat is accepted, so the
+        // call reaches the provider (the agent test shows it is never forwarded).
         let _ = tool
             .execute(
                 &context,
-                json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own]}),
+                json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": own}),
                 CancellationToken::new(),
             )
             .await;
@@ -542,7 +545,8 @@ pub(crate) mod tests {
                 turn_id: turn_id.clone(),
                 call_id: call_id.clone(),
                 name: "generate_video".into(),
-                arguments: json!({"prompt": "animate <Picture 1>", "reference_image_ids": [format!("img_{}", "bb".repeat(16))]}),
+                // Saved like an older chat: both the call and the clip name an opening reference.
+                arguments: json!({"prompt": "animate <Picture 1>", "reference_image_ids": [format!("img_{}", "bb".repeat(16))], "opening_reference_id": format!("img_{}", "bb".repeat(16))}),
             },
             AppEvent::ToolStarted {
                 call_id: call_id.clone(),
@@ -624,5 +628,14 @@ pub(crate) mod tests {
         assert_eq!(loaded.data, video.data);
         assert_eq!(loaded.frames, 124);
         assert_eq!(loaded.fps, 24);
+        assert_eq!(loaded.opening_reference_id, video.opening_reference_id);
+        assert!(
+            loaded.opening_reference_id.is_some(),
+            "older clips reload unchanged"
+        );
+        assert_eq!(
+            tool_item.metadata["arguments"]["opening_reference_id"],
+            json!(format!("img_{}", "bb".repeat(16)))
+        );
     }
 }

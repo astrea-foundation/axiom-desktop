@@ -7426,6 +7426,8 @@ mod engine_tests {
         let arguments = json!({
             "prompt": "Slow camera tilt over <Picture 1>.",
             "reference_image_ids": [reference],
+            // Copied from an older chat: accepted, but never pins frame zero.
+            "opening_reference_id": reference,
         });
         for video_available in [true, false] {
             let mut scripted = ScriptedProvider::new(vec![
