@@ -9,7 +9,7 @@ import tailwindcss from "@tailwindcss/vite";
 let browser:Browser;let server:ViteDevServer;let origin:string;
 const captures=process.env.AXIOM_REMOTE_MCP_CAPTURE_DIR;
 before(async()=>{
-  server=await createServer({configFile:false,root:fileURLToPath(new URL("../../src/renderer",import.meta.url)),plugins:[react(),tailwindcss()],server:{host:"127.0.0.1",port:0},logLevel:"error"});
+  server=await createServer({cacheDir:fileURLToPath(new URL("../../node_modules/.vite-tests/remote-mcp.test",import.meta.url)),configFile:false,root:fileURLToPath(new URL("../../src/renderer",import.meta.url)),plugins:[react(),tailwindcss()],server:{host:"127.0.0.1",port:0},logLevel:"error"});
   await server.listen();origin=server.resolvedUrls!.local[0]!;browser=await chromium.launch({headless:true});
   if(captures)await mkdir(captures,{recursive:true});
 });

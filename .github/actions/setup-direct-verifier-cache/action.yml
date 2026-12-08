@@ -1,0 +1,31 @@
+name: Cache AstreaAI native verifier build
+description: Restore (and optionally save) Cargo's target directory for vendor/axiom-direct-verifier.
+inputs:
+  os-id:
+    description: Runner image identifier
+    required: true
+  save-cache:
+    description: Whether to save the verifier build cache on a miss (disable on tag runs)
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Cache AstreaAI verifier build
+      if: inputs.save-cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: .local/direct-build
+        key: v1-direct-verifier-${{ inputs.os-id }}-${{ hashFiles('rust-toolchain.toml', 'vendor/axiom-direct-verifier/Cargo.toml', 'vendor/axiom-direct-verifier/Cargo.lock', 'vendor/axiom-direct-verifier/src/**') }}
+        restore-keys: |
+          v1-direct-verifier-${{ inputs.os-id }}-
+
+    - name: Restore AstreaAI verifier build cache
+      if: inputs.save-cache != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: .local/direct-build
+        key: v1-direct-verifier-${{ inputs.os-id }}-${{ hashFiles('rust-toolchain.toml', 'vendor/axiom-direct-verifier/Cargo.toml', 'vendor/axiom-direct-verifier/Cargo.lock', 'vendor/axiom-direct-verifier/src/**') }}
+        restore-keys: |
+          v1-direct-verifier-${{ inputs.os-id }}-

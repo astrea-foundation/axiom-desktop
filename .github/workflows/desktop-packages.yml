@@ -14,7 +14,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target }}
   cancel-in-progress: true
 env:
-  CARGO_BUILD_JOBS: 2
   RUST_TEST_THREADS: 2
   # Preview binaries must never compile stable-feed trust, even on a maintainer run.
   AXIOM_UPDATE_PUBLIC_KEYS: ''
@@ -46,7 +45,6 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         include: >-
           ${{ fromJSON(inputs.target == 'linux' && '[{"platform":"linux","arch":"x64","runner":"ubuntu-22.04"}]' ||
@@ -62,7 +60,9 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: release-${{ matrix.runner }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -75,9 +75,14 @@ jobs:
         env:
           EXPECTED_NODE_ARCH: ${{ matrix.arch }}
         run: node -e "if (process.arch !== process.env.EXPECTED_NODE_ARCH) throw new Error('Candidate Node architecture mismatch')"
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-openssl
         with:
-          python-version: '3.12'
+          os-id: ${{ matrix.runner }}
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
+      - uses: ./.github/actions/setup-direct-verifier-cache
+        with:
+          os-id: ${{ matrix.runner }}
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
       - run: pnpm install --frozen-lockfile
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap libarchive-tools libfuse2 rpm
@@ -86,12 +91,17 @@ jobs:
       # Source tests already passed the exact-revision gate. Validate newly
       # built verifier and installer bytes here without repeating those suites.
       - name: Build and self-test the bundled native verifier
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle
-      - run: cargo build --locked --release -p axiomcli -p axiom-proxy
+      - env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+        run: cargo build --locked --release -p axiomcli -p axiom-proxy
       - name: Package unsigned preview installers without stable update trust
         shell: bash
         env:
           AXIOM_DIRECT_BUNDLE: .local/direct/bundle
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: |
           node apps/desktop/scripts/package-desktop.mjs --${{ matrix.platform }} --${{ matrix.arch }} --unsigned
           node scripts/package-cli.mjs --${{ matrix.platform }} --${{ matrix.arch }} --unsigned

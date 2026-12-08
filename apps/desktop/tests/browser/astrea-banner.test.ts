@@ -13,7 +13,7 @@ import tailwindcss from "@tailwindcss/vite";
 let browser: Browser, server: ViteDevServer, origin: string;
 const profiles: string[] = [];
 before(async () => {
-  server = await createServer({ configFile: false, root: fileURLToPath(new URL("../../src/renderer", import.meta.url)),
+  server = await createServer({ cacheDir: fileURLToPath(new URL("../../node_modules/.vite-tests/astrea-banner.test", import.meta.url)), configFile: false, root: fileURLToPath(new URL("../../src/renderer", import.meta.url)),
     plugins: [react(), tailwindcss()], server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
   await server.listen();
   origin = server.resolvedUrls!.local[0]!;

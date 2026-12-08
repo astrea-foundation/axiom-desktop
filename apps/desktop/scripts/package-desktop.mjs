@@ -13,9 +13,11 @@ const architecture = args.find(value => ['--x64', '--arm64', '--universal'].incl
 const combined = architecture === '--universal';
 const unsigned = args.includes('--unsigned');
 const unpacked = args.includes('--dir');
-if (!platform || !architecture || args.some(arg => !['--linux','--mac','--win','--x64','--arm64','--universal','--unsigned','--dir'].includes(arg))) {
-  throw new Error('Usage: package-desktop.mjs --linux|--mac|--win --x64|--arm64|--universal [--unsigned] [--dir]');
+const deferNotarize = args.includes('--defer-notarize');
+if (!platform || !architecture || args.some(arg => !['--linux','--mac','--win','--x64','--arm64','--universal','--unsigned','--dir','--defer-notarize'].includes(arg))) {
+  throw new Error('Usage: package-desktop.mjs --linux|--mac|--win --x64|--arm64|--universal [--unsigned] [--dir] [--defer-notarize]');
 }
+if (deferNotarize && (platform !== '--mac' || unsigned)) throw new Error('--defer-notarize is only for signed macOS PKG builds.');
 if (combined && platform === '--linux') throw new Error('Linux packages use their native architecture');
 if (unpacked && (platform !== '--win' || !unsigned)) throw new Error('--dir is only for unsigned native Windows build inputs; it is not a release artifact.');
 const cliVersion = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(path.join(root,'apps/axiomcli/Cargo.toml'),'utf8'))?.[1];
@@ -80,7 +82,7 @@ for (const target of targets) {
       run('pwsh', ['-NoProfile','-NonInteractive','-File','scripts/verify-windows-package.ps1', '-Unpacked',`dist/${arch === 'x64' ? 'win-unpacked' : 'win-arm64-unpacked'}`, '-Arch',arch,'-Version',cliVersion,'-Installer',`dist/Axiom-${cliVersion}-win-${architecture.slice(2)}.exe`, ...(combined ? ['-Combined'] : []), ...(!unsigned ? ['-Publisher',env.AXIOM_SIGNING_PUBLISHER] : [])],env);
     }
   }
-  if (platform === '--mac' && !unsigned) {
+  if (platform === '--mac' && !unsigned && !deferNotarize) {
     const installer = path.join(desktop,'dist',`Axiom-${cliVersion}-mac-${architecture.slice(2)}.pkg`);
     run('xcrun',['notarytool','submit',installer,'--apple-id',env.APPLE_ID,'--password',env.APPLE_APP_SPECIFIC_PASSWORD,'--team-id',env.APPLE_TEAM_ID,'--wait'],env);
     run('xcrun',['stapler','staple',installer],env);

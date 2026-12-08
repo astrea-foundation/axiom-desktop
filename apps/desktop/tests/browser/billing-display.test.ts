@@ -56,7 +56,7 @@ const code = `
 
 let server: ViteDevServer, browser: Browser, origin: string;
 before(async () => {
-  server = await createServer({configFile: false, root, logLevel: "error", plugins: [react(), tailwind(), {
+  server = await createServer({cacheDir: fileURLToPath(new URL("../../node_modules/.vite-tests/billing-display.test", import.meta.url)), configFile: false, root, logLevel: "error", plugins: [react(), tailwind(), {
     name: "billing-display-test",
     resolveId(id) { if (id === "/billing-display-test.js") return "\0billing-display-test"; },
     load(id) { if (id === "\0billing-display-test") return code; },

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
@@ -40,6 +40,11 @@ before(async () => {
   await server.listen();
   origin = server.resolvedUrls!.local[0]!;
   browser = await chromium.launch({ headless: true });
+  const warmup = await browser.newPage();
+  await warmup.route("**/*", (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+  await warmup.goto(origin);
+  await warmup.locator("#root").waitFor({ state: "attached" });
+  await warmup.close();
 });
 
 after(async () => {
@@ -426,6 +431,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
   return { page, errors, nativeDialogs, nativePayloads };
 }
 
+describe("desktop renderer browser checks", { concurrency: 2 }, () => {
 test("legacy anonymous conflict becomes a saved preparation without overwriting or automatic sending", async () => {
   const { page, errors, nativePayloads } = await openApp("linux", false, [], "medium", false, true, undefined, "test-model", true);
   try {
@@ -2725,8 +2731,7 @@ test("failed balance reads show an error, back off, and recover without blaming 
   const { page, errors } = await openApp("darwin");
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate(() => (window as any).__deletionTest.failBalance(true));
     await openAccountScreen(page, "Billing");
     const panel = page.getByRole("region", { name: "Balance and payments", exact: true });
@@ -2763,8 +2768,7 @@ test("a failed deposit refresh retains loaded credit and stops polling after lea
   const { page, errors } = await openApp();
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate((billing) => {
       (window as any).__deletionTest.setBilling(billing);
       (window as any).__deletionTest.failBalance(true);
@@ -2789,8 +2793,7 @@ test("deposit monitoring resumes when a later refresh enables a payment account"
   const { page, errors } = await openApp();
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate((billing) => (window as any).__deletionTest.setBilling({ ...billing, paymentAccount: null }), depositBilling(1_000_000));
     await openAccountScreen(page, "Billing");
     await page.waitForFunction(() => !(document.querySelector('[aria-label="Refresh balance"]') as HTMLButtonElement)?.disabled);
@@ -5501,4 +5504,5 @@ test("MCP settings add and test a local server without displaying saved secrets"
     assert.doesNotMatch(await page.locator("body").innerText(), /browser-fixture-secret-value/);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
 });

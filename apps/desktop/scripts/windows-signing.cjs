@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
@@ -19,13 +21,44 @@ function signingSettings(env = process.env) {
   return settings;
 }
 
-function sign(configuration) {
-  signingSettings();
+function assertWindowsSigningHost() {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
     throw new Error('Artifact Signing must run on an x64 Windows signing host (including for ARM64 payloads)');
   }
-  if (configuration.hash !== 'sha256' || configuration.isNest) throw new Error('Only a single SHA256 signature is supported');
-  execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'sign-windows.ps1'), '-FilePath', configuration.path], { stdio: 'inherit' });
 }
 
-module.exports = { signingSettings, sign };
+function signFiles(filePaths) {
+  signingSettings();
+  assertWindowsSigningHost();
+  if (!Array.isArray(filePaths) || filePaths.length === 0) {
+    throw new Error('At least one file path is required for Windows signing');
+  }
+  const normalized = filePaths.map((file) => {
+    if (typeof file !== 'string' || !file.trim() || /[,\r\n]/.test(file)) {
+      throw new Error(`Invalid Windows signing path: ${file}`);
+    }
+    return path.resolve(file);
+  });
+  const script = path.join(__dirname, 'sign-windows.ps1');
+  if (normalized.length === 1) {
+    execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, '-FilePath', normalized[0]], { stdio: 'inherit' });
+    return;
+  }
+  const listDir = fs.mkdtempSync(path.join(os.tmpdir(), 'axiom-win-sign-'));
+  const listFile = path.join(listDir, 'files.txt');
+  try {
+    fs.writeFileSync(listFile, `${normalized.join('\n')}\n`, 'utf8');
+    execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, '-FileListPath', listFile], { stdio: 'inherit' });
+  } finally {
+    fs.rmSync(listDir, { recursive: true, force: true });
+  }
+}
+
+function sign(configuration) {
+  signingSettings();
+  assertWindowsSigningHost();
+  if (configuration.hash !== 'sha256' || configuration.isNest) throw new Error('Only a single SHA256 signature is supported');
+  signFiles([configuration.path]);
+}
+
+module.exports = { signingSettings, sign, signFiles };
