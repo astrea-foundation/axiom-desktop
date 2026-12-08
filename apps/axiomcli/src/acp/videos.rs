@@ -120,9 +120,8 @@ fn recipe(
             })?;
         payload["aspect_ratio"] = serde_json::json!(ratio);
     }
-    if let Some(opening_id) = &video.opening_reference_id {
-        payload["opening_reference_id"] = serde_json::json!(opening_id);
-    }
+    // An older clip may have pinned frame zero to one reference. A new take treats
+    // every reference as an equal reference image, like the tool itself.
     Ok((payload, video.chat_model_id.clone()))
 }
 
@@ -353,9 +352,8 @@ pub(super) async fn generate(
         "prompt": request.prompt,
         "reference_image_ids": request.reference_image_ids,
     });
-    if let Some(opening) = request.opening_reference_id {
-        arguments["opening_reference_id"] = serde_json::json!(opening);
-    }
+    // `openingReferenceId` stays in the protocol for older clients, but every
+    // reference is an equal reference image: the tool no longer pins frame zero.
     if let Some(ratio) = request.aspect_ratio {
         arguments["aspect_ratio"] = serde_json::json!(ratio);
     }

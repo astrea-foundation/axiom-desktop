@@ -51,7 +51,7 @@ pub(crate) fn configure_runtime_definition(
         "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)"
     };
     tool.function.description = format!(
-        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>. Optionally pass opening_reference_id to guide the opening frame.{price_note} The video appears automatically in the conversation.",
+        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note} The video appears automatically in the conversation.",
         runtime.max_references,
     );
 }
@@ -145,7 +145,7 @@ impl Tool for VideoGenerationTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a short video with audio from 1 or 2 conversation-local reference images when the user explicitly requests a video. Choose an available aspect_ratio and supply exact reference_image_ids in order as <Picture 1> and <Picture 2>. Optionally set opening_reference_id to one of those IDs to guide the opening frame."
+        "Create a short video with audio from 1 or 2 conversation-local reference images when the user explicitly requests a video. Choose an available aspect_ratio and supply exact reference_image_ids in order as <Picture 1> and <Picture 2>."
     }
 
     fn parameters(&self) -> Value {
@@ -169,11 +169,6 @@ impl Tool for VideoGenerationTool {
                     "uniqueItems": true,
                     "items": { "type": "string", "pattern": "^img_[0-9a-f]{32}$" },
                     "description": "1 or 2 distinct conversation-local image IDs. First is <Picture 1>, second is <Picture 2>."
-                },
-                "opening_reference_id": {
-                    "type": "string",
-                    "pattern": "^img_[0-9a-f]{32}$",
-                    "description": "Optional image ID (must appear in reference_image_ids) to guide the opening frame."
                 }
             },
             "required": ["prompt", "reference_image_ids"],
@@ -203,8 +198,6 @@ impl Tool for VideoGenerationTool {
             duration_seconds: Option<u32>,
             prompt: String,
             reference_image_ids: Vec<String>,
-            #[serde(default)]
-            opening_reference_id: Option<String>,
         }
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             AxiomError::Tool(
@@ -253,27 +246,6 @@ impl Tool for VideoGenerationTool {
             }
             sources.push(context.images.resolve(id)?);
         }
-        let opening_reference_index = if let Some(opening_id) = args.opening_reference_id.as_deref()
-        {
-            if !valid_image_id(opening_id) {
-                return Err(AxiomError::Tool(
-                    "opening_reference_id must be a valid conversation image ID.".into(),
-                ));
-            }
-            let Some(index) = args
-                .reference_image_ids
-                .iter()
-                .position(|id| id == opening_id)
-            else {
-                return Err(AxiomError::Tool(
-                    "opening_reference_id must match one of the supplied reference_image_ids."
-                        .into(),
-                ));
-            };
-            Some(u32::try_from(index).unwrap_or(0))
-        } else {
-            None
-        };
         for tail in args.prompt.split("<Picture ").skip(1) {
             let Some((label, _)) = tail.split_once('>') else {
                 continue;
@@ -299,7 +271,9 @@ impl Tool for VideoGenerationTool {
             chat_model_id: &context.model_id,
             prompt: &args.prompt,
             references: &references,
-            opening_reference_index,
+            // Every reference is an equal reference image. The worker can pin frame
+            // zero to one of them, but this tool deliberately does not offer that.
+            opening_reference_index: None,
             seed: None,
             allow_long_queue: true,
         };
@@ -406,6 +380,18 @@ pub(crate) mod tests {
                 tool.function.parameters["properties"]["aspect_ratio"]["enum"],
                 ratios
             );
+            // Every reference is just a reference image: nothing offers to pin the first frame.
+            assert!(
+                tool.function.parameters["properties"]
+                    .get("opening_reference_id")
+                    .is_none()
+            );
+            assert!(
+                !serde_json::to_string(&tool)
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("opening")
+            );
         }
     }
 
@@ -419,7 +405,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn video_tool_rejects_foreign_duplicate_and_mismatched_opening_references_pre_dispatch() {
+    async fn video_tool_rejects_foreign_duplicate_and_frame_pinning_references_pre_dispatch() {
         let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tool = VideoGenerationTool {
             provider: Arc::new(DummyVideoProvider {
@@ -435,10 +421,16 @@ pub(crate) mod tests {
             progress: None,
         };
         let foreign = format!("img_{}", "aa".repeat(16));
+        let own = context
+            .images
+            .add_generated(&crate::image_tool::tests::generated_fixture())
+            .unwrap();
         for args in [
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": []}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign]}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign, foreign]}),
+            // All references are equal; the frame-zero guide is not part of the tool.
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": own}),
         ] {
             assert!(
                 tool.execute(&context, args, CancellationToken::new())
@@ -447,6 +439,15 @@ pub(crate) mod tests {
             );
         }
         assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
+        // Control: the same reference alone passes validation and reaches the provider.
+        let _ = tool
+            .execute(
+                &context,
+                json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own]}),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     pub(crate) fn generated_fixture() -> axiom_secure_client::GeneratedVideo {
