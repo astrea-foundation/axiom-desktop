@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { Check, RotateCcw, Shield, X } from "lucide-react";
+import { LoaderCircle, RotateCcw, Shield, ShieldCheck, ShieldX } from "lucide-react";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { ClientSessionState, DesktopMcpServer } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel } from "@axiom/chat-core/types";
@@ -82,7 +82,12 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
     ? "Verification refreshes automatically during the reply" : "Wait for the current reply to finish" : undefined;
   const reason = blockedReason || runningReason;
   const automaticReason = blockedReason || (onEnsure ? undefined : runningReason);
-  const color = badge.tone === "muted" ? "var(--color-text-muted)" : `var(--color-${badge.tone})`;
+  const toneClasses = {
+    success: "bg-[var(--privacy-pill-bg)] text-[var(--privacy-pill-ink)]",
+    warning: "bg-[var(--color-warning-soft)] text-[var(--color-warning-strong)] shadow-[0_0_0_1px_var(--color-warning-border)]",
+    danger: "bg-[var(--color-danger-soft)] text-[var(--color-danger-strong)]",
+    muted: "bg-[var(--surface-tile)] text-[var(--color-text-secondary)] shadow-[0_0_0_1px_var(--ring-hairline),0_1px_2px_var(--shade-xs)]",
+  }[badge.tone];
   const refresh = useCallback(async (mode: "automatic" | "manual" = "manual") => {
     if (!mounted.current || busy.current || (mode === "automatic" ? automaticReason : reason)) return;
     refreshMode.current = mode;
@@ -122,19 +127,21 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
   }, [modelId, idle, automaticReason, refreshing, currentProofState, session.securityEvidence, now, refresh, activityVersion]);
 
   return <>
-    <div className="tee-badge inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--surface-tile)] text-[11.5px] font-medium tracking-[-0.01em] text-[var(--color-text-secondary)] shadow-[0_0_0_1px_var(--ring-hairline),0_1px_2px_var(--shade-xs)]">
+    <div data-tone={badge.tone} data-state={state} className={`tee-badge inline-flex h-7 shrink-0 items-center rounded-full text-[12px] font-semibold tracking-[-0.01em] ${toneClasses}`}>
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open}
         aria-label={`${badge.label}. View privacy proof`} title={`Model inference: ${badge.label}. View privacy proof`}
-        className="tee-badge-open inline-flex h-full items-center gap-1.5 rounded-l-full pl-2 pr-2 transition-colors hover:bg-[var(--wash-chip-hover)]">
-        <span className="relative flex h-4 w-4 items-center justify-center" aria-hidden="true">
-          <Shield size={15} strokeWidth={0} fill={color} />
-          {badge.tone === "success" && !session.running ? <Check size={8} strokeWidth={3.5} className="absolute text-on-accent" /> : badge.tone === "danger" ? <X size={8} strokeWidth={3.5} className="absolute text-on-accent" /> : null}
+        className="tee-badge-open relative inline-flex h-full items-center gap-1.5 rounded-l-full pl-2.5 pr-2 transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]">
+        <span className="relative flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+          {verifying ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" />
+            : badge.tone === "success" ? <ShieldCheck size={14} />
+            : badge.tone === "danger" ? <ShieldX size={14} />
+            : <Shield size={14} />}
         </span>
-        <span aria-live="polite" className="tee-badge-label">{badge.label}</span>
+        <span aria-live="polite" className="tee-badge-label whitespace-nowrap">{badge.label}</span>
       </button>
-      <span aria-hidden="true" className="tee-badge-separator h-3 w-px bg-[var(--color-border)]" />
+      <span aria-hidden="true" className="tee-badge-separator h-3 w-px bg-current opacity-20" />
       <button type="button" onClick={() => void refresh()} disabled={!!reason} aria-label="Refresh TEE verification" title={reason ?? "Refresh TEE verification"}
-        className="tee-badge-refresh flex h-7 w-7 items-center justify-center rounded-r-full text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] disabled:cursor-default disabled:opacity-50">
+        className="tee-badge-refresh flex h-full w-7 items-center justify-center rounded-r-full opacity-75 transition-colors hover:bg-black/[0.06] hover:opacity-100 disabled:cursor-default disabled:opacity-45 dark:hover:bg-white/[0.08]">
         <RotateCcw size={12} aria-hidden="true" className={verifying ? "animate-spin motion-reduce:animate-none" : ""} />
       </button>
     </div>

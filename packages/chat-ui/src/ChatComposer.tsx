@@ -7,9 +7,9 @@ import {
   Check,
   ChevronDown,
   Globe2,
-  Lock,
   LoaderCircle,
   Paperclip,
+  Plus,
   Square,
 } from "lucide-react";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
@@ -20,15 +20,14 @@ import { ContextUsageIndicator } from "./ContextUsageIndicator";
 import { ModelBrandIcon } from "./ModelBrandIcon";
 import { ModelPicker } from "./ModelPicker";
 import { COARSE_POINTER_QUERY, useMediaQuery } from "./useMediaQuery";
-import { TeeVerificationBadge } from "./TeeVerificationBadge";
 import { DraftAttachments, type AttachmentControl } from "./Attachments";
 import { AgentModeControl, type AgentControlOptions } from "./AgentModeControl";
-import { splitStarterAction } from "./starterActions";
+import { COMPOSER_MEDIA_ACTIONS, splitStarterAction, type StarterAction } from "./starterActions";
 import { StarterPill } from "./StarterPill";
 
 let previousComposerBounds: DOMRect | undefined;
 
-type OpenMenu = "model" | "thinking" | "agent" | null;
+type OpenMenu = "model" | "thinking" | "agent" | "plus" | null;
 
 /** Lets a host surface (welcome starters) put the caret at the end of a prefilled draft. */
 export interface ChatComposerHandle {
@@ -58,14 +57,9 @@ interface ChatComposerProps {
   onSignIn?: () => void;
   reasoningEffort: ReasoningEffort;
   onReasoningEffortChange: (effort: ReasoningEffort) => void;
-  security?: ClientSessionState;
-  securityScope?: string;
-  securityRefreshDisabledReason?: string;
   contextUsage?: ClientSessionState["contextUsage"];
   requestUsage?: ClientSessionState["requestUsage"];
   activeTurnId?: string | null;
-  onVerifySecurity?: () => void | Promise<unknown>;
-  onEnsureSecurity?: () => void | Promise<unknown>;
   webEnabled?: boolean;
   webDisabled?: boolean;
   onWebToggle?: () => void;
@@ -94,14 +88,9 @@ export function ChatComposer({
   onSignIn,
   reasoningEffort,
   onReasoningEffortChange,
-  security,
-  securityScope,
-  securityRefreshDisabledReason,
   contextUsage = null,
   requestUsage = [],
   activeTurnId,
-  onVerifySecurity,
-  onEnsureSecurity,
   webEnabled = false,
   webDisabled = false,
   onWebToggle,
@@ -123,6 +112,7 @@ export function ChatComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
+  const plusRef = useRef<HTMLDivElement>(null);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   // Touch keyboards have no Shift+Return, so Return adds a line there.
   const coarsePointer = useMediaQuery(COARSE_POINTER_QUERY);
@@ -141,20 +131,46 @@ export function ChatComposer({
   const starterLabelId = useId();
   const canSend = !preparing && (accountReady || requiresSignIn) && (Boolean(typed.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
   const responseActive = isStreaming || isStopping;
+  const focusTextarea = () => {
+    const field = ref.current;
+    if (!field) return;
+    field.focus();
+    requestAnimationFrame(() => { const end = field.value.length; field.setSelectionRange(end, end); });
+  };
   useImperativeHandle(controlRef, () => ({
-    focus: () => {
-      const field = ref.current;
-      if (!field) return;
-      // Focus inside the tap so phone keyboards open; the new draft renders a frame later.
-      field.focus();
-      requestAnimationFrame(() => { const end = field.value.length; field.setSelectionRange(end, end); });
-    },
+    focus: focusTextarea,
   }), []);
   const modelSelectionLocked = preparing || responseActive || (!accountReady && !requiresSignIn);
+  const mediaModel = selectedModel?.supportsImages === true
+    ? selectedModel
+    : !modelSelectionLocked
+      ? models.find((model) => model.supportsImages === true)
+      : undefined;
+  const canStartMedia = accountReady && !requiresSignIn && !!mediaModel;
+  const canOpenPlus = !preparing && !attachments?.busy && (Boolean(attachments && canAttach) || canStartMedia);
+  const selectStarter = (action: StarterAction) => {
+    if (!mediaModel) return;
+    if (mediaModel.id !== selectedModelId) onModelChange(mediaModel.id);
+    onChange(t(action.prompt) + (splitStarterAction(value)?.rest ?? value));
+    setOpenMenu(null);
+    focusTextarea();
+  };
 
-  useEffect(() => {
+  const lastValueLen = useRef(value.length);
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const prevLen = lastValueLen.current;
+    lastValueLen.current = value.length;
+    if (!value) {
+      if (el.style.height !== "") el.style.height = "";
+      return;
+    }
+    // Avoid collapsing to 0px (and forcing layout/ResizeObserver churn on mobile)
+    // when typing forward on the same line without overflowing current height.
+    if (value.length >= prevLen && el.style.height && el.scrollHeight <= el.clientHeight) {
+      return;
+    }
     el.style.height = "0px";
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [value]);
@@ -179,7 +195,7 @@ export function ChatComposer({
     const closeMenu = (event: MouseEvent) => {
       const target = event.target as Element;
       // Phone sheets render outside the controls and close themselves.
-      if (!controlsRef.current?.contains(target) && !target.closest?.("[data-composer-popover]")) setOpenMenu(null);
+      if (!controlsRef.current?.contains(target) && !plusRef.current?.contains(target) && !target.closest?.("[data-composer-popover]")) setOpenMenu(null);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpenMenu(null);
@@ -203,8 +219,65 @@ export function ChatComposer({
         {attachments ? <><DraftAttachments control={attachments} /><input ref={fileInput} type="file" accept={attachmentAccept(selectedModel)} multiple hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; attachments.onAddFiles(files); }} /></> : null}
         {imageMismatch ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.incompatibleFiles")}</p> : null}
         <div className="composer-layout">
-          <div className="composer-input flex items-start gap-3">
-            <Lock size={13} aria-hidden="true" className="composer-lock mt-[5.5px] shrink-0 text-[var(--color-text-muted)]" />
+          <div className="composer-input flex items-start gap-2.5">
+            <div ref={plusRef} className="composer-plus relative shrink-0">
+              <button
+                type="button"
+                disabled={!canOpenPlus}
+                onClick={() => setOpenMenu((open) => (open === "plus" ? null : "plus"))}
+                aria-label={t("composer.addMenu")}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "plus"}
+                title={t("composer.addMenu")}
+                className="composer-plus-button relative mt-[1px] flex h-[22px] w-[22px] items-center justify-center rounded-full text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-[var(--color-text-tertiary)]"
+              >
+                <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
+              </button>
+              {openMenu === "plus" ? (
+                <div
+                  role="menu"
+                  data-composer-popover
+                  aria-label={t("composer.addMenu")}
+                  className="glass-panel shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[216px] origin-bottom-left overflow-hidden rounded-[12px] p-1"
+                >
+                  {attachments ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={attachments.busy || !canAttach}
+                        title={attachmentHint}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          fileInput.current?.click();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        <Paperclip size={14} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
+                        <span>{t("composer.uploadFile")}</span>
+                      </button>
+                      <div role="separator" className="my-1 h-px bg-[var(--color-border)]" />
+                    </>
+                  ) : null}
+                  {COMPOSER_MEDIA_ACTIONS.map((action) => {
+                    const Icon = action.icon;
+                    return (
+                      <button
+                        key={action.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={!canStartMedia}
+                        onClick={() => selectStarter(action)}
+                        className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] disabled:cursor-default disabled:opacity-45"
+                      >
+                        <Icon size={14} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
+                        <span>{t(action.label)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
             {starter ? <StarterPill action={starter.action} labelId={starterLabelId} onRemove={() => { onChange(starter.rest); ref.current?.focus(); }} /> : null}
             <textarea
               ref={ref}
@@ -332,7 +405,6 @@ export function ChatComposer({
                 ) : null}
               </div>
             ) : null}
-            {attachments ? <button type="button" disabled={attachments.busy || !canAttach} aria-label={t("composer.attach")} title={attachmentHint} className="composer-attach rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-50" onClick={() => fileInput.current?.click()}><Paperclip size={16} /></button> : null}
             <button
               type="button"
               data-web-toggle
@@ -351,11 +423,6 @@ export function ChatComposer({
           </div>
 
           <div className="composer-actions flex shrink-0 items-center gap-2">
-            {security !== undefined && onVerifySecurity ? (
-              <TeeVerificationBadge key={JSON.stringify([securityScope, security.sessionId, selectedModelId])}
-                session={security} model={models.find((model) => model.id === selectedModelId)} modelId={selectedModelId}
-                webEnabled={webEnabled} mcpServers={agentControl?.mcpServers} selectedMcpTools={agentControl?.selection.mcpTools} disabledReason={securityRefreshDisabledReason} onVerify={onVerifySecurity} onEnsure={onEnsureSecurity} />
-            ) : null}
             <ContextUsageIndicator
               usage={contextUsage}
               requestUsage={requestUsage}

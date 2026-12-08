@@ -149,6 +149,12 @@ test("video requests summarize prompt, shape, length and numbered references wit
   assert.doesNotMatch(html, /&quot;input&quot;|reference_image_ids/, "collapsed details never fall back to raw JSON");
   const failed = renderToStaticMarkup(createElement(ToolCallCard, { tool: { ...tool, status: "failed", content: [] } }));
   assert.match(failed, /aria-expanded="false"/, "a failed request keeps its prompt viewable");
+  const portrait = renderToStaticMarkup(createElement(ToolCallCard, {
+    tool: { ...tool, content: [{ type: "video", mimeType: "video/mp4", assetId: "clip-tall", width: 576, height: 1024, frames: 124, fps: 24 }] },
+    threadId: "thread",
+  }));
+  assert.match(portrait, /max-height:\s*70dvh/);
+  assert.match(portrait, /max-width:\s*min\(32rem,\s*calc\(70dvh \* 576 \/ 1024\)\)/);
 });
 
 test("video failures name the cause once instead of a generic action failure", () => {

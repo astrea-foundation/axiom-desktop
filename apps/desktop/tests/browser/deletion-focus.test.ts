@@ -521,7 +521,7 @@ for (const ending of ["completion", "stop", "failure"]) test(`model selection st
   try {
     await page.locator('[data-thread-id="old-thread"]').click();
     await page.locator("[data-chat-scroll]").waitFor();
-    const selector = page.locator('.composer-shell button[aria-haspopup="menu"]').first();
+    const selector = page.locator('.composer-shell button[data-model-picker-trigger]').first();
     await selector.click();
     const picker = page.getByRole("dialog", { name: "Choose a model", exact: true });
     await picker.waitFor();
@@ -552,7 +552,7 @@ for (const ending of ["completion", "stop", "failure"]) test(`model selection st
         { id: "reply", kind: "assistant", text: "Final content", status: failed ? "failed" : "completed", terminalVerified: !failed },
       ], false), ending === "failure");
     }
-    await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.composer-shell button[aria-haspopup="menu"]')?.disabled);
+    await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.composer-shell button[data-model-picker-trigger]')?.disabled);
     assert.equal(await selector.getAttribute("aria-expanded"), "false", "the old picker stays closed after generation");
     await selector.click();
     await picker.getByRole("button", { name: /Other model/ }).click();
@@ -593,7 +593,7 @@ for (const theme of ["light", "dark"]) test(`Stop responds immediately while a t
     assert.doesNotMatch(await transcript.innerText(), /Writing tool call|Generating/);
     assert.equal(await page.evaluate(async () => (await (window as any).axiomDesktop.agent.getState()).sessions["old-thread"].running), true,
       "feedback must appear while cancellation is still blocked");
-    assert.equal(await page.locator('.composer-shell button[aria-haspopup="menu"]').first().isDisabled(), true);
+    assert.equal(await page.locator('.composer-shell button[data-model-picker-trigger]').first().isDisabled(), true);
     await stopping.evaluate((button: HTMLButtonElement) => button.click());
     assert.equal((await calls(page)).filter(call => call.method === "cancel").length, 1);
 
@@ -802,7 +802,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
         const bounds = await composer.boundingBox();
         assert.ok(bounds && bounds.y > 0 && bounds.y + bounds.height <= page.viewportSize()!.height,
           "the composer is inside the window, below the transcript");
-        for (const name of ["Attach files", "Web", "Agent", "Send"]) {
+        for (const name of ["Add files or create media", "Web", "Agent", "Send"]) {
           assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
         }
       };
@@ -1625,14 +1625,17 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await viewport.evaluate((el) => { (el.firstElementChild as HTMLElement).style.paddingBottom = "32px"; });
       await atBottom();
 
+      const pageHeight = await viewport.evaluate((el) => el.clientHeight);
       const beforeWheel = await viewport.evaluate((el) => el.scrollTop);
       await page.mouse.wheel(0, -300);
-      await jump.waitFor();
       await page.waitForFunction((before) => document.querySelector("[data-chat-scroll]")!.scrollTop <= before - 299, beforeWheel);
+      assert.equal(await jump.count(), 0, "scroll-to-bottom stays hidden within one page of the bottom");
       const pausedTop = await viewport.evaluate((el) => el.scrollTop);
       await feed(60);
       await settle();
       assert.equal(await viewport.evaluate((el) => el.scrollTop), pausedTop, "scrolling up preserves the reading position");
+      await page.mouse.wheel(0, -(pageHeight + 250));
+      await jump.waitFor();
 
       await jump.hover(); // Floating controls must pass wheel scrolling through to the chat.
       await page.mouse.wheel(0, 10_000);
@@ -1642,11 +1645,13 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await atBottom();
 
       await page.locator(".markdown-prose p").last().click();
-      await jump.waitFor();
       const clickedTop = await viewport.evaluate((el) => el.scrollTop);
       await feed(70);
       await settle();
       assert.equal(await viewport.evaluate((el) => el.scrollTop), clickedTop, "clicking text pauses even while already at the bottom");
+      assert.equal(await jump.count(), 0, "button stays hidden within one page of bottom");
+      await page.mouse.wheel(0, -(pageHeight + 250));
+      await jump.waitFor();
       await jump.click();
       await atBottom();
       await jump.waitFor({ state: "hidden" });
@@ -1654,13 +1659,20 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await atBottom();
 
       await viewport.dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
-      await viewport.evaluate((el) => { el.scrollTop -= 200; });
-      await jump.waitFor();
+      await viewport.evaluate((el) => new Promise<void>((resolve) => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollTop -= 200;
+      }));
       await viewport.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
       const draggedTop = await viewport.evaluate((el) => el.scrollTop);
       await feed(80);
       await settle();
       assert.equal(await viewport.evaluate((el) => el.scrollTop), draggedTop, "scrollbar scrolling upward also pauses following");
+      assert.equal(await jump.count(), 0);
+      await viewport.dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+      await viewport.evaluate((el, up) => { el.scrollTop -= up; }, pageHeight + 200);
+      await jump.waitFor();
+      await viewport.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
       await jump.click();
       await atBottom();
 
@@ -1669,6 +1681,11 @@ for (const platform of ["linux", "win32", "darwin"]) {
         el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch(100)] }));
         el.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [touch(200)] }));
       });
+      const touchTop = await viewport.evaluate((el) => el.scrollTop);
+      await feed(85);
+      await settle();
+      assert.equal(await viewport.evaluate((el) => el.scrollTop), touchTop, "touch swipe upward pauses following");
+      await page.mouse.wheel(0, -(pageHeight + 250));
       await jump.waitFor();
       await jump.click();
       await atBottom();
@@ -1676,6 +1693,16 @@ for (const platform of ["linux", "win32", "darwin"]) {
       // so it cannot continue moving the viewport during the drag assertion.
       await viewport.focus();
       await viewport.press("ArrowUp");
+      await settle();
+      const keyTop = await viewport.evaluate((el) => el.scrollTop);
+      await feed(90);
+      await settle();
+      const afterKey = await viewport.evaluate((el) => ({
+        top: el.scrollTop,
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+      }));
+      assert(afterKey.top <= keyTop && afterKey.gap > 100, "ArrowUp pauses following");
+      await viewport.press("Home");
       await jump.waitFor();
       await jump.click();
       await atBottom();
@@ -4468,7 +4495,7 @@ for (const existing of [false, true]) {
       if (existing) await page.locator('[data-thread-id="old-thread"]').click();
       const zone = page.locator("[data-chat-drop-zone]");
       for (const [index, selector] of ["[data-chat-drop-zone]", "[data-chat-drop-zone] header", "textarea[data-chat-input]"].entries()) {
-        await page.waitForFunction(() => (document.querySelector('button[aria-label="Attach files"]') as HTMLButtonElement | null)?.disabled === false);
+        await page.waitForFunction(() => (document.querySelector('button[aria-label="Add files or create media"]') as HTMLButtonElement | null)?.disabled === false);
         const transfer = await page.evaluateHandle((name) => {
           const data = new DataTransfer();
           data.items.add(new File(["Dropped original bytes"], name, { type: "text/plain" }));

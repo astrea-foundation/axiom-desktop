@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-/** @jsxRuntime automatic */
+import { memo, type ComponentProps } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
@@ -57,22 +57,29 @@ const markdownComponents: Components = {
   ),
 };
 
-export function ChatMarkdown({ text }: { text: string }) {
+type MarkdownPlugins = ComponentProps<typeof ReactMarkdown>;
+const REMARK_PLUGINS: NonNullable<MarkdownPlugins["remarkPlugins"]> = [remarkGfm, remarkCurrencyMath];
+const REHYPE_PLUGINS: NonNullable<MarkdownPlugins["rehypePlugins"]> = [
+  [rehypeKatex, {
+    // Model output is untrusted. Never allow TeX to inject HTML, open
+    // URLs, fetch images, or expand unbounded macros/dimensions.
+    trust: false,
+    strict: "ignore",
+    maxExpand: 1_000,
+    maxSize: 20,
+    output: "htmlAndMathml",
+  }],
+  rehypeCodeHighlight,
+];
+
+export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
   return (
     <div className="markdown-prose">
       <ReactMarkdown
         components={markdownComponents}
-        remarkPlugins={[remarkGfm, remarkCurrencyMath]}
-        rehypePlugins={[[rehypeKatex, {
-          // Model output is untrusted. Never allow TeX to inject HTML, open
-          // URLs, fetch images, or expand unbounded macros/dimensions.
-          trust: false,
-          strict: "ignore",
-          maxExpand: 1_000,
-          maxSize: 20,
-          output: "htmlAndMathml",
-        }], rehypeCodeHighlight]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
       >{text}</ReactMarkdown>
     </div>
   );
-}
+});

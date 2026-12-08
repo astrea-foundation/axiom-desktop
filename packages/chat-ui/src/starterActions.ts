@@ -1,7 +1,7 @@
 import { Clapperboard, ImagePlus, Wand2, type LucideIcon } from "lucide-react";
 import { CHAT_LANGUAGES, chatTranslator, type ChatLocale, type ChatMessageKey } from "./messages";
 
-export type StarterActionId = "image" | "animate" | "edit";
+export type StarterActionId = "image" | "animate" | "edit" | "video";
 
 export interface StarterAction {
   id: StarterActionId;
@@ -21,9 +21,17 @@ export const STARTER_ACTIONS: readonly StarterAction[] = [
   { id: "edit", label: "welcome.startEdit", prompt: "welcome.startEditPrompt", hint: "welcome.startEditHint", attach: true, icon: Wand2 },
 ];
 
+export const VIDEO_STARTER_ACTION: StarterAction = {
+  id: "video", label: "composer.createVideo", prompt: "composer.createVideoPrompt", hint: "composer.createVideoHint", attach: false, icon: Clapperboard,
+};
+
+export const COMPOSER_MEDIA_ACTIONS: readonly StarterAction[] = [
+  STARTER_ACTIONS[0]!, VIDEO_STARTER_ACTION, STARTER_ACTIONS[2]!,
+];
+
 // Every language's wording, so a message keeps its pill after the reader switches language.
 // Longest first, so no prompt is cut short by another that it starts with.
-const PROMPTS = STARTER_ACTIONS
+const PROMPTS = [...STARTER_ACTIONS, VIDEO_STARTER_ACTION]
   .flatMap((action) => (Object.keys(CHAT_LANGUAGES) as ChatLocale[]).map((locale) => ({ action, prompt: chatTranslator(locale)(action.prompt) })))
   .sort((a, b) => b.prompt.length - a.prompt.length);
 

@@ -35,8 +35,10 @@ export function McpPrivacyDetails({ servers = [], selectedTools = [], session }:
   const selected = new Set(selectedTools);
   const enabled = [...new Set(servers.filter(s => s.enabled && s.remote && s.tools.some(t => selected.has(t.name)))
     .map(s => mcpHost(s.remote?.url)).filter((h): h is string => !!h))];
+  const localEnabled = servers.some(s => s.enabled && !s.remote && s.tools.some(t => selected.has(t.name)));
   const used = [...new Set(session.timeline.filter(item => item.tool?.started === true || item.tool?.status === "completed")
     .map(item => mcpHost(item.tool?.mcpSource?.destination)).filter((h): h is string => !!h))];
+  if (!enabled.length && !used.length && !localEnabled) return null;
   return <section aria-label="External services" className="mt-4 rounded-xl bg-[var(--wash-row)] p-3 text-[12px] leading-5">
     <h3 className="font-medium">External services</h3>
     <p className="mt-1 text-[var(--color-text-secondary)]">Remote MCP tool calls are outside Axiom’s attested environment. Each service receives the inputs sent to its tools. View tool activity to see destinations and shared inputs.</p>

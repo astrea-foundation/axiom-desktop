@@ -25,6 +25,7 @@
     "./OverflowTitle": "./src/OverflowTitle.tsx",
     "./*": "./src/*.tsx",
     "./privacyProof": "./src/privacyProof.ts",
+    "./starterActions": "./src/starterActions.ts",
     "./useChatAutoScroll": "./src/useChatAutoScroll.ts",
     "./timelinePresentation": "./src/timelinePresentation.ts",
     "./toolPresentation": "./src/toolPresentation.ts",

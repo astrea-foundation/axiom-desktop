@@ -4,6 +4,7 @@ import type { ClientSessionState, DesktopMcpRequest, DesktopMcpResponse, Desktop
 import type { AgentSelection } from "@axiom/chat-ui/AgentModeControl";
 import { ChatView } from "../../../src/renderer/src/components/ChatView";
 import { McpConnectionsPanel } from "../../../src/renderer/src/components/McpConnectionsPanel";
+import { TeeVerificationBadge } from "../../../src/renderer/src/components/TeeVerificationBadge";
 import { securityEvidence } from "../../../../../fixtures/desktop-security.mts";
 import "../../../src/renderer/src/index.css";
 
@@ -44,10 +45,15 @@ function Harness() {
   return <div className="h-screen bg-[var(--color-bg-base)] p-4 text-[var(--color-text-primary)]">
     <main className="relative h-full overflow-hidden rounded-[22px] bg-[var(--surface-stage)] shadow-glass-card">
       {view==="settings"?<div className="mx-auto h-full max-w-[760px] overflow-y-auto p-8"><h1 className="mb-2 text-[22px] font-medium">MCP connections</h1><p className="mb-7 text-[13px] text-[var(--color-text-tertiary)]">Connect local processes and remote services to your conversations.</p><McpConnectionsPanel/></div>:<>
-        <header className="absolute inset-x-0 top-0 z-10 flex h-12 items-center justify-center text-[13px] text-[var(--color-text-secondary)]">Project review</header>
+        <header className="absolute inset-x-0 top-0 z-30 flex h-12 items-center justify-between px-4 text-[13px] text-[var(--color-text-secondary)]">
+          <span>Project review</span>
+          <TeeVerificationBadge key={JSON.stringify(["fixture", session.sessionId, "test-model"])} session={session}
+            model={{id:"test-model",label:"DeepSeek V4 Flash",shortLabel:"DeepSeek V4 Flash",providerId:"near",providerLabel:"NEAR",model:"test-model",supportedReasoningEfforts:[],inputPriceMicrousdPerMillionTokens:null,outputPriceMicrousdPerMillionTokens:null}}
+            modelId="test-model" webEnabled={false} mcpServers={config.servers} selectedMcpTools={selection.mcpTools} onVerify={()=>{}} />
+        </header>
         <ChatView session={session} draft="" onDraftChange={()=>{}} onSubmit={()=>{}} onStop={()=>{}} isStreaming={false}
           models={[{id:"test-model",label:"DeepSeek V4 Flash",shortLabel:"DeepSeek V4 Flash",providerId:"near",providerLabel:"NEAR",model:"test-model",supportedReasoningEfforts:[],inputPriceMicrousdPerMillionTokens:null,outputPriceMicrousdPerMillionTokens:null}]}
-          selectedModelId="test-model" modelStatusLabel="" onModelChange={()=>{}} reasoningEffort="medium" onReasoningEffortChange={()=>{}} onVerifySecurity={()=>{}} securityScope="fixture" webEnabled={false} onWebToggle={()=>{}}
+          selectedModelId="test-model" modelStatusLabel="" onModelChange={()=>{}} reasoningEffort="medium" onReasoningEffortChange={()=>{}} securityScope="fixture" webEnabled={false} onWebToggle={()=>{}}
           agentControl={{scope:"fixture",selection,mcpServers:config.servers,onApply:async next=>setSelection(next),onChooseDirectory:async()=>null}} />
       </>}
     </main>

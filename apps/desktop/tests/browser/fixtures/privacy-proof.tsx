@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ClientSessionState } from "@axiom/axiom-acp-client";
 import { ChatView } from "../../../src/renderer/src/components/ChatView";
+import { TeeVerificationBadge } from "../../../src/renderer/src/components/TeeVerificationBadge";
 import { securityEvidence } from "../../../../../fixtures/desktop-security.mts";
 import type { ProviderModel } from "../../../src/renderer/src/types";
 import "../../../src/renderer/src/index.css";
@@ -71,11 +72,16 @@ function ProofHarness() {
   } });
   return <div style={{ height: "100vh" }} className="bg-[var(--color-bg-base)] p-4">
     <main className="relative h-full overflow-hidden rounded-[22px] bg-[var(--surface-stage)] shadow-glass-card">
-      <header className="absolute inset-x-0 top-0 z-10 flex h-12 items-center justify-center text-[13px] text-[var(--color-text-secondary)]">Private conversation</header>
+      <header className="absolute inset-x-0 top-0 z-30 flex h-12 items-center justify-between px-4 text-[13px] text-[var(--color-text-secondary)]">
+        <span>Private conversation</span>
+        {showChat ? <TeeVerificationBadge key={JSON.stringify([scope, session.sessionId, selectedModel])}
+          session={session} model={model} modelId={selectedModel} webEnabled={web} disabledReason={disabledReason}
+          onVerify={verify} onEnsure={cacheAware ? ensure : undefined} /> : null}
+      </header>
       {showChat ? <ChatView session={session} draft={draft} onDraftChange={setDraft} onSubmit={() => {}} onStop={() => {}}
         isStreaming={session.running} models={[model]} selectedModelId={selectedModel} modelStatusLabel="" onModelChange={setModel}
         requiresSignIn={false} onSignIn={() => {}} reasoningEffort="medium" onReasoningEffortChange={() => {}}
-        onVerifySecurity={verify} onEnsureSecurity={cacheAware ? ensure : undefined} securityScope={scope} securityRefreshDisabledReason={disabledReason}
+        securityScope={scope} securityRefreshDisabledReason={disabledReason}
         onAcceptOutdatedTee={acceptOutdated}
         webEnabled={web} webDisabled={false} onWebToggle={() => setWeb((value) => !value)} /> : null}
     </main>
