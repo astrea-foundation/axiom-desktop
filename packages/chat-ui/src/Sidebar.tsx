@@ -40,7 +40,8 @@ interface SidebarProps {
   welcomeActive: boolean;
   /** Composer mode replaces the chat with the media composer; the toggle shows only when the host supports it. */
   onOpenComposer?: () => void;
-  onCollapse: () => void;
+  /** Omit when the host renders the sidebar collapse button in its own top header row. */
+  onCollapse?: () => void;
   onNewChat: () => void;
   onOpenProxy: () => void;
   onSelectThread: (id: string) => void;
@@ -357,7 +358,7 @@ function SidebarFrame({
   onOpenComposer?: () => void;
   showProxy: boolean;
   draggingThread: Thread | undefined;
-  onCollapse: () => void;
+  onCollapse?: () => void;
   onNewChat: () => void;
   onOpenProxy: () => void;
   onSelectThread: (id: string) => void;
@@ -405,14 +406,16 @@ function SidebarFrame({
               trafficLightInset ? MAC_TRAFFIC_LIGHT_INSET_CLASS : "pl-3",
             ].join(" ")}
           >
-            <button
-              type="button"
-              onClick={onCollapse}
-              className="no-drag rounded-md p-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] hover:text-[var(--color-text-secondary)]"
-              aria-label={t("sidebar.collapse")}
-            >
-              <PanelLeftClose size={16} />
-            </button>
+            {onCollapse ? (
+              <button
+                type="button"
+                onClick={onCollapse}
+                className="no-drag rounded-md p-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] hover:text-[var(--color-text-secondary)]"
+                aria-label={t("sidebar.collapse")}
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -444,7 +447,7 @@ function SidebarFrame({
               </span>
               <span>{t("sidebar.newThread")}</span>
             </button>
-            {!isMac ? (
+            {!isMac && onCollapse ? (
               <button
                 type="button"
                 onClick={onCollapse}

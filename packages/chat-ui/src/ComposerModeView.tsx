@@ -61,8 +61,6 @@ export interface MediaGenerationRequest {
   aspectRatio: string;
   /** In order: the prompt can refer to them as reference 1, 2, … */
   references: File[];
-  /** Video only: the reference the clip opens on, cropped to fill the frame. Absent lets the prompt set the opening shot. */
-  openingReferenceIndex?: number;
 }
 
 export interface MediaGenerationProgress {
@@ -103,8 +101,6 @@ export interface PromptRewriteRequest {
   modelId: string;
   aspectRatio: string;
   referenceCount: number;
-  /** Video only: the reference the clip opens on, so the rewrite can describe motion from it. */
-  openingReferenceIndex?: number;
 }
 
 export interface PromptRewriteOptions {
@@ -148,8 +144,6 @@ interface Draft {
   /** The prompt before the last rewrite, until the user edits the rewrite. */
   beforeRewrite: string | null;
   notice: ChatMessageKey | null;
-  /** Video only: the reference pinned as the first frame. */
-  openingId: string | null;
 }
 
 const KIND_ICON = { image: ImageIcon, video: Clapperboard } as const;
@@ -373,26 +367,16 @@ function AspectRatioMenu({ anchor, ratios, value, onSelect, onClose }: {
   );
 }
 
-function ReferencePicker({ kind, references, onAdd, onRemove, notice, openingId, onOpeningChange, aspectRatio }: {
+function ReferencePicker({ kind, references, onAdd, onRemove, notice }: {
   kind: MediaKind;
   references: Reference[];
   onAdd: (files: File[]) => void;
   onRemove: (id: string) => void;
   notice: ChatMessageKey | null;
-  openingId: string | null;
-  onOpeningChange: (id: string | null) => void;
-  aspectRatio: string;
 }) {
   const { t } = useChatLocale();
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const firstFrameName = useId();
-  // Width ÷ height of each loaded reference, to warn when the first frame will be cropped.
-  const [shapes, setShapes] = useState<Record<string, number>>({});
-  const openingIndex = references.findIndex((reference) => reference.id === openingId);
-  const [frameWidth, frameHeight] = ratioParts(aspectRatio);
-  const openingShape = openingIndex >= 0 ? shapes[references[openingIndex]!.id] : undefined;
-  const openingCropped = openingShape !== undefined && Math.abs(openingShape / (frameWidth / frameHeight) - 1) > 0.02;
   const limits = REFERENCE_LIMITS[kind];
   const room = references.length < limits.max;
   const requirement = limits.min > 0 ? t("composerMode.requiredRange") : t("composerMode.optionalUpTo", { count: limits.max });
@@ -428,9 +412,8 @@ function ReferencePicker({ kind, references, onAdd, onRemove, notice, openingId,
           </div>
           <ul className="cm-reference-grid">
             {references.map((reference, index) => (
-              <li key={reference.id} className="cm-reference" data-opening={kind === "video" && reference.id === openingId || undefined}>
-                <img src={reference.url} alt={t("composerMode.referenceLabel", { index: index + 1 })} draggable={false}
-                  onLoad={(event) => { const { naturalWidth, naturalHeight } = event.currentTarget; if (naturalWidth && naturalHeight) setShapes((current) => ({ ...current, [reference.id]: naturalWidth / naturalHeight })); }} />
+              <li key={reference.id} className="cm-reference">
+                <img src={reference.url} alt={t("composerMode.referenceLabel", { index: index + 1 })} draggable={false} />
                 <span className="cm-reference-index" aria-hidden="true">{index + 1}</span>
                 <button type="button" className="cm-reference-remove" onClick={() => onRemove(reference.id)}
                   aria-label={t("composerMode.removeReference", { index: index + 1 })} title={t("composerMode.removeReference", { index: index + 1 })}>
@@ -446,30 +429,6 @@ function ReferencePicker({ kind, references, onAdd, onRemove, notice, openingId,
               </li>
             ) : null}
           </ul>
-          {kind === "video" ? (
-            <div className="cm-first-frame" role="radiogroup" aria-labelledby={`${firstFrameName}-label`}>
-              <span id={`${firstFrameName}-label`} className="cm-field-label">{t("composerMode.firstFrame")}</span>
-              <div className="cm-first-frame-options">
-                <label className="cm-first-frame-option" data-off>
-                  <input type="radio" name={firstFrameName} checked={openingIndex < 0} onChange={() => onOpeningChange(null)} />
-                  <span>{t("composerMode.firstFrameOff")}</span>
-                </label>
-                {references.map((reference, index) => (
-                  <label key={reference.id} className="cm-first-frame-option">
-                    <input type="radio" name={firstFrameName} checked={index === openingIndex} onChange={() => onOpeningChange(reference.id)}
-                      aria-label={t("composerMode.referenceLabel", { index: index + 1 })} />
-                    <img src={reference.url} alt="" draggable={false} />
-                    <span aria-hidden="true">{index + 1}</span>
-                  </label>
-                ))}
-              </div>
-              <p className="cm-first-frame-hint">
-                {openingIndex < 0 ? t("composerMode.firstFrameOffHint")
-                  : openingCropped ? t("composerMode.firstFrameCropped", { index: openingIndex + 1, ratio: aspectRatio })
-                    : t("composerMode.firstFrameHint", { index: openingIndex + 1 })}
-              </p>
-            </div>
-          ) : null}
         </>
       )}
       {notice ? <p className="cm-notice" role="alert"><TriangleAlert size={12} aria-hidden="true" />{t(notice, { count: limits.max })}</p> : null}
@@ -573,7 +532,7 @@ export function BackToChatButton({ onClick, className }: { onClick: () => void; 
   );
 }
 
-const emptyDraft = (aspectRatio: string): Draft => ({ prompt: "", references: [], aspectRatio, beforeRewrite: null, notice: null, openingId: null });
+const emptyDraft = (aspectRatio: string): Draft => ({ prompt: "", references: [], aspectRatio, beforeRewrite: null, notice: null });
 
 export function ComposerModeView({
   models,
@@ -675,7 +634,6 @@ export function ComposerModeView({
     }
     updateDraft(kind, {
       references: draft.references.filter((entry) => entry.id !== id), notice: null,
-      ...(draft.openingId === id ? { openingId: null } : {}),
     });
   };
 
@@ -684,13 +642,6 @@ export function ComposerModeView({
     rewriting.controller.abort();
     updateDraft(rewriting.kind, { prompt: rewriting.original });
     setRewriting(null);
-  };
-
-  /** The pinned first frame's position in the request, for video only. */
-  const openingIndexOf = (target: MediaKind) => {
-    const { references, openingId } = latestDrafts.current[target];
-    const index = target === "video" && openingId ? references.findIndex((reference) => reference.id === openingId) : -1;
-    return index >= 0 ? index : undefined;
   };
 
   const rewrite = async () => {
@@ -706,7 +657,6 @@ export function ComposerModeView({
       const result = await onRewritePrompt(
         {
           kind: target, prompt: original, modelId: rewriteModel.id, aspectRatio: drafts[target].aspectRatio, referenceCount: drafts[target].references.length,
-          ...(openingIndexOf(target) !== undefined ? { openingReferenceIndex: openingIndexOf(target) } : {}),
         },
         { signal: controller.signal, onText: (text) => { if (!controller.signal.aborted) updateDraft(target, { prompt: text }); } },
       );
@@ -734,10 +684,8 @@ export function ComposerModeView({
 
   const generate = async () => {
     if (generateBlocker || !onGenerate) return;
-    const openingReferenceIndex = openingIndexOf(kind);
     const request: MediaGenerationRequest = {
       kind, prompt: draft.prompt.trim(), aspectRatio: draft.aspectRatio, references: draft.references.map((reference) => reference.file),
-      ...(openingReferenceIndex !== undefined ? { openingReferenceIndex } : {}),
     };
     const id = localId();
     setSessionItems((current) => [{ id, kind, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
@@ -826,8 +774,7 @@ export function ComposerModeView({
             </div>
 
             <ReferencePicker key={kind} kind={kind} references={draft.references} notice={draft.notice}
-              onAdd={(files) => addReferences(kind, files)} onRemove={removeReference}
-              openingId={draft.openingId} onOpeningChange={(openingId) => updateDraft(kind, { openingId })} aspectRatio={draft.aspectRatio} />
+              onAdd={(files) => addReferences(kind, files)} onRemove={removeReference} />
 
             <section className="cm-card cm-prompt" data-rewriting={rewritingHere || undefined}>
               <label className="cm-field-label" htmlFor={`${idPrefix}-prompt`}>{t("composerMode.prompt")}</label>

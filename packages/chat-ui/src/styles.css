@@ -1810,32 +1810,6 @@ input {
   border-radius: 10px; background: transparent; color: var(--color-text-tertiary); transition: background-color 150ms, color 150ms, border-color 150ms;
 }
 .cm-reference-add:hover { background: var(--wash-hover); border-color: var(--color-border-accent); color: var(--color-text-primary); }
-.cm-reference[data-opening] { box-shadow: 0 0 0 2px var(--cm-video-ink); }
-.cm-reference[data-opening] .cm-reference-index { background: var(--cm-video-ink); color: var(--cm-video-on-ink); }
-
-/* Video only: which reference, if any, is pinned as the opening frame. */
-.cm-first-frame {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 12px;
-  margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--color-border);
-}
-.cm-first-frame-options {
-  justify-self: end; display: inline-flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--wash-chip);
-}
-.cm-first-frame-option {
-  position: relative; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 3px;
-  border-radius: 8px; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--color-text-secondary);
-  cursor: pointer; transition: background-color 150ms, color 150ms, box-shadow 150ms;
-}
-.cm-first-frame-option[data-off] { padding: 0 10px; }
-.cm-first-frame-option:hover { color: var(--color-text-primary); }
-.cm-first-frame-option input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.cm-first-frame-option img { width: 22px; height: 22px; border-radius: 6px; object-fit: cover; }
-.cm-first-frame-option:has(input:checked) {
-  background: var(--cm-video-tint); color: var(--cm-video-ink);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cm-video-ink) 38%, transparent);
-}
-.cm-first-frame-option:has(input:focus-visible) { outline: 2px solid var(--link-accent); outline-offset: 1px; }
-.cm-first-frame-hint { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.4; color: var(--color-text-tertiary); }
 
 .cm-prompt { flex-shrink: 0; padding: 12px 10px 10px 14px; }
 .cm-prompt:focus-within { box-shadow: 0 0 0 1px var(--color-border-accent), inset 0 1px 0 var(--glass-inset-soft); }
@@ -2021,8 +1995,6 @@ input {
   .cm-wand, .cm-undo { height: 40px; }
   .cm-icon-button { width: 38px; height: 38px; }
   .cm-reference-remove { width: 26px; height: 26px; }
-  .cm-first-frame-option { height: 36px; }
-  .cm-first-frame-option img { width: 28px; height: 28px; }
   .cm-tile-dismiss { width: 30px; height: 30px; }
   /* Fingers get a 44px target around the small corner buttons without covering the media. */
   .cm-reference-remove::after, .cm-tile-dismiss::after { content: ""; position: absolute; inset: -9px; }
