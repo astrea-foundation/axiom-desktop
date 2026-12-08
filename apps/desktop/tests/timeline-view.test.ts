@@ -342,3 +342,17 @@ test("a full free-trial window offers an upgrade alongside the local retry time"
   assert.doesNotMatch(web, /Upgrade plan/);
   assert.equal(upgrades, 0);
 });
+
+test("TimelineView renders new messages when session.timeline is mutated in place", () => {
+  const sharedTimeline: ClientTimelineItem[] = [];
+  const firstSession = session(sharedTimeline);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(TimelineView, { session: firstSession })), /Hello live reply/);
+  sharedTimeline.push(
+    { id: "u1", turnId: "t1", kind: "user", text: "Hello live user", status: "completed" },
+    { id: "a1", turnId: "t1", kind: "assistant", text: "Hello live reply", status: "completed" },
+  );
+  const nextSession = { ...firstSession, running: false, threadRevision: 2 };
+  const html = renderToStaticMarkup(createElement(TimelineView, { session: nextSession }));
+  assert.match(html, /Hello live user/);
+  assert.match(html, /Hello live reply/);
+});

@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo } from "react";
 import type { ClientSessionState, ClientTimelineItem } from "@axiom/chat-core/viewTypes";
 import type { PendingUserMessage } from "@axiom/chat-core/types";
 import { replyErrorPresentation, trialCapacityMessage } from "@axiom/chat-core/replyErrors";
@@ -78,9 +78,9 @@ export const TimelineView = memo(function TimelineView({
   onUpgrade?: () => void;
   attachmentPreviews?: AttachmentPreviews;
 }) {
-  const presentation = useMemo(() => presentTimeline(session.timeline), [session.timeline]);
-  const sources = useMemo(() => messageRevisionSources(session.timeline), [session.timeline]);
-  const turnsByItem = useMemo(() => new Map(session.timeline.map((item) => [item.id, item.turnId])), [session.timeline]);
+  const presentation = presentTimeline(session.timeline);
+  const sources = messageRevisionSources(session.timeline);
+  const turnsByItem = new Map(session.timeline.map((item) => [item.id, item.turnId]));
   let latestUser: ClientTimelineItem | undefined;
   let latestReplyTurn: string | undefined;
   for (const item of session.timeline) {
