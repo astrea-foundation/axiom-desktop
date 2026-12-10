@@ -285,7 +285,19 @@ export function ChatComposer({
               value={typed}
               aria-describedby={starter ? starterLabelId : undefined}
               onChange={(event) => setTyped(event.target.value)}
-              onPaste={(event) => { if (attachments && event.clipboardData.files.length) { event.preventDefault(); if (canAttach) attachments.onAddFiles(Array.from(event.clipboardData.files)); } }}
+              onPaste={(event) => {
+                if (!attachments) return;
+                const direct = event.clipboardData.files.length ? Array.from(event.clipboardData.files) : [];
+                const pasted = direct.length ? direct : Array.from(event.clipboardData.items ?? [])
+                  .flatMap((item) => {
+                    if (item.kind !== "file") return [];
+                    const file = item.getAsFile();
+                    return file ? [file] : [];
+                  });
+                if (!pasted.length) return;
+                event.preventDefault();
+                if (canAttach) attachments.onAddFiles(pasted);
+              }}
               onKeyDown={(event) => {
                 // Enter can commit an IME candidate instead of submitting a message.
                 // Keep the legacy 229 check for confirmation after compositionend.

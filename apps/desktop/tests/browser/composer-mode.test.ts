@@ -136,3 +136,101 @@ test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rej
     await page.close();
   }
 });
+
+test("History + image attaches onto Video tab without fetching blob URLs, and pasting images into Prompt adds references", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const base = new URL(origin);
+    if (url.origin === base.origin && url.pathname === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="light"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (route.request().url().startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    await page.goto(`${origin}?history=1`);
+    await page.getByRole("textbox", { name: "Prompt", exact: true }).waitFor();
+
+    // Simulate strict connect-src 'self' CSP blocking fetch('blob:...').
+    await page.evaluate(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+        if (url.startsWith("blob:")) {
+          return Promise.reject(new TypeError("Refused to connect to blob URL because it violates CSP"));
+        }
+        return originalFetch(input, init);
+      };
+    });
+
+    // Switch to Video tab and click + Use as reference on the generated history image.
+    await page.getByRole("tab", { name: "Video", exact: true }).click();
+    await page.getByRole("button", { name: "Use as reference", exact: true }).click();
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+    assert.equal(await page.getByText("Use PNG or JPEG images.").count(), 0);
+    assert.deepEqual(await page.evaluate(() => (window as any).__composerTest.historyLoads()), ["hist-1"]);
+
+    // Paste an image into the Prompt textarea via clipboardData.files and verify it attaches as Reference 2.
+    await page.evaluate((pngBase64) => {
+      const bytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
+      const prompt = document.querySelector("textarea.cm-prompt-field") as HTMLTextAreaElement;
+      prompt.focus();
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], "", { type: "image/png" }));
+      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+      prompt.dispatchEvent(event);
+    }, TINY_PNG.toString("base64"));
+    await page.getByRole("img", { name: "Reference 2" }).waitFor();
+
+    // Switch to Image tab and paste via clipboardData.items fallback (empty .files) and verify Reference 1 attaches.
+    await page.getByRole("tab", { name: "Image", exact: true }).click();
+    const imagePaste = await page.evaluate((pngBase64) => {
+      const bytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
+      const prompt = document.querySelector("textarea.cm-prompt-field") as HTMLTextAreaElement;
+      prompt.focus();
+      const file = new File([bytes], "clipboard.png", { type: "image/png" });
+      const data = {
+        files: [] as unknown as FileList,
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      };
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: data });
+      prompt.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, TINY_PNG.toString("base64"));
+    assert.equal(imagePaste, true);
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+
+    // Verify plain text paste in Prompt does NOT trigger file paste prevention.
+    const textPastePrevented = await page.evaluate(() => {
+      const prompt = document.querySelector("textarea.cm-prompt-field") as HTMLTextAreaElement;
+      prompt.focus();
+      const data = new DataTransfer();
+      data.setData("text/plain", "hello world");
+      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+      prompt.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(textPastePrevented, false);
+
+    // Trigger Enhance to verify the pasted file received a valid filename and MIME type.
+    await page.getByRole("textbox", { name: "Prompt", exact: true }).fill("animate these references");
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
+    assert.equal(rewrites.length, 1);
+    assert.deepEqual(rewrites[0].referenceNames, ["clipboard.png"]);
+    assert.deepEqual(rewrites[0].referenceTypes, ["image/png"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

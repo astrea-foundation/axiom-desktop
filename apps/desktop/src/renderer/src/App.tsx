@@ -431,6 +431,7 @@ export function App() {
                   history={composer.history}
                   historyLoading={composer.historyLoading}
                   onDismissHistoryItem={composer.onDismissHistoryItem}
+                  onLoadHistoryReference={composer.onLoadHistoryReference}
                   onRewritePrompt={composer.onRewritePrompt}
                   onGenerate={composer.onGenerate}
                   supportedKinds={composer.supportedKinds}

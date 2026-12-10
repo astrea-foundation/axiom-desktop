@@ -1,9 +1,14 @@
 /** @jsxRuntime automatic */
-import { StrictMode, useState } from "react";
+import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatLocaleProvider, ComposerModeView, type PromptRewriteRequest } from "@axiom/chat-ui";
+import { ChatLocaleProvider, ComposerModeView, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import "../../../src/renderer/src/index.css";
+
+const TINY_PNG_BYTES = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
+  (char) => char.charCodeAt(0),
+);
 
 const models: ProviderModel[] = [
   {
@@ -44,9 +49,11 @@ const recordedRewrites: Array<{
   referenceNames: string[];
   referenceTypes: string[];
 }> = [];
+const recordedHistoryLoads: string[] = [];
 
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
+  historyLoads: () => [...recordedHistoryLoads],
   finishRewrite: (text: string) => {
     const finish = resolveRewrite;
     resolveRewrite = null;
@@ -56,12 +63,30 @@ const recordedRewrites: Array<{
 
 function Harness() {
   const [defaultModelId] = useState("text-only:model");
+  const history = useMemo<MediaHistoryItem[]>(() => {
+    if (!new URLSearchParams(window.location.search).has("history")) return [];
+    const blobUrl = URL.createObjectURL(new Blob([TINY_PNG_BYTES], { type: "image/png" }));
+    return [{
+      id: "hist-1",
+      kind: "image",
+      prompt: "Two chibi anime whale-maid girls",
+      aspectRatio: "1:1",
+      status: "ready",
+      url: blobUrl,
+      createdAt: Date.now(),
+    }];
+  }, []);
   return (
     <ChatLocaleProvider locale="en">
       <div className="h-screen w-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
         <ComposerModeView
           models={models}
           defaultRewriteModelId={defaultModelId}
+          history={history}
+          onLoadHistoryReference={async (item) => {
+            recordedHistoryLoads.push(item.id);
+            return new File([TINY_PNG_BYTES], `reference-${item.id}.png`, { type: "image/png" });
+          }}
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
           onGenerate={async () => ({ id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" })}

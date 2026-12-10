@@ -82,6 +82,7 @@ export interface AgentApi {
   composerCapabilities?: () => Promise<ComposerCapabilitiesResponse>;
   listComposerHistory?: () => Promise<ListComposerHistoryResponse>;
   loadComposerAsset?: (itemId: string, sha256: string) => Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number }>;
+  readComposerAssetBytes?: (itemId: string, sha256: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
   releaseComposerAsset?: (itemId: string, sha256: string) => void;
   deleteComposerItem?: (itemId: string) => Promise<DeleteComposerItemResponse>;
   rewriteComposerPrompt?: (request: ComposerRewriteRequest, onDelta?: (text: string) => void) => Promise<ComposerRewriteResponse>;
@@ -144,7 +145,7 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
 }
 
 const stateImages = new AgentStateImages();
-const composerAssetUrls = new Map<string, { url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number; refs: number }>();
+const composerAssetUrls = new Map<string, { url: string; blob: Blob; mimeType: string; width: number; height: number; frames?: number; fps?: number; refs: number }>();
 const composerAssetLoads = new Map<string, Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number }>>();
 const composerRewriteCallbacks = new Map<string, (text: string) => void>();
 const composerProgressCallbacks = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
@@ -246,11 +247,12 @@ export const agentApi: AgentApi = {
         const binary = atob(asset.data);
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        const url = URL.createObjectURL(new Blob([bytes], { type: asset.mimeType }));
+        const blob = new Blob([bytes], { type: asset.mimeType });
+        const url = URL.createObjectURL(blob);
         bytes.fill(0);
         const frames = asset.frames ?? undefined;
         const fps = asset.fps ?? undefined;
-        const entry = { url, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps, refs: 0 };
+        const entry = { url, blob, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps, refs: 0 };
         composerAssetUrls.set(key, entry);
         return { url, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps };
       }).finally(() => { composerAssetLoads.delete(key); });
@@ -261,6 +263,20 @@ export const agentApi: AgentApi = {
     const entry = composerAssetUrls.get(key);
     if (entry) entry.refs++;
     return loaded;
+  },
+  readComposerAssetBytes: async (itemId, sha256) => {
+    const key = `${localEpoch}:${itemId}:${sha256}`;
+    const existing = composerAssetUrls.get(key);
+    if (existing) {
+      return { bytes: new Uint8Array(await existing.blob.arrayBuffer()), mimeType: existing.mimeType };
+    }
+    const epoch = localEpoch;
+    const asset = await invoke<ReadComposerAssetResponse>("composer-read-asset", itemId, sha256);
+    if (epoch !== localEpoch) throw new Error("Account changed");
+    const binary = atob(asset.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { bytes, mimeType: asset.mimeType };
   },
   releaseComposerAsset: (itemId, sha256) => {
     const key = `${localEpoch}:${itemId}:${sha256}`;

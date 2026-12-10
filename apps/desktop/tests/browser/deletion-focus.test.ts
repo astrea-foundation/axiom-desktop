@@ -4567,6 +4567,7 @@ test("files dropped in Composer mode reach the reference picker instead of being
       const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data });
       target.dispatchEvent(over);
       await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
       const draggingBeforeDrop = document.querySelector(".cm-references")?.hasAttribute("data-dragging") ?? false;
       const chatOverlayVisible = document.querySelector("[data-file-drop-overlay]") !== null;
       const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data });

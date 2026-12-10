@@ -68,7 +68,21 @@ function normalizeReferenceFile(file: File): File | null {
       : rawType === "" ? REFERENCE_EXTENSIONS.get(file.name.toLowerCase().split(".").at(-1) ?? "")
       : undefined;
   if (!inferred) return null;
-  return file.type === inferred ? file : new File([file], file.name, { type: inferred, lastModified: file.lastModified });
+  if (file.name && file.type === inferred) return file;
+  const fallbackName = inferred === "image/jpeg" ? "pasted-image.jpg" : "pasted-image.png";
+  return new File([file], file.name || fallbackName, { type: inferred, lastModified: file.lastModified });
+}
+
+function clipboardFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  if (data.files && data.files.length > 0) return Array.from(data.files);
+  const files: File[] = [];
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return files;
 }
 
 export interface MediaGenerationRequest {
@@ -138,6 +152,8 @@ export interface ComposerModeViewProps {
   historyLoading?: boolean;
   /** Called when the user dismisses a persisted history item. */
   onDismissHistoryItem?: (item: MediaHistoryItem) => void | Promise<void>;
+  /** Resolves verified reference image bytes for a history item without fetching blob URLs. */
+  onLoadHistoryReference?: (item: MediaHistoryItem) => Promise<File | Blob | null>;
   /** Absent until the host connects prompt rewriting; the wand is then disabled. */
   onRewritePrompt?: (request: PromptRewriteRequest, options: PromptRewriteOptions) => Promise<string>;
   /** Absent until the host connects generation; Generate is then disabled. */
@@ -548,6 +564,7 @@ export function ComposerModeView({
   history = [],
   historyLoading = false,
   onDismissHistoryItem,
+  onLoadHistoryReference,
   onRewritePrompt,
   onGenerate,
   supportedKinds,
@@ -733,13 +750,25 @@ export function ComposerModeView({
   };
 
   const addFromHistory = async (item: MediaHistoryItem) => {
-    if (!item.url) return;
+    if (!item.url && !onLoadHistoryReference) return;
     const target = latestDrafts.current[kind].references.length < REFERENCE_LIMITS[kind].max ? kind : "image";
     try {
-      const blob = await (await fetch(item.url)).blob();
-      const type = REFERENCE_TYPES.includes(blob.type) ? blob.type : "image/png";
+      const resolved = onLoadHistoryReference ? await onLoadHistoryReference(item) : null;
+      let file: File;
+      if (resolved instanceof File) {
+        file = resolved;
+      } else {
+        const blob = resolved ?? (item.url ? await (async () => {
+          const response = await fetch(item.url!);
+          if (!response.ok) throw new Error("Failed to read history image");
+          return response.blob();
+        })() : null);
+        if (!blob) throw new Error("History image unavailable");
+        const type = REFERENCE_TYPES.includes(blob.type) ? blob.type : "image/png";
+        file = new File([blob], `reference-${item.id}.${type === "image/jpeg" ? "jpg" : "png"}`, { type });
+      }
       setKind(target);
-      addReferences(target, [new File([blob], `reference-${item.id}.${type === "image/jpeg" ? "jpg" : "png"}`, { type })]);
+      addReferences(target, [file]);
     } catch {
       updateDraft(target, { notice: "composerMode.unsupportedFile" });
     }
@@ -802,6 +831,15 @@ export function ComposerModeView({
         event.stopPropagation();
         resetDrag();
         if (event.dataTransfer.files.length) addReferences(kind, Array.from(event.dataTransfer.files));
+      }}
+      onPaste={(event) => {
+        if (preview) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('[role="menu"]')) return;
+        const files = clipboardFiles(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        addReferences(kind, files);
       }}
     >
       <div className="cm-scroll">

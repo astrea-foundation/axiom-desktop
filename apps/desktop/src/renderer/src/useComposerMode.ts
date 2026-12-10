@@ -60,6 +60,8 @@ export function useComposerMode(params: {
   const [historyLoading, setHistoryLoading] = useState(false);
   const loadedKeys = useRef(new Map<string, { itemId: string; sha256: string }>());
   const scopeRef = useRef(accountScope);
+  const recordsRef = useRef<HydratedRecord[]>(records);
+  recordsRef.current = records;
 
   const releaseAll = useCallback(() => {
     const api = window.axiomDesktop?.agent;
@@ -238,6 +240,18 @@ export function useComposerMode(params: {
     }
   }, []);
 
+  const onLoadHistoryReference = useCallback(async (item: MediaHistoryItem): Promise<File | null> => {
+    const api = window.axiomDesktop?.agent;
+    if (!api?.readComposerAssetBytes) return null;
+    const record = recordsRef.current.find((entry) => entry.meta.id === item.id);
+    if (!record) return null;
+    const { bytes, mimeType } = await api.readComposerAssetBytes(record.meta.id, record.meta.sha256);
+    if (!VALID_REF_TYPES.has(mimeType)) return null;
+    const ext = mimeType === "image/jpeg" ? "jpg" : "png";
+    const copy = new Uint8Array(bytes);
+    return new File([copy], `reference-${record.meta.id}.${ext}`, { type: mimeType });
+  }, []);
+
   const history: MediaHistoryItem[] = useMemo(() => records.flatMap((entry) => {
     if (!entry.url && !entry.failed) return [];
     return [{
@@ -269,6 +283,7 @@ export function useComposerMode(params: {
     history,
     historyLoading: historyLoading && records.length === 0,
     onDismissHistoryItem,
+    onLoadHistoryReference,
     onRewritePrompt: connected && hasBridge ? onRewritePrompt : undefined,
     onGenerate: connected && hasBridge ? onGenerate : undefined,
     supportedKinds,
