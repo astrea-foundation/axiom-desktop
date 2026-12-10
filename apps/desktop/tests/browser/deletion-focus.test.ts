@@ -4540,6 +4540,99 @@ for (const existing of [false, true]) {
   });
 }
 
+test("files dropped in Composer mode reach the reference picker instead of being swallowed by chat drop capture", async () => {
+  const { page, errors } = await openApp("linux", false, [], "medium", true);
+  try {
+    await page.locator("[data-composer-mode-toggle]").click();
+    const dropzone = page.locator(".cm-dropzone");
+    await dropzone.waitFor();
+    const refsCard = page.locator(".cm-references");
+
+    // Drag a PNG onto the reference dropzone and move over a nested child without flickering.
+    const pngState = await page.evaluate(async () => {
+      const target = document.querySelector(".cm-dropzone")!;
+      const child = document.querySelector(".cm-dropzone-title")!;
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], "ref-one.png", { type: "image/png" }));
+      const dropEffects: string[] = [];
+      let currentDropEffect = "none";
+      Object.defineProperty(data, "dropEffect", {
+        get: () => currentDropEffect,
+        set: (value: string) => { currentDropEffect = value; dropEffects.push(value); },
+        configurable: true,
+      });
+      target.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: data }));
+      child.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: data }));
+      child.dispatchEvent(new DragEvent("dragleave", { bubbles: true, cancelable: true, dataTransfer: data }));
+      const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data });
+      target.dispatchEvent(over);
+      await new Promise(requestAnimationFrame);
+      const draggingBeforeDrop = document.querySelector(".cm-references")?.hasAttribute("data-dragging") ?? false;
+      const chatOverlayVisible = document.querySelector("[data-file-drop-overlay]") !== null;
+      const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data });
+      target.dispatchEvent(drop);
+      return {
+        overDefaultPrevented: over.defaultPrevented,
+        dropEffects,
+        draggingBeforeDrop,
+        chatOverlayVisible,
+        dropDefaultPrevented: drop.defaultPrevented,
+      };
+    });
+    assert.equal(pngState.overDefaultPrevented, true);
+    assert.deepEqual(pngState.dropEffects, ["copy"]);
+    assert.equal(pngState.draggingBeforeDrop, true);
+    assert.equal(pngState.chatOverlayVisible, false);
+    assert.equal(pngState.dropDefaultPrevented, true);
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+    assert.equal(await refsCard.getAttribute("data-dragging"), null);
+
+    // Dropping a .jpg with empty MIME type anywhere inside Composer still attaches it as a reference.
+    await page.evaluate(() => {
+      const history = document.querySelector(".cm-history")!;
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([255, 216, 255])], "ref-two.jpg", { type: "" }));
+      history.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data }));
+      history.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    });
+    await page.getByRole("img", { name: "Reference 2" }).waitFor();
+
+    // Unhandled drops outside Composer (like the stage header) are still prevented from navigating.
+    const headerOver = await page.evaluate(() => {
+      const header = document.querySelector("[data-chat-drop-zone] header")!;
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], "outside.png", { type: "image/png" }));
+      const dropEffects: string[] = [];
+      let currentDropEffect = "copy";
+      Object.defineProperty(data, "dropEffect", {
+        get: () => currentDropEffect,
+        set: (value: string) => { currentDropEffect = value; dropEffects.push(value); },
+        configurable: true,
+      });
+      const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data });
+      header.dispatchEvent(over);
+      return { defaultPrevented: over.defaultPrevented, dropEffects };
+    });
+    assert.equal(headerOver.defaultPrevented, true);
+    assert.deepEqual(headerOver.dropEffects, ["none"]);
+
+    // Returning to chat shows no leaked attachments and chat drag-and-drop still works.
+    await page.locator("[data-composer-mode-exit]").click();
+    assert.equal(await page.locator("[data-attachment-card]").count(), 0);
+    await page.waitForFunction(() => (document.querySelector('button[aria-label="Add files or create media"]') as HTMLButtonElement | null)?.disabled === false);
+    const chatTransfer = await page.evaluateHandle(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(["Back in chat"], "chat-drop.txt", { type: "text/plain" }));
+      return data;
+    });
+    await page.locator("[data-chat-drop-zone]").dispatchEvent("dragover", { dataTransfer: chatTransfer });
+    await page.locator("[data-chat-drop-zone]").dispatchEvent("drop", { dataTransfer: chatTransfer });
+    await page.getByRole("button", { name: "Remove chat-drop.txt" }).waitFor();
+    await chatTransfer.dispose();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("the composer has no Images toggle and image uploads follow the selected model", async () => {
   for (const vision of [false, true]) {
     const { page, errors } = await openApp("linux", false, [], "medium", vision);

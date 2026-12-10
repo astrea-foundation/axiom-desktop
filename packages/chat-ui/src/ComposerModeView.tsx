@@ -54,6 +54,22 @@ const REFERENCE_LIMITS: Record<MediaKind, { min: number; max: number }> = {
 };
 /** Generation references are PNG or JPEG, like chat image uploads. */
 const REFERENCE_TYPES = ["image/png", "image/jpeg"];
+const REFERENCE_EXTENSIONS = new Map<string, "image/png" | "image/jpeg">([
+  ["png", "image/png"],
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+]);
+
+function normalizeReferenceFile(file: File): File | null {
+  const rawType = file.type.toLowerCase();
+  const inferred: "image/png" | "image/jpeg" | undefined =
+    rawType === "image/png" ? "image/png"
+      : rawType === "image/jpeg" || rawType === "image/jpg" ? "image/jpeg"
+      : rawType === "" ? REFERENCE_EXTENSIONS.get(file.name.toLowerCase().split(".").at(-1) ?? "")
+      : undefined;
+  if (!inferred) return null;
+  return file.type === inferred ? file : new File([file], file.name, { type: inferred, lastModified: file.lastModified });
+}
 
 export interface MediaGenerationRequest {
   kind: MediaKind;
@@ -372,34 +388,21 @@ function AspectRatioMenu({ anchor, ratios, value, onSelect, onClose }: {
   );
 }
 
-function ReferencePicker({ kind, references, onAdd, onRemove, notice }: {
+function ReferencePicker({ kind, references, dragging, onAdd, onRemove, notice }: {
   kind: MediaKind;
   references: Reference[];
+  dragging: boolean;
   onAdd: (files: File[]) => void;
   onRemove: (id: string) => void;
   notice: ChatMessageKey | null;
 }) {
   const { t } = useChatLocale();
   const input = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
   const limits = REFERENCE_LIMITS[kind];
   const room = references.length < limits.max;
   const requirement = limits.min > 0 ? t("composerMode.requiredRange") : t("composerMode.optionalUpTo", { count: limits.max });
-  const drop = (event: DragEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setDragging(false);
-    if (event.dataTransfer.files.length) onAdd(Array.from(event.dataTransfer.files));
-  };
-  const dragOver = (event: DragEvent<HTMLElement>) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (room) setDragging(true);
-  };
   return (
-    <section className="cm-card cm-references" data-dragging={dragging || undefined}
-      onDragOver={dragOver} onDragLeave={() => setDragging(false)} onDrop={drop}
+    <section className="cm-card cm-references" data-dragging={dragging && room ? "" : undefined}
       aria-label={t("composerMode.references")}>
       <input ref={input} type="file" hidden multiple accept={REFERENCE_TYPES.join(",")} aria-label={t("composerMode.chooseReferences")}
         onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; onAdd(files); }} />
@@ -624,7 +627,7 @@ export function ComposerModeView({
   const addReferences = (target: MediaKind, files: File[]) => {
     const limits = REFERENCE_LIMITS[target];
     const current = latestDrafts.current[target].references;
-    const images = files.filter((file) => REFERENCE_TYPES.includes(file.type));
+    const images = files.map(normalizeReferenceFile).filter((file): file is File => file !== null);
     const accepted = images.slice(0, Math.max(0, limits.max - current.length));
     const notice: ChatMessageKey | null = images.length < files.length ? "composerMode.unsupportedFile"
       : accepted.length < images.length ? "composerMode.tooManyReferences" : null;
@@ -746,12 +749,61 @@ export function ComposerModeView({
     : rewritingHere ? t("composerMode.stopEnhance")
       : missingPrompt ? t("composerMode.enhanceEmpty")
         : t("composerMode.enhanceTitle", { model: rewriteModel?.label ?? "" });
+  const dragDepth = useRef(0);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const hasReferenceRoom = draft.references.length < limits.max;
+  const resetDrag = useCallback(() => {
+    dragDepth.current = 0;
+    setDraggingFiles(false);
+  }, []);
+  useEffect(() => {
+    resetDrag();
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("drop", resetDrag);
+    window.addEventListener("blur", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("drop", resetDrag);
+      window.removeEventListener("blur", resetDrag);
+    };
+  }, [kind, preview, resetDrag]);
+  const hasComposerFiles = (event: DragEvent<HTMLElement>) => !preview
+    && event.currentTarget.contains(event.target as Node)
+    && Boolean(event.dataTransfer?.types.includes("Files"));
+
   const KindIcon = KIND_ICON[kind];
   const panelId = `${idPrefix}-panel`;
   const shortcut = coarsePointer ? "" : typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘↵" : "Ctrl+↵";
 
   return (
-    <div className="cm-container">
+    <div
+      className="cm-container"
+      onDragEnterCapture={(event) => {
+        if (!hasComposerFiles(event)) return;
+        event.preventDefault();
+        dragDepth.current += 1;
+        if (hasReferenceRoom) setDraggingFiles(true);
+      }}
+      onDragLeaveCapture={(event) => {
+        if (!hasComposerFiles(event)) return;
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (!dragDepth.current) setDraggingFiles(false);
+      }}
+      onDragOverCapture={(event) => {
+        if (!hasComposerFiles(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = hasReferenceRoom ? "copy" : "none";
+        if (hasReferenceRoom && !draggingFiles) setDraggingFiles(true);
+      }}
+      onDropCapture={(event) => {
+        if (!hasComposerFiles(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        resetDrag();
+        if (event.dataTransfer.files.length) addReferences(kind, Array.from(event.dataTransfer.files));
+      }}
+    >
       <div className="cm-scroll">
       <div className="cm-root">
         <div className="cm-form">
@@ -785,7 +837,7 @@ export function ComposerModeView({
               </span>
             </div>
 
-            <ReferencePicker key={kind} kind={kind} references={draft.references} notice={draft.notice}
+            <ReferencePicker key={kind} kind={kind} references={draft.references} dragging={draggingFiles} notice={draft.notice}
               onAdd={(files) => addReferences(kind, files)} onRemove={removeReference} />
 
             <section className="cm-card cm-prompt" data-rewriting={rewritingHere || undefined}>

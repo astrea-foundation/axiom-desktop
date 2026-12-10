@@ -89,3 +89,50 @@ test("Enhance shows Enhancing only on the wand button and forwards attached refe
     await page.close();
   }
 });
+
+test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rejects unsupported files", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url === origin) {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="light"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (url.startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Prompt").waitFor();
+
+    await page.evaluate((pngBase64) => {
+      const bytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
+      const dropzone = document.querySelector(".cm-dropzone")!;
+      const data = new DataTransfer();
+      data.items.add(new File([bytes], "dropped.JPG", { type: "" }));
+      data.items.add(new File(["not an image"], "notes.txt", { type: "text/plain" }));
+      dropzone.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data }));
+      dropzone.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, TINY_PNG.toString("base64"));
+
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+    await page.getByText("Use PNG or JPEG images.", { exact: true }).waitFor();
+
+    await page.getByLabel("Prompt").fill("describe this reference");
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
+    assert.equal(rewrites.length, 1);
+    assert.deepEqual(rewrites[0].referenceNames, ["dropped.JPG"]);
+    assert.deepEqual(rewrites[0].referenceTypes, ["image/jpeg"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
