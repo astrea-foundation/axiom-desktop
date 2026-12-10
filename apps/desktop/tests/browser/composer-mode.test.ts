@@ -315,3 +315,106 @@ test("Metadata loading cards render immediately without Generating text, hydrate
     await page.close();
   }
 });
+
+test("Tile buttons show hover tooltips, 3-dots menu supports full-res Download and Delete requires confirmation", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const base = new URL(origin);
+    if (url.origin === base.origin && url.pathname === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="dark"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (route.request().url().startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    await page.goto(`${origin}?history=1`);
+    const reuseBtn = page.getByRole("button", { name: "Reuse prompt", exact: true });
+    const refBtn = page.getByRole("button", { name: "Use as reference", exact: true });
+    const moreBtn = page.getByRole("button", { name: "More actions", exact: true });
+    await reuseBtn.waitFor();
+
+    // No direct × dismiss button anymore; no ugly native title attribute on tooltipped controls.
+    assert.equal(await page.getByRole("button", { name: "Remove from history" }).count(), 0);
+    assert.equal(await reuseBtn.getAttribute("title"), null);
+    assert.equal(await refBtn.getAttribute("title"), null);
+
+    // Hovering Reuse prompt renders a portalled tooltip above the button inside the viewport.
+    await reuseBtn.hover();
+    const reuseTip = page.getByRole("tooltip", { name: "Reuse prompt", exact: true });
+    await reuseTip.waitFor();
+    const tipBox = await reuseTip.boundingBox();
+    assert.ok(tipBox && tipBox.width > 20 && tipBox.y >= 0);
+
+    // Hovering Use as reference switches tooltip text cleanly.
+    await refBtn.hover();
+    await page.getByRole("tooltip", { name: "Use as reference", exact: true }).waitFor();
+
+    // Moving away hides tooltips.
+    await page.mouse.move(10, 10);
+    await page.waitForFunction(() => document.querySelectorAll('[role="tooltip"]').length === 0);
+
+    // Opening ⋮ reveals Download and Delete in a menu.
+    await page.locator(".cm-tile").first().hover();
+    await moreBtn.click();
+    const menu = page.getByRole("menu", { name: "More actions" });
+    await menu.waitFor();
+    const downloadItem = page.getByRole("menuitem", { name: "Download" });
+    const deleteItem = page.getByRole("menuitem", { name: "Delete" });
+    await downloadItem.waitFor();
+    await deleteItem.waitFor();
+
+    // Record programmatic anchor clicks triggered by Download without leaving page.
+    await page.evaluate(() => {
+      (window as any).__downloadedAnchors = [];
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+        if (this.hasAttribute("download")) {
+          (window as any).__downloadedAnchors.push({ href: this.href, download: this.download });
+          return;
+        }
+        return origClick.call(this);
+      };
+    });
+    await downloadItem.click();
+    await page.waitForFunction(() => (window as any).__downloadedAnchors.length === 1);
+    const downloads = await page.evaluate(() => (window as any).__downloadedAnchors);
+    assert.equal(downloads[0].download, "two-chibi-anime-whale-maid-girls.png");
+    assert.ok(downloads[0].href.startsWith("blob:"));
+    assert.deepEqual(await page.evaluate(() => (window as any).__composerTest.mediaLoads()), ["hist-1"]);
+
+    // Clicking Delete opens confirmation modal without removing the tile yet.
+    await page.locator(".cm-tile").first().hover();
+    await moreBtn.click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete image?" });
+    await dialog.waitFor();
+    assert.equal(await page.locator(".cm-tile").count(), 1);
+
+    // Cancel keeps the tile intact.
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.equal(await page.locator(".cm-tile").count(), 1);
+
+    // Re-open -> Delete -> Confirm actually removes the tile.
+    await page.locator(".cm-tile").first().hover();
+    await moreBtn.click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    const confirmDialog = page.getByRole("alertdialog", { name: "Delete image?" });
+    await confirmDialog.waitFor();
+    await confirmDialog.getByRole("button", { name: "Delete image", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".cm-tile").length === 0);
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

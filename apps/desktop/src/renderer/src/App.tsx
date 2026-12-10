@@ -437,6 +437,7 @@ export function App() {
                   onEnsureHistoryItem={composer.onEnsureHistoryItem}
                   onDismissHistoryItem={composer.onDismissHistoryItem}
                   onLoadHistoryReference={composer.onLoadHistoryReference}
+                  onLoadHistoryMedia={composer.onLoadHistoryMedia}
                   onRewritePrompt={composer.onRewritePrompt}
                   onGenerate={composer.onGenerate}
                   supportedKinds={composer.supportedKinds}

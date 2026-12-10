@@ -50,6 +50,7 @@ const recordedRewrites: Array<{
   referenceTypes: string[];
 }> = [];
 const recordedHistoryLoads: string[] = [];
+const recordedMediaLoads: string[] = [];
 const recordedEnsuredIds: string[] = [];
 const pendingEnsureResolvers = new Map<string, () => void>();
 const originalCreateObjectURL = URL.createObjectURL.bind(URL);
@@ -69,6 +70,7 @@ URL.revokeObjectURL = (url: string) => {
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
   historyLoads: () => [...recordedHistoryLoads],
+  mediaLoads: () => [...recordedMediaLoads],
   ensuredIds: () => [...recordedEnsuredIds],
   finishEnsure: (id: string) => {
     const resolve = pendingEnsureResolvers.get(id);
@@ -101,13 +103,51 @@ function makePaginatedItem(id: string, prompt: string, createdAt: number): Media
   };
 }
 
+function makeSampleSvgUrl(accentA: string, accentB: string, label: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${accentA}"/><stop offset="100%" stop-color="${accentB}"/></linearGradient></defs><rect width="512" height="512" fill="url(#g)"/><circle cx="256" cy="220" r="110" fill="rgba(255,255,255,0.22)"/><text x="256" y="420" text-anchor="middle" font-family="sans-serif" font-size="28" font-weight="600" fill="#ffffff">${label}</text></svg>`;
+  return URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+}
+
 function Harness() {
   const [defaultModelId] = useState("text-only:model");
   const search = new URLSearchParams(window.location.search);
   const paginatedMode = search.has("paginated");
   const singleHistoryMode = search.has("history");
+  const showcaseMode = search.has("showcase");
 
-  const initialSingleHistory = useMemo<MediaHistoryItem[]>(() => {
+  const [singleHistory, setSingleHistory] = useState<MediaHistoryItem[]>(() => {
+    if (showcaseMode) {
+      const now = Date.now();
+      return [
+        {
+          id: "show-1",
+          kind: "image",
+          prompt: "Two chibi anime whale-maid girls holding teacups",
+          aspectRatio: "1:1",
+          status: "ready",
+          url: makeSampleSvgUrl("#f08a6c", "#6c7be8", "Whale-maid duo"),
+          createdAt: now,
+        },
+        {
+          id: "show-2",
+          kind: "image",
+          prompt: "Chibi anime character sheet drinking warm soup",
+          aspectRatio: "1:1",
+          status: "ready",
+          url: makeSampleSvgUrl("#b84b5a", "#3d2231", "Warm soup"),
+          createdAt: now - 1000,
+        },
+        {
+          id: "show-3",
+          kind: "image",
+          prompt: "Lantern-lit coastal cliff at golden hour",
+          aspectRatio: "4:3",
+          status: "ready",
+          url: makeSampleSvgUrl("#e6a15c", "#325c74", "Golden coast"),
+          createdAt: now - 2000,
+        },
+      ];
+    }
     if (!singleHistoryMode) return [];
     const blobUrl = URL.createObjectURL(new Blob([TINY_PNG_BYTES], { type: "image/png" }));
     return [{
@@ -119,7 +159,7 @@ function Harness() {
       url: blobUrl,
       createdAt: Date.now(),
     }];
-  }, [singleHistoryMode]);
+  });
 
   const [paginatedHistory, setPaginatedHistory] = useState<MediaHistoryItem[]>(() => {
     if (!paginatedMode) return [];
@@ -131,7 +171,7 @@ function Harness() {
   const [hasMore, setHasMore] = useState(paginatedMode);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const history = paginatedMode ? paginatedHistory : initialSingleHistory;
+  const history = paginatedMode ? paginatedHistory : singleHistory;
   return (
     <ChatLocaleProvider locale="en">
       <div style={{ height: "100vh", width: "100vw", overflow: "hidden" }} className="bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
@@ -165,12 +205,20 @@ function Harness() {
               )));
             });
           } : undefined}
-          onDismissHistoryItem={paginatedMode ? (item) => {
-            setPaginatedHistory((current) => current.filter((entry) => entry.id !== item.id));
-          } : undefined}
+          onDismissHistoryItem={(item) => {
+            if (paginatedMode) {
+              setPaginatedHistory((current) => current.filter((entry) => entry.id !== item.id));
+            } else {
+              setSingleHistory((current) => current.filter((entry) => entry.id !== item.id));
+            }
+          }}
           onLoadHistoryReference={async (item) => {
             recordedHistoryLoads.push(item.id);
             return new File([TINY_PNG_BYTES], `reference-${item.id}.png`, { type: "image/png" });
+          }}
+          onLoadHistoryMedia={async (item) => {
+            recordedMediaLoads.push(item.id);
+            return new File([TINY_PNG_BYTES], `axiom-${item.id}.png`, { type: "image/png" });
           }}
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}

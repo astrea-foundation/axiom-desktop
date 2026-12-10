@@ -5,6 +5,8 @@ import {
   ChevronRight,
   Clapperboard,
   CornerUpLeft,
+  Download,
+  EllipsisVertical,
   ImageIcon,
   ImagePlus,
   LoaderCircle,
@@ -13,6 +15,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Trash2,
   TriangleAlert,
   Undo2,
   WandSparkles,
@@ -164,6 +167,8 @@ export interface ComposerModeViewProps {
   onDismissHistoryItem?: (item: MediaHistoryItem) => void | Promise<void>;
   /** Resolves verified reference image bytes for a history item without fetching blob URLs. */
   onLoadHistoryReference?: (item: MediaHistoryItem) => Promise<File | Blob | null>;
+  /** Resolves full-resolution media bytes (image or video) for downloading a history item. */
+  onLoadHistoryMedia?: (item: MediaHistoryItem) => Promise<File | Blob | null>;
   /** Absent until the host connects prompt rewriting; the wand is then disabled. */
   onRewritePrompt?: (request: PromptRewriteRequest, options: PromptRewriteOptions) => Promise<string>;
   /** Absent until the host connects generation; Generate is then disabled. */
@@ -215,13 +220,152 @@ function RatioGlyph({ ratio, size = 14 }: { ratio: string; size?: number }) {
   );
 }
 
+type MenuAnchor = RefObject<HTMLElement | null> | HTMLElement | null;
+
+function resolveMenuAnchor(anchor: MenuAnchor): HTMLElement | null {
+  if (!anchor) return null;
+  return "current" in anchor ? anchor.current : anchor;
+}
+
+/**
+ * Floating tooltip portalled to `document.body` so card `overflow: hidden`
+ * never clips it, with automatic flip below when near the top edge.
+ */
+function ActionTooltip({
+  label,
+  suppressed = false,
+  children,
+}: {
+  label: string;
+  suppressed?: boolean;
+  children: (props: {
+    ref: (node: HTMLElement | null) => void;
+    "aria-describedby"?: string;
+    onMouseEnter: () => void;
+    onMouseLeave: () => void;
+    onFocus: () => void;
+    onBlur: () => void;
+    onPointerDown: () => void;
+  }) => ReactNode;
+}) {
+  const tooltipId = useId();
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+
+  const clearDelay = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const hide = useCallback(() => {
+    clearDelay();
+    setOpen(false);
+  }, [clearDelay]);
+
+  useEffect(() => clearDelay, [clearDelay]);
+
+  useEffect(() => {
+    if (suppressed) hide();
+  }, [suppressed, hide]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") hide();
+    };
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, hide]);
+
+  useLayoutEffect(() => {
+    if (!open || suppressed) {
+      setCoords(null);
+      return;
+    }
+    const trigger = triggerRef.current;
+    const tip = tipRef.current;
+    if (!trigger || !tip) return;
+    const bounds = trigger.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth;
+    const left = Math.min(
+      Math.max(8, bounds.left + bounds.width / 2 - tipRect.width / 2),
+      viewportWidth - tipRect.width - 8,
+    );
+    const aboveTop = bounds.top - tipRect.height - 7;
+    const top = aboveTop >= 8 ? aboveTop : bounds.bottom + 7;
+    setCoords({ top, left });
+  }, [open, suppressed, label]);
+
+  const showDelayed = useCallback(() => {
+    if (suppressed) return;
+    clearDelay();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      setOpen(true);
+    }, 120);
+  }, [suppressed, clearDelay]);
+
+  const showOnFocus = useCallback(() => {
+    if (suppressed) return;
+    const node = triggerRef.current;
+    if (node?.matches?.(":focus-visible")) {
+      clearDelay();
+      setOpen(true);
+    }
+  }, [suppressed, clearDelay]);
+
+  return (
+    <>
+      {children({
+        ref: (node) => { triggerRef.current = node; },
+        "aria-describedby": open && !suppressed ? tooltipId : undefined,
+        onMouseEnter: showDelayed,
+        onMouseLeave: hide,
+        onFocus: showOnFocus,
+        onBlur: hide,
+        onPointerDown: hide,
+      })}
+      {open && !suppressed
+        ? createPortal(
+          <div
+            ref={tipRef}
+            id={tooltipId}
+            role="tooltip"
+            className="cm-tooltip"
+            style={{
+              top: coords?.top ?? 0,
+              left: coords?.left ?? 0,
+              visibility: coords ? "visible" : "hidden",
+            }}
+          >
+            {label}
+          </div>,
+          document.body,
+        )
+        : null}
+    </>
+  );
+}
+
 /**
  * A menu that floats above the stage. It is portalled and fixed so the
  * scrolling form never clips it, and it flips above its trigger when the
  * space below is short.
  */
 function FloatingMenu({ anchor, label, width, align = "start", onClose, children }: {
-  anchor: RefObject<HTMLElement | null>;
+  anchor: MenuAnchor;
   label: string;
   width: number;
   align?: "start" | "end";
@@ -230,10 +374,11 @@ function FloatingMenu({ anchor, label, width, align = "start", onClose, children
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const anchorNode = resolveMenuAnchor(anchor);
 
   useLayoutEffect(() => {
     const measure = () => {
-      const trigger = anchor.current;
+      const trigger = resolveMenuAnchor(anchor);
       const panel = menu.current;
       if (!trigger || !panel) return;
       const bounds = trigger.getBoundingClientRect();
@@ -258,18 +403,19 @@ function FloatingMenu({ anchor, label, width, align = "start", onClose, children
       window.removeEventListener("resize", measure);
       window.removeEventListener("scroll", measure, true);
     };
-  }, [anchor, width, align]);
+  }, [anchor, anchorNode, width, align]);
 
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (!menu.current?.contains(target) && !anchor.current?.contains(target)) onClose();
+      const trigger = resolveMenuAnchor(anchor);
+      if (!menu.current?.contains(target) && !trigger?.contains(target)) onClose();
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
       onClose();
-      anchor.current?.focus({ preventScroll: true });
+      resolveMenuAnchor(anchor)?.focus({ preventScroll: true });
     };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", escape, true);
@@ -285,7 +431,7 @@ function FloatingMenu({ anchor, label, width, align = "start", onClose, children
     const panel = menu.current;
     const target = panel?.querySelector<HTMLElement>("[data-autofocus]")
       ?? panel?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
-      ?? panel?.querySelector<HTMLElement>('[role="menuitemradio"]');
+      ?? panel?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)');
     target?.focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
   }, [placed]);
@@ -293,7 +439,7 @@ function FloatingMenu({ anchor, label, width, align = "start", onClose, children
   const moveFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     if (event.target instanceof HTMLInputElement && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
-    const items = Array.from(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not(:disabled)') ?? []);
+    const items = Array.from(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)') ?? []);
     if (!items.length) return;
     event.preventDefault();
     const index = items.indexOf(document.activeElement as HTMLElement);
@@ -492,7 +638,9 @@ function HistoryTile({
   item,
   onReuse,
   onUseAsReference,
-  onDismiss,
+  onOpenMenu,
+  menuOpen = false,
+  canOpenMenu = false,
   onOpen,
   onEnsure,
   canUseLoadingAsReference = false,
@@ -500,7 +648,9 @@ function HistoryTile({
   item: MediaHistoryItem;
   onReuse: (item: MediaHistoryItem) => void;
   onUseAsReference?: (item: MediaHistoryItem) => void;
-  onDismiss?: (item: MediaHistoryItem) => void;
+  onOpenMenu?: (item: MediaHistoryItem, anchor: HTMLElement) => void;
+  menuOpen?: boolean;
+  canOpenMenu?: boolean;
   onOpen: (item: MediaHistoryItem) => void;
   onEnsure?: (itemId: string) => void;
   canUseLoadingAsReference?: boolean;
@@ -583,27 +733,210 @@ function HistoryTile({
           </div>
         )}
         <span className="cm-tile-badge" aria-hidden="true"><KindIcon size={11} />{item.aspectRatio}</span>
-        {onDismiss && item.status !== "pending" ? (
-          <button type="button" className="cm-tile-dismiss" onClick={() => onDismiss(item)} aria-label={t("composerMode.dismiss")} title={t("composerMode.dismiss")}>
-            <X size={12} aria-hidden="true" />
-          </button>
+        {onOpenMenu && canOpenMenu && item.status !== "pending" ? (
+          <ActionTooltip label={t("composerMode.moreActions")} suppressed={menuOpen}>
+            {(tooltipProps) => (
+              <button
+                {...tooltipProps}
+                type="button"
+                className="cm-tile-more"
+                data-open={menuOpen || undefined}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label={t("composerMode.moreActions")}
+                onClick={(event) => onOpenMenu(item, event.currentTarget)}
+              >
+                <EllipsisVertical size={14} aria-hidden="true" />
+              </button>
+            )}
+          </ActionTooltip>
         ) : null}
       </div>
       <div className="cm-tile-foot">
         <p className="cm-tile-prompt" title={item.prompt}>{item.prompt}</p>
         <div className="cm-tile-actions">
-          <button type="button" className="cm-icon-button" onClick={() => onReuse(item)} aria-label={t("composerMode.reusePrompt")} title={t("composerMode.reusePrompt")}>
-            <CornerUpLeft size={14} aria-hidden="true" />
-          </button>
+          <ActionTooltip label={t("composerMode.reusePrompt")}>
+            {(tooltipProps) => (
+              <button {...tooltipProps} type="button" className="cm-icon-button" onClick={() => onReuse(item)} aria-label={t("composerMode.reusePrompt")}>
+                <CornerUpLeft size={14} aria-hidden="true" />
+              </button>
+            )}
+          </ActionTooltip>
           {canUseAsReference ? (
-            <button type="button" className="cm-icon-button" onClick={() => onUseAsReference?.(item)} aria-label={t("composerMode.useAsReference")} title={t("composerMode.useAsReference")}>
-              <ImagePlus size={14} aria-hidden="true" />
-            </button>
+            <ActionTooltip label={t("composerMode.useAsReference")}>
+              {(tooltipProps) => (
+                <button {...tooltipProps} type="button" className="cm-icon-button" onClick={() => onUseAsReference?.(item)} aria-label={t("composerMode.useAsReference")}>
+                  <ImagePlus size={14} aria-hidden="true" />
+                </button>
+              )}
+            </ActionTooltip>
           ) : null}
         </div>
       </div>
     </li>
   );
+}
+
+function TileActionsMenu({
+  anchor,
+  downloading,
+  canDownload,
+  canDelete,
+  onDownload,
+  onDelete,
+  onClose,
+}: {
+  anchor: HTMLElement;
+  downloading: boolean;
+  canDownload: boolean;
+  canDelete: boolean;
+  onDownload: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useChatLocale();
+  return (
+    <FloatingMenu anchor={anchor} label={t("composerMode.moreActions")} width={164} align="end" onClose={onClose}>
+      <button
+        type="button"
+        role="menuitem"
+        className="cm-menu-item cm-menu-action"
+        disabled={!canDownload || downloading}
+        onClick={() => { onClose(); onDownload(); }}
+      >
+        {downloading
+          ? <LoaderCircle size={14} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+          : <Download size={14} aria-hidden="true" />}
+        <span>{downloading ? t("composerMode.downloading") : t("composerMode.download")}</span>
+      </button>
+      {canDelete ? <div className="cm-menu-divider" role="separator" /> : null}
+      {canDelete ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="cm-menu-item cm-menu-action cm-menu-item-danger"
+          onClick={() => { onClose(); onDelete(); }}
+        >
+          <Trash2 size={14} aria-hidden="true" />
+          <span>{t("composerMode.delete")}</span>
+        </button>
+      ) : null}
+    </FloatingMenu>
+  );
+}
+
+function ComposerDeleteDialog({
+  item,
+  onCancel,
+  onConfirm,
+}: {
+  item: MediaHistoryItem;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useChatLocale();
+  const ref = useRef<HTMLDialogElement>(null);
+  const backdropPressed = useRef(false);
+  const titleId = useId();
+  const descriptionId = useId();
+  const KindIcon = KIND_ICON[item.kind];
+
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => { dialog?.close(); };
+  }, []);
+
+  const finish = (action: () => void) => {
+    ref.current?.close();
+    action();
+  };
+
+  const outside = (event: React.PointerEvent<HTMLDialogElement> | React.MouseEvent<HTMLDialogElement>) => {
+    if (event.target !== event.currentTarget) return false;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom;
+  };
+
+  return createPortal(
+    <dialog
+      ref={ref}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onCancel={(event) => {
+        event.preventDefault();
+        finish(onCancel);
+      }}
+      onPointerDown={(event) => { backdropPressed.current = outside(event); }}
+      onClick={(event) => { if (backdropPressed.current && outside(event)) finish(onCancel); }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const buttons = ref.current?.querySelectorAll<HTMLButtonElement>("button");
+        const first = buttons?.[0];
+        const last = buttons?.[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }}
+      className="no-drag glass-panel-solid shadow-glass-pop cm-delete-dialog"
+    >
+      <div className="cm-delete-header">
+        <span className="cm-delete-icon" aria-hidden="true"><Trash2 size={16} /></span>
+        <h2 id={titleId} className="cm-delete-title">
+          {t(item.kind === "video" ? "composerMode.deleteVideoTitle" : "composerMode.deleteImageTitle")}
+        </h2>
+      </div>
+      <div className="cm-delete-preview">
+        <div className="cm-delete-thumb">
+          {item.url ? (
+            item.kind === "video"
+              ? <video src={item.url} poster={item.posterUrl} muted playsInline preload="metadata" />
+              : <img src={item.url} alt="" draggable={false} />
+          ) : <KindIcon size={16} aria-hidden="true" />}
+        </div>
+        <div className="cm-delete-meta">
+          <p className="cm-delete-prompt" title={item.prompt}>{item.prompt}</p>
+          <span className="cm-delete-kind"><KindIcon size={11} aria-hidden="true" />{item.aspectRatio}</span>
+        </div>
+      </div>
+      <p id={descriptionId} className="cm-delete-body">
+        {t(item.kind === "video" ? "composerMode.deleteVideoBody" : "composerMode.deleteImageBody")}
+      </p>
+      <div className="cm-delete-actions">
+        <button type="button" autoFocus onClick={() => finish(onCancel)} className="cm-dialog-cancel">
+          {t("composerMode.cancel")}
+        </button>
+        <button type="button" onClick={() => finish(onConfirm)} className="cm-dialog-danger">
+          {t(item.kind === "video" ? "composerMode.deleteVideoConfirm" : "composerMode.deleteImageConfirm")}
+        </button>
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
+
+function downloadFilename(item: MediaHistoryItem, mimeType?: string): string {
+  const ext = mimeType === "video/mp4"
+    ? "mp4"
+    : mimeType === "image/jpeg"
+      ? "jpg"
+      : mimeType === "image/png"
+        ? "png"
+        : item.kind === "video" ? "mp4" : "png";
+  const slug = item.prompt
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const base = slug || `axiom-${item.kind}-${item.id.slice(-8)}`;
+  return `${base}.${ext}`;
 }
 
 function HistoryMoreFooter({
@@ -681,6 +1014,7 @@ export function ComposerModeView({
   onEnsureHistoryItem,
   onDismissHistoryItem,
   onLoadHistoryReference,
+  onLoadHistoryMedia,
   onRewritePrompt,
   onGenerate,
   supportedKinds,
@@ -722,7 +1056,7 @@ export function ComposerModeView({
     ?? preferredRewriteDefault
     ?? rewriteModels[0];
 
-  const [menu, setMenu] = useState<"rewrite-model" | "aspect" | null>(null);
+  const [menu, setMenu] = useState<"rewrite-model" | "aspect" | { kind: "tile"; itemId: string; anchor: HTMLElement } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const modelMenuAnchor = useRef<HTMLButtonElement>(null);
   const aspectAnchor = useRef<HTMLButtonElement>(null);
@@ -734,6 +1068,13 @@ export function ComposerModeView({
 
   const [sessionItems, setSessionItems] = useState<MediaHistoryItem[]>([]);
   const [preview, setPreview] = useState<MediaHistoryItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<MediaHistoryItem | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const downloadUrlsRef = useRef(new Map<string, string>());
+  useEffect(() => () => {
+    for (const url of downloadUrlsRef.current.values()) URL.revokeObjectURL(url);
+    downloadUrlsRef.current.clear();
+  }, []);
   const [previewFull, setPreviewFull] = useState<{ id: string; url: string } | null>(null);
   const onLoadHistoryReferenceRef = useRef(onLoadHistoryReference);
   onLoadHistoryReferenceRef.current = onLoadHistoryReference;
@@ -930,6 +1271,67 @@ export function ComposerModeView({
     }
   };
 
+  const downloadFromHistory = async (item: MediaHistoryItem) => {
+    if (downloadingId === item.id || item.status === "failed") return;
+    setDownloadingId(item.id);
+    try {
+      const loader = onLoadHistoryMedia ?? (item.kind === "image" ? onLoadHistoryReference : undefined);
+      let resolved: File | Blob | null = null;
+      if (loader) {
+        resolved = await loader(item);
+      }
+      if (!mounted.current) return;
+      let href: string | undefined;
+      let filename = downloadFilename(item, resolved?.type);
+      if (resolved) {
+        const previousUrl = downloadUrlsRef.current.get(item.id);
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+        href = URL.createObjectURL(resolved);
+        downloadUrlsRef.current.set(item.id, href);
+        if (resolved instanceof File && resolved.name) {
+          filename = downloadFilename(item, resolved.type);
+        }
+      } else if (item.url) {
+        href = item.url;
+      }
+      if (!href) return;
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = filename;
+      link.rel = "noopener";
+      link.click();
+    } catch {
+      // Download failed cleanly; keep UI responsive without corrupting state.
+    } finally {
+      if (mounted.current) setDownloadingId((current) => (current === item.id ? null : current));
+    }
+  };
+
+  const confirmDelete = (item: MediaHistoryItem) => {
+    setDeleteTarget(null);
+    const cachedDownloadUrl = downloadUrlsRef.current.get(item.id);
+    if (cachedDownloadUrl) {
+      URL.revokeObjectURL(cachedDownloadUrl);
+      downloadUrlsRef.current.delete(item.id);
+    }
+    if (preview?.id === item.id) {
+      setPreviewFull(null);
+      setPreview(null);
+    }
+    if (historyIds.has(item.id)) {
+      if (onDismissHistoryItem) void onDismissHistoryItem(item);
+    } else {
+      setSessionItems((current) => current.filter((own) => own.id !== item.id));
+    }
+  };
+
+  const activeTileMenu = useMemo(() => {
+    if (!menu || typeof menu !== "object" || menu.kind !== "tile") return null;
+    const item = items.find((entry) => entry.id === menu.itemId);
+    if (!item || item.status === "pending") return null;
+    return { item, anchor: menu.anchor };
+  }, [menu, items]);
+
   const enhanceTitle = !onRewritePrompt ? t("composerMode.enhanceUnavailable")
     : rewritingHere ? t("composerMode.stopEnhance")
       : missingPrompt ? t("composerMode.enhanceEmpty")
@@ -952,7 +1354,7 @@ export function ComposerModeView({
       window.removeEventListener("blur", resetDrag);
     };
   }, [kind, preview, resetDrag]);
-  const hasComposerFiles = (event: DragEvent<HTMLElement>) => !preview
+  const hasComposerFiles = (event: DragEvent<HTMLElement>) => !preview && !deleteTarget
     && event.currentTarget.contains(event.target as Node)
     && Boolean(event.dataTransfer?.types.includes("Files"));
 
@@ -989,7 +1391,7 @@ export function ComposerModeView({
         if (event.dataTransfer.files.length) addReferences(kind, Array.from(event.dataTransfer.files));
       }}
       onPaste={(event) => {
-        if (preview) return;
+        if (preview || deleteTarget) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest('[role="menu"]')) return;
         const files = clipboardFiles(event.clipboardData);
@@ -1126,9 +1528,8 @@ export function ComposerModeView({
               <ul className="cm-history-grid">
                 {items.map((item) => {
                   const isPersisted = historyIds.has(item.id);
-                  const dismiss = isPersisted
-                    ? (onDismissHistoryItem ? (entry: MediaHistoryItem) => void onDismissHistoryItem(entry) : undefined)
-                    : (entry: MediaHistoryItem) => setSessionItems((current) => current.filter((own) => own.id !== entry.id));
+                  const canDelete = isPersisted ? Boolean(onDismissHistoryItem) : true;
+                  const canDownload = item.status !== "failed" && (Boolean(item.url) || Boolean(onLoadHistoryMedia) || (item.kind === "image" && Boolean(onLoadHistoryReference)));
                   return (
                     <HistoryTile
                       key={item.id}
@@ -1136,7 +1537,15 @@ export function ComposerModeView({
                       onReuse={reuse}
                       onOpen={setPreview}
                       onUseAsReference={(entry) => void addFromHistory(entry)}
-                      onDismiss={dismiss}
+                      canOpenMenu={canDownload || canDelete}
+                      menuOpen={activeTileMenu?.item.id === item.id}
+                      onOpenMenu={(entry, anchor) => {
+                        setMenu((current) => (
+                          current && typeof current === "object" && current.kind === "tile" && current.itemId === entry.id
+                            ? null
+                            : { kind: "tile", itemId: entry.id, anchor }
+                        ));
+                      }}
                       onEnsure={isPersisted ? onEnsureHistoryItem : undefined}
                       canUseLoadingAsReference={isPersisted && Boolean(onLoadHistoryReference)}
                     />
@@ -1169,6 +1578,29 @@ export function ComposerModeView({
         </section>
       </div>
       </div>
+      {activeTileMenu ? (
+        <TileActionsMenu
+          anchor={activeTileMenu.anchor}
+          downloading={downloadingId === activeTileMenu.item.id}
+          canDownload={
+            activeTileMenu.item.status !== "failed"
+            && (Boolean(activeTileMenu.item.url)
+              || Boolean(onLoadHistoryMedia)
+              || (activeTileMenu.item.kind === "image" && Boolean(onLoadHistoryReference)))
+          }
+          canDelete={historyIds.has(activeTileMenu.item.id) ? Boolean(onDismissHistoryItem) : true}
+          onDownload={() => void downloadFromHistory(activeTileMenu.item)}
+          onDelete={() => setDeleteTarget(activeTileMenu.item)}
+          onClose={closeMenu}
+        />
+      ) : null}
+      {deleteTarget ? (
+        <ComposerDeleteDialog
+          item={deleteTarget}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => confirmDelete(deleteTarget)}
+        />
+      ) : null}
       {preview?.url ? (
         <ImagePreviewDialog
           name={preview.prompt}

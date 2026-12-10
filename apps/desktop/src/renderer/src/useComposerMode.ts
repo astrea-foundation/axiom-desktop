@@ -322,17 +322,26 @@ export function useComposerMode(params: {
     }
   }, []);
 
-  const onLoadHistoryReference = useCallback(async (item: MediaHistoryItem): Promise<File | null> => {
+  const readFullHistoryFile = useCallback(async (item: MediaHistoryItem, prefix: string): Promise<File | null> => {
     const api = window.axiomDesktop?.agent;
     if (!api?.readComposerAssetBytes) return null;
     const record = recordsRef.current.find((entry) => entry.meta.id === item.id);
     if (!record) return null;
     const { bytes, mimeType } = await api.readComposerAssetBytes(record.meta.id, record.meta.sha256);
-    if (!VALID_REF_TYPES.has(mimeType)) return null;
-    const ext = mimeType === "image/jpeg" ? "jpg" : "png";
+    const ext = mimeType === "video/mp4" ? "mp4" : mimeType === "image/jpeg" ? "jpg" : "png";
     const copy = new Uint8Array(bytes);
-    return new File([copy], `reference-${record.meta.id}.${ext}`, { type: mimeType });
+    return new File([copy], `${prefix}-${record.meta.id}.${ext}`, { type: mimeType });
   }, []);
+
+  const onLoadHistoryMedia = useCallback(async (item: MediaHistoryItem): Promise<File | null> => {
+    return readFullHistoryFile(item, "axiom");
+  }, [readFullHistoryFile]);
+
+  const onLoadHistoryReference = useCallback(async (item: MediaHistoryItem): Promise<File | null> => {
+    const file = await readFullHistoryFile(item, "reference");
+    if (!file || !VALID_REF_TYPES.has(file.type)) return null;
+    return file;
+  }, [readFullHistoryFile]);
 
   const history: MediaHistoryItem[] = useMemo(() => records.map((entry) => ({
     id: entry.meta.id,
@@ -368,6 +377,7 @@ export function useComposerMode(params: {
     onEnsureHistoryItem,
     onDismissHistoryItem,
     onLoadHistoryReference,
+    onLoadHistoryMedia,
     onRewritePrompt: connected && hasBridge ? onRewritePrompt : undefined,
     onGenerate: connected && hasBridge ? onGenerate : undefined,
     supportedKinds,
