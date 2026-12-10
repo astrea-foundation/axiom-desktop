@@ -75,6 +75,26 @@ export function proofGroups(evidence: SecurityEvidence) {
       passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
     }));
   }
+  if (evidence.attestationProtocol === "axiom-snp-nvidia-v1") {
+    return [
+      { title: "Hardware evidence", explanation: "This device locally verified the worker’s AMD SEV-SNP CPU and NVIDIA confidential GPU evidence.", names: ["AMD SEV-SNP", "NVIDIA confidential GPU"] },
+      { title: "Workload and model", explanation: "The measured workload image, worker encryption keys, and served model inventory match the verified release.", names: ["Measured workload and worker keys", "Verified model inventory"] },
+      { title: "Freshness", explanation: "A CPU-bound TLS certificate and bounded lease keep the verified worker connection fresh.", names: ["CPU-bound TLS certificate"] },
+    ].map((group) => ({ ...group,
+      checks: evidence.checks.filter((check) => group.names.includes(check.name)),
+      passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
+    }));
+  }
+  if (evidence.attestationProtocol === "chutes-intel-tdx-nvidia-v1") {
+    return [
+      { title: "Hardware evidence", explanation: "The verified gateway checked the worker’s Intel TDX CPU and NVIDIA GPU evidence.", names: ["Intel TDX", "NVIDIA GPU evidence"] },
+      { title: "Workload", explanation: "The measured Chutes guest matches the verified release measurements.", names: ["Chutes guest measurements"] },
+      { title: "Freshness", explanation: "A fresh ML-KEM recipient key and bounded lease protect this request.", names: ["Fresh ML-KEM recipient key"] },
+    ].map((group) => ({ ...group,
+      checks: evidence.checks.filter((check) => group.names.includes(check.name)),
+      passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
+    }));
+  }
   const nearSession = evidence.attestationProtocol === "near-tdx-nvidia-v2";
   if (!nearSession && evidence.attestationProtocol !== "near-tdx-nvidia-v1") return [];
   return [

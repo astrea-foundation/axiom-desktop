@@ -741,7 +741,7 @@ impl DirectProvider {
         &self,
         client: &DirectClient,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<VerifiedWorker> {
         let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct image preflight failed");
             if e.is::<CapacityUnavailable>() {
@@ -757,14 +757,14 @@ impl DirectProvider {
             )
             .into());
         }
-        Ok(())
+        Ok(worker)
     }
 
     async fn prepare_video_worker(
         &self,
         client: &DirectClient,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<VerifiedWorker> {
         let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct video preflight failed");
             if e.is::<CapacityUnavailable>() {
@@ -780,7 +780,7 @@ impl DirectProvider {
             )
             .into());
         }
-        Ok(())
+        Ok(worker)
     }
     async fn generate(
         &self,
@@ -879,12 +879,12 @@ impl DirectProvider {
             let updates = progress.clone();
             async move {
                 let prepare = self.prepare_image_worker(&client, cancel);
-                match image_queue_deadline {
+                let _worker = match image_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
                         .map_err(|_| CapacityUnavailable::QueuedImage)??,
                     None => prepare.await?,
-                }
+                };
                 anyhow::ensure!(
                     policy.is_valid_at(now()),
                     "trust policy expired before image dispatch"
@@ -1126,12 +1126,12 @@ impl DirectProvider {
             let updates = progress.clone();
             async move {
                 let prepare = self.prepare_video_worker(&client, cancel);
-                match video_queue_deadline {
+                let _worker = match video_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
                         .map_err(|_| CapacityUnavailable::QueuedVideo)??,
                     None => prepare.await?,
-                }
+                };
                 anyhow::ensure!(
                     policy.is_valid_at(now()),
                     "trust policy expired before video dispatch"
@@ -1496,7 +1496,8 @@ impl SecureProvider for DirectProvider {
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
         let runtime = self.image_runtime(policy)?;
         let (_, client) = self.active_client().await?;
-        self.prepare_image_worker(&client, &cancel)
+        let _worker = self
+            .prepare_image_worker(&client, &cancel)
             .await
             .map_err(|error| image_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -1519,7 +1520,8 @@ impl SecureProvider for DirectProvider {
     ) -> Result<axiom_inference::VideoRuntimePolicy> {
         let runtime = self.video_runtime(policy)?;
         let (_, client) = self.active_client().await?;
-        self.prepare_video_worker(&client, &cancel)
+        let _worker = self
+            .prepare_video_worker(&client, &cancel)
             .await
             .map_err(|error| video_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -1532,6 +1534,42 @@ impl SecureProvider for DirectProvider {
         cancel: CancellationToken,
     ) -> Result<crate::GeneratedVideo> {
         self.generate_video(policy, request, progress, cancel).await
+    }
+    async fn verify_image_security(
+        &self,
+        policy: &TrustPolicy,
+        refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        let _ = self.image_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        if refresh {
+            client.invalidate().await;
+        }
+        let worker = self
+            .prepare_image_worker(&client, &cancel)
+            .await
+            .map_err(|error| image_error(error, cancel.is_cancelled()))?;
+        let model = media_model_info(&cfg, IMAGE_MODEL, "Image generation");
+        Ok(evidence(&model, policy, &worker, worker.public_evidence()))
+    }
+    async fn verify_video_security(
+        &self,
+        policy: &TrustPolicy,
+        refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        let _ = self.video_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        if refresh {
+            client.invalidate().await;
+        }
+        let worker = self
+            .prepare_video_worker(&client, &cancel)
+            .await
+            .map_err(|error| video_error(error, cancel.is_cancelled()))?;
+        let model = media_model_info(&cfg, VIDEO_MODEL, "Video generation");
+        Ok(evidence(&model, policy, &worker, worker.public_evidence()))
     }
     fn id(&self) -> &'static str {
         ID

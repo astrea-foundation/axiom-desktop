@@ -5622,6 +5622,9 @@
       "properties": {
         "modelId": {
           "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
         }
       },
       "required": [

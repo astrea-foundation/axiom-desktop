@@ -403,8 +403,8 @@ export class AgentSidecar {
     return this.requireClient().logout();
   }
 
-  prewarmSecurity(modelId: string) {
-    return this.requireClient().prewarmSecurity(modelId);
+  prewarmSecurity(modelId: string, refresh = false) {
+    return this.requireClient().prewarmSecurity(modelId, refresh ? { refresh: true } : undefined);
   }
 
   ensureSecurity(sessionId: string) {

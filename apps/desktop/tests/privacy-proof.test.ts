@@ -130,12 +130,51 @@ test("rate limits and reply bookkeeping do not change the environment badge", ()
 
 test("report explanations cover the recipient environment without reply verdicts", () => {
   const report = securityEvidence();
-  for (const protocol of ["near-tdx-nvidia-v1", "near-tdx-nvidia-v2", "tinfoil-snp-sigstore-v1", "axiom-gateway-v2"]) {
+  for (const protocol of ["near-tdx-nvidia-v1", "near-tdx-nvidia-v2", "tinfoil-snp-sigstore-v1", "axiom-gateway-v2", "axiom-snp-nvidia-v1", "chutes-intel-tdx-nvidia-v1"]) {
     report.attestationProtocol = protocol;
     for (const group of proofGroups(report)) {
       assert.doesNotMatch(group.explanation, /repl(?:y|ies)|stream order|completion/i);
     }
   }
+});
+
+test("AstreaAI Direct media proof groups verify AMD SEV-SNP, NVIDIA GPU, workload, and TLS checks", () => {
+  const report = {
+    ...securityEvidence(),
+    providerId: "axiom-direct",
+    modelId: "direct:image-generation",
+    attestationProtocol: "axiom-snp-nvidia-v1",
+    checks: [
+      { name: "AMD SEV-SNP", detail: "verified", passed: true },
+      { name: "NVIDIA confidential GPU", detail: "verified", passed: true },
+      { name: "Measured workload and worker keys", detail: "verified", passed: true },
+      { name: "Verified model inventory", detail: "verified", passed: true },
+      { name: "CPU-bound TLS certificate", detail: "verified", passed: true },
+    ],
+  };
+  const groups = proofGroups(report);
+  assert.equal(groups.length, 3);
+  assert.ok(groups.every((group) => group.passed));
+  report.checks = report.checks.filter((check) => check.name !== "NVIDIA confidential GPU");
+  assert.equal(proofGroups(report)[0]!.passed, false);
+});
+
+test("Chutes media proof groups cover TDX/GPU, guest measurements, and ML-KEM key", () => {
+  const report = {
+    ...securityEvidence(),
+    providerId: "chutes",
+    modelId: "chutes:qwen-image-2512",
+    attestationProtocol: "chutes-intel-tdx-nvidia-v1",
+    checks: [
+      { name: "Intel TDX", detail: "UpToDate", passed: true },
+      { name: "NVIDIA GPU evidence", detail: "verified", passed: true },
+      { name: "Chutes guest measurements", detail: "matched", passed: true },
+      { name: "Fresh ML-KEM recipient key", detail: "verified", passed: true },
+    ],
+  };
+  const groups = proofGroups(report);
+  assert.equal(groups.length, 3);
+  assert.ok(groups.every((group) => group.passed));
 });
 
 test("selected reports renew before expiry without extending their lease", () => {

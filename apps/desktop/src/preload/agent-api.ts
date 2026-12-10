@@ -113,7 +113,7 @@ export interface AgentApi {
   nativeLoginCancel: (loginId: string) => Promise<AccountStatusResponse>;
   openAccountPortal: (section?: "subscriptions") => Promise<void>;
   logout: () => Promise<AccountStatusResponse>;
-  prewarmSecurity: (modelId: string) => Promise<VerifySecurityResponse>;
+  prewarmSecurity: (modelId: string, refresh?: boolean) => Promise<VerifySecurityResponse>;
   ensureSecurity: (sessionId: string) => Promise<VerifySecurityResponse>;
   verifySecurity: (sessionId: string, acceptOutdatedTee?: boolean, modelId?: string) => Promise<VerifySecurityResponse>;
   compact: (sessionId: string, focus?: string) => Promise<CompactResponse>;
@@ -407,7 +407,7 @@ export const agentApi: AgentApi = {
   nativeLoginCancel: (loginId) => invoke("native-login-cancel", loginId),
   openAccountPortal: (section) => invoke("account-open", section),
   logout: () => invoke("logout"),
-  prewarmSecurity: (modelId) => invoke("security-prewarm", modelId),
+  prewarmSecurity: (modelId, refresh) => refresh ? invoke("security-prewarm", modelId, true) : invoke("security-prewarm", modelId),
   ensureSecurity: (sessionId) => invoke("security-ensure", sessionId),
   verifySecurity: (sessionId, acceptOutdatedTee, modelId) => invoke("security-verify", sessionId, acceptOutdatedTee, modelId),
   compact: (sessionId, focus) => invoke("compact", sessionId, focus),

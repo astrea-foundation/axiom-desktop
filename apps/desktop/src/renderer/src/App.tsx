@@ -2,10 +2,11 @@ import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { isChatPreparation } from "@axiom/chat-core/account";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ProviderModel } from "@axiom/chat-core/types";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
 import { ChatView } from "./components/ChatView";
-import { BackToChatButton, ComposerModeView } from "./components/ComposerModeView";
+import { BackToChatButton, ComposerModeView, type MediaKind } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
@@ -32,6 +33,7 @@ import { isMac, MAC_TRAFFIC_LIGHT_INSET_CLASS, useFullScreen } from "./lib/windo
 import { useDesktopUpdates } from "./useDesktopUpdates";
 import { useChatFileDrop } from "./useChatFileDrop";
 import { useComposerMode } from "./useComposerMode";
+import { useHeaderSecurity } from "./useHeaderSecurity";
 
 import { useConversationNavigation } from "./useConversationNavigation";
 import { useConversations } from "./useConversations";
@@ -41,6 +43,39 @@ import { useNativeAccount } from "./useNativeAccount";
 import { PROOF_IDLE_AFTER_MS } from "./privacyProof";
 
 const SIDEBAR_WIDTH = 260;
+
+const COMPOSER_MEDIA_MODELS: Record<MediaKind, { id: string; model: ProviderModel }> = {
+  image: {
+    id: "direct:image-generation",
+    model: {
+      id: "direct:image-generation",
+      label: "Image generation · AstreaAI",
+      shortLabel: "Image generation",
+      providerId: "axiom-direct",
+      providerLabel: "AstreaAI",
+      model: "direct:image-generation",
+      supportedReasoningEfforts: [],
+      inputPriceMicrousdPerMillionTokens: null,
+      outputPriceMicrousdPerMillionTokens: null,
+      supportsImages: true,
+    },
+  },
+  video: {
+    id: "direct:video-generation",
+    model: {
+      id: "direct:video-generation",
+      label: "Video generation · AstreaAI",
+      shortLabel: "Video generation",
+      providerId: "axiom-direct",
+      providerLabel: "AstreaAI",
+      model: "direct:video-generation",
+      supportedReasoningEfforts: [],
+      inputPriceMicrousdPerMillionTokens: null,
+      outputPriceMicrousdPerMillionTokens: null,
+      supportsImages: true,
+    },
+  },
+};
 
 export function App() {
   const { locale, t } = useChatLocale();
@@ -60,6 +95,7 @@ export function App() {
   // Composer mode takes the whole window: the sidebar slides away and the chat underneath keeps its place.
   const [composerMode, setComposerMode] = useState(false);
   const [composerMounted, setComposerMounted] = useState(false);
+  const [composerKind, setComposerKind] = useState<MediaKind>("image");
   const sidebarVisible = sidebarOpen && !composerMode;
   const composerFocusTarget = useRef<string | null>(null);
   const switchComposerMode = useCallback((next: boolean) => {
@@ -100,7 +136,83 @@ export function App() {
     ensureThreadLoaded, loadThread, showWelcome, reviseMessage, continueReply, submitDraft, stopStream, deleteThread, deleteAllThreads,
     messageQueue, threadLoads } = conversations;
   const selectedModel = modelId || models[0]?.id;
-  const canPrewarm = !updates.state?.firstLaunch && !accountScreenOpen && !accountPreparing && (surface === "welcome" || surface === "thread")
+  const preparation = threadPreparation?.accountId === billingAccountId
+    && threadPreparation?.runtimeId === agentState.runtimeInstanceId
+    && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
+  const errorNotice = uiError ? { source: "ui", text: uiError }
+    : webAccess.error ? { source: "web", text: webAccess.error }
+    : agentState.error ? { source: "agent", text: agentState.error }
+    : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
+  const fileDrop = useChatFileDrop(
+    !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
+    attachmentDraft.attachmentScope + surface,
+    (files) => void attachmentDraft.addFiles(files),
+  );
+  const composer = useComposerMode({
+    active: composerMode && !accountPreparing,
+    connected: agentState.connected,
+    accountScope: agentAccountScope,
+    defaultModelId: modelId || models[0]?.id || "",
+  });
+  const headerSecurity = useHeaderSecurity({
+    scopeKey: `${agentAccountScope}:${agentState.runtimeInstanceId ?? ""}:${connectionContext.revision}`,
+    connected: agentState.connected && agentState.account?.state === "valid" && !requiresSignIn,
+  });
+  const activeThreadModelId = selectedModel ?? "";
+  const activeThreadModel = models.find((model) => model.id === activeThreadModelId);
+  const badgeBlockedReason = !agentState.connected
+    ? "Reconnect to refresh verification"
+    : requiresSignIn
+      ? "Sign in to refresh verification"
+      : undefined;
+  const headerBadge = !composerMode && !accountPreparing && surface === "thread" && !preparation && activeSession
+    ? {
+      session: activeSession,
+      model: activeThreadModel,
+      modelId: activeThreadModelId,
+      webEnabled: webAccess.enabled,
+      mcpServers: agentControl?.mcpServers,
+      selectedMcpTools: agentControl?.selection.mcpTools,
+      disabledReason: badgeBlockedReason,
+      onEnsure: async () => {
+        if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
+        await window.axiomDesktop.agent.ensureSecurity(activeThreadId);
+      },
+      onVerify: async () => {
+        if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
+        await window.axiomDesktop.agent.verifySecurity(activeThreadId);
+      },
+    }
+    : !composerMode && !accountPreparing && !updates.state?.firstLaunch && surface === "welcome" && !preparation && activeThreadModelId
+      ? {
+        session: headerSecurity.sessionFor(activeThreadModelId, `welcome:${activeThreadModelId}`),
+        model: activeThreadModel,
+        modelId: activeThreadModelId,
+        webEnabled: webAccess.enabled,
+        mcpServers: agentControl?.mcpServers,
+        selectedMcpTools: agentControl?.selection.mcpTools,
+        disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
+        onEnsure: () => headerSecurity.ensure(activeThreadModelId),
+        onVerify: () => headerSecurity.verify(activeThreadModelId),
+      }
+      : composerMode && !accountPreparing && !updates.state?.firstLaunch && composer.supportedKinds?.[composerKind] === true
+        ? (() => {
+          const media = COMPOSER_MEDIA_MODELS[composerKind];
+          return {
+            session: headerSecurity.sessionFor(media.id, `composer:${composerKind}`),
+            model: media.model,
+            modelId: media.id,
+            webEnabled: false,
+            mcpServers: undefined,
+            selectedMcpTools: undefined,
+            disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
+            onEnsure: () => headerSecurity.ensure(media.id),
+            onVerify: () => headerSecurity.verify(media.id),
+          };
+        })()
+        : null;
+  const canPrewarm = !updates.state?.firstLaunch && !accountScreenOpen && !accountPreparing && !headerBadge
+    && (surface === "welcome" || surface === "thread")
     && agentState.connected && agentState.account?.state === "valid" && !requiresSignIn;
   useEffect(() => {
     if (!canPrewarm || !selectedModel) return;
@@ -136,24 +248,6 @@ export function App() {
       window.removeEventListener("online", wake);
     };
   }, [canPrewarm, selectedModel, billingAccountId, agentState.runtimeInstanceId, connectionContext.revision]);
-  const preparation = threadPreparation?.accountId === billingAccountId
-    && threadPreparation?.runtimeId === agentState.runtimeInstanceId
-    && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
-  const errorNotice = uiError ? { source: "ui", text: uiError }
-    : webAccess.error ? { source: "web", text: webAccess.error }
-    : agentState.error ? { source: "agent", text: agentState.error }
-    : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
-  const fileDrop = useChatFileDrop(
-    !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
-    attachmentDraft.attachmentScope + surface,
-    (files) => void attachmentDraft.addFiles(files),
-  );
-  const composer = useComposerMode({
-    active: composerMode && !accountPreparing,
-    connected: agentState.connected,
-    accountScope: agentAccountScope,
-    defaultModelId: modelId || models[0]?.id || "",
-  });
   useEffect(() => {
     setComposerMounted(false);
     setComposerMode(false);
@@ -365,24 +459,18 @@ export function App() {
               })() : null}
             </div>
             <div className="no-drag flex shrink-0 items-center gap-2 pr-1">
-              {!composerMode && !accountPreparing && surface === "thread" && !preparation && activeSession ? (
+              {headerBadge ? (
                 <TeeVerificationBadge
-                  key={JSON.stringify([agentAccountScope, activeSession.sessionId, modelId || models[0]?.id || ""])}
-                  session={activeSession}
-                  model={models.find((model) => model.id === (modelId || models[0]?.id || ""))}
-                  modelId={modelId || models[0]?.id || ""}
-                  webEnabled={webAccess.enabled}
-                  mcpServers={agentControl?.mcpServers}
-                  selectedMcpTools={agentControl?.selection.mcpTools}
-                  disabledReason={!agentState.connected ? "Reconnect to refresh verification" : requiresSignIn ? "Sign in to refresh verification" : undefined}
-                  onEnsure={async () => {
-                    if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
-                    await window.axiomDesktop.agent.ensureSecurity(activeThreadId);
-                  }}
-                  onVerify={async () => {
-                    if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
-                    await window.axiomDesktop.agent.verifySecurity(activeThreadId);
-                  }}
+                  key={JSON.stringify([agentAccountScope, headerBadge.session.sessionId, headerBadge.modelId])}
+                  session={headerBadge.session}
+                  model={headerBadge.model}
+                  modelId={headerBadge.modelId}
+                  webEnabled={headerBadge.webEnabled}
+                  mcpServers={headerBadge.mcpServers}
+                  selectedMcpTools={headerBadge.selectedMcpTools}
+                  disabledReason={headerBadge.disabledReason}
+                  onEnsure={headerBadge.onEnsure}
+                  onVerify={headerBadge.onVerify}
                 />
               ) : null}
               <UpdateNotice
@@ -443,6 +531,7 @@ export function App() {
                   supportedKinds={composer.supportedKinds}
                   aspectRatios={composer.aspectRatios}
                   priceLabels={composer.priceLabels}
+                  onKindChange={setComposerKind}
                 />
               </div>
             ) : null}

@@ -1604,6 +1604,7 @@ export interface ApiKeyRevokeResponse {
  */
 export interface PrewarmSecurityRequest {
   modelId: string;
+  refresh?: boolean;
   [k: string]: unknown;
 }
 export interface VerifySecurityRequest {

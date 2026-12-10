@@ -418,3 +418,59 @@ test("Tile buttons show hover tooltips, 3-dots menu supports full-res Download a
     await page.close();
   }
 });
+
+test("Enhance failure surfaces actionable error detail, clears on model switch or edit, and tab changes report onKindChange", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const base = new URL(origin);
+    if (url.origin === base.origin && url.pathname === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="dark"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (route.request().url().startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Prompt").fill("a whale maid running");
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.evaluate(() => (window as any).__composerTest.failRewrite(
+      "Error invoking remote method 'agent:composer-rewrite': Error: The provider's security evidence failed verification. See verification diagnostics.",
+    ));
+    const alert = page.getByRole("alert");
+    await alert.waitFor();
+    const alertText = await alert.innerText();
+    assert.match(alertText, /Couldn’t rewrite the prompt\. Your original is unchanged\./);
+    assert.match(alertText, /The provider's security evidence failed verification\./);
+    assert.doesNotMatch(alertText, /Error invoking remote method/);
+
+    // Switching rewrite model clears stale rewrite error.
+    await page.getByRole("button", { name: "Choose the rewrite model", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: /DeepSeek V4\.1 Flash/ }).click();
+    assert.equal(await page.getByRole("alert").count(), 0);
+
+    // Re-trigger error and confirm editing prompt also clears it.
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.evaluate(() => (window as any).__composerTest.failRewrite("Retry after temporary failure"));
+    await page.getByRole("alert").waitFor();
+    await page.getByLabel("Prompt").fill("a whale maid running faster");
+    assert.equal(await page.getByRole("alert").count(), 0);
+
+    // Tab changes invoke onKindChange cleanly.
+    await page.getByRole("tab", { name: "Video" }).click();
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.kinds().at(-1)), "video");
+    await page.getByRole("tab", { name: "Image" }).click();
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.kinds().at(-1)), "image");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

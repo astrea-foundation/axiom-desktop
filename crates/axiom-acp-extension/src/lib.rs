@@ -1712,6 +1712,8 @@ pub struct VerifySecurityRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PrewarmSecurityRequest {
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]

@@ -404,6 +404,41 @@ impl SecureAxiomProvider {
         .map_err(map_secure_error)?;
         Ok((client, model, session))
     }
+
+    async fn verify_model_evidence(
+        &self,
+        model_id: &str,
+        cancellation: CancellationToken,
+        purpose: VerificationPurpose,
+    ) -> Result<ProviderSecurityVerification> {
+        let refresh = matches!(purpose, VerificationPurpose::Refresh);
+        let evidence = if model_id == axiom_secure_client::ASTREAAI_IMAGE_MODEL {
+            self.client(&cancellation)
+                .await?
+                .verify_image_security(refresh, cancellation)
+                .await
+                .map_err(map_secure_error)?
+        } else if model_id == axiom_secure_client::ASTREAAI_VIDEO_MODEL {
+            self.client(&cancellation)
+                .await?
+                .verify_video_security(refresh, cancellation)
+                .await
+                .map_err(map_secure_error)?
+        } else {
+            let (_, _, session) = self
+                .establish_verified(model_id, None, cancellation, purpose)
+                .await?;
+            session.evidence().clone()
+        };
+        Ok(ProviderSecurityVerification {
+            state: if evidence.state == axiom_secure_client::SecurityState::Degraded {
+                ProviderSecurityState::Degraded
+            } else {
+                ProviderSecurityState::Verified
+            },
+            evidence: Some(evidence),
+        })
+    }
 }
 
 impl std::fmt::Debug for SecureAxiomProvider {
@@ -606,17 +641,8 @@ impl InferenceProvider for SecureAxiomProvider {
         model: &str,
         cancellation: CancellationToken,
     ) -> Result<ProviderSecurityVerification> {
-        let (_, _, session) = self
-            .establish_verified(model, None, cancellation, VerificationPurpose::Refresh)
-            .await?;
-        Ok(ProviderSecurityVerification {
-            state: if session.evidence().state == axiom_secure_client::SecurityState::Degraded {
-                ProviderSecurityState::Degraded
-            } else {
-                ProviderSecurityState::Verified
-            },
-            evidence: Some(session.evidence().clone()),
-        })
+        self.verify_model_evidence(model, cancellation, VerificationPurpose::Refresh)
+            .await
     }
 
     async fn prewarm_security(
@@ -624,17 +650,8 @@ impl InferenceProvider for SecureAxiomProvider {
         model: &str,
         cancellation: CancellationToken,
     ) -> Result<ProviderSecurityVerification> {
-        let (_, _, session) = self
-            .establish_verified(model, None, cancellation, VerificationPurpose::Prewarm)
-            .await?;
-        Ok(ProviderSecurityVerification {
-            state: if session.evidence().state == axiom_secure_client::SecurityState::Degraded {
-                ProviderSecurityState::Degraded
-            } else {
-                ProviderSecurityState::Verified
-            },
-            evidence: Some(session.evidence().clone()),
-        })
+        self.verify_model_evidence(model, cancellation, VerificationPurpose::Prewarm)
+            .await
     }
 
     async fn stream(

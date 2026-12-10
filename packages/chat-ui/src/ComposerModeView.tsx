@@ -178,6 +178,7 @@ export interface ComposerModeViewProps {
   /** Exact price text from the host's pricing, such as "$0.50". Omitted when unknown. */
   priceLabels?: Partial<Record<MediaKind, string>>;
   aspectRatios?: Partial<Record<MediaKind, readonly string[]>>;
+  onKindChange?: (kind: MediaKind) => void;
 }
 
 interface Reference {
@@ -1002,6 +1003,16 @@ export function BackToChatButton({ onClick, className }: { onClick: () => void; 
 
 const emptyDraft = (aspectRatio: string): Draft => ({ prompt: "", references: [], aspectRatio, beforeRewrite: null, notice: null });
 
+function cleanRewriteError(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const cleaned = error.message
+    .trim()
+    .replace(/^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?/i, "")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 240 ? `${cleaned.slice(0, 239).trimEnd()}…` : cleaned;
+}
+
 export function ComposerModeView({
   models,
   defaultRewriteModelId,
@@ -1020,6 +1031,7 @@ export function ComposerModeView({
   supportedKinds,
   priceLabels = {},
   aspectRatios = {},
+  onKindChange,
 }: ComposerModeViewProps) {
   const { t } = useChatLocale();
   const idPrefix = useId();
@@ -1029,6 +1041,9 @@ export function ComposerModeView({
     video: aspectRatios.video?.length ? aspectRatios.video : COMPOSER_VIDEO_ASPECT_RATIOS,
   };
   const [kind, setKind] = useState<MediaKind>("image");
+  useEffect(() => {
+    onKindChange?.(kind);
+  }, [kind, onKindChange]);
   const [drafts, setDrafts] = useState<Record<MediaKind, Draft>>(() => ({
     image: emptyDraft(ratios.image.includes("1:1") ? "1:1" : ratios.image[0]!),
     video: emptyDraft(ratios.video.includes("1:1") ? "1:1" : ratios.video[0]!),
@@ -1063,7 +1078,7 @@ export function ComposerModeView({
   const promptField = useRef<HTMLTextAreaElement>(null);
 
   const [rewriting, setRewriting] = useState<{ kind: MediaKind; original: string; controller: AbortController } | null>(null);
-  const [rewriteError, setRewriteError] = useState<MediaKind | null>(null);
+  const [rewriteError, setRewriteError] = useState<{ kind: MediaKind; detail?: string } | null>(null);
   const rewritingHere = rewriting?.kind === kind;
 
   const [sessionItems, setSessionItems] = useState<MediaHistoryItem[]>([]);
@@ -1192,10 +1207,10 @@ export function ComposerModeView({
       if (controller.signal.aborted) return;
       const rewritten = result.trim();
       updateDraft(target, { prompt: rewritten || original, beforeRewrite: rewritten && rewritten !== original ? original : null });
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
       updateDraft(target, { prompt: original });
-      setRewriteError(target);
+      setRewriteError({ kind: target, detail: cleanRewriteError(error) });
     } finally {
       setRewriting((current) => current?.controller === controller ? null : current);
     }
@@ -1446,7 +1461,7 @@ export function ComposerModeView({
                 aria-busy={rewritingHere || undefined}
                 maxLength={8192}
                 placeholder={t(`composerMode.${kind}Placeholder`)}
-                onChange={(event) => { updateDraft(kind, { prompt: event.target.value, beforeRewrite: null }); if (rewriteError === kind) setRewriteError(null); }}
+                onChange={(event) => { updateDraft(kind, { prompt: event.target.value, beforeRewrite: null }); if (rewriteError?.kind === kind) setRewriteError(null); }}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void generate(); }
@@ -1480,10 +1495,15 @@ export function ComposerModeView({
                 ) : null}
                 <span className="cm-prompt-count" aria-hidden="true">{draft.prompt.length ? draft.prompt.length.toLocaleString() : ""}</span>
               </div>
-              {rewriteError === kind ? <p className="cm-notice" role="alert"><TriangleAlert size={12} aria-hidden="true" />{t("composerMode.enhanceFailed")}</p> : null}
+              {rewriteError?.kind === kind ? (
+                <p className="cm-notice" role="alert">
+                  <TriangleAlert size={12} aria-hidden="true" />
+                  {rewriteError.detail ? `${t("composerMode.enhanceFailed")} ${rewriteError.detail}` : t("composerMode.enhanceFailed")}
+                </p>
+              ) : null}
               {menu === "rewrite-model" ? (
                 <RewriteModelMenu anchor={modelMenuAnchor} models={rewriteModels} selectedId={rewriteModel?.id ?? ""}
-                  onSelect={setChosenRewriteModelId} onClose={closeMenu} />
+                  onSelect={(id) => { setChosenRewriteModelId(id); setRewriteError(null); }} onClose={closeMenu} />
               ) : null}
             </section>
 

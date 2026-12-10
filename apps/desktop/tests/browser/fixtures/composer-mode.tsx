@@ -40,6 +40,8 @@ const models: ProviderModel[] = [
 ];
 
 let resolveRewrite: ((value: string) => void) | null = null;
+let rejectRewrite: ((error: Error) => void) | null = null;
+const recordedKinds: string[] = [];
 const recordedRewrites: Array<{
   kind: PromptRewriteRequest["kind"];
   prompt: string;
@@ -88,8 +90,16 @@ URL.revokeObjectURL = (url: string) => {
   finishRewrite: (text: string) => {
     const finish = resolveRewrite;
     resolveRewrite = null;
+    rejectRewrite = null;
     finish?.(text);
   },
+  failRewrite: (message: string) => {
+    const fail = rejectRewrite;
+    resolveRewrite = null;
+    rejectRewrite = null;
+    fail?.(new Error(message));
+  },
+  kinds: () => [...recordedKinds],
 };
 
 function makePaginatedItem(id: string, prompt: string, createdAt: number): MediaHistoryItem {
@@ -222,6 +232,7 @@ function Harness() {
           }}
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
+          onKindChange={(nextKind) => { recordedKinds.push(nextKind); }}
           onGenerate={async () => ({ id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" })}
           onRewritePrompt={(request, options) => {
             recordedRewrites.push({
@@ -235,8 +246,10 @@ function Harness() {
             });
             return new Promise<string>((resolve, reject) => {
               resolveRewrite = resolve;
+              rejectRewrite = reject;
               options.signal.addEventListener("abort", () => {
                 resolveRewrite = null;
+                rejectRewrite = null;
                 reject(new DOMException("Aborted", "AbortError"));
               }, { once: true });
             });

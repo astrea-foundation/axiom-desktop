@@ -503,8 +503,8 @@ function installAgentIpc(): void {
     sidecar.openAccountPortal(section === "subscriptions" ? section : undefined),
   );
   agentHandle("agent:logout", () => localLifecycle.account(async () => { await proxy.stop(); return sidecar.logout(); }));
-  agentHandle("agent:security-prewarm", (_event, modelId: unknown) =>
-    sidecar.prewarmSecurity(boundedString(modelId, "model ID", 512)),
+  agentHandle("agent:security-prewarm", (_event, modelId: unknown, refresh?: unknown) =>
+    sidecar.prewarmSecurity(boundedString(modelId, "model ID", 512), refresh === true),
   );
   agentHandle("agent:security-ensure", (_event, sessionId: unknown) =>
     sidecar.ensureSecurity(boundedString(sessionId, "session ID", 128)),
