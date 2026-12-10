@@ -26,13 +26,31 @@ impl ClientSource for NativeClient {
         Box::pin(async move {
             // Managed authentication checks the shared keyring and refreshes
             // before inference. No retry is made after ciphertext is sent.
-            let client = self.provider.client(&cancellation).await.map_err(|_| {
-                self.shutdown.cancel();
-                SecureClientError::new(
-                    ProviderFailureKind::LocalAuthentication,
-                    "Sign in and restart the proxy",
-                )
-            })?;
+            let client = self
+                .provider
+                .client(&cancellation)
+                .await
+                .map_err(|error| {
+                    if crate::auth::is_authoritative_auth_loss(&error)
+                        || !self.auth.has_credential()
+                    {
+                        self.shutdown.cancel();
+                        SecureClientError::new(
+                            ProviderFailureKind::LocalAuthentication,
+                            "Sign in and restart the proxy",
+                        )
+                    } else if matches!(error, crate::AxiomError::Cancelled) {
+                        SecureClientError::new(
+                            ProviderFailureKind::Cancelled,
+                            "Operation cancelled",
+                        )
+                    } else {
+                        SecureClientError::new(
+                            ProviderFailureKind::Transient,
+                            "Session refresh is temporarily unavailable",
+                        )
+                    }
+                })?;
             if !matches!(
                 self.auth.credential_source(),
                 CredentialSource::SystemKeyring | CredentialSource::LocalDevelopmentFile
@@ -83,4 +101,67 @@ pub async fn run(arguments: Arguments, account_id: String) -> anyhow::Result<()>
     });
     let result = axiom_proxy::serve(arguments, &token, source, shutdown).await;
     result.map_err(|error| anyhow::anyhow!(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn proxy_keeps_shutdown_open_on_transient_refresh_errors_and_cancels_on_expiry() {
+        let harness = AuthManager::test_signed_in().await;
+        let timeout = Duration::from_secs(5);
+        let shutdown = CancellationToken::new();
+        let source = NativeClient {
+            provider: SecureAxiomProvider::with_auth(
+                "https://api.axiom.stream",
+                harness.auth.clone(),
+                timeout,
+            )
+            .expect("provider"),
+            auth: harness.auth.clone(),
+            account_id: harness.account_id(),
+            shutdown: shutdown.clone(),
+        };
+
+        let _initial = source
+            .client(shutdown.child_token())
+            .await
+            .expect("initial client");
+        assert!(!shutdown.is_cancelled());
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        harness.clear_cached_access_token();
+        let cancel_err = source
+            .client(cancelled)
+            .await
+            .expect_err("cancelled lease request returns error");
+        assert_eq!(cancel_err.kind(), ProviderFailureKind::Cancelled);
+        assert!(!shutdown.is_cancelled());
+
+        harness.set_refresh_failure(1);
+        let transient_err = source
+            .client(shutdown.child_token())
+            .await
+            .expect_err("transient 500 refresh returns error");
+        assert_eq!(transient_err.kind(), ProviderFailureKind::Transient);
+        assert!(
+            !shutdown.is_cancelled(),
+            "transient refresh failure must not shut down the proxy"
+        );
+        assert!(harness.auth.has_credential());
+
+        harness.set_refresh_failure(4);
+        let expired_err = source
+            .client(shutdown.child_token())
+            .await
+            .expect_err("401 refresh expires session");
+        assert_eq!(expired_err.kind(), ProviderFailureKind::LocalAuthentication);
+        assert!(
+            shutdown.is_cancelled(),
+            "authoritative auth expiry must shut down the proxy"
+        );
+        assert!(!harness.auth.has_credential());
+    }
 }

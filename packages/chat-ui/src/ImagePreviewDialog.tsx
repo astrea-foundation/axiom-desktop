@@ -2,10 +2,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+import { useChatLocale } from "./ChatLocale";
 
 export function ImagePreviewDialog({ name, src, onClose }: {
   name: string; src: string; onClose: () => void;
 }) {
+  const { t } = useChatLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const zoomButton = useRef<HTMLButtonElement>(null);
@@ -29,7 +31,7 @@ export function ImagePreviewDialog({ name, src, onClose }: {
       || event.clientY < bounds.top || event.clientY > bounds.bottom;
   };
 
-  return createPortal(<dialog ref={dialog} aria-label={`Image preview: ${name}`} aria-modal="true"
+  return createPortal(<dialog ref={dialog} aria-label={t("preview.title", { name })} aria-modal="true"
     onCancel={(event) => { event.preventDefault(); close(); }}
     onPointerDown={(event) => { backdropPressed.current = outside(event); }}
     onClick={(event) => { if (backdropPressed.current && outside(event)) close(); }}
@@ -46,14 +48,14 @@ export function ImagePreviewDialog({ name, src, onClose }: {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-4 px-5 py-3">
         <p className="min-w-0 flex-1 truncate text-sm" title={name}>{name}</p>
-        <button ref={closeButton} type="button" autoFocus aria-label="Close image preview" onClick={close}
+        <button ref={closeButton} type="button" autoFocus aria-label={t("preview.close")} onClick={close}
           className="shrink-0 rounded-full p-2 text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2">
           <X size={20} aria-hidden="true" />
         </button>
       </div>
       <div ref={viewport} className="m-4 mt-0 min-h-0 flex-1 overflow-auto overscroll-contain">
-        <button ref={zoomButton} type="button" aria-label={zoom ? "Zoom out" : "Zoom in"}
-          aria-pressed={!!zoom} title={zoom ? "Click to fit image" : "Click to zoom in"}
+        <button ref={zoomButton} type="button" aria-label={t(zoom ? "preview.zoomOut" : "preview.zoomIn")}
+          aria-pressed={!!zoom} title={t(zoom ? "preview.fitTitle" : "preview.zoomTitle")}
           className={zoom ? "block cursor-zoom-out" : "block h-full w-full cursor-zoom-in"}
           style={zoom ?? undefined}
           onClick={event => {

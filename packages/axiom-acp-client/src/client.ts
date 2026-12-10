@@ -393,7 +393,8 @@ export class AxiomAcpClient extends EventEmitter {
     this.assertInitialized();
     if (!this.supportsMcp) throw new ProtocolError("Restart Axiom with the updated native app to use MCP connections.");
     const accountContext = this.state.accountContextToken();
-    const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request);
+    const timeoutMs = request.action.kind === "connect" ? 0 : undefined;
+    const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request, timeoutMs);
     this.assertAccountContext(accountContext);
     this.state.setDesktopMcp(result, request.threadId);
     if (request.action.kind !== "list") {

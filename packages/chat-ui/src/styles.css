@@ -1374,6 +1374,13 @@ input {
   max-width: 100%;
   overflow: hidden;
 }
+.user-bubble:has(.code-block, pre) {
+  width: 100%;
+}
+.user-bubble .markdown-prose .code-block,
+.user-bubble .markdown-prose pre {
+  contain: none;
+}
 .markdown-prose .code-block > pre {
   background: transparent;
   border: 0;
@@ -1454,6 +1461,7 @@ input {
   --color-text-tertiary: #b9afa3;
   --color-text-muted: #9a9085;
   --color-bg-input: rgba(255, 255, 255, 0.06);
+  --color-bg-surface-hover: rgba(255, 255, 255, 0.14);
   --color-border: rgba(255, 255, 255, 0.12);
   --wash-code: rgba(255, 255, 255, 0.12);
   --wash-chip: rgba(255, 255, 255, 0.08);

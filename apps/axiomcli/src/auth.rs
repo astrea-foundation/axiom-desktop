@@ -1169,11 +1169,11 @@ impl AuthManager {
             };
         }
         let cancellation = CancellationToken::new();
-        let lease = match self
-            .access_token_internal(VALIDATION_ACCESS_LIFETIME, &cancellation, true)
+        let (mut lease, mut from_cache) = match self
+            .access_token_internal_tracked(VALIDATION_ACCESS_LIFETIME, &cancellation, true)
             .await
         {
-            Ok(lease) => lease,
+            Ok(result) => result,
             Err(error) => {
                 let status = if let Some(detail) = self.unavailable_detail() {
                     ValidationStatus::Unavailable(detail)
@@ -1188,23 +1188,59 @@ impl AuthManager {
                 };
             }
         };
-        let generation = self.generation();
-        let response = self
-            .client
-            .get(self.endpoint("/api/v1/auth/session"))
-            .bearer_auth(lease.expose_for_authorization())
-            .send()
-            .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                return VersionedValidationStatus {
-                    status: ValidationStatus::Unavailable(format!(
-                        "could not reach Axiom to validate this session: {error}"
-                    )),
-                    revision,
-                };
+        let mut generation = self.generation();
+        let mut retried_cached_unauthorized = false;
+        let response = loop {
+            let response = self
+                .client
+                .get(self.endpoint("/api/v1/auth/session"))
+                .bearer_auth(lease.expose_for_authorization())
+                .send()
+                .await;
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    return VersionedValidationStatus {
+                        status: ValidationStatus::Unavailable(format!(
+                            "could not reach Axiom to validate this session: {error}"
+                        )),
+                        revision,
+                    };
+                }
+            };
+            if response.status() == StatusCode::UNAUTHORIZED
+                && from_cache
+                && !retried_cached_unauthorized
+                && self.credential_source() != CredentialSource::Environment
+            {
+                retried_cached_unauthorized = true;
+                self.invalidate_cached_access_token(generation, lease.expose_for_authorization());
+                match self
+                    .access_token_internal_tracked(VALIDATION_ACCESS_LIFETIME, &cancellation, true)
+                    .await
+                {
+                    Ok((refreshed, refreshed_from_cache)) => {
+                        lease = refreshed;
+                        from_cache = refreshed_from_cache;
+                        generation = self.generation();
+                        continue;
+                    }
+                    Err(error) => {
+                        let status = if let Some(detail) = self.unavailable_detail() {
+                            ValidationStatus::Unavailable(detail)
+                        } else if !self.has_credential() {
+                            ValidationStatus::Expired
+                        } else {
+                            ValidationStatus::Unavailable(error.to_string())
+                        };
+                        return VersionedValidationStatus {
+                            status,
+                            revision: self.current_revision(),
+                        };
+                    }
+                }
             }
+            break response;
         };
         if response.status() == StatusCode::UNAUTHORIZED {
             let clear_revision = self
@@ -1549,6 +1585,22 @@ impl AuthManager {
         }
     }
 
+    fn invalidate_cached_access_token(&self, generation: u64, rejected_token: &str) {
+        let mut state = self
+            .shared
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.generation == generation
+            && state
+                .access_token
+                .as_ref()
+                .is_some_and(|cached| cached.token.expose_secret() == rejected_token)
+        {
+            state.access_token = None;
+        }
+    }
+
     async fn save_persisted_credential(
         &self,
         credential: String,
@@ -1640,24 +1692,45 @@ impl AuthManager {
         Ok(())
     }
 
-    async fn exchange(&self, request: ExchangeRequest<'_>) -> Result<ExchangeResponse> {
+    async fn exchange(
+        &self,
+        request: ExchangeRequest<'_>,
+    ) -> std::result::Result<ExchangeResponse, ExchangePollError> {
         let response = self
             .client
             .post(self.endpoint("/api/v1/auth/native/exchange"))
             .json(&request)
             .send()
             .await
-            .map_err(|error| AxiomError::Provider(format!("login exchange failed: {error}")))?;
-        if !response.status().is_success() {
-            return Err(AxiomError::Provider(format!(
-                "Axiom rejected the one-time login with HTTP {}",
-                response.status()
-            )));
+            .map_err(|error| {
+                ExchangePollError::Transient(AxiomError::Provider(format!(
+                    "login exchange failed: {error}"
+                )))
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            let error = AxiomError::Provider(format!(
+                "Axiom rejected the one-time login with HTTP {status}"
+            ));
+            return Err(
+                if status == StatusCode::REQUEST_TIMEOUT
+                    || status == StatusCode::TOO_MANY_REQUESTS
+                    || status.is_server_error()
+                {
+                    ExchangePollError::Transient(error)
+                } else {
+                    ExchangePollError::Terminal(error)
+                },
+            );
         }
-        response
-            .json()
-            .await
-            .map_err(|_| AxiomError::Protocol("invalid native login exchange response".into()))
+        response.json().await.map_err(|error| {
+            let wrapped = AxiomError::Protocol("invalid native login exchange response".into());
+            if error.is_decode() {
+                ExchangePollError::Terminal(wrapped)
+            } else {
+                ExchangePollError::Transient(wrapped)
+            }
+        })
     }
 
     async fn finish_exchange(
@@ -2024,6 +2097,17 @@ impl AuthManager {
         cancellation: &CancellationToken,
         allow_external_change: bool,
     ) -> Result<AccessTokenLease> {
+        self.access_token_internal_tracked(minimum_remaining, cancellation, allow_external_change)
+            .await
+            .map(|(lease, _)| lease)
+    }
+
+    async fn access_token_internal_tracked(
+        &self,
+        minimum_remaining: Duration,
+        cancellation: &CancellationToken,
+        allow_external_change: bool,
+    ) -> Result<(AccessTokenLease, bool)> {
         {
             let state = self
                 .shared
@@ -2031,10 +2115,13 @@ impl AuthManager {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(key) = &state.automation_key {
-                return Ok(AccessTokenLease {
-                    token: key.clone(),
-                    expires_at: None,
-                });
+                return Ok((
+                    AccessTokenLease {
+                        token: key.clone(),
+                        expires_at: None,
+                    },
+                    false,
+                ));
             }
             if state.external_change_pending && !allow_external_change {
                 return Err(account_changed());
@@ -2042,10 +2129,13 @@ impl AuthManager {
             if let Some(token) = &state.access_token
                 && token.expires_at > minimum_expiry(minimum_remaining)
             {
-                return Ok(AccessTokenLease {
-                    token: token.token.clone(),
-                    expires_at: Some(token.expires_at),
-                });
+                return Ok((
+                    AccessTokenLease {
+                        token: token.token.clone(),
+                        expires_at: Some(token.expires_at),
+                    },
+                    true,
+                ));
             }
         }
         let operation_future = Arc::clone(&self.shared.operations).lock_owned();
@@ -2069,10 +2159,13 @@ impl AuthManager {
             if let Some(token) = &state.access_token
                 && token.expires_at > minimum_expiry(minimum_remaining)
             {
-                return Ok(AccessTokenLease {
-                    token: token.token.clone(),
-                    expires_at: Some(token.expires_at),
-                });
+                return Ok((
+                    AccessTokenLease {
+                        token: token.token.clone(),
+                        expires_at: Some(token.expires_at),
+                    },
+                    true,
+                ));
             }
         }
         // Once this rotating request is dispatched it is intentionally not
@@ -2082,10 +2175,26 @@ impl AuthManager {
         let manager = self.clone();
         tokio::spawn(async move {
             let _operation = operation;
-            manager.refresh_under_lock(allow_external_change).await
+            manager
+                .refresh_under_lock(allow_external_change)
+                .await
+                .map(|lease| (lease, false))
         })
         .await
         .map_err(|error| AxiomError::Storage(format!("session refresh task failed: {error}")))?
+    }
+}
+
+enum ExchangePollError {
+    Transient(AxiomError),
+    Terminal(AxiomError),
+}
+
+struct LoopbackDropGuard(CancellationToken);
+
+impl Drop for LoopbackDropGuard {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 
@@ -2158,35 +2267,96 @@ impl NativeLogin {
         );
         let mut ticker = tokio::time::interval(self.interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let (callback_tx, mut callback_rx) = tokio::sync::mpsc::channel::<()>(16);
+        let permits = Arc::new(tokio::sync::Semaphore::new(16));
+        let allowed_origin = Arc::new(self.manager.auth_base_url.origin().ascii_serialization());
+        let callback_host = Arc::new(self.callback_host.clone());
+        let authorization_id = Arc::new(self.authorization_id.clone());
+        let expected_state = Arc::new(self.state.clone());
+        let loopback_shutdown = CancellationToken::new();
+        let _loopback_guard = LoopbackDropGuard(loopback_shutdown.clone());
         loop {
-            if Utc::now() >= deadline {
+            let now = Utc::now();
+            if now >= deadline {
                 let _ = self.cancel_authorization().await;
                 return Err(AxiomError::Provider(
                     "native authorization expired; start sign-in again".into(),
                 ));
             }
+            let remaining = (deadline - now)
+                .to_std()
+                .unwrap_or(Duration::from_millis(1));
             tokio::select! {
                 () = cancellation.cancelled() => {
                     let _ = self.cancel_authorization().await;
                     return Err(AxiomError::Cancelled);
-                },
+                }
+                () = tokio::time::sleep(remaining) => {
+                    let _ = self.cancel_authorization().await;
+                    return Err(AxiomError::Provider(
+                        "native authorization expired; start sign-in again".into(),
+                    ));
+                }
                 _ = ticker.tick() => {
-                    if let Some(account) = self.poll_exchange().await? {
-                        return Ok(account);
+                    match self.poll_exchange().await {
+                        Ok(Some(account)) => return Ok(account),
+                        Ok(None) => {}
+                        Err(ExchangePollError::Transient(error)) => {
+                            tracing::debug!("transient native login poll error: {error}");
+                        }
+                        Err(ExchangePollError::Terminal(error)) => return Err(error),
+                    }
+                }
+                Some(()) = callback_rx.recv() => {
+                    match self.poll_exchange().await {
+                        Ok(Some(account)) => return Ok(account),
+                        Ok(None) => {}
+                        Err(ExchangePollError::Transient(error)) => {
+                            tracing::debug!("transient native login callback poll error: {error}");
+                        }
+                        Err(ExchangePollError::Terminal(error)) => return Err(error),
                     }
                 }
                 accepted = self.listener.accept() => {
-                    let (mut socket, _) = accepted?;
-                    if handle_loopback_request(
-                        &mut socket,
-                        self.manager.auth_base_url.origin().ascii_serialization().as_str(),
-                        &self.callback_host,
-                        &self.authorization_id,
-                        self.state.expose_secret(),
-                    ).await?
-                        && let Some(account) = self.poll_exchange().await?
-                    {
-                        return Ok(account);
+                    match accepted {
+                        Ok((mut socket, _)) => {
+                            let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                                drop(socket);
+                                continue;
+                            };
+                            let shutdown = loopback_shutdown.clone();
+                            let origin = Arc::clone(&allowed_origin);
+                            let host = Arc::clone(&callback_host);
+                            let auth_id = Arc::clone(&authorization_id);
+                            let state = Arc::clone(&expected_state);
+                            let tx = callback_tx.clone();
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let valid = tokio::select! {
+                                    () = shutdown.cancelled() => return,
+                                    result = handle_loopback_request(
+                                        &mut socket,
+                                        &origin,
+                                        &host,
+                                        &auth_id,
+                                        state.expose_secret(),
+                                    ) => result.unwrap_or(false),
+                                };
+                                if valid {
+                                    let _ = tx.send(()).await;
+                                }
+                            });
+                        }
+                        Err(error) if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                                | std::io::ErrorKind::Interrupted
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::BrokenPipe
+                        ) => {}
+                        Err(error) => return Err(error.into()),
                     }
                 }
             }
@@ -2221,7 +2391,7 @@ impl NativeLogin {
         }
     }
 
-    async fn poll_exchange(&self) -> Result<Option<AccountStatus>> {
+    async fn poll_exchange(&self) -> std::result::Result<Option<AccountStatus>, ExchangePollError> {
         let response = self
             .manager
             .exchange(ExchangeRequest {
@@ -2240,6 +2410,7 @@ impl NativeLogin {
             .finish_exchange(response, self.auth_generation)
             .await
             .map(Some)
+            .map_err(ExchangePollError::Terminal)
     }
 }
 
@@ -2254,7 +2425,10 @@ async fn handle_loopback_request(
     let size = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut request))
         .await
         .map_err(|_| AxiomError::Protocol("loopback callback timed out".into()))??;
-    if size == 0 || size == request.len() {
+    if size == 0 {
+        return Ok(false);
+    }
+    if size == request.len() {
         write_loopback_response(socket, StatusCode::BAD_REQUEST, allowed_origin, false).await?;
         return Ok(false);
     }
@@ -2800,6 +2974,16 @@ fn authentication_required() -> AxiomError {
     }
 }
 
+pub(crate) fn is_authoritative_auth_loss(error: &AxiomError) -> bool {
+    matches!(
+        error,
+        AxiomError::SecureProvider {
+            kind: axiom_inference::ProviderFailureKind::LocalAuthentication,
+            ..
+        }
+    )
+}
+
 #[cfg(unix)]
 fn set_directory_permissions(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -2996,6 +3180,43 @@ fn session_bundle(
 }
 
 #[cfg(test)]
+pub(crate) struct TestSignedInAuth {
+    pub(crate) auth: AuthManager,
+    state: Arc<tests::MockState>,
+}
+
+#[cfg(test)]
+impl TestSignedInAuth {
+    pub(crate) fn set_refresh_failure(&self, mode: usize) {
+        self.state
+            .refresh_failure
+            .store(mode, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn clear_cached_access_token(&self) {
+        self.auth
+            .shared
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .access_token = None;
+    }
+
+    pub(crate) fn account_id(&self) -> String {
+        self.auth.active_account_id().expect("signed-in account")
+    }
+}
+
+#[cfg(test)]
+impl AuthManager {
+    pub(crate) async fn test_signed_in() -> TestSignedInAuth {
+        let (auth, state) = tests::saved_test_session().await;
+        assert!(matches!(auth.validate().await, ValidationStatus::Valid(_)));
+        TestSignedInAuth { auth, state }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::{
         Mutex,
@@ -3078,21 +3299,24 @@ mod tests {
         }
     }
 
-    struct MockState {
+    pub(super) struct MockState {
         challenge: Mutex<Option<String>>,
         method_hint: Mutex<Option<String>>,
         auth_origin: Mutex<String>,
         approved: AtomicBool,
+        exchange_transient_failures: AtomicUsize,
+        exchange_terminal_error: AtomicBool,
         refreshes: AtomicUsize,
         refresh_inputs: Mutex<Vec<String>>,
         refresh_attempts: Mutex<Vec<String>>,
-        refresh_failure: AtomicUsize,
+        pub(super) refresh_failure: AtomicUsize,
         hold_refresh: AtomicBool,
         refresh_started: tokio::sync::Notify,
         refresh_release: tokio::sync::Notify,
         session_account_id: Mutex<Option<String>>,
         sessions: AtomicUsize,
         session_unauthorized: AtomicBool,
+        session_reject_token: Mutex<Option<String>>,
         cancelled: AtomicBool,
         revocations: AtomicUsize,
         searches: AtomicUsize,
@@ -3156,22 +3380,33 @@ mod tests {
     async fn exchange_authorization(
         State(state): State<Arc<MockState>>,
         Json(body): Json<Value>,
-    ) -> Json<Value> {
+    ) -> Response {
         let verifier = body["code_verifier"].as_str().expect("verifier");
         let actual = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         assert_eq!(
             state.challenge.lock().expect("challenge lock").as_deref(),
             Some(actual.as_str())
         );
+        if state.exchange_terminal_error.load(Ordering::Acquire) {
+            return AxumStatus::GONE.into_response();
+        }
+        let remaining = state
+            .exchange_transient_failures
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                if n > 0 { Some(n - 1) } else { None }
+            });
+        if remaining.is_ok() {
+            return AxumStatus::SERVICE_UNAVAILABLE.into_response();
+        }
         if !state.approved.load(Ordering::Acquire) {
-            return Json(json!({"status": "pending"}));
+            return Json(json!({"status": "pending"})).into_response();
         }
         let mut result = bundle_json(
             "access-token-with-enough-entropy-123456789",
             "refresh-token-with-enough-entropy-12345678",
         );
         result["status"] = json!("complete");
-        Json(result)
+        Json(result).into_response()
     }
 
     async fn refresh(State(state): State<Arc<MockState>>, Json(body): Json<Value>) -> Response {
@@ -3216,9 +3451,24 @@ mod tests {
         .into_response()
     }
 
-    async fn session(State(state): State<Arc<MockState>>) -> Response {
+    async fn session(
+        State(state): State<Arc<MockState>>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
         state.sessions.fetch_add(1, Ordering::AcqRel);
         if state.session_unauthorized.load(Ordering::Acquire) {
+            return AxumStatus::UNAUTHORIZED.into_response();
+        }
+        if let Some(rejected) = state
+            .session_reject_token
+            .lock()
+            .expect("reject token lock")
+            .as_deref()
+            && headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                == Some(format!("Bearer {rejected}").as_str())
+        {
             return AxumStatus::UNAUTHORIZED.into_response();
         }
         let mut account = account_json();
@@ -3336,6 +3586,8 @@ mod tests {
             method_hint: Mutex::new(None),
             auth_origin: Mutex::new(String::new()),
             approved: AtomicBool::new(false),
+            exchange_transient_failures: AtomicUsize::new(0),
+            exchange_terminal_error: AtomicBool::new(false),
             refreshes: AtomicUsize::new(0),
             refresh_inputs: Mutex::new(Vec::new()),
             refresh_attempts: Mutex::new(Vec::new()),
@@ -3346,6 +3598,7 @@ mod tests {
             session_account_id: Mutex::new(None),
             sessions: AtomicUsize::new(0),
             session_unauthorized: AtomicBool::new(false),
+            session_reject_token: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             revocations: AtomicUsize::new(0),
             searches: AtomicUsize::new(0),
@@ -3729,6 +3982,11 @@ mod tests {
     /// A cold start with a saved session, as the Desktop account-status
     /// handler performs it: validate, open the local store (which publishes
     /// preparation events under reserved revisions), then publish the result.
+    pub(super) async fn saved_test_session() -> (AuthManager, Arc<MockState>) {
+        let (auth, server, _store) = saved_session().await;
+        (auth, server)
+    }
+
     async fn saved_session() -> (AuthManager, Arc<MockState>, Arc<MemoryStore>) {
         let (auth, server, store) = manager().await;
         *store.credential.lock().unwrap() = Some("saved-refresh-token-with-enough-entropy".into());
@@ -3910,7 +4168,9 @@ mod tests {
         assert!(after.revision > first.revision);
         assert!(!auth.has_credential());
         assert!(store.load().unwrap().is_none());
-        assert_eq!(server.sessions.load(Ordering::Acquire), 2);
+        // Initial valid check, cached-token 401, then one forced refresh + session recheck.
+        assert_eq!(server.sessions.load(Ordering::Acquire), 3);
+        assert_eq!(server.refreshes.load(Ordering::Acquire), 2);
     }
 
     #[tokio::test]
@@ -4747,6 +5007,133 @@ mod tests {
         ] {
             assert!(!send_loopback_request(&invalid).await);
         }
+    }
+
+    #[tokio::test]
+    async fn validate_refreshes_once_when_cached_access_token_is_rejected() {
+        let (auth, state, store) = manager().await;
+        let refresh = "cached-401-refresh-token-with-enough-entropy";
+        let wrapped = encode_refresh_credential(refresh).unwrap();
+        let stale_access = "stale-cached-access-token-with-enough-entropy";
+        *store.credential.lock().unwrap() = Some(wrapped.clone());
+        {
+            let mut local = auth.shared.state.write().unwrap();
+            local.refresh_token = Some(SecretString::from(wrapped));
+            local.access_token = Some(CachedAccessToken {
+                token: SecretString::from(stale_access.to_owned()),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+            });
+        }
+        *state.session_reject_token.lock().unwrap() = Some(stale_access.to_owned());
+
+        let result = auth.validate().await;
+        assert!(matches!(result, ValidationStatus::Valid(_)));
+        assert_eq!(state.sessions.load(Ordering::Acquire), 2);
+        assert_eq!(state.refreshes.load(Ordering::Acquire), 1);
+        assert!(auth.has_credential());
+        assert_eq!(store.deletes.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn validate_marks_expired_when_refresh_after_cached_401_also_returns_401() {
+        let (auth, state, store) = manager().await;
+        let refresh = "cached-401-revoked-refresh-token-with-enough-entropy";
+        let wrapped = encode_refresh_credential(refresh).unwrap();
+        let stale_access = "stale-cached-access-token-with-enough-entropy";
+        *store.credential.lock().unwrap() = Some(wrapped.clone());
+        {
+            let mut local = auth.shared.state.write().unwrap();
+            local.refresh_token = Some(SecretString::from(wrapped));
+            local.access_token = Some(CachedAccessToken {
+                token: SecretString::from(stale_access.to_owned()),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+            });
+        }
+        *state.session_reject_token.lock().unwrap() = Some(stale_access.to_owned());
+        state.refresh_failure.store(4, Ordering::Release);
+
+        let result = auth.validate().await;
+        assert!(matches!(result, ValidationStatus::Expired));
+        assert_eq!(state.sessions.load(Ordering::Acquire), 1);
+        assert_eq!(state.refreshes.load(Ordering::Acquire), 1);
+        assert!(!auth.has_credential());
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn native_login_ignores_loopback_probes_and_transient_poll_errors() {
+        let (auth, state, _store) = manager().await;
+        let mut login = auth.start_native_login(None).await.expect("start login");
+        login.interval = Duration::from_millis(25);
+        let addr = login.listener.local_addr().expect("listener addr");
+        let host = login.callback_host.clone();
+        let auth_id = login.authorization_id.clone();
+        let secret_state = login.state.expose_secret().to_owned();
+        state
+            .exchange_transient_failures
+            .store(2, Ordering::Release);
+
+        let task = tokio::spawn(async move { login.complete(CancellationToken::new()).await });
+
+        // 1. Speculative preconnect that immediately closes (0 bytes).
+        let empty = TcpStream::connect(addr).await.expect("empty connect");
+        drop(empty);
+
+        // 2. Stalled connection that never sends bytes (hits read timeout in background task).
+        let _stalled = TcpStream::connect(addr).await.expect("stalled connect");
+
+        // 3. Browser /favicon.ico probe.
+        let mut favicon = TcpStream::connect(addr).await.expect("favicon connect");
+        favicon
+            .write_all(format!("GET /favicon.ico HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())
+            .await
+            .expect("write favicon");
+        let mut buf = String::new();
+        let _ = favicon.read_to_string(&mut buf).await;
+
+        // Wait long enough for both 503 poll attempts to happen and confirm task stays alive.
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        assert!(!task.is_finished(), "login must survive probes and 503 poll responses");
+
+        // Now approve and deliver the valid loopback callback.
+        state.approved.store(true, Ordering::Release);
+        let mut valid = TcpStream::connect(addr).await.expect("valid connect");
+        valid
+            .write_all(
+                format!(
+                    "GET /callback?authorization_id={auth_id}&state={secret_state} HTTP/1.1\r\nHost: {host}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write callback");
+        let mut reply = String::new();
+        let _ = valid.read_to_string(&mut reply).await;
+        assert!(reply.contains("200 OK"));
+
+        let account = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("login finishes promptly")
+            .expect("task ok")
+            .expect("login succeeds");
+        assert_eq!(account.account.id, "acct_test-123");
+    }
+
+    #[tokio::test]
+    async fn native_login_stops_on_terminal_exchange_error() {
+        let (auth, state, _store) = manager().await;
+        let mut login = auth.start_native_login(None).await.expect("start login");
+        login.interval = Duration::from_millis(20);
+        state.exchange_terminal_error.store(true, Ordering::Release);
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            login.complete(CancellationToken::new()),
+        )
+        .await
+        .expect("terminal error returns promptly")
+        .unwrap_err();
+        assert!(err.to_string().contains("410"));
     }
 
     #[test]

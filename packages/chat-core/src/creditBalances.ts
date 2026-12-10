@@ -26,6 +26,16 @@ export function creditAmount(value: string, exact = false, periods = 1n): string
   const fraction = (absolute % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
   return (units < 0n ? "−" : "") + whole + (exact && fraction ? "." + fraction : "");
 }
+export function creditBalanceParts(value: string, exact = false, periods = 1n): { formatted: string; singular: boolean } {
+  const formatted = creditAmount(value, exact, periods);
+  const units = BigInt(value) * periods;
+  const absolute = units < 0n ? -units : units;
+  const singular = exact
+    ? absolute === 1_000_000n
+    : absolute > 0n && absolute < 2_000_000n;
+  return { formatted, singular };
+}
+
 /** Purchased credit has a fixed USD scale, independent of subscription credits. */
 export function purchasedCreditAmount(value: string, exact = false): string {
   creditAmount(value, true);

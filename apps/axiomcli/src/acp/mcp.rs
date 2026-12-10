@@ -121,38 +121,30 @@ impl McpOperation {
             crate::desktop_mcp::remote::cancel_authorization(&store, name)?;
             return store.desktop_mcp_snapshot(thread.as_ref());
         }
-        let _lock = lock.lock().await;
+        let lock_guard = lock.lock().await;
         let registry = sessions.lock().await;
         let snapshot = store.desktop_mcp_snapshot(thread.as_ref())?;
         if matches!(request.action, Action::List) {
             return Ok(snapshot);
         }
-        if request.expected_revision != Some(snapshot.revision) {
-            return Err(AxiomError::InvalidTransition(
-                "MCP settings changed; refresh before saving".into(),
-            ));
-        }
-        // Account-wide executable edits cannot race any active prompt. Tool selection
-        // is also idle-only, and remains independent of Agent's builtin permissions.
-        if !registry.active_work.is_empty() {
-            return Err(AxiomError::InvalidTransition(
-                "wait for active operations before changing MCP settings".into(),
-            ));
-        }
-        if let Some(id) = &thread
-            && !registry.contains_key(&protocol::SessionId::new(id.to_string()))
-        {
-            return Err(AxiomError::InvalidTransition(
-                "open the thread before selecting MCP tools".into(),
-            ));
-        }
         let revision = snapshot.revision;
-        let mut servers = snapshot.servers;
-        let mut selection = None;
-        match request.action {
+        ensure_mcp_idle_state(
+            request.expected_revision,
+            revision,
+            &registry,
+            thread.as_ref(),
+            &cancellation,
+            &work_cancellation,
+        )?;
+        let (servers, selection, _lock_guard, registry) = match request.action {
             Action::List | Action::CancelConnect { .. } => unreachable!(),
-            Action::Save { server } => save_input(&store, &mut servers, *server).await?,
+            Action::Save { server } => {
+                let mut servers = snapshot.servers;
+                save_input(&store, &mut servers, *server).await?;
+                (servers, None, lock_guard, registry)
+            }
             Action::Import { servers: inputs } => {
+                let mut servers = snapshot.servers;
                 if inputs.len() > 32 {
                     return Err(AxiomError::Config(
                         "at most 32 MCP connections can be imported".into(),
@@ -171,21 +163,36 @@ impl McpOperation {
                     input.enabled = false;
                     save_input(&store, &mut servers, input).await?;
                 }
+                (servers, None, lock_guard, registry)
             }
             Action::Delete { name } => {
+                let mut servers = snapshot.servers;
                 let Some(index) = servers.iter().position(|s| s.name == name) else {
                     return Err(AxiomError::Config("unknown MCP connection".into()));
                 };
                 servers.remove(index);
+                (servers, None, lock_guard, registry)
             }
             Action::Connect { name } => {
-                let server = servers
-                    .iter_mut()
+                let saved = snapshot
+                    .servers
+                    .iter()
                     .find(|s| s.name == name)
+                    .cloned()
                     .ok_or_else(|| AxiomError::Config("unknown MCP connection".into()))?;
+                if saved
+                    .remote
+                    .as_ref()
+                    .is_none_or(|r| r.auth != extension::McpAuthentication::Oauth)
+                {
+                    return Err(AxiomError::Config(
+                        "browser sign-in requires an OAuth remote connection".into(),
+                    ));
+                }
                 let (token, _authorization) =
                     crate::desktop_mcp::remote::begin_authorization(&store, &name)?;
-                let saved = server.clone();
+                drop(registry);
+                drop(lock_guard);
                 let authorization =
                     crate::desktop_mcp::remote::authorize(&store, &saved, token.clone());
                 tokio::pin!(authorization);
@@ -194,12 +201,49 @@ impl McpOperation {
                     () = work_cancellation.cancelled() => { token.cancel(); authorization.await? },
                     result = &mut authorization => result?,
                 };
+                let lock_guard = lock.lock().await;
+                let registry = sessions.lock().await;
+                let current = match store.desktop_mcp_snapshot(thread.as_ref()) {
+                    Ok(current) => current,
+                    Err(error) => {
+                        clear_staged_credential(&store, &saved.name, &id).await;
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = ensure_mcp_idle_state(
+                    Some(revision),
+                    current.revision,
+                    &registry,
+                    thread.as_ref(),
+                    &cancellation,
+                    &work_cancellation,
+                ) {
+                    clear_staged_credential(&store, &saved.name, &id).await;
+                    return Err(error);
+                }
+                if !current
+                    .servers
+                    .iter()
+                    .any(|s| s.name == name && s.remote == saved.remote)
+                {
+                    clear_staged_credential(&store, &saved.name, &id).await;
+                    return Err(AxiomError::InvalidTransition(
+                        "MCP connection changed during sign-in; refresh before saving".into(),
+                    ));
+                }
+                let mut servers = current.servers;
+                let server = servers
+                    .iter_mut()
+                    .find(|s| s.name == name)
+                    .expect("verified server exists");
                 server.credential_id = Some(id);
                 server.tools.clear();
                 server.status = "untested".into();
                 server.error = None;
+                (servers, None, lock_guard, registry)
             }
             Action::Disconnect { name } => {
+                let mut servers = snapshot.servers;
                 let server = servers
                     .iter_mut()
                     .find(|s| s.name == name)
@@ -214,16 +258,21 @@ impl McpOperation {
                 server.tools.clear();
                 server.status = "needs_auth".into();
                 server.error = None;
+                (servers, None, lock_guard, registry)
             }
             Action::Test { name } => {
-                let server = servers
-                    .iter_mut()
+                let saved = snapshot
+                    .servers
+                    .iter()
                     .find(|s| s.name == name)
+                    .cloned()
                     .ok_or_else(|| AxiomError::Config("unknown MCP connection".into()))?;
+                drop(registry);
+                drop(lock_guard);
                 let bound = store.clone();
-                let saved = server.clone();
+                let server_for_config = saved.clone();
                 let config = crate::desktop_mcp::credential_task(move || {
-                    crate::desktop_mcp::launch_config(&bound, &saved)
+                    crate::desktop_mcp::launch_config(&bound, &server_for_config)
                 })
                 .await?;
                 let configs = [config];
@@ -232,8 +281,8 @@ impl McpOperation {
                     () = work_cancellation.cancelled() => return Err(AxiomError::Cancelled),
                     result = tokio::time::timeout(std::time::Duration::from_secs(30), crate::mcp::connect_tools(&configs, 64 * 1024)) => result,
                 };
-                if let Ok(Ok(tools)) = result {
-                    server.tools = tools
+                let tested_tools = if let Ok(Ok(tools)) = result {
+                    let mut mapped: Vec<DesktopMcpTool> = tools
                         .iter()
                         .map(|t| DesktopMcpTool {
                             name: t.name().into(),
@@ -244,10 +293,39 @@ impl McpOperation {
                             schema_hash: crate::desktop_mcp::schema_hash(&t.parameters()),
                         })
                         .collect();
-                    server.tools.sort_by(|a, b| a.name.cmp(&b.name));
+                    mapped.sort_by(|a, b| a.name.cmp(&b.name));
                     for tool in tools {
                         tool.shutdown().await;
                     }
+                    Ok(mapped)
+                } else {
+                    Err(())
+                };
+                let lock_guard = lock.lock().await;
+                let registry = sessions.lock().await;
+                let current = store.desktop_mcp_snapshot(thread.as_ref())?;
+                ensure_mcp_idle_state(
+                    Some(revision),
+                    current.revision,
+                    &registry,
+                    thread.as_ref(),
+                    &cancellation,
+                    &work_cancellation,
+                )?;
+                let mut servers = current.servers;
+                let Some(server) = servers.iter_mut().find(|s| {
+                    s.name == name
+                        && s.command == saved.command
+                        && s.args == saved.args
+                        && s.remote == saved.remote
+                        && s.credential_id == saved.credential_id
+                }) else {
+                    return Err(AxiomError::InvalidTransition(
+                        "MCP connection changed during test; refresh before saving".into(),
+                    ));
+                };
+                if let Ok(tools) = tested_tools {
+                    server.tools = tools;
                     server.status = "tested".into();
                     server.error = None;
                 } else {
@@ -261,8 +339,10 @@ impl McpOperation {
                         "Could not initialize this local server within 30 seconds. Check its command, arguments, dependencies and credentials."
                     }.into());
                 }
+                (servers, None, lock_guard, registry)
             }
             Action::Select { tools } => {
+                let servers = snapshot.servers;
                 if !remote_supported
                     && tools.iter().any(|name| {
                         servers.iter().any(|server| {
@@ -278,9 +358,9 @@ impl McpOperation {
                 let id = thread.as_ref().ok_or_else(|| {
                     AxiomError::Config("a thread is required for MCP tool selection".into())
                 })?;
-                selection = Some((id, tools));
+                (servers, Some((id, tools)), lock_guard, registry)
             }
-        }
+        };
         if servers.len() > 32 {
             return Err(AxiomError::Config(
                 "at most 32 MCP connections are supported".into(),
@@ -309,6 +389,55 @@ impl McpOperation {
                 tracing::warn!("MCP retired credential cleanup did not complete");
             }
         store.desktop_mcp_snapshot(thread.as_ref())
+    }
+}
+
+fn ensure_mcp_idle_state(
+    expected_revision: Option<u64>,
+    actual_revision: u64,
+    registry: &SessionRegistry,
+    thread: Option<&SessionId>,
+    cancellation: &agent_client_protocol::RequestCancellation,
+    work_cancellation: &CancellationToken,
+) -> Result<()> {
+    if cancellation.is_cancelled() || work_cancellation.is_cancelled() {
+        return Err(AxiomError::Cancelled);
+    }
+    if expected_revision != Some(actual_revision) {
+        return Err(AxiomError::InvalidTransition(
+            "MCP settings changed; refresh before saving".into(),
+        ));
+    }
+    // Account-wide executable edits cannot race any active prompt. Tool selection
+    // is also idle-only, and remains independent of Agent's builtin permissions.
+    if !registry.active_work.is_empty() {
+        return Err(AxiomError::InvalidTransition(
+            "wait for active operations before changing MCP settings".into(),
+        ));
+    }
+    if let Some(id) = thread
+        && !registry.contains_key(&protocol::SessionId::new(id.to_string()))
+    {
+        return Err(AxiomError::InvalidTransition(
+            "open the thread before selecting MCP tools".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn clear_staged_credential(store: &SessionStore, server_name: &str, credential_id: &str) {
+    let bound = store.clone();
+    let entry = format!("{server_name}:{credential_id}");
+    if crate::desktop_mcp::credential_task(move || {
+        crate::desktop_mcp::write_environment(&bound, &entry, &BTreeMap::default())
+    })
+    .await
+    .is_err()
+    {
+        tracing::warn!(
+            server = %server_name,
+            "could not clear staged MCP credentials from the system credential store"
+        );
     }
 }
 

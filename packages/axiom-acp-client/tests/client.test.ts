@@ -1459,3 +1459,24 @@ test("native legacy payload import omits damaged media, keeps healthy bytes and 
     assert.equal((await client.localPayload({ ...identity, action: { kind: "get" } })).value, undefined);
   } finally { await client.close(); }
 });
+
+test("desktopMcp disables request timeout only for interactive OAuth connect", async (t) => {
+  const { client } = await fixture();
+  t.after(() => client.close());
+  (client as unknown as { supportsMcp: boolean }).supportsMcp = true;
+  const seen: Array<{ kind: string; timeoutMs: number | undefined }> = [];
+  client.process.request = (async (_method: string, params: { action: { kind: string } }, timeoutMs?: number) => {
+    seen.push({ kind: params.action.kind, timeoutMs });
+    return { revision: 1, servers: [], selectedTools: [], remoteSupported: true };
+  }) as typeof client.process.request;
+
+  await client.desktopMcp({ action: { kind: "list" } });
+  await client.desktopMcp({ expectedRevision: 1, action: { kind: "connect", name: "oauth-server" } });
+  await client.desktopMcp({ expectedRevision: 1, action: { kind: "test", name: "oauth-server" } });
+
+  assert.deepEqual(seen, [
+    { kind: "list", timeoutMs: undefined },
+    { kind: "connect", timeoutMs: 0 },
+    { kind: "test", timeoutMs: undefined },
+  ]);
+});

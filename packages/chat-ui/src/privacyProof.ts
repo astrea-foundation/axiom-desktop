@@ -1,4 +1,5 @@
 import type { ClientSessionState, SecurityEvidence } from "@axiom/chat-core/viewTypes";
+import { chatTranslator, type ChatMessageKey, type ChatTranslator } from "./messages";
 
 export const PROOF_IDLE_AFTER_MS = 30 * 60_000;
 export const PROOF_REFRESH_RETRY_MS = 30_000;
@@ -35,6 +36,23 @@ export const proofLabels: Record<ProofState, string> = {
   expired: "Report needs refresh", unavailable: "Proof unavailable", unverified: "Verify privacy", development: "Unattested dev",
 };
 
+const proofLabelKeys: Record<ProofState, ChatMessageKey> = {
+  idle: "privacy.state.idle",
+  degraded: "privacy.state.degraded",
+  outdated: "privacy.state.outdated",
+  verified: "privacy.state.verified",
+  verifying: "privacy.state.verifying",
+  failed: "privacy.state.failed",
+  expired: "privacy.state.expired",
+  unavailable: "privacy.state.unavailable",
+  unverified: "privacy.state.unverified",
+  development: "privacy.state.development",
+};
+
+export function proofLabel(state: ProofState, t: ChatTranslator = chatTranslator("en")): string {
+  return t(proofLabelKeys[state]);
+}
+
 /** Renew the selected environment report shortly before its lease expires. */
 export function proofRefreshDue(session: ClientSessionState, modelId: string, now: number): boolean {
   const evidence = session.securityEvidence;
@@ -47,29 +65,39 @@ export function proofRefreshDue(session: ClientSessionState, modelId: string, no
   return now >= expires - margin;
 }
 
-export function verificationAge(at: number, now: number): string {
+export function verificationAge(at: number, now: number, t: ChatTranslator = chatTranslator("en")): string {
   const seconds = Math.max(0, Math.floor(now / 1000 - at));
-  if (seconds < 5) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
+  if (seconds < 5) return t("privacy.ageNow");
+  if (seconds < 60) return t("privacy.ageSec", { n: seconds });
+  if (seconds < 3600) return t("privacy.ageMin", { n: Math.floor(seconds / 60) });
+  if (seconds < 86400) return t("privacy.ageHour", { n: Math.floor(seconds / 3600) });
+  return t("privacy.ageDay", { n: Math.floor(seconds / 86400) });
 }
 
-export function proofGroups(evidence: SecurityEvidence) {
+export type ProofGroupId =
+  | "gatewayHardware"
+  | "gatewayCode"
+  | "gatewayKey"
+  | "hardware"
+  | "sourceProvenance"
+  | "keyFreshness"
+  | "encryptionKey"
+  | "freshness";
+
+export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chatTranslator("en")) {
   if (evidence.attestationProtocol === "axiom-gateway-v2") {
     return [
-      { title: "Gateway hardware", explanation: "Your browser locally verified the confidential gateway’s hardware evidence.", names: ["Gateway hardware attestation"] },
-      { title: "Gateway code", explanation: "The measured workload matches the inspected source and verified build provenance.", names: ["Gateway workload provenance"] },
-      { title: "Gateway key and freshness", explanation: "A fresh challenge binds this gateway’s encryption key and origin to its verified workload.", names: ["Gateway challenge and encryption key"] },
+      { id: "gatewayHardware" as ProofGroupId, title: t("privacy.group.gatewayHardware"), explanation: t("privacy.group.gatewayHardwareDesc"), names: ["Gateway hardware attestation"] },
+      { id: "gatewayCode" as ProofGroupId, title: t("privacy.group.gatewayCode"), explanation: t("privacy.group.gatewayCodeDesc"), names: ["Gateway workload provenance"] },
+      { id: "gatewayKey" as ProofGroupId, title: t("privacy.group.gatewayKey"), explanation: t("privacy.group.gatewayKeyDesc"), names: ["Gateway challenge and encryption key"] },
     ].map(group => ({ ...group, checks: evidence.checks.filter(check => group.names.includes(check.name)),
       passed: group.names.every(name => evidence.checks.some(check => check.name === name && check.passed)) }));
   }
   if (evidence.attestationProtocol === "tinfoil-snp-sigstore-v1") {
     return [
-      { title: "Hardware evidence", explanation: "This device verified the router’s AMD SEV-SNP evidence. The measured router verifies its model workers.", names: ["AMD SEV-SNP router attestation"] },
-      { title: "Source provenance", explanation: "The router’s measured software matches its verified Sigstore build provenance.", names: ["Measured router matches Sigstore build provenance"] },
-      { title: "Encryption key and freshness", explanation: "A fresh connection binds the live router identity and encryption key to the verified environment. The report expires after its bounded lease.", names: ["Live TLS identity and attested HPKE key"] },
+      { id: "hardware" as ProofGroupId, title: t("privacy.group.hardware"), explanation: t("privacy.group.tinfoilHardwareDesc"), names: ["AMD SEV-SNP router attestation"] },
+      { id: "sourceProvenance" as ProofGroupId, title: t("privacy.group.sourceProvenance"), explanation: t("privacy.group.sourceProvenanceDesc"), names: ["Measured router matches Sigstore build provenance"] },
+      { id: "keyFreshness" as ProofGroupId, title: t("privacy.group.keyFreshness"), explanation: t("privacy.group.keyFreshnessDesc"), names: ["Live TLS identity and attested HPKE key"] },
     ].map((group) => ({ ...group,
       checks: evidence.checks.filter((check) => group.names.includes(check.name)),
       passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
@@ -79,15 +107,21 @@ export function proofGroups(evidence: SecurityEvidence) {
   if (!nearSession && evidence.attestationProtocol !== "near-tdx-nvidia-v1") return [];
   return [
     {
-      title: "Hardware evidence", explanation: "This device checked the model environment’s Intel CPU and NVIDIA GPU evidence.",
+      id: "hardware" as ProofGroupId,
+      title: t("privacy.group.hardware"),
+      explanation: t("privacy.group.nearHardwareDesc"),
       names: ["Intel TDX", "NVIDIA GPU"],
     },
     {
-      title: "Encryption key", explanation: "The encryption key is bound to the verified environment before model messages are sent.",
+      id: "encryptionKey" as ProofGroupId,
+      title: t("privacy.group.encryptionKey"),
+      explanation: t("privacy.group.encryptionKeyDesc"),
       names: ["Model encryption key", "Model identity", nearSession ? "Attested worker TLS key" : "Live TLS endpoint"],
     },
     {
-      title: "Freshness", explanation: "A fresh challenge prevents replayed evidence. This report must stay current before new model messages are sent.",
+      id: "freshness" as ProofGroupId,
+      title: t("privacy.group.freshness"),
+      explanation: t("privacy.group.freshnessDesc"),
       names: ["Fresh challenge"],
     },
   ].map((group) => ({ ...group,
@@ -97,10 +131,10 @@ export function proofGroups(evidence: SecurityEvidence) {
 }
 
 /** The composer describes environment attestation, independently of reply/tool history. */
-export function proofBadge(session: ClientSessionState, reportState: ProofState): { label: string; tone: "success" | "danger" | "warning" | "muted" } {
-  if (reportState === "failed") return { label: proofLabels.failed, tone: "warning" };
-  if (outdatedTeeState(session, session.settings?.model ?? session.securityEvidence?.modelId ?? "") === "degraded") return { label: proofLabels.degraded, tone: "warning" };
-  if (reportState === "outdated") return { label: proofLabels.outdated, tone: "warning" };
-  return { label: proofLabels[reportState], tone: reportState === "verified" ? "success"
+export function proofBadge(session: ClientSessionState, reportState: ProofState, t: ChatTranslator = chatTranslator("en")): { label: string; tone: "success" | "danger" | "warning" | "muted" } {
+  if (reportState === "failed") return { label: proofLabel("failed", t), tone: "warning" };
+  if (outdatedTeeState(session, session.settings?.model ?? session.securityEvidence?.modelId ?? "") === "degraded") return { label: proofLabel("degraded", t), tone: "warning" };
+  if (reportState === "outdated") return { label: proofLabel("outdated", t), tone: "warning" };
+  return { label: proofLabel(reportState, t), tone: reportState === "verified" ? "success"
     : reportState === "expired" || reportState === "development" ? "warning" : "muted" };
 }

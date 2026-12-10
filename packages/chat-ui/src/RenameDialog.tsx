@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useChatLocale } from "./ChatLocale";
 
 /** Keep editing in the renderer; native JavaScript prompts can break Electron focus. */
 export function RenameDialog({ kind, title, onCancel, onSave }: {
@@ -8,6 +9,8 @@ export function RenameDialog({ kind, title, onCancel, onSave }: {
   onCancel: () => void;
   onSave: (name: string) => Promise<unknown>;
 }) {
+  const { t } = useChatLocale();
+  const kindLabel = t(kind === "thread" ? "sidebar.kind.thread" : "sidebar.kind.folder");
   const ref = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
@@ -61,24 +64,24 @@ export function RenameDialog({ kind, title, onCancel, onSave }: {
           await onSave(name);
           if (mounted.current) finish();
         } catch (cause) {
-          if (mounted.current) setError(cause instanceof Error ? cause.message : "Could not rename. Please try again.");
+          if (mounted.current) setError(cause instanceof Error ? cause.message : t("sidebar.renameFailed"));
         } finally {
           submitting.current = false;
           if (mounted.current) setSaving(false);
         }
       }}>
-        <h2 id={titleId} className="text-[20px] font-medium tracking-tight">Rename {kind}</h2>
+        <h2 id={titleId} className="text-[20px] font-medium tracking-tight">{t("sidebar.renameTitle", { kind: kindLabel })}</h2>
         <label className="mt-5 block text-[13px] text-[var(--color-text-secondary)]">
-          Name
+          {t("sidebar.nameLabel")}
           <input ref={input} autoFocus value={draft} disabled={saving}
             onChange={(event) => { setDraft(event.target.value); setError(null); }}
             aria-invalid={tooLong || !!error} aria-describedby={tooLong || error ? errorId : undefined}
             className="mt-2 block w-full rounded-lg border border-[var(--color-border-default)] bg-[var(--wash-chip)] px-3 py-2 text-[14px] text-[var(--color-text-primary)] outline-none focus:ring-1 focus:ring-[var(--color-text-tertiary)]" />
         </label>
-        {tooLong || error ? <p id={errorId} role="alert" className="mt-3 text-[13px] text-[var(--color-danger-strong)]">{tooLong ? "This name is too long. Please shorten it." : error}</p> : null}
+        {tooLong || error ? <p id={errorId} role="alert" className="mt-3 text-[13px] text-[var(--color-danger-strong)]">{tooLong ? t("sidebar.nameTooLong") : error}</p> : null}
         <div className="mt-6 flex justify-end gap-2">
-          <button type="button" disabled={saving} onClick={finish} className="rounded-lg bg-[var(--wash-chip)] px-4 py-2 text-[13px] hover:bg-[var(--wash-chip-hover)] disabled:opacity-50">Cancel</button>
-          <button type="submit" disabled={saving || !name || tooLong} className="rounded-lg bg-[var(--wash-chip)] px-4 py-2 text-[13px] hover:bg-[var(--wash-chip-hover)] disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
+          <button type="button" disabled={saving} onClick={finish} className="rounded-lg bg-[var(--wash-chip)] px-4 py-2 text-[13px] hover:bg-[var(--wash-chip-hover)] disabled:opacity-50">{t("action.cancel")}</button>
+          <button type="submit" disabled={saving || !name || tooLong} className="rounded-lg bg-[var(--wash-chip)] px-4 py-2 text-[13px] hover:bg-[var(--wash-chip-hover)] disabled:opacity-50">{saving ? t("action.saving") : t("action.save")}</button>
         </div>
       </form>
     </dialog>

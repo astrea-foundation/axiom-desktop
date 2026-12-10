@@ -2,6 +2,8 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
+import { useChatLocale } from "./ChatLocale";
+import { chatTranslator, type ChatLocale, type ChatTranslator } from "./messages";
 
 interface ContextUsageIndicatorProps {
   usage: ClientSessionState["contextUsage"];
@@ -13,12 +15,17 @@ interface ContextUsageIndicatorProps {
   reportedModelLabel?: string;
 }
 
-const tokens = new Intl.NumberFormat("en-US");
-const percent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const validCount = (value: number | undefined): value is number =>
   value !== undefined && Number.isSafeInteger(value) && value >= 0;
 
-export function contextUsagePresentation({ usage, contextWindowTokens, autoCompactThresholdTokens }: ContextUsageIndicatorProps) {
+export function contextUsagePresentation(
+  { usage, contextWindowTokens, autoCompactThresholdTokens }: ContextUsageIndicatorProps,
+  t: ChatTranslator = chatTranslator("en"),
+  locale: ChatLocale = "en",
+) {
+  const numberLocale = locale === "ja" ? "ja-JP" : "en-US";
+  const tokens = new Intl.NumberFormat(numberLocale);
+  const percent = new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 1 });
   // A saved request must never be divided by a subsequently selected model's
   // capacity. Reports without their own limits remain explicitly unavailable.
   const window = usage ? usage.contextWindowTokens ?? undefined : contextWindowTokens;
@@ -29,16 +36,16 @@ export function contextUsagePresentation({ usage, contextWindowTokens, autoCompa
   const percentage = capacity !== null && used !== null ? used / capacity * 100 : null;
   const threshold = capacity !== null && validCount(compactAt)
     && compactAt > 0 && compactAt <= capacity ? compactAt : null;
-  const usageLabel = used === null ? "No usage reported yet" : `${tokens.format(used)} tokens`;
-  const breakdownLabel = used !== null && usage ? `${tokens.format(usage.inputTokens)} input, ${tokens.format(usage.outputTokens)} output` : null;
-  const capacityLabel = capacity === null ? "Context size unavailable" : `${tokens.format(capacity)} token context window`;
-  const percentageLabel = percentage === null ? "Not available" : `${percent.format(percentage)}% used`;
-  const compactionLabel = threshold === null ? "Compaction threshold unavailable"
-    : `Auto-compacts at ${tokens.format(threshold)} tokens (${percent.format(threshold / capacity! * 100)}%)`;
+  const usageLabel = used === null ? t("context.noUsage") : t("context.tokens", { count: tokens.format(used) });
+  const breakdownLabel = used !== null && usage ? t("context.breakdown", { input: tokens.format(usage.inputTokens), output: tokens.format(usage.outputTokens) }) : null;
+  const capacityLabel = capacity === null ? t("context.sizeUnavailable") : t("context.window", { count: tokens.format(capacity) });
+  const percentageLabel = percentage === null ? t("context.notAvailable") : t("context.percentUsed", { percent: percent.format(percentage) });
+  const compactionLabel = threshold === null ? t("context.thresholdUnavailable")
+    : t("context.autoCompact", { count: tokens.format(threshold), percent: percent.format(threshold / capacity! * 100) });
   // One line under the bar: what is used out of what fits.
-  const scaleLabel = used === null ? null : capacity === null ? usageLabel : `${tokens.format(used)} of ${tokens.format(capacity)} tokens`;
+  const scaleLabel = used === null ? null : capacity === null ? usageLabel : t("context.scaleOf", { used: tokens.format(used), capacity: tokens.format(capacity) });
   const thresholdShare = threshold === null ? null : threshold / capacity! * 100;
-  const capacityValueLabel = capacity === null ? null : `${tokens.format(capacity)} tokens`;
+  const capacityValueLabel = capacity === null ? null : t("context.tokens", { count: tokens.format(capacity) });
   // Screen readers get only what is known; unavailable parts are left out rather than read aloud.
   const spokenSummary = [used === null ? null : percentageLabel, usageLabel, capacity === null ? null : capacityLabel, threshold === null ? null : compactionLabel]
     .filter(Boolean).join(". ") + ".";
@@ -56,8 +63,10 @@ const duration = (ms: number) => {
 function Row({ label, value, sub = false }: { label: ReactNode; value: ReactNode; sub?: boolean }) {
   return <><dt className={sub ? "is-sub" : undefined}>{label}</dt><dd className={sub ? "is-sub" : undefined}>{value}</dd></>;
 }
-const Cost = ({ value, pending }: { value: bigint; pending: boolean }) =>
-  <>{money(value)}{pending ? <span className="usage-pending"> pending</span> : null}</>;
+const Cost = ({ value, pending }: { value: bigint; pending: boolean }) => {
+  const { t } = useChatLocale();
+  return <>{money(value)}{pending ? <span className="usage-pending">{t("context.pending")}</span> : null}</>;
+};
 
 export function requestUsageTotals(records: RequestUsage[]) {
   // Snapshots replace cumulative counters; duplicate deliveries are not charges.
@@ -82,6 +91,8 @@ export function requestUsageTotals(records: RequestUsage[]) {
 }
 
 export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
+  const { locale, t } = useChatLocale();
+  const tokens = new Intl.NumberFormat(locale === "ja" ? "ja-JP" : "en-US");
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -104,14 +115,14 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
     contextWindowTokens: latestKnown.contextWindowTokens ?? (latestKnown.modelId === props.usage?.modelId ? props.usage?.contextWindowTokens : undefined),
     autoCompactThresholdTokens: latestKnown.autoCompactThresholdTokens ?? (latestKnown.modelId === props.usage?.modelId ? props.usage?.autoCompactThresholdTokens : undefined),
   } : props.usage;
-  const view = contextUsagePresentation({ ...props, usage });
+  const view = contextUsagePresentation({ ...props, usage }, t, locale);
   const turnId = props.activeTurnId ?? latest?.turnId;
   const turn = conversation.filter((request) => request.turnId === turnId && turnId != null);
   const { sum, unknown, pending, cost, elapsed } = requestUsageTotals(turn);
   const overhead = (["title", "compaction"] as const).map((purpose) => ({ purpose, ...requestUsageTotals(requests.filter((r) => r.purpose === purpose)) }));
-  const contextState = latest?.state === "running" ? "Previous request (reply in progress)"
-    : latest?.completeness === "partial" ? "Partial request usage"
-    : latest?.completeness === "unknown" ? "Latest usage unavailable; showing previous request" : null;
+  const contextState = latest?.state === "running" ? t("context.previousRequest")
+    : latest?.completeness === "partial" ? t("context.partialUsage")
+    : latest?.completeness === "unknown" ? t("context.latestUnavailable") : null;
   const fill = Math.min(100, Math.max(0, view.percentage ?? 0));
   return (
     <div
@@ -126,7 +137,7 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
       <button
         ref={trigger}
         type="button"
-        aria-label="Usage"
+        aria-label={t("context.usageTitle")}
         aria-describedby={`${panelId}-summary`}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -134,11 +145,11 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
         onClick={() => setOpen(true)}
         className="context-usage-button relative flex h-8 w-8 cursor-default items-center justify-center rounded-full text-[var(--color-text-tertiary)] outline-none transition-colors hover:bg-[var(--wash-chip-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-text-muted)]"
       >
-        <span data-context-usage role={view.percentage === null ? "img" : "meter"} aria-label="Usage"
+        <span data-context-usage role={view.percentage === null ? "img" : "meter"} aria-label={t("context.usageTitle")}
           aria-valuemin={view.percentage === null ? undefined : 0}
           aria-valuemax={view.percentage === null ? undefined : 100}
           aria-valuenow={view.percentage === null ? undefined : fill}
-          aria-valuetext={`Usage: ${view.spokenSummary}`}
+          aria-valuetext={`${t("context.usageTitle")}: ${view.spokenSummary}`}
           className="flex h-full w-full items-center justify-center">
           <svg aria-hidden="true" className="absolute h-7 w-7 -rotate-90" viewBox="0 0 32 32" fill="none">
             <circle cx="16" cy="16" r="13" stroke="currentColor" strokeWidth="2.5" opacity="0.2" />
@@ -152,15 +163,15 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
       <span id={`${panelId}-summary`} className="sr-only">{view.spokenSummary}</span>
       {open ? (
         <div className="absolute bottom-full right-0 z-50 pb-2">
-          <div id={panelId} role="dialog" aria-label="Usage" className="usage-panel glass-panel-solid shadow-glass-pop animate-pop-in origin-bottom-right">
+          <div id={panelId} role="dialog" aria-label={t("context.usageTitle")} className="usage-panel glass-panel-solid shadow-glass-pop animate-pop-in origin-bottom-right">
             <div className="usage-head">
-              <span className="usage-title">Usage</span>
+              <span className="usage-title">{t("context.usageTitle")}</span>
               {view.percentage === null ? null : <span className="usage-percent">{view.percentageLabel}</span>}
             </div>
             {view.scaleLabel === null ? (
               <>
-                <p className="usage-empty">Shows after the first reply.</p>
-                {view.capacityValueLabel ? <dl className="usage-rows"><Row label="Context window" value={view.capacityValueLabel} /></dl> : null}
+                <p className="usage-empty">{t("context.showsAfterReply")}</p>
+                {view.capacityValueLabel ? <dl className="usage-rows"><Row label={t("context.contextWindow")} value={view.capacityValueLabel} /></dl> : null}
               </>
             ) : (
               <>
@@ -177,34 +188,34 @@ export function ContextUsageIndicator(props: ContextUsageIndicatorProps) {
             {view.thresholdShare === null ? null : <p className="usage-note">{view.compactionLabel}</p>}
             {contextState ? <p className="usage-note">{contextState}</p> : null}
             {usage && usage.modelId !== props.selectedModelId ? (
-              <p className="usage-note break-words">Reported for {usage.modelId === props.usage?.modelId ? props.reportedModelLabel ?? usage.modelId : usage.modelId}</p>
+              <p className="usage-note break-words">{t("context.reportedFor", { model: usage.modelId === props.usage?.modelId ? props.reportedModelLabel ?? usage.modelId : usage.modelId })}</p>
             ) : null}
             {turn.length || (view.breakdownLabel && usage) || overhead.some((item) => item.records.length) ? <details className="usage-details">
-              <summary>Details<ChevronRight size={14} aria-hidden="true" /></summary>
+              <summary>{t("action.details")}<ChevronRight size={14} aria-hidden="true" /></summary>
               {turn.length ? <section className="usage-section">
-                <h4>This reply</h4>
+                <h4>{t("context.thisReply")}</h4>
                 <dl className="usage-rows">
-                  {turn.length > 1 ? <Row label="Model requests" value={turn.length} /> : null}
-                  <Row label="Input" value={`${unknown ? "at least " : ""}${tokens.format(sum("inputTokens"))}`} />
-                  {sum("cachedInputTokens") > 0n ? <Row sub label="Cached" value={tokens.format(sum("cachedInputTokens"))} /> : null}
-                  <Row label="Output" value={`${unknown ? "at least " : ""}${tokens.format(sum("outputTokens"))}`} />
-                  {sum("reasoningTokens") > 0n ? <Row sub label="Reasoning" value={tokens.format(sum("reasoningTokens"))} /> : null}
-                  <Row label="Cost" value={<Cost value={cost} pending={pending} />} />
-                  {elapsed != null ? <Row label="Time" value={duration(elapsed)} /> : null}
+                  {turn.length > 1 ? <Row label={t("context.modelRequests")} value={turn.length} /> : null}
+                  <Row label={t("context.input")} value={`${unknown ? t("context.atLeast") : ""}${tokens.format(sum("inputTokens"))}`} />
+                  {sum("cachedInputTokens") > 0n ? <Row sub label={t("context.cached")} value={tokens.format(sum("cachedInputTokens"))} /> : null}
+                  <Row label={t("context.output")} value={`${unknown ? t("context.atLeast") : ""}${tokens.format(sum("outputTokens"))}`} />
+                  {sum("reasoningTokens") > 0n ? <Row sub label={t("context.reasoning")} value={tokens.format(sum("reasoningTokens"))} /> : null}
+                  <Row label={t("context.cost")} value={<Cost value={cost} pending={pending} />} />
+                  {elapsed != null ? <Row label={t("context.time")} value={duration(elapsed)} /> : null}
                 </dl>
-                {unknown ? <p className="usage-note">Some token counts are unavailable.</p> : null}
-                {turn.some((request) => request.errorCode === "CANCELLED_USAGE_WAIVED") ? <p className="usage-note">Cancelled requests without final usage weren’t charged.</p> : null}
+                {unknown ? <p className="usage-note">{t("context.someUnavailable")}</p> : null}
+                {turn.some((request) => request.errorCode === "CANCELLED_USAGE_WAIVED") ? <p className="usage-note">{t("context.cancelledWaived")}</p> : null}
               </section> : usage && view.breakdownLabel ? <section className="usage-section">
-                <h4>Last request</h4>
+                <h4>{t("context.lastRequest")}</h4>
                 <dl className="usage-rows">
-                  <Row label="Input" value={tokens.format(usage.inputTokens)} />
-                  <Row label="Output" value={tokens.format(usage.outputTokens)} />
+                  <Row label={t("context.input")} value={tokens.format(usage.inputTokens)} />
+                  <Row label={t("context.output")} value={tokens.format(usage.outputTokens)} />
                 </dl>
               </section> : null}
               {overhead.some((item) => item.records.length) ? <section className="usage-section">
-                <h4>Other usage</h4>
+                <h4>{t("context.otherUsage")}</h4>
                 <dl className="usage-rows">
-                  {overhead.filter((item) => item.records.length).map((item) => <Row key={item.purpose} label={item.purpose === "title" ? "Titles" : "Compaction"} value={<Cost value={item.cost} pending={item.pending} />} />)}
+                  {overhead.filter((item) => item.records.length).map((item) => <Row key={item.purpose} label={t(item.purpose === "title" ? "context.titles" : "context.compaction")} value={<Cost value={item.cost} pending={item.pending} />} />)}
                 </dl>
               </section> : null}
             </details> : null}

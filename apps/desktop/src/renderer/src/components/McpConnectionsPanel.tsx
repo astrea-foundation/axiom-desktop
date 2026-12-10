@@ -22,7 +22,23 @@ export function McpConnectionsPanel() {
   const [importText, setImportText] = useState<string | null>(null);
   const mounted = useRef(true);
   const inFlight = useRef(false);
-  useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false; }; }, []);
+  const connectingRef = useRef<string | null>(null);
+  const updateConnecting = (value: string | null) => {
+    connectingRef.current = value;
+    if (mounted.current) setConnecting(value);
+  };
+  useEffect(() => {
+    mounted.current = true;
+    void refresh();
+    return () => {
+      mounted.current = false;
+      const active = connectingRef.current;
+      if (active) {
+        connectingRef.current = null;
+        void window.axiomDesktop?.agent.desktopMcp({ action: { kind: "cancel_connect", name: active } }).catch(() => undefined);
+      }
+    };
+  }, []);
   async function request(action: DesktopMcpAction): Promise<DesktopMcpResponse> {
     const api = window.axiomDesktop?.agent;
     if (!api?.desktopMcp) throw new Error("Restart Axiom to load MCP support.");
@@ -35,17 +51,18 @@ export function McpConnectionsPanel() {
     inFlight.current = true; setBusy(true); setError(null);
     try { if (typeof work === "function") await work(); else await request(work); if (mounted.current) done?.(); }
     catch (cause) { if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { inFlight.current = false; if (mounted.current) { setBusy(false); setConnecting(null); } }
+    finally { inFlight.current = false; updateConnecting(null); if (mounted.current) setBusy(false); }
   }
   async function refresh() { await perform({ kind: "list" }); }
   async function signIn(name: string) {
-    if (mounted.current) setConnecting(name);
+    updateConnecting(name);
     try { await request({ kind: "connect", name }); }
-    finally { if (mounted.current) setConnecting(null); }
+    finally { updateConnecting(null); }
   }
   async function cancelSignIn() {
-    if (!connecting) return;
-    try { await window.axiomDesktop?.agent.desktopMcp({ action: { kind: "cancel_connect", name: connecting } }); }
+    const active = connectingRef.current ?? connecting;
+    if (!active) return;
+    try { await window.axiomDesktop?.agent.desktopMcp({ action: { kind: "cancel_connect", name: active } }); }
     catch (cause) { if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause)); }
   }
   function edit(server: DesktopMcpServer) {
@@ -81,6 +98,9 @@ export function McpConnectionsPanel() {
       const remote = server.remote;
       void perform(async () => {
         const saved = await request({ kind: "save", server });
+        if (mounted.current) {
+          setDraft((current) => current ? { ...current, editing: true, key: server.name } : current);
+        }
         if (remote) {
           const connection = saved.servers.find(s => s.name === server.name);
           if (remote.auth === "oauth" && !connection?.credentialId) await signIn(server.name);

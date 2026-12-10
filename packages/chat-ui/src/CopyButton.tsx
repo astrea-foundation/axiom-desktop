@@ -1,6 +1,7 @@
 /** @jsxRuntime automatic */
 import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useChatLocale } from "./ChatLocale";
 
 /**
  * Write text to the clipboard. The async Clipboard API can reject when the
@@ -30,7 +31,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function CopyButton({ text, label = "Copy", className = "", showLabel = false, disabled = false, size = 13 }: {
+export function CopyButton({ text, label, className = "", showLabel = false, disabled = false, size = 13 }: {
   /** Read lazily so streamed content is copied as it is at click time. */
   text: string | (() => string);
   label?: string;
@@ -39,6 +40,8 @@ export function CopyButton({ text, label = "Copy", className = "", showLabel = f
   disabled?: boolean;
   size?: number;
 }) {
+  const { t } = useChatLocale();
+  const effectiveLabel = label ?? t("action.copy");
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -52,14 +55,15 @@ export function CopyButton({ text, label = "Copy", className = "", showLabel = f
   return (
     <button
       type="button"
+      data-preserve-follow
       onClick={() => void onClick()}
       disabled={disabled}
       className={className}
-      aria-label={copied ? "Copied" : label}
-      title={copied ? "Copied" : label}
+      aria-label={copied ? t("action.copied") : effectiveLabel}
+      title={copied ? t("action.copied") : effectiveLabel}
     >
       {copied ? <Check size={size} aria-hidden="true" /> : <Copy size={size} aria-hidden="true" />}
-      {showLabel ? <span>{copied ? "Copied" : "Copy"}</span> : null}
+      {showLabel ? <span>{copied ? t("action.copied") : t("action.copy")}</span> : null}
     </button>
   );
 }
