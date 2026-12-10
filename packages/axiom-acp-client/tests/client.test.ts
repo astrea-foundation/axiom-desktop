@@ -375,6 +375,33 @@ test("older account responses and activities cannot overwrite newer auth state",
   assert.equal(store.snapshot().account?.revision, 5);
 });
 
+test("setAccountUnavailable transitions starting state without blocking next sidecar revision or clobbering valid state", () => {
+  const store = new AxiomStateStore();
+  store.setAccount({
+    revision: 1,
+    state: "starting",
+    preparationPhase: "checking_sign_in",
+  });
+  assert.equal(store.setAccountUnavailable("Could not refresh the Axiom account: timeout"), true);
+  assert.equal(store.snapshot().account?.state, "unavailable");
+  assert.equal(store.snapshot().account?.revision, 1);
+  assert.equal(store.snapshot().account?.preparationPhase, undefined);
+
+  // Next authoritative event from Rust arrives at revision + 1 and must apply cleanly.
+  store.setAccount({
+    revision: 2,
+    state: "valid",
+    account: { id: "acct-1", linkedMethods: ["passkey"] },
+  });
+  assert.equal(store.snapshot().account?.state, "valid");
+  assert.equal(store.snapshot().account?.revision, 2);
+
+  // Background error must never clobber an already valid account.
+  assert.equal(store.setAccountUnavailable("stale refresh failure"), false);
+  assert.equal(store.snapshot().account?.state, "valid");
+  assert.equal(store.snapshot().account?.revision, 2);
+});
+
 test("an account-context change atomically clears every previous account projection", () => {
   const store = new AxiomStateStore();
   store.setAccount({
@@ -1478,5 +1505,38 @@ test("desktopMcp disables request timeout only for interactive OAuth connect", a
     { kind: "list", timeoutMs: undefined },
     { kind: "connect", timeoutMs: 0 },
     { kind: "test", timeoutMs: undefined },
+  ]);
+});
+
+test("rewriteComposerPrompt and generateComposerMedia disable request timeout", async (t) => {
+  const { client } = await fixture();
+  t.after(() => client.close());
+  (client as unknown as { supportsComposer: boolean }).supportsComposer = true;
+  const seen: Array<{ method: string; timeoutMs: number | undefined }> = [];
+  client.process.request = (async (method: string, _params: unknown, timeoutMs?: number) => {
+    seen.push({ method, timeoutMs });
+    if (method === "_axiom/composer/rewrite") return { requestId: "r1", text: "rewritten" };
+    return {
+      requestId: "g1",
+      item: {
+        id: "img_1",
+        kind: "image",
+        prompt: "p",
+        aspectRatio: "1:1",
+        mimeType: "image/png",
+        width: 1536,
+        height: 1536,
+        sha256: "00".repeat(32),
+        createdAt: 1,
+      },
+    };
+  }) as typeof client.process.request;
+
+  await client.rewriteComposerPrompt({ requestId: "r1", kind: "image", prompt: "hello", modelId: "m", aspectRatio: "1:1", referenceCount: 0 });
+  await client.generateComposerMedia({ requestId: "g1", kind: "video", prompt: "hello", aspectRatio: "1:1", references: [] });
+
+  assert.deepEqual(seen, [
+    { method: "_axiom/composer/rewrite", timeoutMs: 0 },
+    { method: "_axiom/composer/generate", timeoutMs: 0 },
   ]);
 });

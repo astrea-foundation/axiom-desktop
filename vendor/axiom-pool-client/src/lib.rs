@@ -155,7 +155,7 @@ impl PoolClient {
         );
         Self::construct(origin, issuer_key, credential, verifier, true, None)
     }
-    fn construct(
+    pub(crate) fn construct(
         origin: String,
         issuer_key: &str,
         credential: SecretString,

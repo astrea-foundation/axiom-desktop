@@ -4,14 +4,20 @@ import type { QueuedMessage } from "@axiom/chat-core/messageQueue";
 import { useChatLocale } from "./ChatLocale";
 import { AttachmentCards } from "./Attachments";
 
-export function MessageQueue({ messages, paused, canSend, onSendNow, onRemove }: {
+export function MessageQueue({ messages, paused, canSend, onSendNow, onRemove, onResume }: {
   messages: QueuedMessage[]; paused: boolean; canSend: boolean;
-  onSendNow: (id: string) => void; onRemove: (id: string) => void;
+  onSendNow: (id: string) => void; onRemove: (id: string) => void; onResume?: () => void;
 }) {
   const { t } = useChatLocale();
   if (!messages.length) return null;
   return <section aria-label={t("queue.label")} className="mb-2 max-h-48 overflow-y-auto rounded-xl bg-[var(--wash-chip)] px-3 py-2 text-[12px]">
-    <div className="mb-1 flex items-center gap-2 text-[var(--color-text-tertiary)]"><span>{t(paused ? "queue.paused" : "queue.queued")}</span><span>{messages.length}</span></div>
+    <div className="mb-1 flex items-center gap-2 text-[var(--color-text-tertiary)]">
+      <span>{t(paused ? "queue.paused" : "queue.queued")}</span>
+      <span>{messages.length}</span>
+      {paused && canSend && onResume ? (
+        <button type="button" onClick={onResume} className="ml-auto rounded-md px-2 py-0.5 text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)]">{t("queue.resume")}</button>
+      ) : null}
+    </div>
     {messages.map((message) => <div key={message.id} data-queued-message={message.id} className="flex items-start gap-2 py-1.5">
       <div className="min-w-0 flex-1">
         <p className="line-clamp-2 whitespace-pre-wrap break-words text-[var(--color-text-secondary)]">{message.text}</p>

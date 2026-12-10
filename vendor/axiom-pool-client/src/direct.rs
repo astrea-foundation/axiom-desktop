@@ -367,6 +367,39 @@ async fn admit(
     unreachable!("bounded admission attempts return on the final response")
 }
 
+async fn submit_receipt(
+    account: &crate::PoolClient,
+    receipt: &axiom_pool_protocol::SignedDocument,
+    cancel: &CancellationToken,
+) -> bool {
+    let Ok(payload) = serde_json::to_value(receipt) else {
+        return false;
+    };
+    for attempt in 0..3u32 {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            account.metadata("receipts", payload.clone(), cancel),
+        )
+        .await
+        {
+            Ok(Ok(value)) => return value["accepted"] == true,
+            Ok(Err(error)) if error.is::<crate::AuthenticationRejected>() => return false,
+            Ok(Err(_)) | Err(_) => {
+                if attempt < 2 {
+                    tokio::select! {
+                        () = cancel.cancelled() => return false,
+                        () = tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))) => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 impl DirectClient {
     pub fn validate_config(config: &DirectConfig) -> Result<()> {
         ensure!(
@@ -1195,12 +1228,7 @@ impl DirectClient {
         );
         timings.total_ms = elapsed_ms(started);
         let settled = if let Some(account) = &self.account {
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                account.metadata("receipts", serde_json::to_value(&terminal.receipt)?, cancel),
-            )
-            .await
-            .is_ok_and(|r| r.is_ok_and(|v| v["accepted"] == true))
+            submit_receipt(account, &terminal.receipt, cancel).await
         } else {
             true
         };
@@ -1642,5 +1670,88 @@ mod tests {
             base.apply_signed_update(&wrong_issuer_signed, 1, now, false)
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn submit_receipt_retries_transient_errors_and_stops_on_401() {
+        fn receipt_server(responses: &'static [(u16, &'static str)]) -> (String, std::thread::JoinHandle<()>) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let task = std::thread::spawn(move || {
+                for &(status, body) in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0);
+                        req.extend_from_slice(&buf[..n]);
+                        if let Some(end) = req.windows(4).position(|v| v == b"\r\n\r\n") {
+                            let headers = std::str::from_utf8(&req[..end]).unwrap();
+                            let len: usize = headers
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length: ")
+                                        .map(|v| v.parse().unwrap())
+                                })
+                                .unwrap();
+                            if req.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            (origin, task)
+        }
+
+        let verifier: crate::attestation::VerifierConfig = serde_json::from_value(json!({
+            "binary": "/unused",
+            "binary_sha256": "22".repeat(32),
+            "publisher_key": "33".repeat(32),
+            "minimum_policy_sequence": 1
+        }))
+        .unwrap();
+        let issuer_key = "11".repeat(32);
+        let receipt = axiom_pool_protocol::SignedDocument {
+            payload: "payload".into(),
+            signature: "sig".into(),
+        };
+
+        // Recovers from 503 + 429 on 3rd attempt.
+        let (origin, server) = receipt_server(&[(503, "{}"), (429, "{}"), (200, r#"{"accepted":true}"#)]);
+        let client = crate::PoolClient::construct(
+            origin,
+            &issuer_key,
+            secrecy::SecretString::from("token".to_owned()),
+            verifier.clone(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(submit_receipt(&client, &receipt, &CancellationToken::new()).await);
+        server.join().unwrap();
+
+        // 401 never retries.
+        let (origin, server) = receipt_server(&[(401, "{}")]);
+        let client = crate::PoolClient::construct(
+            origin,
+            &issuer_key,
+            secrecy::SecretString::from("token".to_owned()),
+            verifier,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(!submit_receipt(&client, &receipt, &CancellationToken::new()).await);
+        server.join().unwrap();
     }
 }

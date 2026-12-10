@@ -303,6 +303,22 @@ export class MessageQueue {
     }
     this.paused.add(threadId); this.changed();
   }
+  resume(threadId: string): void {
+    if (this.interruptions.has(threadId)) return;
+    this.paused.delete(threadId);
+    for (const item of this.items) {
+      if (item.threadId === threadId && item.status === "queued" && !item.preparing) {
+        delete item.error;
+      }
+    }
+    if (!this.save()) {
+      this.paused.add(threadId);
+      this.changed();
+      return;
+    }
+    this.changed();
+    this.pump();
+  }
   stop(threadId: string): void {
     this.pause(threadId);
     const api = this.api;

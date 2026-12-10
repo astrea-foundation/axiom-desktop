@@ -7,7 +7,7 @@
     "src/authorization.rs": "7e8b9b264a1491da53c1bb02c8d844277609ce25a8fd237bb76be1e7f94f92f3",
     "src/crypto.rs": "44d631ed676328601e0cd43a9bdec6b4af6faf33d61626cdca16615f0a12e107",
     "src/direct_config.rs": "4ae8919f263084ed7f680b633bdbf349adfd2082bf9203cb453ce621629231e7",
-    "src/frames.rs": "ba5dd1e0254f8fe4886decc0382ace7d442ce725f4be593cfdf10024b00c3e0b",
+    "src/frames.rs": "1bfc1fa9927965c0c0d337309a58e197b3170b481ef6013b5604ea57e15d8c92",
     "src/lib.rs": "af78eeebbdb50804f72612d7db327041d98fb43eda80ddaa8ca6f84097244f87",
     "src/pricing.rs": "5aff5c71081a6b196208278a2166d8203faef9dd154fea0359a74efdc9e0f4da",
     "src/strict.rs": "e1cee46660ae266bab4c4c1e96a3b5854f9601b68e09f97b9c2d368c2093e953",

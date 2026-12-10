@@ -87,6 +87,14 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
     if let Some(refusal) = error.downcast_ref::<Rejection>() {
         // Only the request-bound encrypted refusal followed by clean EOF can
         // reach this type. A terminal error for the caller carries no replay permission.
+        if refusal.code == "CONTEXT_LENGTH_EXCEEDED" && !image {
+            return SecureClientError::with_code(
+                axiom_inference::ProviderFailureKind::InvalidRequest,
+                crate::error::SecureErrorCode::ContextLengthExceeded,
+                "The provider rejected the request before generation because its context limit was exceeded.",
+                false,
+            );
+        }
         return SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::RateLimited,
             crate::error::SecureErrorCode::RateLimited,
@@ -180,8 +188,10 @@ where
                 delay
             }
             _ => match error.downcast_ref::<Rejection>() {
-                Some(refusal) => Duration::from_secs(u64::from(refusal.retry_after_secs)),
-                None => return Err(error),
+                Some(refusal) if matches!(refusal.code.as_str(), "WORKER_BUSY" | "QUEUE_TIMEOUT") => {
+                    Duration::from_secs(u64::from(refusal.retry_after_secs))
+                }
+                _ => return Err(error),
             },
         };
         let retry_at = (Instant::now() + delay).min(retry_until);
@@ -2266,6 +2276,28 @@ mod tests {
         );
         let cancelled = exchange_error(&error, true, false);
         assert_eq!(cancelled.code(), crate::error::SecureErrorCode::Cancelled);
+
+        let context = anyhow::Error::new(axiom_pool_protocol::frames::Rejection {
+            code: "CONTEXT_LENGTH_EXCEEDED".into(),
+            retry_after_secs: 0,
+        });
+        let chat_ctx = exchange_error(&context, false, false);
+        assert_eq!(
+            chat_ctx.kind(),
+            axiom_inference::ProviderFailureKind::InvalidRequest
+        );
+        assert_eq!(
+            chat_ctx.code(),
+            crate::error::SecureErrorCode::ContextLengthExceeded
+        );
+        assert!(!chat_ctx.retryable());
+        assert_eq!(chat_ctx.retry_at(), None);
+
+        let image_ctx = exchange_error(&context, false, true);
+        assert_ne!(
+            image_ctx.kind(),
+            axiom_inference::ProviderFailureKind::InvalidRequest
+        );
     }
 
     #[test]

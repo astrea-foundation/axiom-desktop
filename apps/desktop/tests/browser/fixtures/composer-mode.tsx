@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatLocaleProvider, ComposerModeView, type PromptRewriteRequest } from "@axiom/chat-ui";
+import { ChatLocaleProvider, ComposerModeView, type MediaGenerationResult, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import "../../../src/renderer/src/index.css";
 
@@ -45,6 +45,15 @@ const recordedRewrites: Array<{
   referenceTypes: string[];
 }> = [];
 
+let deferredGenerate = false;
+let pendingGenerate: { resolve: (value: MediaGenerationResult) => void; reject: (error: unknown) => void } | null = null;
+const generateAbortCounts: boolean[] = [];
+const cancelledHostIds: string[] = [];
+let setHarnessHistory: ((updater: MediaHistoryItem[] | ((cur: MediaHistoryItem[]) => MediaHistoryItem[])) => void) | null = null;
+let setHarnessMounted: ((mounted: boolean) => void) | null = null;
+let setHarnessVisible: ((visible: boolean) => void) | null = null;
+let setHarnessExtraModels: ((count: number) => void) | null = null;
+
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
   finishRewrite: (text: string) => {
@@ -52,19 +61,111 @@ const recordedRewrites: Array<{
     resolveRewrite = null;
     finish?.(text);
   },
+  setDeferredGenerate: (enabled: boolean) => { deferredGenerate = enabled; },
+  finishGenerate: (result: MediaGenerationResult) => {
+    const job = pendingGenerate;
+    pendingGenerate = null;
+    job?.resolve(result);
+  },
+  failGenerate: (message: string) => {
+    const job = pendingGenerate;
+    pendingGenerate = null;
+    job?.reject(new Error(message));
+  },
+  generateAborts: () => [...generateAbortCounts],
+  cancelledHostIds: () => [...cancelledHostIds],
+  setHistory: (items: MediaHistoryItem[]) => setHarnessHistory?.(items),
+  setMounted: (mounted: boolean) => setHarnessMounted?.(mounted),
+  setVisible: (visible: boolean) => setHarnessVisible?.(visible),
+  setExtraModels: (count: number) => setHarnessExtraModels?.(count),
 };
 
 function Harness() {
   const [defaultModelId] = useState("text-only:model");
+  const [history, setHistory] = useState<MediaHistoryItem[]>([]);
+  const [showView, setShowView] = useState(true);
+  const [visible, setVisible] = useState(true);
+  const [extraCount, setExtraCount] = useState(0);
+  setHarnessHistory = setHistory;
+  setHarnessMounted = setShowView;
+  setHarnessVisible = setVisible;
+  setHarnessExtraModels = setExtraCount;
+  const activeModels: ProviderModel[] = extraCount > 0
+    ? [
+        ...models,
+        ...Array.from({ length: extraCount }, (_, idx) => ({
+          id: `extra:model-${idx}`,
+          label: `Extra Model ${idx}`,
+          shortLabel: `Extra ${idx}`,
+          providerId: "test",
+          providerLabel: "Test",
+          model: `extra-${idx}`,
+          supportsImages: false,
+          fileMimeTypes: [],
+          contextWindowTokens: 128_000,
+          inputPriceMicrousdPerMillionTokens: null,
+          outputPriceMicrousdPerMillionTokens: null,
+        })),
+      ]
+    : models;
+  if (!showView) return null;
   return (
     <ChatLocaleProvider locale="en">
       <div className="h-screen w-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
         <ComposerModeView
-          models={models}
+          models={activeModels}
           defaultRewriteModelId={defaultModelId}
+          history={history}
+          visible={visible}
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
-          onGenerate={async () => ({ id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" })}
+          onDismissHistoryItem={(entry) => {
+            setHistory((cur) => cur.filter((item) => item.id !== entry.id));
+          }}
+          onCancelPendingItem={(entry) => {
+            cancelledHostIds.push(entry.id);
+            setHistory((cur) => cur.filter((item) => item.id !== entry.id));
+          }}
+          onGenerate={(request, options) => {
+            const index = generateAbortCounts.length;
+            generateAbortCounts.push(false);
+            options?.signal?.addEventListener("abort", () => {
+              generateAbortCounts[index] = true;
+            }, { once: true });
+            if (deferredGenerate) {
+              return new Promise<MediaGenerationResult>((resolve, reject) => {
+                pendingGenerate = {
+                  resolve: (result) => {
+                    if (result.id) {
+                      setHistory((cur) => [{
+                        id: result.id!,
+                        kind: request.kind,
+                        prompt: request.prompt,
+                        aspectRatio: request.aspectRatio,
+                        status: "ready",
+                        url: result.url,
+                        createdAt: Date.now(),
+                      }, ...cur]);
+                    }
+                    resolve(result);
+                  },
+                  reject,
+                };
+              });
+            }
+            const id = "img_test";
+            const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+            setHistory((cur) => [{
+              id,
+              kind: request.kind,
+              prompt: request.prompt,
+              aspectRatio: request.aspectRatio,
+              status: "ready",
+              url,
+              createdAt: Date.now(),
+            }, ...cur]);
+            return Promise.resolve({ id, url });
+          }}
           onRewritePrompt={(request, options) => {
             recordedRewrites.push({
               kind: request.kind,

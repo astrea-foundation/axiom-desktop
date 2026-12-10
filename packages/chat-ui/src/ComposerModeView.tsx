@@ -131,6 +131,12 @@ export interface ComposerModeViewProps {
   /** Exact price text from the host's pricing, such as "$0.50". Omitted when unknown. */
   priceLabels?: Partial<Record<MediaKind, string>>;
   aspectRatios?: Partial<Record<MediaKind, readonly string[]>>;
+  /** Whether Composer Mode is currently visible; hiding closes portalled menus. */
+  visible?: boolean;
+  /** True when the host manages pending/failed generation items in history. */
+  hostManagesPending?: boolean;
+  /** Called when the user cancels a host-managed pending item in history. */
+  onCancelPendingItem?: (item: MediaHistoryItem) => void;
 }
 
 interface Reference {
@@ -224,7 +230,7 @@ function FloatingMenu({ anchor, label, width, align = "start", onClose, children
       if (!menu.current?.contains(target) && !anchor.current?.contains(target)) onClose();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
       event.stopPropagation();
       onClose();
       anchor.current?.focus({ preventScroll: true });
@@ -249,8 +255,10 @@ function FloatingMenu({ anchor, label, width, align = "start", onClose, children
   }, [placed]);
 
   const moveFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    if (event.target instanceof HTMLInputElement && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
+    if ((event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
+      && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const items = Array.from(menu.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not(:disabled)') ?? []);
     if (!items.length) return;
     event.preventDefault();
@@ -399,7 +407,12 @@ function ReferencePicker({ kind, references, onAdd, onRemove, notice }: {
   };
   return (
     <section className="cm-card cm-references" data-dragging={dragging || undefined}
-      onDragOver={dragOver} onDragLeave={() => setDragging(false)} onDrop={drop}
+      onDragOver={dragOver}
+      onDragLeave={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setDragging(false);
+      }}
+      onDrop={drop}
       aria-label={t("composerMode.references")}>
       <input ref={input} type="file" hidden multiple accept={REFERENCE_TYPES.join(",")} aria-label={t("composerMode.chooseReferences")}
         onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; onAdd(files); }} />
@@ -459,11 +472,12 @@ function TileVideo({ src, poster, label }: { src: string; poster?: string; label
   );
 }
 
-function HistoryTile({ item, onReuse, onUseAsReference, onDismiss, onOpen }: {
+function HistoryTile({ item, onReuse, onUseAsReference, onDismiss, onCancel, onOpen }: {
   item: MediaHistoryItem;
   onReuse: (item: MediaHistoryItem) => void;
   onUseAsReference?: (item: MediaHistoryItem) => void;
   onDismiss?: (item: MediaHistoryItem) => void;
+  onCancel?: (item: MediaHistoryItem) => void;
   onOpen: (item: MediaHistoryItem) => void;
 }) {
   const { t } = useChatLocale();
@@ -503,7 +517,13 @@ function HistoryTile({ item, onReuse, onUseAsReference, onDismiss, onOpen }: {
           </div>
         )}
         <span className="cm-tile-badge" aria-hidden="true"><KindIcon size={11} />{item.aspectRatio}</span>
-        {onDismiss && item.status !== "pending" ? (
+        {item.status === "pending" ? (
+          onCancel ? (
+            <button type="button" className="cm-tile-dismiss" onClick={() => onCancel(item)} aria-label={t("composerMode.cancelGeneration")} title={t("composerMode.cancelGeneration")}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          ) : null
+        ) : onDismiss ? (
           <button type="button" className="cm-tile-dismiss" onClick={() => onDismiss(item)} aria-label={t("composerMode.dismiss")} title={t("composerMode.dismiss")}>
             <X size={12} aria-hidden="true" />
           </button>
@@ -550,6 +570,9 @@ export function ComposerModeView({
   supportedKinds,
   priceLabels = {},
   aspectRatios = {},
+  visible = true,
+  hostManagesPending = false,
+  onCancelPendingItem,
 }: ComposerModeViewProps) {
   const { t } = useChatLocale();
   const idPrefix = useId();
@@ -588,6 +611,9 @@ export function ComposerModeView({
 
   const [menu, setMenu] = useState<"rewrite-model" | "aspect" | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  useEffect(() => {
+    if (!visible) setMenu(null);
+  }, [visible]);
   const modelMenuAnchor = useRef<HTMLButtonElement>(null);
   const aspectAnchor = useRef<HTMLButtonElement>(null);
   const promptField = useRef<HTMLTextAreaElement>(null);
@@ -598,12 +624,18 @@ export function ComposerModeView({
 
   const [sessionItems, setSessionItems] = useState<MediaHistoryItem[]>([]);
   const [preview, setPreview] = useState<MediaHistoryItem | null>(null);
+  const generationControllers = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
   const historyIds = useMemo(() => new Set(history.map((item) => item.id)), [history]);
+  useEffect(() => {
+    setSessionItems((current) => (current.some((item) => item.status === "ready" && historyIds.has(item.id))
+      ? current.filter((item) => !(item.status === "ready" && historyIds.has(item.id)))
+      : current));
+  }, [historyIds]);
   const items = useMemo(
     () => [...sessionItems.filter((item) => !historyIds.has(item.id)), ...history],
     [sessionItems, history, historyIds],
@@ -616,10 +648,14 @@ export function ComposerModeView({
     field.style.height = `${Math.min(Math.max(field.scrollHeight, 112), 280)}px`;
   }, [draft.prompt, kind]);
 
-  // A rewrite in flight is cancelled if the view goes away.
+  // Any in-flight rewrite or unmanaged generation is cancelled if the view goes away.
   const rewriteRef = useRef(rewriting);
   rewriteRef.current = rewriting;
-  useEffect(() => () => rewriteRef.current?.controller.abort(), []);
+  useEffect(() => () => {
+    rewriteRef.current?.controller.abort();
+    for (const controller of generationControllers.current.values()) controller.abort();
+    generationControllers.current.clear();
+  }, []);
 
   const addReferences = (target: MediaKind, files: File[]) => {
     const limits = REFERENCE_LIMITS[target];
@@ -633,18 +669,28 @@ export function ComposerModeView({
       objectUrls.current.add(url);
       return { id: localId(), file, url };
     });
-    updateDraft(target, { references: [...current, ...added], notice });
+    const references = [...current, ...added];
+    latestDrafts.current = {
+      ...latestDrafts.current,
+      [target]: { ...latestDrafts.current[target], references, notice },
+    };
+    updateDraft(target, { references, notice });
   };
 
   const removeReference = (id: string) => {
-    const reference = draft.references.find((entry) => entry.id === id);
+    const target = kind;
+    const current = latestDrafts.current[target].references;
+    const reference = current.find((entry) => entry.id === id);
     if (reference) {
       URL.revokeObjectURL(reference.url);
       objectUrls.current.delete(reference.url);
     }
-    updateDraft(kind, {
-      references: draft.references.filter((entry) => entry.id !== id), notice: null,
-    });
+    const references = current.filter((entry) => entry.id !== id);
+    latestDrafts.current = {
+      ...latestDrafts.current,
+      [target]: { ...latestDrafts.current[target], references, notice: null },
+    };
+    updateDraft(target, { references, notice: null });
   };
 
   const stopRewrite = () => {
@@ -699,22 +745,38 @@ export function ComposerModeView({
     const request: MediaGenerationRequest = {
       kind, prompt: draft.prompt.trim(), aspectRatio: draft.aspectRatio, references: draft.references.map((reference) => reference.file),
     };
-    const id = localId();
-    setSessionItems((current) => [{ id, kind, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
     updateDraft(kind, { beforeRewrite: null });
+    if (hostManagesPending) {
+      try {
+        await onGenerate(request);
+      } catch {
+        // The host owns pending and failed tile state in history.
+      }
+      return;
+    }
+    const id = localId();
+    const controller = new AbortController();
+    generationControllers.current.set(id, controller);
+    setSessionItems((current) => [{ id, kind, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
     try {
       const result = await onGenerate(request, {
+        signal: controller.signal,
         onProgress: (progress) => {
-          if (!mounted.current) return;
+          if (!mounted.current || controller.signal.aborted) return;
           setSessionItems((current) => current.map((item) => item.id === id ? { ...item, progress } : item));
         },
       });
-      if (!mounted.current) return;
+      generationControllers.current.delete(id);
+      if (!mounted.current || controller.signal.aborted) return;
       setSessionItems((current) => current.map((item) => item.id === id
         ? { ...item, id: result.id ?? item.id, status: "ready", url: result.url, posterUrl: result.posterUrl, progress: undefined }
         : item));
     } catch (error) {
-      if (!mounted.current) return;
+      generationControllers.current.delete(id);
+      if (!mounted.current || controller.signal.aborted) {
+        if (mounted.current) setSessionItems((current) => current.filter((item) => item.id !== id));
+        return;
+      }
       const message = error instanceof Error && error.message ? error.message : undefined;
       setSessionItems((current) => current.map((item) => item.id === id ? { ...item, status: "failed", error: message, progress: undefined } : item));
     }
@@ -731,14 +793,19 @@ export function ComposerModeView({
 
   const addFromHistory = async (item: MediaHistoryItem) => {
     if (!item.url) return;
-    const target = latestDrafts.current[kind].references.length < REFERENCE_LIMITS[kind].max ? kind : "image";
+    const target = kind;
     try {
-      const blob = await (await fetch(item.url)).blob();
-      const type = REFERENCE_TYPES.includes(blob.type) ? blob.type : "image/png";
-      setKind(target);
-      addReferences(target, [new File([blob], `reference-${item.id}.${type === "image/jpeg" ? "jpg" : "png"}`, { type })]);
+      const response = await fetch(item.url);
+      if (!response.ok) throw new Error("Failed to load reference image.");
+      const blob = await response.blob();
+      const rawType = (blob.type || response.headers.get("content-type")?.split(";", 1)[0]?.trim() || "").toLowerCase();
+      if (!REFERENCE_TYPES.includes(rawType) || blob.size === 0) {
+        throw new Error("Unsupported reference image.");
+      }
+      if (!mounted.current) return;
+      addReferences(target, [new File([blob], `reference-${item.id}.${rawType === "image/jpeg" ? "jpg" : "png"}`, { type: rawType })]);
     } catch {
-      updateDraft(target, { notice: "composerMode.unsupportedFile" });
+      if (mounted.current) updateDraft(target, { notice: "composerMode.unsupportedFile" });
     }
   };
 
@@ -879,13 +946,25 @@ export function ComposerModeView({
             <ul className="cm-history-grid">
               {items.map((item) => {
                 const isPersisted = historyIds.has(item.id);
-                const dismiss = isPersisted
-                  ? (onDismissHistoryItem ? (entry: MediaHistoryItem) => void onDismissHistoryItem(entry) : undefined)
-                  : (entry: MediaHistoryItem) => setSessionItems((current) => current.filter((own) => own.id !== entry.id));
+                const dismiss = !isPersisted || onDismissHistoryItem
+                  ? (entry: MediaHistoryItem) => {
+                      setSessionItems((current) => current.filter((own) => own.id !== entry.id));
+                      setPreview((current) => (current?.id === entry.id ? null : current));
+                      if (isPersisted) void onDismissHistoryItem?.(entry);
+                    }
+                  : undefined;
+                const cancel = isPersisted
+                  ? onCancelPendingItem
+                  : (entry: MediaHistoryItem) => {
+                      generationControllers.current.get(entry.id)?.abort();
+                      generationControllers.current.delete(entry.id);
+                      setSessionItems((current) => current.filter((own) => own.id !== entry.id));
+                    };
                 return (
                   <HistoryTile key={item.id} item={item} onReuse={reuse} onOpen={setPreview}
                     onUseAsReference={(entry) => void addFromHistory(entry)}
-                    onDismiss={dismiss} />
+                    onDismiss={dismiss}
+                    onCancel={cancel} />
                 );
               })}
             </ul>

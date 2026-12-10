@@ -404,6 +404,9 @@ export function App() {
                   history={composer.history}
                   historyLoading={composer.historyLoading}
                   onDismissHistoryItem={composer.onDismissHistoryItem}
+                  onCancelPendingItem={composer.onCancelPendingItem}
+                  hostManagesPending
+                  visible={composerMode}
                   onRewritePrompt={composer.onRewritePrompt}
                   onGenerate={composer.onGenerate}
                   supportedKinds={composer.supportedKinds}
@@ -427,7 +430,8 @@ export function App() {
                 queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
-                  onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)} />}
+                  onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)}
+                  onResume={() => activeThreadId && messageQueue.resume(activeThreadId)} />}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
                 onWebToggle={webAccess.toggle}

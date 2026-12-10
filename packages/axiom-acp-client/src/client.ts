@@ -667,7 +667,7 @@ export class AxiomAcpClient extends EventEmitter {
     const context = this.state.accountContextToken();
     if (onDelta) this.composerRewriteListeners.set(request.requestId, onDelta);
     try {
-      const result = await this.process.request<ComposerRewriteResponse>("_axiom/composer/rewrite", request);
+      const result = await this.process.request<ComposerRewriteResponse>("_axiom/composer/rewrite", request, 0);
       this.assertAccountContext(context);
       return result;
     } finally {
@@ -683,7 +683,7 @@ export class AxiomAcpClient extends EventEmitter {
     const context = this.state.accountContextToken();
     if (onProgress) this.composerProgressListeners.set(request.requestId, onProgress);
     try {
-      const result = await this.process.request<ComposerGenerateResponse>("_axiom/composer/generate", request);
+      const result = await this.process.request<ComposerGenerateResponse>("_axiom/composer/generate", request, 0);
       this.assertAccountContext(context);
       return result;
     } finally {
