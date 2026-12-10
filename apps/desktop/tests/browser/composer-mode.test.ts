@@ -234,3 +234,84 @@ test("History + image attaches onto Video tab without fetching blob URLs, and pa
     await page.close();
   }
 });
+
+test("Metadata loading cards render immediately without Generating text, hydrate lazily in view, paginate with Load more, and upgrade lightbox to full-res", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const base = new URL(origin);
+    if (url.origin === base.origin && url.pathname === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="light"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (route.request().url().startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    await page.goto(`${origin}?paginated=1`);
+    await page.getByText("Loading tile 1", { exact: true }).waitFor();
+
+    // Header count reflects total persisted history immediately; empty state & "Generating…" must not appear.
+    assert.equal(await page.locator(".cm-history-count").textContent(), "18");
+    assert.equal(await page.getByText("Nothing here yet").count(), 0);
+    assert.equal(await page.getByText("Generating…").count(), 0);
+    assert.equal(await page.locator('.cm-tile[data-status="loading"]').count(), 16);
+    // Load more stays visible and does NOT auto-fire while still scrolled at top of a full page.
+    await page.getByRole("button", { name: "Load more", exact: true }).waitFor();
+
+    // Loading tiles preserve Reuse prompt, Remove from history, and Use as reference actions immediately.
+    await page.getByRole("button", { name: "Use as reference" }).first().click();
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => (window as any).__composerTest.historyLoads()), ["hist-p1"]);
+
+    // IntersectionObserver triggers onEnsureHistoryItem for tiles near viewport; resolve them into ready tiles.
+    await page.waitForFunction(() => (window as any).__composerTest.ensuredIds().length > 0);
+    const initiallyEnsured = await page.evaluate(() => (window as any).__composerTest.ensuredIds().length);
+    await page.evaluate(() => (window as any).__composerTest.finishAllEnsures());
+    await page.locator('.cm-tile[data-status="ready"] img').first().waitFor();
+    assert.equal(await page.locator('.cm-tile[data-status="ready"]').count(), initiallyEnsured);
+
+    // Clicking the tile opens the lightbox immediately and upgrades its src via onLoadHistoryReference.
+    const thumbSrc = await page.locator('.cm-tile[data-status="ready"] img').first().getAttribute("src");
+    assert.ok(thumbSrc);
+    await page.getByRole("button", { name: "Open image: Loading tile 1", exact: true }).click();
+    const dialogImg = page.getByRole("dialog").locator("img");
+    await dialogImg.waitFor();
+    await page.waitForFunction(() => (window as any).__composerTest.historyLoads().length >= 2);
+    await page.waitForFunction(
+      (initialSrc) => {
+        const img = document.querySelector("dialog[open] img") as HTMLImageElement | null;
+        return Boolean(img && img.src && img.src !== initialSrc);
+      },
+      thumbSrc,
+    );
+    const revokedBeforeClose = await page.evaluate(() => (window as any).__composerTest.revokedCount());
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(
+      (prev) => (window as any).__composerTest.revokedCount() > prev,
+      revokedBeforeClose,
+    );
+
+    // Scrolling Load more into view triggers page 2 append, clears Load more button, and ensures new tiles.
+    await page.evaluate(() => {
+      const historyEl = document.querySelector(".cm-history");
+      if (historyEl) historyEl.scrollTop = historyEl.scrollHeight;
+    });
+    await page.getByText("Page 2 tile 17", { exact: true }).waitFor();
+    assert.equal(await page.locator(".cm-tile").count(), 18);
+    await page.waitForFunction(() => new Set((window as any).__composerTest.ensuredIds()).size === 18);
+    await page.evaluate(() => (window as any).__composerTest.finishAllEnsures());
+    await page.waitForFunction(() => document.querySelectorAll('.cm-tile[data-status="ready"]').length === 18);
+    assert.equal(await page.getByRole("button", { name: "Load more" }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

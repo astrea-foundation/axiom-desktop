@@ -189,12 +189,30 @@ function installAgentIpc(): void {
   agentHandle("agent:video-read", (event, context: unknown, id: unknown) =>
     sidecar.rendererVideo(event.sender, boundedString(context, "video context", 128), boundedString(id, "video resource", 128)));
   agentHandle("agent:composer-capabilities", () => sidecar.composerCapabilities());
-  agentHandle("agent:composer-history", () => sidecar.listComposerHistory());
-  agentHandle("agent:composer-read-asset", (_event, itemId: unknown, sha256: unknown) => {
+  agentHandle("agent:composer-history", (_event, value?: unknown) => {
+    if (value === undefined) return sidecar.listComposerHistory();
+    if (!value || typeof value !== "object") throw new Error("Invalid composer history request");
+    const raw = value as Record<string, unknown>;
+    const options: { limit?: number; cursor?: string } = {};
+    if (raw.limit !== undefined) {
+      if (typeof raw.limit !== "number" || !Number.isInteger(raw.limit) || raw.limit < 1 || raw.limit > 100) {
+        throw new Error("Invalid composer history limit");
+      }
+      options.limit = raw.limit;
+    }
+    if (raw.cursor !== undefined) {
+      options.cursor = boundedString(raw.cursor, "composer history cursor", 256);
+    }
+    return sidecar.listComposerHistory(options);
+  });
+  agentHandle("agent:composer-read-asset", (_event, itemId: unknown, sha256: unknown, variant?: unknown) => {
     const id = boundedString(itemId, "composer item ID", 128);
     const digest = boundedString(sha256, "composer asset digest", 64);
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid composer asset digest");
-    return sidecar.readComposerAsset(id, digest);
+    if (variant !== undefined && variant !== "full" && variant !== "thumbnail") {
+      throw new Error("Invalid composer asset variant");
+    }
+    return sidecar.readComposerAsset(id, digest, variant);
   });
   agentHandle("agent:composer-delete", (_event, itemId: unknown) =>
     sidecar.deleteComposerItem(boundedString(itemId, "composer item ID", 128)));

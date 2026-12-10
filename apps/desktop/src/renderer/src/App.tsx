@@ -429,7 +429,12 @@ export function App() {
                 <ComposerModeView
                   models={models}
                   history={composer.history}
+                  historyTotal={composer.historyTotal}
                   historyLoading={composer.historyLoading}
+                  historyHasMore={composer.historyHasMore}
+                  historyLoadingMore={composer.historyLoadingMore}
+                  onLoadMoreHistory={composer.onLoadMoreHistory}
+                  onEnsureHistoryItem={composer.onEnsureHistoryItem}
                   onDismissHistoryItem={composer.onDismissHistoryItem}
                   onLoadHistoryReference={composer.onLoadHistoryReference}
                   onRewritePrompt={composer.onRewritePrompt}

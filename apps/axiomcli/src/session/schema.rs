@@ -8,7 +8,7 @@ use crate::{AxiomError, Result};
 use super::SessionStore;
 use super::codec::storage_error;
 
-pub(crate) const SCHEMA_VERSION: i64 = 8;
+pub(crate) const SCHEMA_VERSION: i64 = 9;
 // Clean-slate account-scoped storage contract (`AXA3`). Installation-scoped
 // pre-release databases use a different application ID and are never opened.
 pub(super) const APPLICATION_ID: i64 = 0x4158_4133;
@@ -178,6 +178,17 @@ pub(super) fn initialize_schema(connection: &Connection, version: i64) -> Result
     }
     if version < 8 {
         connection.execute_batch("CREATE TABLE composer_items(id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('image','video')), prompt TEXT NOT NULL, aspect_ratio TEXT NOT NULL, mime_type TEXT NOT NULL, width INTEGER NOT NULL CHECK(width>0), height INTEGER NOT NULL CHECK(height>0), frames INTEGER, fps INTEGER, sha256 TEXT NOT NULL, asset_ref TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE INDEX composer_items_created ON composer_items(created_at DESC); PRAGMA user_version=8;").map_err(storage_error)?;
+    }
+    if version < 9 {
+        connection.execute_batch(
+            "ALTER TABLE composer_items ADD COLUMN thumb_mime_type TEXT; \
+             ALTER TABLE composer_items ADD COLUMN thumb_width INTEGER CHECK(thumb_width IS NULL OR thumb_width>0); \
+             ALTER TABLE composer_items ADD COLUMN thumb_height INTEGER CHECK(thumb_height IS NULL OR thumb_height>0); \
+             ALTER TABLE composer_items ADD COLUMN thumb_sha256 TEXT; \
+             ALTER TABLE composer_items ADD COLUMN thumb_ref TEXT; \
+             CREATE INDEX IF NOT EXISTS composer_items_created_id ON composer_items(created_at DESC, id DESC); \
+             PRAGMA user_version=9;"
+        ).map_err(storage_error)?;
     }
     Ok(())
 }

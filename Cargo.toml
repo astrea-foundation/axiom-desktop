@@ -63,3 +63,44 @@ too_many_lines = "allow"
 # codegen-units = 1 serialized the entire axiomcli crate onto one core.
 lto = "thin"
 strip = "symbols"
+
+# Keep crypto and thumbnail codecs fast in dev builds without sacrificing fast
+# incremental rebuilds on workspace crates.
+[profile.dev.package.chacha20poly1305]
+opt-level = 2
+
+[profile.dev.package.chacha20]
+opt-level = 2
+
+[profile.dev.package.poly1305]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.hkdf]
+opt-level = 2
+
+[profile.dev.package.hmac]
+opt-level = 2
+
+[profile.dev.package.base64]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2

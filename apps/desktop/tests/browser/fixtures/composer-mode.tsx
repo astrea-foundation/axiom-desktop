@@ -50,10 +50,39 @@ const recordedRewrites: Array<{
   referenceTypes: string[];
 }> = [];
 const recordedHistoryLoads: string[] = [];
+const recordedEnsuredIds: string[] = [];
+const pendingEnsureResolvers = new Map<string, () => void>();
+const originalCreateObjectURL = URL.createObjectURL.bind(URL);
+const originalRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+const createdObjectUrls = new Set<string>();
+const revokedObjectUrls = new Set<string>();
+URL.createObjectURL = (blob: Blob | MediaSource) => {
+  const url = originalCreateObjectURL(blob);
+  createdObjectUrls.add(url);
+  return url;
+};
+URL.revokeObjectURL = (url: string) => {
+  revokedObjectUrls.add(url);
+  originalRevokeObjectURL(url);
+};
 
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
   historyLoads: () => [...recordedHistoryLoads],
+  ensuredIds: () => [...recordedEnsuredIds],
+  finishEnsure: (id: string) => {
+    const resolve = pendingEnsureResolvers.get(id);
+    pendingEnsureResolvers.delete(id);
+    resolve?.();
+  },
+  finishAllEnsures: () => {
+    for (const [id, resolve] of pendingEnsureResolvers) {
+      pendingEnsureResolvers.delete(id);
+      resolve();
+    }
+  },
+  revokedCount: () => revokedObjectUrls.size,
+  createdCount: () => createdObjectUrls.size,
   finishRewrite: (text: string) => {
     const finish = resolveRewrite;
     resolveRewrite = null;
@@ -61,10 +90,25 @@ const recordedHistoryLoads: string[] = [];
   },
 };
 
+function makePaginatedItem(id: string, prompt: string, createdAt: number): MediaHistoryItem {
+  return {
+    id,
+    kind: "image",
+    prompt,
+    aspectRatio: "1:1",
+    status: "loading",
+    createdAt,
+  };
+}
+
 function Harness() {
   const [defaultModelId] = useState("text-only:model");
-  const history = useMemo<MediaHistoryItem[]>(() => {
-    if (!new URLSearchParams(window.location.search).has("history")) return [];
+  const search = new URLSearchParams(window.location.search);
+  const paginatedMode = search.has("paginated");
+  const singleHistoryMode = search.has("history");
+
+  const initialSingleHistory = useMemo<MediaHistoryItem[]>(() => {
+    if (!singleHistoryMode) return [];
     const blobUrl = URL.createObjectURL(new Blob([TINY_PNG_BYTES], { type: "image/png" }));
     return [{
       id: "hist-1",
@@ -75,14 +119,55 @@ function Harness() {
       url: blobUrl,
       createdAt: Date.now(),
     }];
-  }, []);
+  }, [singleHistoryMode]);
+
+  const [paginatedHistory, setPaginatedHistory] = useState<MediaHistoryItem[]>(() => {
+    if (!paginatedMode) return [];
+    const now = Date.now();
+    return Array.from({ length: 16 }, (_, index) =>
+      makePaginatedItem(`hist-p${index + 1}`, `Loading tile ${index + 1}`, now - index * 1000),
+    );
+  });
+  const [hasMore, setHasMore] = useState(paginatedMode);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const history = paginatedMode ? paginatedHistory : initialSingleHistory;
   return (
     <ChatLocaleProvider locale="en">
-      <div className="h-screen w-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
+      <div style={{ height: "100vh", width: "100vw", overflow: "hidden" }} className="bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
         <ComposerModeView
           models={models}
           defaultRewriteModelId={defaultModelId}
           history={history}
+          historyTotal={paginatedMode ? 18 : undefined}
+          historyHasMore={paginatedMode ? hasMore : false}
+          historyLoadingMore={loadingMore}
+          onLoadMoreHistory={paginatedMode ? () => {
+            if (!hasMore || loadingMore) return;
+            setLoadingMore(true);
+            setTimeout(() => {
+              const now = Date.now();
+              setPaginatedHistory((current) => [
+                ...current,
+                makePaginatedItem("hist-p17", "Page 2 tile 17", now - 16_000),
+                makePaginatedItem("hist-p18", "Page 2 tile 18", now - 17_000),
+              ]);
+              setHasMore(false);
+              setLoadingMore(false);
+            }, 30);
+          } : undefined}
+          onEnsureHistoryItem={paginatedMode ? (itemId) => {
+            recordedEnsuredIds.push(itemId);
+            pendingEnsureResolvers.set(itemId, () => {
+              const thumbUrl = URL.createObjectURL(new Blob([TINY_PNG_BYTES], { type: "image/jpeg" }));
+              setPaginatedHistory((current) => current.map((entry) => (
+                entry.id === itemId ? { ...entry, status: "ready", url: thumbUrl } : entry
+              )));
+            });
+          } : undefined}
+          onDismissHistoryItem={paginatedMode ? (item) => {
+            setPaginatedHistory((current) => current.filter((entry) => entry.id !== item.id));
+          } : undefined}
           onLoadHistoryReference={async (item) => {
             recordedHistoryLoads.push(item.id);
             return new File([TINY_PNG_BYTES], `reference-${item.id}.png`, { type: "image/png" });

@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { resolve } from "node:path";
 import { app, BrowserWindow, shell, type WebContents } from "electron";
 import type {
+  ComposerAssetVariant,
   ComposerGenerateRequest,
   ComposerRewriteRequest,
   DesktopMcpRequest,
@@ -30,6 +31,7 @@ import { actionableAcpError } from "./agent-errors";
 import { resolveServiceOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
 import { localProfile } from "./local-profile";
 import { AgentStateTransport } from "./agent-state-transport";
+import type { AgentComposerAssetPacket } from "../shared/agent-state";
 
 export const AGENT_STATE_CHANNEL = "agent:state-changed";
 export const AGENT_INTERACTION_CHANNEL = "agent:interaction";
@@ -477,12 +479,27 @@ export class AgentSidecar {
     return this.requireClient().composerCapabilities();
   }
 
-  listComposerHistory() {
-    return this.requireClient().listComposerHistory();
+  listComposerHistory(options?: { limit?: number; cursor?: string }) {
+    return this.requireClient().listComposerHistory(options);
   }
 
-  readComposerAsset(itemId: string, sha256: string) {
-    return this.requireClient().readComposerAsset(itemId, sha256);
+  async readComposerAsset(
+    itemId: string,
+    sha256: string,
+    variant?: ComposerAssetVariant,
+  ): Promise<AgentComposerAssetPacket> {
+    const result = await this.requireClient().readComposerAsset(itemId, sha256, variant);
+    const decoded = Buffer.from(result.data, "base64");
+    return {
+      bytes: Uint8Array.from(decoded).buffer,
+      mimeType: result.mimeType,
+      width: result.width,
+      height: result.height,
+      frames: result.frames ?? null,
+      fps: result.fps ?? null,
+      sha256: result.sha256,
+      variant: result.variant ?? null,
+    };
   }
 
   deleteComposerItem(itemId: string) {

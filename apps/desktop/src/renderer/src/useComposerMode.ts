@@ -14,6 +14,11 @@ import type {
 import type { ComposerCapabilitiesResponse, ComposerHistoryItem } from "@axiom/axiom-acp-client";
 
 const VALID_REF_TYPES = new Set(["image/png", "image/jpeg"]);
+const HISTORY_PAGE_SIZE = 24;
+
+function preferredVariant(meta: ComposerHistoryItem): "full" | "thumbnail" {
+  return meta.kind === "image" ? "thumbnail" : "full";
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -45,6 +50,7 @@ async function encodeReferenceFile(file: File): Promise<{ name: string; mimeType
 interface HydratedRecord {
   meta: ComposerHistoryItem;
   url?: string;
+  variant?: "full" | "thumbnail";
   failed?: boolean;
 }
 
@@ -57,16 +63,23 @@ export function useComposerMode(params: {
   const { active, connected, accountScope, defaultModelId } = params;
   const [capabilities, setCapabilities] = useState<ComposerCapabilitiesResponse | null>(null);
   const [records, setRecords] = useState<HydratedRecord[]>([]);
+  const [historyTotal, setHistoryTotal] = useState<number | undefined>(undefined);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const loadedKeys = useRef(new Map<string, { itemId: string; sha256: string }>());
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const loadedKeys = useRef(new Map<string, { itemId: string; sha256: string; variant: "full" | "thumbnail" }>());
+  const inFlightHydrations = useRef(new Set<string>());
+  const initializedRef = useRef(false);
+  const nextCursorRef = useRef<string | null>(null);
+  const loadingMoreRef = useRef(false);
   const scopeRef = useRef(accountScope);
   const recordsRef = useRef<HydratedRecord[]>(records);
   recordsRef.current = records;
 
   const releaseAll = useCallback(() => {
     const api = window.axiomDesktop?.agent;
-    for (const { itemId, sha256 } of loadedKeys.current.values()) {
-      api?.releaseComposerAsset?.(itemId, sha256);
+    for (const { itemId, sha256, variant } of loadedKeys.current.values()) {
+      api?.releaseComposerAsset?.(itemId, sha256, variant);
     }
     loadedKeys.current.clear();
   }, []);
@@ -74,8 +87,16 @@ export function useComposerMode(params: {
   useEffect(() => {
     if (scopeRef.current !== accountScope) {
       scopeRef.current = accountScope;
+      initializedRef.current = false;
+      nextCursorRef.current = null;
+      loadingMoreRef.current = false;
+      inFlightHydrations.current.clear();
       releaseAll();
       setRecords([]);
+      setHistoryTotal(undefined);
+      setHistoryHasMore(false);
+      setHistoryLoading(false);
+      setHistoryLoadingMore(false);
       setCapabilities(null);
     }
   }, [accountScope, releaseAll]);
@@ -85,23 +106,45 @@ export function useComposerMode(params: {
   const hydrateItem = useCallback(async (meta: ComposerHistoryItem, expectedScope: string) => {
     const api = window.axiomDesktop?.agent;
     if (!api?.loadComposerAsset) return undefined;
-    const key = `${meta.id}:${meta.sha256}`;
+    const variant = preferredVariant(meta);
+    const key = `${meta.id}:${meta.sha256}:${variant}`;
     try {
-      const asset = await api.loadComposerAsset(meta.id, meta.sha256);
+      const asset = await api.loadComposerAsset(meta.id, meta.sha256, variant);
       if (scopeRef.current !== expectedScope) {
-        api.releaseComposerAsset?.(meta.id, meta.sha256);
+        api.releaseComposerAsset?.(meta.id, meta.sha256, variant);
         return undefined;
       }
       if (!loadedKeys.current.has(key)) {
-        loadedKeys.current.set(key, { itemId: meta.id, sha256: meta.sha256 });
+        loadedKeys.current.set(key, { itemId: meta.id, sha256: meta.sha256, variant });
       } else {
-        api.releaseComposerAsset?.(meta.id, meta.sha256);
+        api.releaseComposerAsset?.(meta.id, meta.sha256, variant);
       }
-      return asset.url;
+      return { url: asset.url, variant };
     } catch {
       return undefined;
     }
   }, []);
+
+  const onEnsureHistoryItem = useCallback((itemId: string) => {
+    const record = recordsRef.current.find((entry) => entry.meta.id === itemId);
+    if (!record || record.url || record.failed) return;
+    const expectedScope = scopeRef.current;
+    const flightKey = `${expectedScope}:${record.meta.id}:${record.meta.sha256}`;
+    if (inFlightHydrations.current.has(flightKey)) return;
+    inFlightHydrations.current.add(flightKey);
+    void hydrateItem(record.meta, expectedScope).then((loaded) => {
+      if (scopeRef.current !== expectedScope) return;
+      setRecords((current) => current.map((entry) => (
+        entry.meta.id === record.meta.id && entry.meta.sha256 === record.meta.sha256
+          ? (loaded
+            ? { ...entry, url: loaded.url, variant: loaded.variant, failed: false }
+            : { ...entry, failed: true })
+          : entry
+      )));
+    }).finally(() => {
+      inFlightHydrations.current.delete(flightKey);
+    });
+  }, [hydrateItem]);
 
   useEffect(() => {
     if (!active || !connected) return;
@@ -114,26 +157,62 @@ export function useComposerMode(params: {
       if (!cancelled && scopeRef.current === expectedScope) setCapabilities(caps);
     }).catch(() => {});
 
-    setHistoryLoading(true);
-    void api.listComposerHistory().then(async ({ items }) => {
+    if (!initializedRef.current) setHistoryLoading(true);
+    void api.listComposerHistory({ limit: HISTORY_PAGE_SIZE }).then((page) => {
       if (cancelled || scopeRef.current !== expectedScope) return;
+      const wasInitialized = initializedRef.current;
+      initializedRef.current = true;
+      setHistoryTotal(page.totalCount ?? page.items.length);
+      if (!wasInitialized || recordsRef.current.length <= page.items.length || page.items.length === 0) {
+        nextCursorRef.current = page.items.length === 0 ? null : (page.nextCursor ?? null);
+        setHistoryHasMore(page.items.length > 0 && Boolean(page.nextCursor));
+      }
       setRecords((current) => {
+        if (page.items.length === 0) return [];
         const byId = new Map(current.map((entry) => [entry.meta.id, entry]));
-        return items.map((meta) => byId.get(meta.id) ?? { meta });
+        const nextPage = page.items.map((meta) => {
+          const existing = byId.get(meta.id);
+          return existing && existing.meta.sha256 === meta.sha256 ? existing : { meta };
+        });
+        if (!wasInitialized || current.length <= page.items.length) return nextPage;
+        const pageIds = new Set(page.items.map((item) => item.id));
+        const cutoff = page.items.at(-1)?.createdAt ?? Number.POSITIVE_INFINITY;
+        const tail = current.filter((entry) => !pageIds.has(entry.meta.id) && entry.meta.createdAt <= cutoff);
+        return [...nextPage, ...tail];
       });
-      await Promise.all(items.map(async (meta) => {
-        const url = await hydrateItem(meta, expectedScope);
-        if (cancelled || scopeRef.current !== expectedScope) return;
-        setRecords((current) => current.map((entry) => entry.meta.id === meta.id
-          ? { ...entry, url, failed: !url }
-          : entry));
-      }));
     }).catch(() => {}).finally(() => {
       if (!cancelled) setHistoryLoading(false);
     });
 
     return () => { cancelled = true; };
-  }, [active, connected, accountScope, hydrateItem]);
+  }, [active, connected, accountScope]);
+
+  const onLoadMoreHistory = useCallback(() => {
+    const api = window.axiomDesktop?.agent;
+    const cursor = nextCursorRef.current;
+    if (!connected || !api?.listComposerHistory || loadingMoreRef.current || !cursor) return;
+    const expectedScope = scopeRef.current;
+    loadingMoreRef.current = true;
+    setHistoryLoadingMore(true);
+    void api.listComposerHistory({ limit: HISTORY_PAGE_SIZE, cursor }).then((page) => {
+      if (scopeRef.current !== expectedScope) return;
+      nextCursorRef.current = page.nextCursor ?? null;
+      setHistoryHasMore(Boolean(page.nextCursor));
+      if (typeof page.totalCount === "number") setHistoryTotal(page.totalCount);
+      setRecords((current) => {
+        const byId = new Set(current.map((entry) => entry.meta.id));
+        const appended = page.items
+          .filter((meta) => !byId.has(meta.id))
+          .map((meta) => ({ meta }));
+        return appended.length ? [...current, ...appended] : current;
+      });
+    }).catch(() => {}).finally(() => {
+      if (scopeRef.current === expectedScope) {
+        loadingMoreRef.current = false;
+        setHistoryLoadingMore(false);
+      }
+    });
+  }, [connected]);
 
   const onRewritePrompt = useCallback(async (
     request: PromptRewriteRequest,
@@ -210,12 +289,13 @@ export function useComposerMode(params: {
         },
       );
       const item = response.item;
-      const url = await hydrateItem(item, expectedScope);
-      if (!url) throw new Error("Couldn’t load the generated media from encrypted storage.");
+      const loaded = await hydrateItem(item, expectedScope);
+      if (!loaded) throw new Error("Couldn’t load the generated media from encrypted storage.");
       if (scopeRef.current === expectedScope) {
-        setRecords((current) => [{ meta: item, url }, ...current.filter((entry) => entry.meta.id !== item.id)]);
+        setRecords((current) => [{ meta: item, url: loaded.url, variant: loaded.variant }, ...current.filter((entry) => entry.meta.id !== item.id)]);
+        setHistoryTotal((current) => (current !== undefined ? current + 1 : undefined));
       }
-      return { id: item.id, url };
+      return { id: item.id, url: loaded.url };
     } finally {
       options?.signal?.removeEventListener("abort", onAbort);
     }
@@ -226,13 +306,15 @@ export function useComposerMode(params: {
     setRecords((current) => {
       const target = current.find((entry) => entry.meta.id === item.id);
       if (target) {
-        const key = `${target.meta.id}:${target.meta.sha256}`;
+        const variant = target.variant ?? preferredVariant(target.meta);
+        const key = `${target.meta.id}:${target.meta.sha256}:${variant}`;
         if (loadedKeys.current.delete(key)) {
-          api?.releaseComposerAsset?.(target.meta.id, target.meta.sha256);
+          api?.releaseComposerAsset?.(target.meta.id, target.meta.sha256, variant);
         }
       }
       return current.filter((entry) => entry.meta.id !== item.id);
     });
+    setHistoryTotal((current) => (current !== undefined ? Math.max(0, current - 1) : undefined));
     try {
       await api?.deleteComposerItem?.(item.id);
     } catch {
@@ -252,19 +334,16 @@ export function useComposerMode(params: {
     return new File([copy], `reference-${record.meta.id}.${ext}`, { type: mimeType });
   }, []);
 
-  const history: MediaHistoryItem[] = useMemo(() => records.flatMap((entry) => {
-    if (!entry.url && !entry.failed) return [];
-    return [{
-      id: entry.meta.id,
-      kind: entry.meta.kind,
-      prompt: entry.meta.prompt,
-      aspectRatio: entry.meta.aspectRatio,
-      status: entry.url ? "ready" : "failed",
-      url: entry.url,
-      error: entry.failed ? "Saved media is unavailable." : undefined,
-      createdAt: entry.meta.createdAt,
-    }];
-  }), [records]);
+  const history: MediaHistoryItem[] = useMemo(() => records.map((entry) => ({
+    id: entry.meta.id,
+    kind: entry.meta.kind,
+    prompt: entry.meta.prompt,
+    aspectRatio: entry.meta.aspectRatio,
+    status: entry.url ? "ready" : entry.failed ? "failed" : "loading",
+    url: entry.url,
+    error: entry.failed ? "Saved media is unavailable." : undefined,
+    createdAt: entry.meta.createdAt,
+  })), [records]);
 
   const hasBridge = Boolean(window.axiomDesktop?.agent?.generateComposerMedia);
   const supportedKinds: Partial<Record<MediaKind, boolean>> | undefined = capabilities
@@ -281,7 +360,12 @@ export function useComposerMode(params: {
 
   return {
     history,
+    historyTotal,
     historyLoading: historyLoading && records.length === 0,
+    historyHasMore,
+    historyLoadingMore,
+    onLoadMoreHistory,
+    onEnsureHistoryItem,
     onDismissHistoryItem,
     onLoadHistoryReference,
     onRewritePrompt: connected && hasBridge ? onRewritePrompt : undefined,

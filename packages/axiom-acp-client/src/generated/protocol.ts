@@ -264,6 +264,7 @@ export type CryptoInvoiceAction = "cancel" | "check" | "refresh";
 export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
 export type ComposerMediaKind = "image" | "video";
+export type ComposerAssetVariant = "full" | "thumbnail";
 export type ActivityEvent =
   | {
       turnId?: string | null;
@@ -1686,9 +1687,14 @@ export interface ComposerCapabilitiesResponse {
   videoPriceMicrousd?: number | null;
   [k: string]: unknown;
 }
-export interface ListComposerHistoryRequest {}
+export interface ListComposerHistoryRequest {
+  limit?: number | null;
+  cursor?: string | null;
+}
 export interface ListComposerHistoryResponse {
   items: ComposerHistoryItem[];
+  nextCursor?: string | null;
+  totalCount?: number | null;
   [k: string]: unknown;
 }
 export interface ComposerHistoryItem {
@@ -1708,6 +1714,7 @@ export interface ComposerHistoryItem {
 export interface ReadComposerAssetRequest {
   itemId: string;
   sha256: string;
+  variant?: ComposerAssetVariant | null;
 }
 export interface ReadComposerAssetResponse {
   data: string;
@@ -1717,6 +1724,7 @@ export interface ReadComposerAssetResponse {
   frames?: number | null;
   fps?: number | null;
   sha256: string;
+  variant?: ComposerAssetVariant | null;
   [k: string]: unknown;
 }
 export interface DeleteComposerItemRequest {

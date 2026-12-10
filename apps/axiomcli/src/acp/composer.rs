@@ -10,7 +10,7 @@ use crate::composer::{
     validate_composer_prompt, validate_generated_image,
 };
 use axiom_acp_extension::{
-    ComposerCancelRequest, ComposerCancelResponse, ComposerCapabilitiesRequest,
+    ComposerAssetVariant, ComposerCancelRequest, ComposerCancelResponse, ComposerCapabilitiesRequest,
     ComposerCapabilitiesResponse, ComposerGenerateProgressNotification, ComposerGenerateRequest,
     ComposerGenerateResponse, ComposerHistoryItem, ComposerMediaKind,
     ComposerRewriteDeltaNotification, ComposerRewriteRequest, ComposerRewriteResponse,
@@ -66,37 +66,67 @@ pub(super) async fn capabilities(
 
 pub(super) async fn history(
     context: &ServerContext,
-    _request: ListComposerHistoryRequest,
+    request: ListComposerHistoryRequest,
     responder: Responder<ListComposerHistoryResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if !extension_enabled(&context.extension_state, ExtensionFeature::Composer) {
         return responder.respond_with_error(extension_not_negotiated());
     }
+    if request.limit.is_some_and(|limit| limit == 0 || limit > 100) {
+        return responder.respond_with_internal_error("invalid composer history limit");
+    }
+    if request
+        .cursor
+        .as_deref()
+        .is_some_and(|c| c.is_empty() || c.len() > 256 || c.chars().any(char::is_control))
+    {
+        return responder.respond_with_internal_error("invalid composer history cursor");
+    }
     let Some(store) = &context.store else {
-        return responder.respond(ListComposerHistoryResponse { items: Vec::new() });
+        return responder.respond(ListComposerHistoryResponse {
+            items: Vec::new(),
+            next_cursor: None,
+            total_count: Some(0),
+        });
     };
     let account = match context.account_work.register_store(store) {
         Ok(account) => account,
         Err(error) => return responder.respond_with_error(agent_error(error)),
     };
-    let result = tokio::task::spawn_blocking(move || {
-        match account.read(crate::session::SessionStore::list_composer_items) {
-            Ok(items) => {
-                account.publish(|| responder.respond(ListComposerHistoryResponse { items }))
-            }
-            Err(error) => responder.respond_with_error(agent_error(error)),
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
+        let result = tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            match account.read(|store| {
+                store.list_composer_items_page(request.limit, request.cursor.as_deref())
+            }) {
+                Ok(page) => account.publish(|| {
+                    responder.respond(ListComposerHistoryResponse {
+                        items: page.items,
+                        next_cursor: page.next_cursor,
+                        total_count: Some(page.total_count),
+                    })
+                }),
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await;
+        result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
     })
-    .await;
-    result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
 }
 
 pub(super) async fn read_asset(
     context: &ServerContext,
     request: ReadComposerAssetRequest,
     responder: Responder<ReadComposerAssetResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if !extension_enabled(&context.extension_state, ExtensionFeature::Composer) {
         return responder.respond_with_error(extension_not_negotiated());
@@ -118,14 +148,27 @@ pub(super) async fn read_asset(
         Ok(account) => account,
         Err(error) => return responder.respond_with_error(agent_error(error)),
     };
-    let result = tokio::task::spawn_blocking(move || {
-        match account.read(|store| store.read_composer_asset(&request.item_id, &request.sha256)) {
-            Ok(asset) => account.publish(|| responder.respond(asset)),
-            Err(error) => responder.respond_with_error(agent_error(error)),
+    let variant = request.variant.unwrap_or(ComposerAssetVariant::Full);
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
+        let result = tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            match account.read(|store| {
+                store.read_composer_asset_variant(&request.item_id, &request.sha256, variant)
+            }) {
+                Ok(asset) => account.publish(|| responder.respond(asset)),
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await;
+        result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
     })
-    .await;
-    result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
 }
 
 pub(super) async fn delete_item(

@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 import { AgentStateImages } from "./agent-state-images";
-import type { AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
+import type { AgentComposerAssetPacket, AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
 import type { GeneratedImageUrl, GeneratedVideoUrl } from "./agent-state-images";
 import type { PromptAttachment, GetAttachmentsResponse, ResolveImageResponse } from "@axiom/axiom-acp-client";
 import type {
@@ -24,6 +24,7 @@ import type {
   ClientState,
   CollectionStateResponse,
   CompactResponse,
+  ComposerAssetVariant,
   ComposerCapabilitiesResponse,
   ComposerGenerateProgressNotification,
   ComposerGenerateRequest,
@@ -48,7 +49,6 @@ import type {
   PendingInteraction,
   PermissionOutcome,
   PromptResult,
-  ReadComposerAssetResponse,
   RenameThreadResponse,
   SessionStartResult,
   SteerTurnRequest,
@@ -80,10 +80,10 @@ export interface AgentApi {
   loadGeneratedVideo: (assetId: string) => Promise<GeneratedVideoUrl>;
   releaseGeneratedVideo: (assetId: string) => void;
   composerCapabilities?: () => Promise<ComposerCapabilitiesResponse>;
-  listComposerHistory?: () => Promise<ListComposerHistoryResponse>;
-  loadComposerAsset?: (itemId: string, sha256: string) => Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number }>;
+  listComposerHistory?: (options?: { limit?: number; cursor?: string }) => Promise<ListComposerHistoryResponse>;
+  loadComposerAsset?: (itemId: string, sha256: string, variant?: ComposerAssetVariant) => Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number; variant?: ComposerAssetVariant }>;
   readComposerAssetBytes?: (itemId: string, sha256: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
-  releaseComposerAsset?: (itemId: string, sha256: string) => void;
+  releaseComposerAsset?: (itemId: string, sha256: string, variant?: ComposerAssetVariant) => void;
   deleteComposerItem?: (itemId: string) => Promise<DeleteComposerItemResponse>;
   rewriteComposerPrompt?: (request: ComposerRewriteRequest, onDelta?: (text: string) => void) => Promise<ComposerRewriteResponse>;
   generateComposerMedia?: (request: ComposerGenerateRequest, onProgress?: (progress: ComposerGenerateProgressNotification) => void) => Promise<ComposerGenerateResponse>;
@@ -144,9 +144,90 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
   return ipcRenderer.invoke(`agent:${method}`, ...args) as Promise<T>;
 }
 
+type CachedComposerAsset = {
+  url: string;
+  blob: Blob;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number;
+  fps?: number;
+  variant?: ComposerAssetVariant;
+  bytes: number;
+  refs: number;
+};
+const COMPOSER_ASSET_CACHE_BYTES = 64 * 1024 * 1024;
+const COMPOSER_READ_CONCURRENCY = 4;
 const stateImages = new AgentStateImages();
-const composerAssetUrls = new Map<string, { url: string; blob: Blob; mimeType: string; width: number; height: number; frames?: number; fps?: number; refs: number }>();
-const composerAssetLoads = new Map<string, Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number }>>();
+const composerAssetUrls = new Map<string, CachedComposerAsset>();
+const composerAssetLoads = new Map<string, Promise<CachedComposerAsset>>();
+let activeComposerReads = 0;
+const waitingComposerReads: (() => void)[] = [];
+async function withComposerReadSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeComposerReads < COMPOSER_READ_CONCURRENCY) activeComposerReads++;
+  else await new Promise<void>((resolve) => waitingComposerReads.push(resolve));
+  try { return await work(); }
+  finally {
+    const next = waitingComposerReads.shift();
+    if (next) next(); else activeComposerReads--;
+  }
+}
+function trimComposerAssetCache(): void {
+  let idleBytes = 0;
+  for (const entry of composerAssetUrls.values()) {
+    if (entry.refs <= 0) idleBytes += entry.bytes;
+  }
+  for (const [key, entry] of composerAssetUrls) {
+    if (idleBytes <= COMPOSER_ASSET_CACHE_BYTES) break;
+    if (entry.refs > 0) continue;
+    idleBytes -= entry.bytes;
+    URL.revokeObjectURL(entry.url);
+    composerAssetUrls.delete(key);
+  }
+}
+function touchComposerAssetEntry(key: string, entry: CachedComposerAsset): void {
+  composerAssetUrls.delete(key);
+  composerAssetUrls.set(key, entry);
+}
+async function ensureComposerAssetEntry(itemId: string, sha256: string, variant: ComposerAssetVariant): Promise<CachedComposerAsset> {
+  const key = `${localEpoch}:${itemId}:${sha256}:${variant}`;
+  const existing = composerAssetUrls.get(key);
+  if (existing) {
+    touchComposerAssetEntry(key, existing);
+    return existing;
+  }
+  let pending = composerAssetLoads.get(key);
+  if (!pending) {
+    const epoch = localEpoch;
+    const created = withComposerReadSlot(async () => {
+      if (epoch !== localEpoch) throw new Error("Account changed");
+      const asset = await invoke<AgentComposerAssetPacket>("composer-read-asset", itemId, sha256, variant);
+      if (epoch !== localEpoch) throw new Error("Account changed");
+      const blob = new Blob([asset.bytes], { type: asset.mimeType });
+      const url = URL.createObjectURL(blob);
+      const frames = asset.frames ?? undefined;
+      const fps = asset.fps ?? undefined;
+      const resolvedVariant = asset.variant ?? undefined;
+      const entry: CachedComposerAsset = {
+        url,
+        blob,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        frames,
+        fps,
+        variant: resolvedVariant,
+        bytes: asset.bytes.byteLength,
+        refs: 0,
+      };
+      composerAssetUrls.set(key, entry);
+      return entry;
+    }).finally(() => { composerAssetLoads.delete(key); });
+    composerAssetLoads.set(key, created);
+    pending = created;
+  }
+  return pending;
+}
 const composerRewriteCallbacks = new Map<string, (text: string) => void>();
 const composerProgressCallbacks = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
 ipcRenderer.on("agent:composer-rewrite-delta", (_event, payload: { requestId?: string; text?: string }) => {
@@ -231,64 +312,59 @@ export const agentApi: AgentApi = {
   loadGeneratedVideo: (assetId) => stateImages.loadVideo(assetId, (context, id) => invoke<AgentVideoPacket>("video-read", context, id)),
   releaseGeneratedVideo: (assetId) => stateImages.release(assetId),
   composerCapabilities: () => invoke("composer-capabilities"),
-  listComposerHistory: () => invoke("composer-history"),
-  loadComposerAsset: async (itemId, sha256) => {
-    const key = `${localEpoch}:${itemId}:${sha256}`;
-    const existing = composerAssetUrls.get(key);
-    if (existing) {
-      existing.refs++;
-      return { url: existing.url, mimeType: existing.mimeType, width: existing.width, height: existing.height, frames: existing.frames, fps: existing.fps };
+  listComposerHistory: (options) => options ? invoke("composer-history", options) : invoke("composer-history"),
+  loadComposerAsset: async (itemId, sha256, variant = "full") => {
+    const epoch = localEpoch;
+    const key = `${epoch}:${itemId}:${sha256}:${variant}`;
+    let entry = await ensureComposerAssetEntry(itemId, sha256, variant);
+    if (epoch !== localEpoch) throw new Error("Account changed");
+    if (composerAssetUrls.get(key) !== entry) {
+      entry = await ensureComposerAssetEntry(itemId, sha256, variant);
+      if (epoch !== localEpoch) throw new Error("Account changed");
     }
-    let pending = composerAssetLoads.get(key);
-    if (!pending) {
-      const epoch = localEpoch;
-      const created = invoke<ReadComposerAssetResponse>("composer-read-asset", itemId, sha256).then((asset) => {
-        if (epoch !== localEpoch) throw new Error("Account changed");
-        const binary = atob(asset.data);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        const blob = new Blob([bytes], { type: asset.mimeType });
-        const url = URL.createObjectURL(blob);
-        bytes.fill(0);
-        const frames = asset.frames ?? undefined;
-        const fps = asset.fps ?? undefined;
-        const entry = { url, blob, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps, refs: 0 };
-        composerAssetUrls.set(key, entry);
-        return { url, mimeType: asset.mimeType, width: asset.width, height: asset.height, frames, fps };
-      }).finally(() => { composerAssetLoads.delete(key); });
-      composerAssetLoads.set(key, created);
-      pending = created;
-    }
-    const loaded = await pending;
-    const entry = composerAssetUrls.get(key);
-    if (entry) entry.refs++;
-    return loaded;
+    entry.refs++;
+    touchComposerAssetEntry(key, entry);
+    trimComposerAssetCache();
+    return {
+      url: entry.url,
+      mimeType: entry.mimeType,
+      width: entry.width,
+      height: entry.height,
+      frames: entry.frames,
+      fps: entry.fps,
+      variant: entry.variant,
+    };
   },
   readComposerAssetBytes: async (itemId, sha256) => {
-    const key = `${localEpoch}:${itemId}:${sha256}`;
-    const existing = composerAssetUrls.get(key);
-    if (existing) {
-      return { bytes: new Uint8Array(await existing.blob.arrayBuffer()), mimeType: existing.mimeType };
-    }
     const epoch = localEpoch;
-    const asset = await invoke<ReadComposerAssetResponse>("composer-read-asset", itemId, sha256);
+    const key = `${epoch}:${itemId}:${sha256}:full`;
+    let entry = await ensureComposerAssetEntry(itemId, sha256, "full");
     if (epoch !== localEpoch) throw new Error("Account changed");
-    const binary = atob(asset.data);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return { bytes, mimeType: asset.mimeType };
+    if (composerAssetUrls.get(key) !== entry) {
+      entry = await ensureComposerAssetEntry(itemId, sha256, "full");
+      if (epoch !== localEpoch) throw new Error("Account changed");
+    }
+    touchComposerAssetEntry(key, entry);
+    trimComposerAssetCache();
+    return { bytes: new Uint8Array(await entry.blob.arrayBuffer()), mimeType: entry.mimeType };
   },
-  releaseComposerAsset: (itemId, sha256) => {
-    const key = `${localEpoch}:${itemId}:${sha256}`;
+  releaseComposerAsset: (itemId, sha256, variant = "full") => {
+    const key = `${localEpoch}:${itemId}:${sha256}:${variant}`;
     const entry = composerAssetUrls.get(key);
     if (!entry) return;
-    entry.refs--;
-    if (entry.refs <= 0) {
-      URL.revokeObjectURL(entry.url);
-      composerAssetUrls.delete(key);
-    }
+    entry.refs = Math.max(0, entry.refs - 1);
+    trimComposerAssetCache();
   },
-  deleteComposerItem: (itemId) => invoke("composer-delete", itemId),
+  deleteComposerItem: (itemId) => {
+    const prefix = `${localEpoch}:${itemId}:`;
+    for (const [key, entry] of composerAssetUrls) {
+      if (key.startsWith(prefix)) {
+        URL.revokeObjectURL(entry.url);
+        composerAssetUrls.delete(key);
+      }
+    }
+    return invoke("composer-delete", itemId);
+  },
   rewriteComposerPrompt: async (request, onDelta) => {
     if (onDelta) composerRewriteCallbacks.set(request.requestId, onDelta);
     try {

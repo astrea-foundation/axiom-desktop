@@ -116,7 +116,7 @@ export interface MediaHistoryItem {
   kind: MediaKind;
   prompt: string;
   aspectRatio: string;
-  status: "pending" | "ready" | "failed";
+  status: "pending" | "loading" | "ready" | "failed";
   url?: string;
   posterUrl?: string;
   progress?: MediaGenerationProgress;
@@ -148,8 +148,18 @@ export interface ComposerModeViewProps {
   defaultRewriteModelId?: string;
   /** Earlier generations the host keeps; this session's generations are listed above them. */
   history?: MediaHistoryItem[];
-  /** True while the host is decrypting/hydrating saved composer history. */
+  /** Total persisted history count across pages, if known. */
+  historyTotal?: number;
+  /** True while the host is loading the initial history page. */
   historyLoading?: boolean;
+  /** True when additional history pages can be loaded. */
+  historyHasMore?: boolean;
+  /** True while an additional history page is being loaded. */
+  historyLoadingMore?: boolean;
+  /** Called to load the next page of history items. */
+  onLoadMoreHistory?: () => void;
+  /** Called when a persisted `"loading"` tile enters or approaches the viewport. */
+  onEnsureHistoryItem?: (itemId: string) => void;
   /** Called when the user dismisses a persisted history item. */
   onDismissHistoryItem?: (item: MediaHistoryItem) => void | Promise<void>;
   /** Resolves verified reference image bytes for a history item without fetching blob URLs. */
@@ -478,18 +488,64 @@ function TileVideo({ src, poster, label }: { src: string; poster?: string; label
   );
 }
 
-function HistoryTile({ item, onReuse, onUseAsReference, onDismiss, onOpen }: {
+function HistoryTile({
+  item,
+  onReuse,
+  onUseAsReference,
+  onDismiss,
+  onOpen,
+  onEnsure,
+  canUseLoadingAsReference = false,
+}: {
   item: MediaHistoryItem;
   onReuse: (item: MediaHistoryItem) => void;
   onUseAsReference?: (item: MediaHistoryItem) => void;
   onDismiss?: (item: MediaHistoryItem) => void;
   onOpen: (item: MediaHistoryItem) => void;
+  onEnsure?: (itemId: string) => void;
+  canUseLoadingAsReference?: boolean;
 }) {
   const { t } = useChatLocale();
   const [width, height] = ratioParts(item.aspectRatio);
   const KindIcon = KIND_ICON[item.kind];
+  const tileRef = useRef<HTMLLIElement>(null);
+  const onEnsureRef = useRef(onEnsure);
+  onEnsureRef.current = onEnsure;
+  const hasEnsure = Boolean(onEnsure);
+
+  useEffect(() => {
+    if (item.status !== "loading" || !hasEnsure || !onEnsureRef.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      onEnsureRef.current(item.id);
+      return;
+    }
+    const element = tileRef.current;
+    if (!element) return;
+    let triggered = false;
+    const trigger = () => {
+      if (triggered) return;
+      triggered = true;
+      observer.disconnect();
+      onEnsureRef.current?.(item.id);
+    };
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) trigger();
+      },
+      { root: null, rootMargin: "300px 0px" },
+    );
+    observer.observe(element);
+    return () => { observer.disconnect(); };
+  }, [item.id, item.status, hasEnsure]);
+
+  const canUseAsReference = Boolean(
+    onUseAsReference
+    && item.kind === "image"
+    && (item.status === "ready" || (item.status === "loading" && canUseLoadingAsReference)),
+  );
+
   return (
-    <li className="cm-tile" data-status={item.status} data-kind={item.kind}>
+    <li ref={tileRef} className="cm-tile" data-status={item.status} data-kind={item.kind}>
       <div className="cm-tile-media" style={{ aspectRatio: `${width} / ${height}` }}>
         {item.status === "ready" && item.url ? (
           item.kind === "video" ? (
@@ -499,6 +555,11 @@ function HistoryTile({ item, onReuse, onUseAsReference, onDismiss, onOpen }: {
               <img src={item.url} alt="" draggable={false} />
             </button>
           )
+        ) : item.status === "loading" ? (
+          <div className="cm-tile-loading" role="status" aria-label={t("composerMode.loadingTile")}>
+            <span className="cm-tile-shimmer" aria-hidden="true" />
+            <KindIcon size={18} aria-hidden="true" className="cm-tile-loading-icon" />
+          </div>
         ) : item.status === "pending" ? (
           <div className="cm-tile-pending" role="status">
             <span className="cm-tile-shimmer" aria-hidden="true" />
@@ -534,14 +595,64 @@ function HistoryTile({ item, onReuse, onUseAsReference, onDismiss, onOpen }: {
           <button type="button" className="cm-icon-button" onClick={() => onReuse(item)} aria-label={t("composerMode.reusePrompt")} title={t("composerMode.reusePrompt")}>
             <CornerUpLeft size={14} aria-hidden="true" />
           </button>
-          {onUseAsReference && item.kind === "image" && item.status === "ready" ? (
-            <button type="button" className="cm-icon-button" onClick={() => onUseAsReference(item)} aria-label={t("composerMode.useAsReference")} title={t("composerMode.useAsReference")}>
+          {canUseAsReference ? (
+            <button type="button" className="cm-icon-button" onClick={() => onUseAsReference?.(item)} aria-label={t("composerMode.useAsReference")} title={t("composerMode.useAsReference")}>
               <ImagePlus size={14} aria-hidden="true" />
             </button>
           ) : null}
         </div>
       </div>
     </li>
+  );
+}
+
+function HistoryMoreFooter({
+  hasMore,
+  loadingMore,
+  onLoadMore,
+}: {
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore?: () => void;
+}) {
+  const { t } = useChatLocale();
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const onLoadMoreRef = useRef(onLoadMore);
+  onLoadMoreRef.current = onLoadMore;
+  const hasLoadMore = Boolean(onLoadMore);
+
+  useEffect(() => {
+    if (!hasMore || loadingMore || !hasLoadMore || !onLoadMoreRef.current) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const element = sentinelRef.current;
+    if (!element) return;
+    let triggered = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (triggered) return;
+        if (entries.some((entry) => entry.isIntersecting)) {
+          triggered = true;
+          observer.disconnect();
+          onLoadMoreRef.current?.();
+        }
+      },
+      { root: null, rootMargin: "300px 0px" },
+    );
+    observer.observe(element);
+    return () => { observer.disconnect(); };
+  }, [hasMore, loadingMore, hasLoadMore]);
+
+  return (
+    <div ref={sentinelRef} className="cm-history-more">
+      <button
+        type="button"
+        className="cm-history-more-button"
+        disabled={loadingMore || !onLoadMore}
+        onClick={() => onLoadMore?.()}
+      >
+        {loadingMore ? t("composerMode.loadingMore") : t("composerMode.loadMore")}
+      </button>
+    </div>
   );
 }
 
@@ -562,7 +673,12 @@ export function ComposerModeView({
   models,
   defaultRewriteModelId,
   history = [],
+  historyTotal,
   historyLoading = false,
+  historyHasMore = false,
+  historyLoadingMore = false,
+  onLoadMoreHistory,
+  onEnsureHistoryItem,
   onDismissHistoryItem,
   onLoadHistoryReference,
   onRewritePrompt,
@@ -618,16 +734,56 @@ export function ComposerModeView({
 
   const [sessionItems, setSessionItems] = useState<MediaHistoryItem[]>([]);
   const [preview, setPreview] = useState<MediaHistoryItem | null>(null);
+  const [previewFull, setPreviewFull] = useState<{ id: string; url: string } | null>(null);
+  const onLoadHistoryReferenceRef = useRef(onLoadHistoryReference);
+  onLoadHistoryReferenceRef.current = onLoadHistoryReference;
+  const hasFullReferenceLoader = Boolean(onLoadHistoryReference);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  useEffect(() => {
+    const loadFull = onLoadHistoryReferenceRef.current;
+    if (!preview || preview.kind !== "image" || !preview.url || !hasFullReferenceLoader || !loadFull) {
+      setPreviewFull(null);
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    const itemId = preview.id;
+    setPreviewFull(null);
+    void loadFull(preview).then((resolved) => {
+      if (!resolved) return;
+      const url = URL.createObjectURL(resolved);
+      if (cancelled || !mounted.current) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      createdUrl = url;
+      setPreviewFull({ id: itemId, url });
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+        createdUrl = null;
+      }
+      setPreviewFull(null);
+    };
+  }, [preview?.id, preview?.url, hasFullReferenceLoader]);
   const historyIds = useMemo(() => new Set(history.map((item) => item.id)), [history]);
-  const items = useMemo(
-    () => [...sessionItems.filter((item) => !historyIds.has(item.id)), ...history],
-    [sessionItems, history, historyIds],
+  const sessionOnly = useMemo(
+    () => sessionItems.filter((item) => !historyIds.has(item.id)),
+    [sessionItems, historyIds],
   );
+  const items = useMemo(
+    () => [...sessionOnly, ...history],
+    [sessionOnly, history],
+  );
+  const totalCount = historyTotal !== undefined
+    ? Math.max(historyTotal, history.length) + sessionOnly.length
+    : items.length;
 
   useEffect(() => {
     const field = promptField.current;
@@ -963,22 +1119,38 @@ export function ComposerModeView({
         <section className="cm-history" aria-labelledby={`${idPrefix}-history`}>
           <div className="cm-history-head">
             <h2 id={`${idPrefix}-history`} className="cm-history-title">{t("composerMode.history")}</h2>
-            {items.length ? <span className="cm-history-count">{items.length}</span> : null}
+            {totalCount ? <span className="cm-history-count">{totalCount}</span> : null}
           </div>
           {items.length ? (
-            <ul className="cm-history-grid">
-              {items.map((item) => {
-                const isPersisted = historyIds.has(item.id);
-                const dismiss = isPersisted
-                  ? (onDismissHistoryItem ? (entry: MediaHistoryItem) => void onDismissHistoryItem(entry) : undefined)
-                  : (entry: MediaHistoryItem) => setSessionItems((current) => current.filter((own) => own.id !== entry.id));
-                return (
-                  <HistoryTile key={item.id} item={item} onReuse={reuse} onOpen={setPreview}
-                    onUseAsReference={(entry) => void addFromHistory(entry)}
-                    onDismiss={dismiss} />
-                );
-              })}
-            </ul>
+            <>
+              <ul className="cm-history-grid">
+                {items.map((item) => {
+                  const isPersisted = historyIds.has(item.id);
+                  const dismiss = isPersisted
+                    ? (onDismissHistoryItem ? (entry: MediaHistoryItem) => void onDismissHistoryItem(entry) : undefined)
+                    : (entry: MediaHistoryItem) => setSessionItems((current) => current.filter((own) => own.id !== entry.id));
+                  return (
+                    <HistoryTile
+                      key={item.id}
+                      item={item}
+                      onReuse={reuse}
+                      onOpen={setPreview}
+                      onUseAsReference={(entry) => void addFromHistory(entry)}
+                      onDismiss={dismiss}
+                      onEnsure={isPersisted ? onEnsureHistoryItem : undefined}
+                      canUseLoadingAsReference={isPersisted && Boolean(onLoadHistoryReference)}
+                    />
+                  );
+                })}
+              </ul>
+              {historyHasMore || historyLoadingMore ? (
+                <HistoryMoreFooter
+                  hasMore={historyHasMore}
+                  loadingMore={historyLoadingMore}
+                  onLoadMore={onLoadMoreHistory}
+                />
+              ) : null}
+            </>
           ) : historyLoading ? (
             <div className="cm-history-empty" role="status">
               <LoaderCircle size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
@@ -997,7 +1169,13 @@ export function ComposerModeView({
         </section>
       </div>
       </div>
-      {preview?.url ? <ImagePreviewDialog name={preview.prompt} src={preview.url} onClose={() => setPreview(null)} /> : null}
+      {preview?.url ? (
+        <ImagePreviewDialog
+          name={preview.prompt}
+          src={previewFull?.id === preview.id ? previewFull.url : preview.url}
+          onClose={() => { setPreviewFull(null); setPreview(null); }}
+        />
+      ) : null}
     </div>
   );
 }
