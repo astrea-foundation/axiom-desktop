@@ -21,6 +21,7 @@ import { StorageMigrationScreen } from "./components/StorageMigrationScreen";
 import { TeeVerificationBadge } from "./components/TeeVerificationBadge";
 import { TrafficLightGhost } from "./components/TrafficLightGhost";
 import { UpdateNotice } from "./components/UpdateNotice";
+import { UpdateReadyPopup } from "./components/UpdateReadyPopup";
 import { WebConsentDialog } from "./components/WebConsentDialog";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowControls } from "./components/WindowControls";
@@ -45,6 +46,7 @@ export function App() {
   const { locale, t } = useChatLocale();
   const copy = desktopMessages[locale];
   const updates = useDesktopUpdates();
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const fullScreen = useFullScreen();
@@ -220,6 +222,15 @@ export function App() {
 
   const macNotch = isMac && !sidebarVisible && !fullScreen;
   const windowControlsCutout = !isMac && !fullScreen;
+  const updateVersion = updates.state?.release?.version ?? null;
+  const showUpdateReadyPopup = !accountScreenOpen
+    && !accountPreparing
+    && Boolean(updateVersion)
+    && (
+      (updates.state?.status === "ready" && dismissedUpdateVersion !== updateVersion)
+      || (updates.state?.status === "waiting" && dismissedUpdateVersion !== updateVersion)
+      || (updates.state?.status === "installing" && dismissedUpdateVersion !== updateVersion)
+    );
 
   if (updates.state?.firstLaunch) return <div className="app-canvas flex h-full overflow-hidden p-2.5 text-[var(--color-text-primary)]">
     <WindowControls />
@@ -374,11 +385,15 @@ export function App() {
                   }}
                 />
               ) : null}
-              <UpdateNotice state={updates.state} onOpen={(trigger) => {
-                accountScreenReturnFocus.current = trigger;
-                setSettingsCategory("updates");
-                setAccountScreen("settings");
-              }} />
+              <UpdateNotice
+                state={updates.state}
+                onOpen={(trigger) => {
+                  accountScreenReturnFocus.current = trigger;
+                  setSettingsCategory("updates");
+                  setAccountScreen("settings");
+                }}
+                onReadyClick={() => setDismissedUpdateVersion(null)}
+              />
             </div>
           </header>
 
@@ -394,6 +409,18 @@ export function App() {
               className={`shadow-glass-pop absolute left-1/2 top-12 z-40 max-w-[80%] -translate-x-1/2 rounded-xl bg-[var(--surface-float)] px-4 py-2 text-[12.5px] ${errorNotice.source === "catalog" ? "text-[var(--color-text-secondary)]" : "text-[var(--color-danger-strong)]"} backdrop-blur`}>
               <span className="min-w-0 break-words">{errorNotice.text}</span>
             </DismissibleNotice>
+          ) : null}
+
+          {showUpdateReadyPopup && updates.state ? (
+            <UpdateReadyPopup
+              state={updates.state}
+              error={updates.error}
+              onRestart={() => void updates.install()}
+              onCancel={() => void updates.cancel()}
+              onDismiss={() => {
+                if (updateVersion) setDismissedUpdateVersion(updateVersion);
+              }}
+            />
           ) : null}
 
           <div className="relative min-h-0 flex-1">

@@ -2,6 +2,7 @@ import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
 import {LocalStateLifecycle} from './local-state-lifecycle';
 import { validatePrompt } from "@axiom/axiom-acp-client";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,6 +20,7 @@ import { InterfaceSizeController } from "./interface-size";
 import { installMacCli } from "./install-cli";
 import { APP_ID, APP_NAME, setLinuxDesktopIdentity } from "../../scripts/desktop-identity.mjs";
 import { UpdateService } from "./update-service";
+import { readAutoUpdate, writeAutoUpdate } from "./update-settings";
 import { updateIdentity } from "./update-identity";
 import { nativeUpdates } from "./native-updates";
 import { claimFirstLaunchUpdate } from "./first-launch-update";
@@ -779,10 +781,13 @@ if (primaryInstance) void app.whenReady().then(async () => {
     enabled: app.isPackaged && process.platform === 'win32' && metadata.axiomUpdateChannel === 'stable',
     resources: process.resourcesPath, userData: app.getPath('userData'), executable: app.getPath('exe'),
   });
+  const autoUpdate = readAutoUpdate(app.getPath('userData'));
   updates = new UpdateService(updateIdentity({ version: app.getVersion(), platform: process.platform,
     arch: process.arch, packaged: app.isPackaged && metadata.axiomUpdateChannel === 'stable', packageFormat: metadata.axiomUpdateFormat, appImage: process.env.APPIMAGE }), {
     run: nativeUpdates(resolveSidecar),
     parentPid: process.pid,
+    jobExists: existsSync,
+    saveAutoUpdate: (enabled) => writeAutoUpdate(app.getPath('userData'), enabled),
     prepareRestart: prepareUpdateRestart,
     canRestart: () => !localLifecycle.busy && !factoryReset.isPending() && !Object.values(sidecar.state().sessions).some(session => session.running)
       && !['running', 'starting', 'stopping'].includes(proxy.snapshot().status),
@@ -795,13 +800,14 @@ if (primaryInstance) void app.whenReady().then(async () => {
     emit: (state) => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("updates:state-changed", state);
     },
-  }, firstLaunch);
+  }, firstLaunch, autoUpdate);
   agentHandle("updates:state", () => updates!.snapshot());
   agentHandle("updates:ready", () => updates!.ready());
   agentHandle("updates:continue", () => updates!.continue());
   agentHandle("updates:check", () => updates!.check());
   agentHandle("updates:install", () => updates!.install());
   agentHandle("updates:cancel", () => updates!.cancel());
+  agentHandle("updates:set-auto-update", (_event, enabled: unknown) => updates!.setAutoUpdate(enabled));
   installAgentIpc();
   ipcMain.on("window:minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();

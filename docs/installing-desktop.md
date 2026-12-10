@@ -107,11 +107,17 @@ must be resolved before changing the installation owner.
 
 ## Install a newer version
 
-Open **Settings → Updates → Update and restart**. Axiom downloads and verifies
-its matching installer, waits for running chats and its proxy to finish, saves
-local drafts, closes, installs and reopens. Cancellation is available before
-installation starts. Stop other CLI/proxy sessions when asked; they are never
-forcibly killed. System packages may display the OS authorization dialog.
+By default, **Automatic updates** is enabled in **Settings → Updates**. Desktop
+checks on startup and every six hours, downloads and verifies a newer signed
+installer in the background, and displays a dismissible prompt along with a
+top-right **Restart to update** indicator when it is ready.
+
+Choose **Restart now** (or open **Settings → Updates → Restart to update**, or
+**Update and restart** when automatic updates are turned off) to wait for running
+chats and the local proxy to finish, save local drafts, close, install and
+reopen. Cancellation is available before installation starts. Stop other CLI/proxy
+sessions when asked; they are never forcibly killed. System packages may display
+the OS authorization dialog.
 
 In the TUI use `/update`, or run `axiomcli update`; use `--check` to check without
 installing. A bundled TUI updates the whole Desktop package even when Desktop is

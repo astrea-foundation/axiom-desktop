@@ -682,8 +682,12 @@ icons, and disabled controls retain their muted state.
 
 The Proxy screen starts the optional authenticated local integration explicitly.
 See [Local proxy](proxy.md) for its separate credential and lifecycle. Updates
-use the signed release feed shared with AxiomCLI. **Update and restart** downloads,
-verifies, waits for active chats/proxy work, commits drafts and applies the owning
+use the signed release feed shared with AxiomCLI, and **Automatic updates** is
+enabled by default in **Settings → Updates**. When an update is available,
+Desktop downloads and verifies the matching installer in the background, then
+shows a dismissible restart notification and a top-right **Restart to update**
+indicator. Restarting (or **Update and restart** when automatic updates are off)
+waits for active chats/proxy work, commits drafts, and applies the owning
 installer before reopening. Cancel is available before installation starts. Other
 installed CLI/proxy processes must close before replacement; they are never killed.
 Desktop requires its CLI to report the exact same
