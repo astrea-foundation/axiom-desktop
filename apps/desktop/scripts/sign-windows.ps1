@@ -13,11 +13,13 @@ foreach ($key in 'ENDPOINT', 'ACCOUNT', 'PROFILE', 'PUBLISHER') {
         throw "AXIOM_SIGNING_$key is required"
     }
 }
-$rawPaths = if ($PSCmdlet.ParameterSetName -eq 'List') {
-    @(Get-Content -LiteralPath $FileListPath -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
-} else {
-    @($FilePath)
-}
+[string[]]$rawPaths = @(
+    if ($PSCmdlet.ParameterSetName -eq 'List') {
+        Get-Content -LiteralPath $FileListPath -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }
+    } else {
+        $FilePath
+    }
+)
 if ($rawPaths.Count -eq 0) {
     throw 'At least one file path is required for signing'
 }
