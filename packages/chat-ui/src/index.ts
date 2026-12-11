@@ -1,4 +1,4 @@
-export { ChatMarkdown } from "./ChatMarkdown";
+export { ChatMarkdown, preloadMarkdownPlugins, hasMathSyntax, hasCodeFence } from "./ChatMarkdown";
 export { rehypeCodeHighlight } from "./codeHighlight";
 export { remarkCurrencyMath } from "./currencyMath";
 export { GreetingHeadline } from "./GreetingHeadline";

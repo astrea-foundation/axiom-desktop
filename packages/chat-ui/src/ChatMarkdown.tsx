@@ -1,13 +1,14 @@
 /** @jsxRuntime automatic */
-import { memo, type ComponentProps } from "react";
+import { memo, useEffect, useMemo, useState, type ComponentProps } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeKatex from "rehype-katex";
-import { rehypeCodeHighlight } from "./codeHighlight";
 import { remarkCurrencyMath } from "./currencyMath";
 import { CopyButton } from "./CopyButton";
 
 type HastNode = { type: string; value?: string; tagName?: string; properties?: Record<string, unknown>; children?: HastNode[] };
+type MarkdownPlugins = ComponentProps<typeof ReactMarkdown>;
+type RehypePluginList = NonNullable<MarkdownPlugins["rehypePlugins"]>;
+type RehypePluginEntry = RehypePluginList[number];
 
 function hastText(node: HastNode | undefined): string {
   if (!node) return "";
@@ -57,28 +58,98 @@ const markdownComponents: Components = {
   ),
 };
 
-type MarkdownPlugins = ComponentProps<typeof ReactMarkdown>;
+const KATEX_OPTIONS = {
+  // Model output is untrusted. Never allow TeX to inject HTML, open
+  // URLs, fetch images, or expand unbounded macros/dimensions.
+  trust: false,
+  strict: "ignore",
+  maxExpand: 1_000,
+  maxSize: 20,
+  output: "htmlAndMathml",
+} as const;
+
+let cachedKatexEntry: RehypePluginEntry | undefined;
+let katexLoader: Promise<RehypePluginEntry> | undefined;
+let cachedHighlightEntry: RehypePluginEntry | undefined;
+let highlightLoader: Promise<RehypePluginEntry> | undefined;
+
+function loadKatexPlugin(): Promise<RehypePluginEntry> {
+  if (cachedKatexEntry) return Promise.resolve(cachedKatexEntry);
+  return (katexLoader ??= Promise.all([
+    import("rehype-katex"),
+    typeof document !== "undefined" ? import("katex/dist/katex.min.css").catch(() => {}) : Promise.resolve(),
+  ]).then(([mod]) => {
+    cachedKatexEntry = [mod.default, KATEX_OPTIONS];
+    return cachedKatexEntry;
+  }).catch((error) => {
+    katexLoader = undefined;
+    throw error;
+  }));
+}
+
+function loadHighlightPlugin(): Promise<RehypePluginEntry> {
+  if (cachedHighlightEntry) return Promise.resolve(cachedHighlightEntry);
+  return (highlightLoader ??= import("./codeHighlight").then((mod) => {
+    cachedHighlightEntry = mod.rehypeCodeHighlight as unknown as RehypePluginEntry;
+    return cachedHighlightEntry;
+  }).catch((error) => {
+    highlightLoader = undefined;
+    throw error;
+  }));
+}
+
+/** Eagerly loads lazy math and syntax-highlighting plugins (useful in synchronous SSR tests). */
+export async function preloadMarkdownPlugins(): Promise<void> {
+  await Promise.all([loadKatexPlugin(), loadHighlightPlugin()]);
+}
+
+const MATH_FENCE_RE = /(?:^|\n)[ \t]*(?:```+|~~~+)[ \t]*math\b/i;
+const CODE_FENCE_RE = /(?:^|\n)[ \t]*(?:```|~~~)/;
+
+export function hasMathSyntax(text: string): boolean {
+  return text.includes("$") || MATH_FENCE_RE.test(text);
+}
+
+export function hasCodeFence(text: string): boolean {
+  return CODE_FENCE_RE.test(text);
+}
+
 const REMARK_PLUGINS: NonNullable<MarkdownPlugins["remarkPlugins"]> = [remarkGfm, remarkCurrencyMath];
-const REHYPE_PLUGINS: NonNullable<MarkdownPlugins["rehypePlugins"]> = [
-  [rehypeKatex, {
-    // Model output is untrusted. Never allow TeX to inject HTML, open
-    // URLs, fetch images, or expand unbounded macros/dimensions.
-    trust: false,
-    strict: "ignore",
-    maxExpand: 1_000,
-    maxSize: 20,
-    output: "htmlAndMathml",
-  }],
-  rehypeCodeHighlight,
-];
+const EMPTY_REHYPE_PLUGINS: RehypePluginList = [];
 
 export const ChatMarkdown = memo(function ChatMarkdown({ text }: { text: string }) {
+  const needsMath = hasMathSyntax(text);
+  const needsCode = hasCodeFence(text);
+  const [katexReady, setKatexReady] = useState(() => Boolean(cachedKatexEntry));
+  const [highlightReady, setHighlightReady] = useState(() => Boolean(cachedHighlightEntry));
+
+  useEffect(() => {
+    if (!needsMath || cachedKatexEntry) return;
+    let active = true;
+    void loadKatexPlugin().then(() => { if (active) setKatexReady(true); }, () => {});
+    return () => { active = false; };
+  }, [needsMath]);
+
+  useEffect(() => {
+    if (!needsCode || cachedHighlightEntry) return;
+    let active = true;
+    void loadHighlightPlugin().then(() => { if (active) setHighlightReady(true); }, () => {});
+    return () => { active = false; };
+  }, [needsCode]);
+
+  const rehypePlugins = useMemo<RehypePluginList>(() => {
+    const plugins: RehypePluginList = [];
+    if (needsMath && katexReady && cachedKatexEntry) plugins.push(cachedKatexEntry);
+    if (needsCode && highlightReady && cachedHighlightEntry) plugins.push(cachedHighlightEntry);
+    return plugins.length > 0 ? plugins : EMPTY_REHYPE_PLUGINS;
+  }, [needsMath, needsCode, katexReady, highlightReady]);
+
   return (
     <div className="markdown-prose">
       <ReactMarkdown
         components={markdownComponents}
         remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
+        rehypePlugins={rehypePlugins}
       >{text}</ReactMarkdown>
     </div>
   );

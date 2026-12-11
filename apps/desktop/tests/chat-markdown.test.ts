@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ChatMarkdown } from "../src/renderer/src/components/ChatMarkdown";
+import { ChatMarkdown, preloadMarkdownPlugins } from "@axiom/chat-ui/ChatMarkdown";
+
+await preloadMarkdownPlugins();
 
 const render = (text: string) => renderToStaticMarkup(createElement(ChatMarkdown, { text }));
 
