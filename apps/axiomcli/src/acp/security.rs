@@ -34,7 +34,13 @@ pub(super) async fn prewarm_security(
                 Err(agent_client_protocol::Error::request_cancelled())
             }
             () = cancellation.cancelled() => Err(agent_client_protocol::Error::request_cancelled()),
-            result = runner.prewarm_security(&request.model_id, cancellation.clone()) => {
+            result = async {
+                if request.refresh {
+                    runner.verify_security(&request.model_id, cancellation.clone()).await
+                } else {
+                    runner.prewarm_security(&request.model_id, cancellation.clone()).await
+                }
+            } => {
                 result.and_then(strict_extension_security_verification)
                     .map(|(status, evidence)| VerifySecurityResponse {
                         status: extension_security_status(status), evidence,

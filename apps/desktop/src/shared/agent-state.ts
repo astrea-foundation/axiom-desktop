@@ -43,3 +43,14 @@ export interface AgentVideoPacket {
   frames: number;
   fps: number;
 }
+
+export interface AgentComposerAssetPacket {
+  bytes: ArrayBuffer;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number | null;
+  fps?: number | null;
+  sha256: string;
+  variant?: "full" | "thumbnail" | null;
+}

@@ -21,7 +21,6 @@ import {
   PanelLeftClose,
   Plus,
   Search,
-  Shield,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { contextMenuTrigger, SidebarContextMenu, type SidebarMenuTarget } from "./SidebarContextMenu";
@@ -35,7 +34,7 @@ interface SidebarProps {
   folders: FolderType[];
   threads: Thread[];
   activeThreadId: string | null;
-  proxyActive: boolean;
+  proxyActive?: boolean;
   showProxy?: boolean;
   welcomeActive: boolean;
   /** Composer mode replaces the chat with the media composer; the toggle shows only when the host supports it. */
@@ -43,7 +42,7 @@ interface SidebarProps {
   /** Omit when the host renders the sidebar collapse button in its own top header row. */
   onCollapse?: () => void;
   onNewChat: () => void;
-  onOpenProxy: () => void;
+  onOpenProxy?: AccountMenuProps["onOpenProxy"];
   onSelectThread: (id: string) => void;
   onCreateFolder: () => void;
   onToggleFolder: (id: string) => void;
@@ -207,7 +206,7 @@ export function Sidebar({
   folders,
   threads,
   activeThreadId,
-  proxyActive,
+  proxyActive = false,
   showProxy = true,
   welcomeActive,
   onOpenComposer,
@@ -360,7 +359,7 @@ function SidebarFrame({
   draggingThread: Thread | undefined;
   onCollapse?: () => void;
   onNewChat: () => void;
-  onOpenProxy: () => void;
+  onOpenProxy?: AccountMenuProps["onOpenProxy"];
   onSelectThread: (id: string) => void;
   onCreateFolder: () => void;
   onToggleFolder: (id: string) => void;
@@ -419,65 +418,50 @@ function SidebarFrame({
           </div>
         ) : null}
 
-        <nav className={`no-drag flex flex-col gap-2.5 px-3 pb-2 ${isMac ? "pt-1" : "pt-1.5"}`}>
-          <div className="flex flex-col gap-0.5">
-          {onOpenComposer ? (
-            <button
-              type="button"
-              onClick={onOpenComposer}
-              data-composer-mode-toggle
-              title={t("sidebar.composerModeHint")}
-              className="sidebar-mode-toggle flex h-8 w-full items-center gap-2 rounded-[9px] pl-0 text-[13px] text-[var(--color-text-secondary)] transition-[background-color,color,padding-left] duration-200 ease-[var(--ease-out-expo)] hover:bg-[var(--wash-hover)] hover:pl-2 hover:text-[var(--color-text-primary)]"
-            >
-              <span className="flex h-[15px] w-[15px] shrink-0 items-center justify-center">
-                <ImagePlay size={14} aria-hidden="true" />
-              </span>
-              <span>{t("sidebar.composerMode")}</span>
-            </button>
-          ) : null}
-          <div className="flex items-center gap-1">
+        <nav className={`no-drag flex flex-col gap-2 px-3 pb-2 ${isMac ? "pt-1" : "pt-2"}`}>
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={onNewChat}
               aria-current={welcomeActive ? "page" : undefined}
-              className="sidebar-new-thread flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[9px] pl-0 text-[13px] text-[var(--color-text-secondary)] transition-[background-color,color,padding-left] duration-200 ease-[var(--ease-out-expo)] hover:bg-[var(--wash-hover)] hover:pl-2 hover:text-[var(--color-text-primary)]"
+              className={[
+                "sidebar-new-thread flex h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 text-[13px] font-medium transition-[background-color,color,box-shadow] duration-150",
+                welcomeActive
+                  ? "bg-[var(--surface-tile)] text-[var(--color-text-primary)] shadow-glass-tile"
+                  : "bg-[var(--surface-button-secondary)] text-[var(--color-text-primary)] shadow-[0_0_0_1px_var(--color-border-strong),0_1px_2px_var(--shade-xs),inset_0_1px_0_var(--glass-inset-soft)] hover:bg-[var(--surface-button-secondary-hover)] hover:shadow-[0_0_0_1px_var(--border-hover),0_2px_4px_var(--shade-xs),inset_0_1px_0_var(--glass-inset)]",
+              ].join(" ")}
             >
-              <span className="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border border-current">
-                <Plus size={9} strokeWidth={2.6} />
-              </span>
+              <Plus size={15} strokeWidth={2.2} className="shrink-0 text-[var(--color-text-secondary)]" aria-hidden="true" />
               <span>{t("sidebar.newThread")}</span>
             </button>
             {!isMac && onCollapse ? (
               <button
                 type="button"
                 onClick={onCollapse}
-                className="sidebar-icon-button shrink-0 rounded-md p-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] hover:text-[var(--color-text-secondary)]"
+                className="sidebar-icon-button flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]"
                 aria-label={t("sidebar.collapse")}
               >
                 <PanelLeftClose size={16} />
               </button>
             ) : null}
           </div>
-          {showProxy ? <button
-            type="button"
-            onClick={onOpenProxy}
-            className={[
-              "flex h-8 w-full items-center gap-2 rounded-[9px] text-[13px] transition-[background-color,color,padding-left] duration-200 ease-[var(--ease-out-expo)]",
-              proxyActive
-                ? "bg-[var(--surface-tile)] pl-2 text-[var(--color-text-primary)] shadow-glass-tile"
-                : "pl-0 text-[var(--color-text-secondary)] hover:bg-[var(--wash-hover)] hover:pl-2 hover:text-[var(--color-text-primary)]",
-            ].join(" ")}
-          >
-            <span className="flex h-[15px] w-[15px] shrink-0 items-center justify-center">
-              <Shield size={14} />
-            </span>
-            <span>{t("sidebar.proxy")}</span>
-          </button> : null}
-          </div>
 
-          <div className="flex items-center gap-1">
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg-input)] px-2.5 py-1.5 transition-[border-color,box-shadow] hover:border-[var(--border-hover)] focus-within:border-[var(--color-border-accent)] focus-within:shadow-[0_0_0_3px_var(--ring-focus-halo)]">
-              <Search size={14} className="text-[var(--color-text-tertiary)]" />
+          {onOpenComposer ? (
+            <button
+              type="button"
+              onClick={onOpenComposer}
+              data-composer-mode-toggle
+              title={t("sidebar.composerModeHint")}
+              className="sidebar-mode-toggle group flex h-8 w-full items-center gap-2 rounded-[9px] px-2.5 text-[13px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]"
+            >
+              <ImagePlay size={15} className="shrink-0 text-[var(--color-text-tertiary)] transition-colors group-hover:text-[var(--color-text-primary)]" aria-hidden="true" />
+              <span>{t("sidebar.composerMode")}</span>
+            </button>
+          ) : null}
+
+          <div className="border-t border-[var(--color-border)] pt-2.5">
+            <div className="flex h-8 w-full items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg-input)] px-2.5 transition-[border-color,box-shadow] hover:border-[var(--border-hover)] focus-within:border-[var(--color-border-accent)] focus-within:shadow-[0_0_0_3px_var(--ring-focus-halo)]">
+              <Search size={14} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
               <input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
@@ -485,20 +469,22 @@ function SidebarFrame({
                 className="w-full bg-transparent text-[13px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-muted)]"
               />
             </div>
-            <button
-              type="button"
-              onClick={onCreateFolder}
-              className="sidebar-icon-button flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]"
-              title={t("sidebar.newFolder")}
-              aria-label={t("sidebar.newFolder")}
-            >
-              <FolderPlus size={15} />
-            </button>
           </div>
         </nav>
 
-        <div className="no-drag min-h-0 flex-1 overflow-y-auto px-3 pb-2 pt-3">
-          <div className="ax-label px-2 pb-2">{t("sidebar.threads")}</div>
+        <div className="no-drag min-h-0 flex-1 overflow-y-auto px-3 pb-2 pt-2">
+          <div className="mb-1.5 flex items-center justify-between px-2">
+            <span className="ax-label">{t("sidebar.threads")}</span>
+            <button
+              type="button"
+              onClick={onCreateFolder}
+              className="sidebar-icon-button -mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]"
+              title={t("sidebar.newFolder")}
+              aria-label={t("sidebar.newFolder")}
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+            </button>
+          </div>
           {account.kind === "starting" && filtered.length === 0 && !query ? <p className="px-2 py-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">{t("sidebar.waiting")}</p> : null}
           {folders.map((folder) => (
             <FolderBlock
@@ -541,7 +527,8 @@ function SidebarFrame({
         {aboveAccount}
         <div className="no-drag shrink-0 px-2 py-2">
           <AccountMenu account={account} accountId={accountId} connected={connected} billing={billing}
-            onSignIn={onSignIn} onLogout={onLogout} onOpenSettings={onOpenSettings} onOpenBalance={onOpenBalance} onRefreshBalance={onRefreshBalance} />
+            onSignIn={onSignIn} onLogout={onLogout} onOpenSettings={onOpenSettings} onOpenBalance={onOpenBalance}
+            onOpenProxy={showProxy ? onOpenProxy : undefined} onRefreshBalance={onRefreshBalance} />
         </div>
       </aside>
       {menu ? <SidebarContextMenu

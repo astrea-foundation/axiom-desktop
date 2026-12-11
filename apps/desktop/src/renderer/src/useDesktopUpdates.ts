@@ -32,6 +32,7 @@ export function useDesktopUpdates() {
   }, [accept]);
   return { state, error, check: () => run(api => api.check()),
     install: () => run(api => api.install()), cancel: () => run(api => api.cancel()),
+    setAutoUpdate: (enabled: boolean) => run(api => api.setAutoUpdate(enabled)),
     continue: () => run(async api => api.continue?.()) };
 }
 export type DesktopUpdates = Omit<ReturnType<typeof useDesktopUpdates>, 'continue'> & {continue?: () => Promise<void>};

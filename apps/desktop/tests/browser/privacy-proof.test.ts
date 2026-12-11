@@ -217,7 +217,7 @@ test("refresh is separate, deduplicated, and leaves inspection accessible during
     assert.equal(await count(page), 2);
     await page.evaluate(() => (window as any).__privacyTest.finish(true));
     await page.getByRole("alert").waitFor();
-    assert.match(await dialog(page).innerText(), /Paused for privacy/);
+    assert.match(await dialog(page).innerText(), /Unable to verify privacy/);
     assert.match(await dialog(page).innerText(), /Previous report checked/);
     await capture(page, "failed");
     assert.deepEqual(errors, []);
@@ -450,13 +450,13 @@ test("automatic refresh failures back off and recover without a manual click", a
     await page.clock.fastForward(270_000);
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
     await page.evaluate(() => (window as any).__privacyTest.finish(true));
-    await page.getByRole("button", { name: "Paused for privacy. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Unable to verify privacy. View privacy proof", exact: true }).waitFor();
     await page.clock.fastForward(29_000);
     assert.equal(await count(page), 1);
     await page.clock.fastForward(1000);
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 2);
     await page.evaluate(() => (window as any).__privacyTest.finish(true));
-    await page.getByRole("button", { name: "Paused for privacy. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Unable to verify privacy. View privacy proof", exact: true }).waitFor();
     await page.clock.fastForward(59_000);
     assert.equal(await count(page), 2);
     await page.clock.fastForward(1000);

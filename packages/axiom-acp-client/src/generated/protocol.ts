@@ -74,7 +74,7 @@ export type PromptAttachment =
       file: FileContent;
       kind: "file";
     };
-export type VideoAspectRatio = "1:1" | "16:9" | "9:16";
+export type VideoAspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3";
 export type TimelineItemKind = "user_message" | "assistant_message" | "reasoning" | "tool_call" | "plan" | "notice";
 export type TimelineItemStatus = "pending" | "in_progress" | "completed" | "cancelled" | "failed" | "interrupted";
 export type AccountState = "starting" | "signed_out" | "valid" | "expired" | "unavailable";
@@ -264,6 +264,7 @@ export type CryptoInvoiceAction = "cancel" | "check" | "refresh";
 export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
 export type ComposerMediaKind = "image" | "video";
+export type ComposerAssetVariant = "full" | "thumbnail";
 export type ActivityEvent =
   | {
       turnId?: string | null;
@@ -1604,6 +1605,7 @@ export interface ApiKeyRevokeResponse {
  */
 export interface PrewarmSecurityRequest {
   modelId: string;
+  refresh?: boolean;
   [k: string]: unknown;
 }
 export interface VerifySecurityRequest {
@@ -1687,9 +1689,14 @@ export interface ComposerCapabilitiesResponse {
   videoPriceMicrousd?: number | null;
   [k: string]: unknown;
 }
-export interface ListComposerHistoryRequest {}
+export interface ListComposerHistoryRequest {
+  limit?: number | null;
+  cursor?: string | null;
+}
 export interface ListComposerHistoryResponse {
   items: ComposerHistoryItem[];
+  nextCursor?: string | null;
+  totalCount?: number | null;
   [k: string]: unknown;
 }
 export interface ComposerHistoryItem {
@@ -1709,6 +1716,7 @@ export interface ComposerHistoryItem {
 export interface ReadComposerAssetRequest {
   itemId: string;
   sha256: string;
+  variant?: ComposerAssetVariant | null;
 }
 export interface ReadComposerAssetResponse {
   data: string;
@@ -1718,6 +1726,7 @@ export interface ReadComposerAssetResponse {
   frames?: number | null;
   fps?: number | null;
   sha256: string;
+  variant?: ComposerAssetVariant | null;
   [k: string]: unknown;
 }
 export interface DeleteComposerItemRequest {

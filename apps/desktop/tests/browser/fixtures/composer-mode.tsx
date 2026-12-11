@@ -1,9 +1,14 @@
 /** @jsxRuntime automatic */
-import { StrictMode, useState } from "react";
+import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatLocaleProvider, ComposerModeView, type PromptRewriteRequest } from "@axiom/chat-ui";
+import { ChatLocaleProvider, ComposerModeView, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import "../../../src/renderer/src/index.css";
+
+const TINY_PNG_BYTES = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
+  (char) => char.charCodeAt(0),
+);
 
 const models: ProviderModel[] = [
   {
@@ -35,6 +40,8 @@ const models: ProviderModel[] = [
 ];
 
 let resolveRewrite: ((value: string) => void) | null = null;
+let rejectRewrite: ((error: Error) => void) | null = null;
+const recordedKinds: string[] = [];
 const recordedRewrites: Array<{
   kind: PromptRewriteRequest["kind"];
   prompt: string;
@@ -44,26 +51,188 @@ const recordedRewrites: Array<{
   referenceNames: string[];
   referenceTypes: string[];
 }> = [];
+const recordedHistoryLoads: string[] = [];
+const recordedMediaLoads: string[] = [];
+const recordedEnsuredIds: string[] = [];
+const pendingEnsureResolvers = new Map<string, () => void>();
+const originalCreateObjectURL = URL.createObjectURL.bind(URL);
+const originalRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+const createdObjectUrls = new Set<string>();
+const revokedObjectUrls = new Set<string>();
+URL.createObjectURL = (blob: Blob | MediaSource) => {
+  const url = originalCreateObjectURL(blob);
+  createdObjectUrls.add(url);
+  return url;
+};
+URL.revokeObjectURL = (url: string) => {
+  revokedObjectUrls.add(url);
+  originalRevokeObjectURL(url);
+};
 
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
+  historyLoads: () => [...recordedHistoryLoads],
+  mediaLoads: () => [...recordedMediaLoads],
+  ensuredIds: () => [...recordedEnsuredIds],
+  finishEnsure: (id: string) => {
+    const resolve = pendingEnsureResolvers.get(id);
+    pendingEnsureResolvers.delete(id);
+    resolve?.();
+  },
+  finishAllEnsures: () => {
+    for (const [id, resolve] of pendingEnsureResolvers) {
+      pendingEnsureResolvers.delete(id);
+      resolve();
+    }
+  },
+  revokedCount: () => revokedObjectUrls.size,
+  createdCount: () => createdObjectUrls.size,
   finishRewrite: (text: string) => {
     const finish = resolveRewrite;
     resolveRewrite = null;
+    rejectRewrite = null;
     finish?.(text);
   },
+  failRewrite: (message: string) => {
+    const fail = rejectRewrite;
+    resolveRewrite = null;
+    rejectRewrite = null;
+    fail?.(new Error(message));
+  },
+  kinds: () => [...recordedKinds],
 };
+
+function makePaginatedItem(id: string, prompt: string, createdAt: number): MediaHistoryItem {
+  return {
+    id,
+    kind: "image",
+    prompt,
+    aspectRatio: "1:1",
+    status: "loading",
+    createdAt,
+  };
+}
+
+function makeSampleSvgUrl(accentA: string, accentB: string, label: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${accentA}"/><stop offset="100%" stop-color="${accentB}"/></linearGradient></defs><rect width="512" height="512" fill="url(#g)"/><circle cx="256" cy="220" r="110" fill="rgba(255,255,255,0.22)"/><text x="256" y="420" text-anchor="middle" font-family="sans-serif" font-size="28" font-weight="600" fill="#ffffff">${label}</text></svg>`;
+  return URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+}
 
 function Harness() {
   const [defaultModelId] = useState("text-only:model");
+  const search = new URLSearchParams(window.location.search);
+  const paginatedMode = search.has("paginated");
+  const singleHistoryMode = search.has("history");
+  const showcaseMode = search.has("showcase");
+
+  const [singleHistory, setSingleHistory] = useState<MediaHistoryItem[]>(() => {
+    if (showcaseMode) {
+      const now = Date.now();
+      return [
+        {
+          id: "show-1",
+          kind: "image",
+          prompt: "Two chibi anime whale-maid girls holding teacups",
+          aspectRatio: "1:1",
+          status: "ready",
+          url: makeSampleSvgUrl("#f08a6c", "#6c7be8", "Whale-maid duo"),
+          createdAt: now,
+        },
+        {
+          id: "show-2",
+          kind: "image",
+          prompt: "Chibi anime character sheet drinking warm soup",
+          aspectRatio: "1:1",
+          status: "ready",
+          url: makeSampleSvgUrl("#b84b5a", "#3d2231", "Warm soup"),
+          createdAt: now - 1000,
+        },
+        {
+          id: "show-3",
+          kind: "image",
+          prompt: "Lantern-lit coastal cliff at golden hour",
+          aspectRatio: "4:3",
+          status: "ready",
+          url: makeSampleSvgUrl("#e6a15c", "#325c74", "Golden coast"),
+          createdAt: now - 2000,
+        },
+      ];
+    }
+    if (!singleHistoryMode) return [];
+    const blobUrl = URL.createObjectURL(new Blob([TINY_PNG_BYTES], { type: "image/png" }));
+    return [{
+      id: "hist-1",
+      kind: "image",
+      prompt: "Two chibi anime whale-maid girls",
+      aspectRatio: "1:1",
+      status: "ready",
+      url: blobUrl,
+      createdAt: Date.now(),
+    }];
+  });
+
+  const [paginatedHistory, setPaginatedHistory] = useState<MediaHistoryItem[]>(() => {
+    if (!paginatedMode) return [];
+    const now = Date.now();
+    return Array.from({ length: 16 }, (_, index) =>
+      makePaginatedItem(`hist-p${index + 1}`, `Loading tile ${index + 1}`, now - index * 1000),
+    );
+  });
+  const [hasMore, setHasMore] = useState(paginatedMode);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const history = paginatedMode ? paginatedHistory : singleHistory;
   return (
     <ChatLocaleProvider locale="en">
-      <div className="h-screen w-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
+      <div style={{ height: "100vh", width: "100vw", overflow: "hidden" }} className="bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
         <ComposerModeView
           models={models}
           defaultRewriteModelId={defaultModelId}
+          history={history}
+          historyTotal={paginatedMode ? 18 : undefined}
+          historyHasMore={paginatedMode ? hasMore : false}
+          historyLoadingMore={loadingMore}
+          onLoadMoreHistory={paginatedMode ? () => {
+            if (!hasMore || loadingMore) return;
+            setLoadingMore(true);
+            setTimeout(() => {
+              const now = Date.now();
+              setPaginatedHistory((current) => [
+                ...current,
+                makePaginatedItem("hist-p17", "Page 2 tile 17", now - 16_000),
+                makePaginatedItem("hist-p18", "Page 2 tile 18", now - 17_000),
+              ]);
+              setHasMore(false);
+              setLoadingMore(false);
+            }, 30);
+          } : undefined}
+          onEnsureHistoryItem={paginatedMode ? (itemId) => {
+            recordedEnsuredIds.push(itemId);
+            pendingEnsureResolvers.set(itemId, () => {
+              const thumbUrl = URL.createObjectURL(new Blob([TINY_PNG_BYTES], { type: "image/jpeg" }));
+              setPaginatedHistory((current) => current.map((entry) => (
+                entry.id === itemId ? { ...entry, status: "ready", url: thumbUrl } : entry
+              )));
+            });
+          } : undefined}
+          onDismissHistoryItem={(item) => {
+            if (paginatedMode) {
+              setPaginatedHistory((current) => current.filter((entry) => entry.id !== item.id));
+            } else {
+              setSingleHistory((current) => current.filter((entry) => entry.id !== item.id));
+            }
+          }}
+          onLoadHistoryReference={async (item) => {
+            recordedHistoryLoads.push(item.id);
+            return new File([TINY_PNG_BYTES], `reference-${item.id}.png`, { type: "image/png" });
+          }}
+          onLoadHistoryMedia={async (item) => {
+            recordedMediaLoads.push(item.id);
+            return new File([TINY_PNG_BYTES], `axiom-${item.id}.png`, { type: "image/png" });
+          }}
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
+          onKindChange={(nextKind) => { recordedKinds.push(nextKind); }}
           onGenerate={async () => ({ id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" })}
           onRewritePrompt={(request, options) => {
             recordedRewrites.push({
@@ -77,8 +246,10 @@ function Harness() {
             });
             return new Promise<string>((resolve, reject) => {
               resolveRewrite = resolve;
+              rejectRewrite = reject;
               options.signal.addEventListener("abort", () => {
                 resolveRewrite = null;
+                rejectRewrite = null;
                 reject(new DOMException("Aborted", "AbortError"));
               }, { once: true });
             });

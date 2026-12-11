@@ -741,7 +741,7 @@ impl DirectProvider {
         &self,
         client: &DirectClient,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<VerifiedWorker> {
         let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct image preflight failed");
             if e.is::<CapacityUnavailable>() {
@@ -757,14 +757,14 @@ impl DirectProvider {
             )
             .into());
         }
-        Ok(())
+        Ok(worker)
     }
 
     async fn prepare_video_worker(
         &self,
         client: &DirectClient,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<VerifiedWorker> {
         let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct video preflight failed");
             if e.is::<CapacityUnavailable>() {
@@ -780,7 +780,7 @@ impl DirectProvider {
             )
             .into());
         }
-        Ok(())
+        Ok(worker)
     }
     async fn generate(
         &self,
@@ -879,12 +879,12 @@ impl DirectProvider {
             let updates = progress.clone();
             async move {
                 let prepare = self.prepare_image_worker(&client, cancel);
-                match image_queue_deadline {
+                let _worker = match image_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
                         .map_err(|_| CapacityUnavailable::QueuedImage)??,
                     None => prepare.await?,
-                }
+                };
                 anyhow::ensure!(
                     policy.is_valid_at(now()),
                     "trust policy expired before image dispatch"
@@ -1080,7 +1080,7 @@ impl DirectProvider {
         let (cfg, client) = self.active_client().await?;
         video_runtime_with_policy_for(&cfg, policy)?;
         let preset = video_preset(
-            cfg.video_multi_aspect,
+            &cfg.effective_video_presets(),
             request.aspect_ratio,
             request.duration_seconds,
         )?;
@@ -1126,12 +1126,12 @@ impl DirectProvider {
             let updates = progress.clone();
             async move {
                 let prepare = self.prepare_video_worker(&client, cancel);
-                match video_queue_deadline {
+                let _worker = match video_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
                         .map_err(|_| CapacityUnavailable::QueuedVideo)??,
                     None => prepare.await?,
-                }
+                };
                 anyhow::ensure!(
                     policy.is_valid_at(now()),
                     "trust policy expired before video dispatch"
@@ -1403,17 +1403,49 @@ pub(crate) fn image_runtime_with_policy_for(
     Ok(runtime)
 }
 
+pub(crate) fn aspect_ratio_for_preset(
+    preset: axiom_pool_protocol::video::VideoPreset,
+) -> axiom_inference::VideoAspectRatio {
+    use axiom_inference::VideoAspectRatio;
+    use axiom_pool_protocol::video::VideoPreset;
+    match preset {
+        VideoPreset::H3Ref2va768V1 | VideoPreset::Square5s => VideoAspectRatio::Square,
+        VideoPreset::Landscape5s => VideoAspectRatio::Landscape,
+        VideoPreset::Portrait5s => VideoAspectRatio::Portrait,
+        VideoPreset::FourThree5s => VideoAspectRatio::FourThree,
+        VideoPreset::ThreeFour5s => VideoAspectRatio::ThreeFour,
+        VideoPreset::ThreeTwo5s => VideoAspectRatio::ThreeTwo,
+        VideoPreset::TwoThree5s => VideoAspectRatio::TwoThree,
+    }
+}
+
+pub(crate) fn video_aspect_ratios_for_config(
+    cfg: &DirectConfig,
+) -> Vec<axiom_inference::VideoAspectRatio> {
+    cfg.effective_video_presets()
+        .into_iter()
+        .map(aspect_ratio_for_preset)
+        .collect()
+}
+
 fn video_preset(
-    multi_aspect: bool,
+    allowed_presets: &[axiom_pool_protocol::video::VideoPreset],
     ratio: axiom_inference::VideoAspectRatio,
     duration_seconds: Option<u32>,
 ) -> Result<axiom_pool_protocol::video::VideoPreset> {
-    use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
+    use axiom_inference::VideoAspectRatio::{
+        FourThree, Landscape, Portrait, Square, ThreeFour, ThreeTwo, TwoThree,
+    };
     use axiom_pool_protocol::video::VideoPreset;
-    let preset = match (multi_aspect, ratio) {
+    let five_second = allowed_presets.iter().any(|preset| preset.is_five_second());
+    let preset = match (five_second, ratio) {
         (true, Square) => VideoPreset::Square5s,
         (true, Landscape) => VideoPreset::Landscape5s,
         (true, Portrait) => VideoPreset::Portrait5s,
+        (true, FourThree) => VideoPreset::FourThree5s,
+        (true, ThreeFour) => VideoPreset::ThreeFour5s,
+        (true, ThreeTwo) => VideoPreset::ThreeTwo5s,
+        (true, TwoThree) => VideoPreset::TwoThree5s,
         (false, Square) => VideoPreset::H3Ref2va768V1,
         (false, _) => {
             return Err(SecureClientError::capability(
@@ -1421,6 +1453,11 @@ fn video_preset(
             ));
         }
     };
+    if !allowed_presets.contains(&preset) {
+        return Err(SecureClientError::capability(
+            "The requested video aspect ratio is unavailable on this worker.",
+        ));
+    }
     let spec = preset.spec();
     if duration_seconds.is_some_and(|seconds| seconds.checked_mul(spec.fps) != Some(spec.frames)) {
         return Err(SecureClientError::capability(
@@ -1439,7 +1476,9 @@ pub(crate) fn installed_video_policy_for(
         ));
     }
     let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
+    let aspect_ratios = video_aspect_ratios_for_config(cfg);
     let runtime = axiom_inference::VideoRuntimePolicy {
+        aspect_ratios,
         price_microusd: video_price.map(|p| p.request_microusd),
         price_version: video_price.map(|p| p.version.clone()),
         ..if cfg.video_multi_aspect {
@@ -1496,7 +1535,8 @@ impl SecureProvider for DirectProvider {
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
         let runtime = self.image_runtime(policy)?;
         let (_, client) = self.active_client().await?;
-        self.prepare_image_worker(&client, &cancel)
+        let _worker = self
+            .prepare_image_worker(&client, &cancel)
             .await
             .map_err(|error| image_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -1519,7 +1559,8 @@ impl SecureProvider for DirectProvider {
     ) -> Result<axiom_inference::VideoRuntimePolicy> {
         let runtime = self.video_runtime(policy)?;
         let (_, client) = self.active_client().await?;
-        self.prepare_video_worker(&client, &cancel)
+        let _worker = self
+            .prepare_video_worker(&client, &cancel)
             .await
             .map_err(|error| video_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -1532,6 +1573,42 @@ impl SecureProvider for DirectProvider {
         cancel: CancellationToken,
     ) -> Result<crate::GeneratedVideo> {
         self.generate_video(policy, request, progress, cancel).await
+    }
+    async fn verify_image_security(
+        &self,
+        policy: &TrustPolicy,
+        refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        let _ = self.image_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        if refresh {
+            client.invalidate().await;
+        }
+        let worker = self
+            .prepare_image_worker(&client, &cancel)
+            .await
+            .map_err(|error| image_error(error, cancel.is_cancelled()))?;
+        let model = media_model_info(&cfg, IMAGE_MODEL, "Image generation");
+        Ok(evidence(&model, policy, &worker, worker.public_evidence()))
+    }
+    async fn verify_video_security(
+        &self,
+        policy: &TrustPolicy,
+        refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        let _ = self.video_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        if refresh {
+            client.invalidate().await;
+        }
+        let worker = self
+            .prepare_video_worker(&client, &cancel)
+            .await
+            .map_err(|error| video_error(error, cancel.is_cancelled()))?;
+        let model = media_model_info(&cfg, VIDEO_MODEL, "Video generation");
+        Ok(evidence(&model, policy, &worker, worker.public_evidence()))
     }
     fn id(&self) -> &'static str {
         ID
@@ -2004,30 +2081,44 @@ fn evidence(
 mod tests {
     #[test]
     fn qualified_video_ratios_select_exact_area_and_duration() {
-        use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
+        use axiom_inference::VideoAspectRatio::{
+            FourThree, Landscape, Portrait, Square, ThreeFour, ThreeTwo, TwoThree,
+        };
+        use axiom_pool_protocol::video::VideoPreset;
         for (ratio, width, height) in [
             (Square, 768, 768),
             (Portrait, 576, 1024),
             (Landscape, 1024, 576),
+            (FourThree, 896, 672),
+            (ThreeFour, 672, 896),
+            (ThreeTwo, 960, 640),
+            (TwoThree, 640, 960),
         ] {
-            let spec = super::video_preset(true, ratio, Some(5)).unwrap().spec();
+            let spec = super::video_preset(VideoPreset::ALL_FIVE_SECOND, ratio, Some(5))
+                .unwrap()
+                .spec();
             assert_eq!(
                 (spec.width, spec.height, spec.frames, spec.fps),
                 (width, height, 120, 24)
             );
-            assert_eq!(spec.width * spec.height, 768 * 768);
+            assert_eq!(width % 32, 0);
+            assert_eq!(height % 32, 0);
+            assert!((768 * 768..=960 * 640).contains(&(spec.width * spec.height)));
         }
+        // A v2 worker (only 1:1, 16:9, 9:16) must reject v3 aspect ratios fail-closed.
+        assert!(super::video_preset(VideoPreset::V2_MULTI_ASPECT, FourThree, Some(5)).is_err());
+        assert!(super::video_preset(VideoPreset::V2_MULTI_ASPECT, ThreeTwo, Some(5)).is_err());
         assert_eq!(
-            super::video_preset(false, Square, None)
+            super::video_preset(&[VideoPreset::H3Ref2va768V1], Square, None)
                 .unwrap()
                 .spec()
                 .frames,
             124
         );
-        assert!(super::video_preset(false, Landscape, None).is_err());
-        assert!(super::video_preset(false, Portrait, None).is_err());
-        assert!(super::video_preset(false, Square, Some(5)).is_err());
-        assert!(super::video_preset(true, Portrait, Some(10)).is_err());
+        assert!(super::video_preset(&[VideoPreset::H3Ref2va768V1], Landscape, None).is_err());
+        assert!(super::video_preset(&[VideoPreset::H3Ref2va768V1], Portrait, None).is_err());
+        assert!(super::video_preset(&[VideoPreset::H3Ref2va768V1], Square, Some(5)).is_err());
+        assert!(super::video_preset(VideoPreset::ALL_FIVE_SECOND, Portrait, Some(10)).is_err());
     }
 
     use super::*;

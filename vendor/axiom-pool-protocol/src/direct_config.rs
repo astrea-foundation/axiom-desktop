@@ -10,6 +10,7 @@ use crate::{
     DIRECT_CONFIG_DOMAIN, SignedDocument, hex_bytes, origin,
     pricing::{MAX_MONEY, Price},
     verify,
+    video::VideoPreset,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,10 @@ pub struct DirectClientConfigDocument {
     /// The publisher qualified the five-second square, landscape and portrait presets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_multi_aspect: bool,
+    /// Optional explicit list of qualified five-second video presets supported by this worker.
+    /// When omitted, `video_multi_aspect: true` continues to imply 1:1, 16:9 and 9:16.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_presets: Vec<VideoPreset>,
 }
 
 impl DirectClientConfigDocument {
@@ -107,10 +112,11 @@ impl DirectClientConfigDocument {
             price.validate()?;
         }
         self.image_price.validate()?;
-        ensure!(
-            !self.video_multi_aspect || self.video_generation,
-            "video presets require video generation"
-        );
+        VideoPreset::validate_configured(
+            self.video_generation,
+            self.video_multi_aspect,
+            &self.video_presets,
+        )?;
         if self.video_generation {
             let price = self.video_price.as_ref().context("video price required")?;
             price.validate()?;
@@ -192,6 +198,7 @@ mod tests {
             image_generation: true,
             video_generation: true,
             video_multi_aspect: false,
+            video_presets: Vec::new(),
         }
     }
 

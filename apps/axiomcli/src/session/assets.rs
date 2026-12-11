@@ -122,7 +122,18 @@ impl AssetManager {
         if STANDARD.encode(&bytes) != data || bytes.len() > MAX_ASSET_BYTES {
             return Err(invalid("asset encoding is not canonical"));
         }
-        let digest = hex::encode(Sha256::digest(&bytes));
+        self.intern_bytes(connection, owner, &bytes)
+    }
+    pub(super) fn intern_bytes(
+        &self,
+        connection: &Connection,
+        owner: &str,
+        bytes: &[u8],
+    ) -> Result<AssetRef> {
+        if bytes.len() > MAX_ASSET_BYTES {
+            return Err(invalid("asset exceeds storage limit"));
+        }
+        let digest = hex::encode(Sha256::digest(bytes));
         let existing: Option<(String, u64)> = connection
             .query_row(
                 "SELECT id,byte_length FROM binary_assets WHERE sha256=?1",
@@ -154,7 +165,7 @@ impl AssetManager {
                     // exact known bytes supplied by a valid new write, retaining
                     // the dedup identity/owners. Never reuse unauthenticated data.
                     self.preserve_unavailable(&reference)?;
-                    self.write_bytes(&reference, &bytes)?;
+                    self.write_bytes(&reference, bytes)?;
                 }
             }
             reference
@@ -167,7 +178,7 @@ impl AssetManager {
             };
             // File durability precedes SQL commit. A failed transaction can leave
             // only unreferenced ciphertext, reclaimed under the next write lock.
-            self.write_bytes(&reference, &bytes)?;
+            self.write_bytes(&reference, bytes)?;
             connection
                 .execute(
                     "INSERT INTO binary_assets(id,sha256,byte_length) VALUES (?1,?2,?3)",
@@ -189,6 +200,29 @@ impl AssetManager {
             .map_err(storage_error)?;
         Ok(reference)
     }
+    pub(super) fn authorize(
+        &self,
+        connection: &Connection,
+        owner: &str,
+        reference: &AssetRef,
+    ) -> Result<bool> {
+        // Authorize before touching the filesystem, including guessed asset IDs.
+        let saved: Option<(String, u64)> = connection
+            .query_row(
+                "SELECT a.sha256,a.byte_length FROM binary_assets a JOIN asset_owners o ON o.asset_id=a.id WHERE o.owner=?1 AND a.id=?2",
+                params![owner, reference.id],
+                |r| Ok((r.get(0)?, super::codec::checked_u64_sql(r.get(1)?)?)),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(saved == Some((reference.sha256.clone(), reference.bytes)))
+    }
+    pub(super) fn read_authorized_bytes(&self, reference: &AssetRef) -> Result<Vec<u8>> {
+        self.read_available(reference)?.required()
+    }
+    pub(super) fn read_authorized_base64(&self, reference: &AssetRef) -> Result<String> {
+        Ok(STANDARD.encode(self.read_authorized_bytes(reference)?))
+    }
     pub(super) fn resolve(
         &self,
         connection: &Connection,
@@ -203,9 +237,7 @@ impl AssetManager {
         owner: &str,
         reference: &AssetRef,
     ) -> Result<AssetLoad<String>> {
-        // Authorize before touching the filesystem, including guessed asset IDs.
-        let saved: Option<(String,u64)> = connection.query_row("SELECT a.sha256,a.byte_length FROM binary_assets a JOIN asset_owners o ON o.asset_id=a.id WHERE o.owner=?1 AND a.id=?2", params![owner,reference.id], |r| Ok((r.get(0)?,super::codec::checked_u64_sql(r.get(1)?)?))).optional().map_err(storage_error)?;
-        if saved != Some((reference.sha256.clone(), reference.bytes)) {
+        if !self.authorize(connection, owner, reference)? {
             return Ok(AssetLoad::Unavailable(AssetUnavailable::Unauthorized));
         }
         Ok(match self.read_available(reference)? {

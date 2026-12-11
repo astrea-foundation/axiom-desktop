@@ -404,6 +404,41 @@ impl SecureAxiomProvider {
         .map_err(map_secure_error)?;
         Ok((client, model, session))
     }
+
+    async fn verify_model_evidence(
+        &self,
+        model_id: &str,
+        cancellation: CancellationToken,
+        purpose: VerificationPurpose,
+    ) -> Result<ProviderSecurityVerification> {
+        let refresh = matches!(purpose, VerificationPurpose::Refresh);
+        let evidence = if model_id == axiom_secure_client::ASTREAAI_IMAGE_MODEL {
+            self.client(&cancellation)
+                .await?
+                .verify_image_security(refresh, cancellation)
+                .await
+                .map_err(map_secure_error)?
+        } else if model_id == axiom_secure_client::ASTREAAI_VIDEO_MODEL {
+            self.client(&cancellation)
+                .await?
+                .verify_video_security(refresh, cancellation)
+                .await
+                .map_err(map_secure_error)?
+        } else {
+            let (_, _, session) = self
+                .establish_verified(model_id, None, cancellation, purpose)
+                .await?;
+            session.evidence().clone()
+        };
+        Ok(ProviderSecurityVerification {
+            state: if evidence.state == axiom_secure_client::SecurityState::Degraded {
+                ProviderSecurityState::Degraded
+            } else {
+                ProviderSecurityState::Verified
+            },
+            evidence: Some(evidence),
+        })
+    }
 }
 
 impl std::fmt::Debug for SecureAxiomProvider {
@@ -449,34 +484,7 @@ impl InferenceProvider for SecureAxiomProvider {
         if let Some(shared) = &self.config.shared_direct_config {
             shared.capabilities()
         } else if let Some(direct) = &self.config.direct {
-            let image_price = direct.account.as_ref().map(|a| &a.image_price).filter(|p| {
-                p.currency == "USD"
-                    && p.image_microusd_per_megapixel_step == 0
-                    && p.request_microusd > 0
-            });
-            let video_price = direct.account.as_ref().and_then(|a| a.video_price.as_ref());
-            axiom_inference::DirectMediaCapabilities {
-                chat: direct.chat,
-                image_generation: direct.image_generation,
-                image_price_microusd: direct
-                    .image_generation
-                    .then(|| image_price.map(|p| p.request_microusd))
-                    .flatten(),
-                video_generation: direct.video_generation,
-                video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
-                    direct.video_generation,
-                    direct.video_multi_aspect,
-                )
-                .to_vec(),
-                video_price_microusd: direct
-                    .video_generation
-                    .then(|| video_price.map(|p| p.request_microusd))
-                    .flatten(),
-                video_price_version: direct
-                    .video_generation
-                    .then(|| video_price.map(|p| p.version.clone()))
-                    .flatten(),
-            }
+            axiom_secure_client::direct_capabilities_of(direct)
         } else {
             axiom_inference::DirectMediaCapabilities::default()
         }
@@ -606,17 +614,8 @@ impl InferenceProvider for SecureAxiomProvider {
         model: &str,
         cancellation: CancellationToken,
     ) -> Result<ProviderSecurityVerification> {
-        let (_, _, session) = self
-            .establish_verified(model, None, cancellation, VerificationPurpose::Refresh)
-            .await?;
-        Ok(ProviderSecurityVerification {
-            state: if session.evidence().state == axiom_secure_client::SecurityState::Degraded {
-                ProviderSecurityState::Degraded
-            } else {
-                ProviderSecurityState::Verified
-            },
-            evidence: Some(session.evidence().clone()),
-        })
+        self.verify_model_evidence(model, cancellation, VerificationPurpose::Refresh)
+            .await
     }
 
     async fn prewarm_security(
@@ -624,17 +623,8 @@ impl InferenceProvider for SecureAxiomProvider {
         model: &str,
         cancellation: CancellationToken,
     ) -> Result<ProviderSecurityVerification> {
-        let (_, _, session) = self
-            .establish_verified(model, None, cancellation, VerificationPurpose::Prewarm)
-            .await?;
-        Ok(ProviderSecurityVerification {
-            state: if session.evidence().state == axiom_secure_client::SecurityState::Degraded {
-                ProviderSecurityState::Degraded
-            } else {
-                ProviderSecurityState::Verified
-            },
-            evidence: Some(session.evidence().clone()),
-        })
+        self.verify_model_evidence(model, cancellation, VerificationPurpose::Prewarm)
+            .await
     }
 
     async fn stream(

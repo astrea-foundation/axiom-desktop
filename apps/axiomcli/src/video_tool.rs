@@ -45,10 +45,25 @@ pub(crate) fn configure_runtime_definition(
             cents % 100
         )
     });
-    let format = if runtime.aspect_ratios().len() > 1 {
-        "5-second video with synchronized audio. Choose 1:1 (768×768), 16:9 (1024×576), or 9:16 (576×1024) to match the user's request. The default is square"
+    let ratios = runtime.aspect_ratios();
+    let format = if ratios.len() > 1 {
+        let choices = ratios
+            .iter()
+            .map(|ratio| {
+                let (w, h) = ratio.dimensions();
+                format!("{} ({w}×{h})", ratio.as_str())
+            })
+            .collect::<Vec<_>>();
+        let joined = match choices.as_slice() {
+            [a, b] => format!("{a} or {b}"),
+            [init @ .., last] => format!("{}, or {last}", init.join(", ")),
+            _ => choices.join(", "),
+        };
+        format!(
+            "5-second video with synchronized audio. Choose {joined} to match the user's request. The default is square"
+        )
     } else {
-        "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)"
+        "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)".into()
     };
     tool.function.description = format!(
         "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note} The video appears automatically in the conversation.",
@@ -222,9 +237,15 @@ impl Tool for VideoGenerationTool {
             .validate()
             .map_err(|e| AxiomError::Provider(e.into()))?;
         if !runtime.aspect_ratios().contains(&args.aspect_ratio) {
-            return Err(AxiomError::Tool(
-                "This video worker supports only square clips.".into(),
-            ));
+            let supported = runtime
+                .aspect_ratios()
+                .iter()
+                .map(|ratio| ratio.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AxiomError::Tool(format!(
+                "Unsupported video aspect ratio. This worker supports: {supported}."
+            )));
         }
         let duration_seconds = runtime.duration_seconds();
         if args.duration_seconds.is_some() && args.duration_seconds != duration_seconds {
@@ -363,7 +384,13 @@ pub(crate) mod tests {
             }))
             .unwrap();
         let mut tool = tools.definitions().pop().unwrap();
+        let mut all_seven = axiom_inference::VideoRuntimePolicy::five_second_presets();
+        all_seven.aspect_ratios = axiom_inference::VideoAspectRatio::ALL_FIVE_SECOND.to_vec();
         for (runtime, ratios) in [
+            (
+                all_seven,
+                json!(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]),
+            ),
             (
                 axiom_inference::VideoRuntimePolicy::five_second_presets(),
                 json!(["1:1", "16:9", "9:16"]),

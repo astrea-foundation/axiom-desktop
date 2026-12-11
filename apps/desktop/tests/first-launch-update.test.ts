@@ -63,13 +63,16 @@ test('fresh Windows launch waits for renderer readiness then checks, verifies an
   assert.equal(a.service.continue().status,'installing');
   await a.service.dispose();
 });
-test('current builds proceed without restarting; existing Windows and other platforms keep check-only startup',async()=>{
+test('current builds proceed without restarting; existing Windows and other platforms download in background without restarting when auto-update is on',async()=>{
   const a=setup();a.service.start();await a.service.ready();
   assert.equal(a.service.snapshot().firstLaunch,false);
   assert.deepEqual(a.calls,[['--check']]);assert.deepEqual(a.lifecycle,[]);await a.service.dispose();
   for(const [first,platform] of [[false,'win'],[true,'linux']] as const) {
     const b=setup('0.1.5',first,platform);b.service.start();await b.service.ready();
-    await b.service.check();assert.deepEqual(b.calls,[['--check']]);assert.deepEqual(b.lifecycle,[]);
+    await b.service.check();
+    assert.deepEqual(b.calls,[['--check'],['--prepare','--desktop']]);
+    assert.equal(b.service.snapshot().status,'ready');
+    assert.deepEqual(b.lifecycle,[]);
     assert.equal(b.service.snapshot().firstLaunch,undefined);await b.service.dispose();
   }
 });

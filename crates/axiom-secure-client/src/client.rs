@@ -161,6 +161,32 @@ impl SecureClient {
             .await
     }
 
+    pub async fn verify_image_security(
+        &self,
+        refresh: bool,
+        cancellation: CancellationToken,
+    ) -> Result<crate::SecurityEvidence> {
+        let provider = self.image_provider()?;
+        self.refresh_direct_config(&cancellation).await?;
+        let policy = self.trust_policy(cancellation.clone()).await?;
+        provider
+            .verify_image_security(&policy, refresh, cancellation)
+            .await
+    }
+
+    pub async fn verify_video_security(
+        &self,
+        refresh: bool,
+        cancellation: CancellationToken,
+    ) -> Result<crate::SecurityEvidence> {
+        let provider = self.video_provider()?;
+        self.refresh_direct_config(&cancellation).await?;
+        let policy = self.trust_policy(cancellation.clone()).await?;
+        provider
+            .verify_video_security(&policy, refresh, cancellation)
+            .await
+    }
+
     pub fn new(config: SecureClientConfig, credential: ApiCredential) -> Result<Self> {
         if credential.is_empty() {
             return Err(crate::SecureClientError::configuration(

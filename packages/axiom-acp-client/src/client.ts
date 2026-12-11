@@ -21,6 +21,7 @@ import type {
   ApiKeyRevokeResponse,
   CollectionStateResponse,
   CompactResponse,
+  ComposerAssetVariant,
   ComposerCancelResponse,
   ComposerCapabilitiesResponse,
   ComposerGenerateProgressNotification,
@@ -631,18 +632,23 @@ export class AxiomAcpClient extends EventEmitter {
     return result;
   }
 
-  async listComposerHistory(): Promise<ListComposerHistoryResponse> {
-    if (!this.supportsComposer) return { items: [] };
+  async listComposerHistory(options?: { limit?: number; cursor?: string }): Promise<ListComposerHistoryResponse> {
+    if (!this.supportsComposer) return { items: [], totalCount: 0 };
     const context = this.state.accountContextToken();
-    const result = await this.process.request<ListComposerHistoryResponse>("_axiom/composer/history", {});
+    const params: Record<string, unknown> = {};
+    if (options?.limit !== undefined) params.limit = options.limit;
+    if (options?.cursor !== undefined) params.cursor = options.cursor;
+    const result = await this.process.request<ListComposerHistoryResponse>("_axiom/composer/history", params);
     this.assertAccountContext(context);
     return result;
   }
 
-  async readComposerAsset(itemId: string, sha256: string): Promise<ReadComposerAssetResponse> {
+  async readComposerAsset(itemId: string, sha256: string, variant?: ComposerAssetVariant): Promise<ReadComposerAssetResponse> {
     if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to load saved composer media.");
     const context = this.state.accountContextToken();
-    const result = await this.process.request<ReadComposerAssetResponse>("_axiom/composer/readAsset", { itemId, sha256 });
+    const params: { itemId: string; sha256: string; variant?: ComposerAssetVariant } = { itemId, sha256 };
+    if (variant) params.variant = variant;
+    const result = await this.process.request<ReadComposerAssetResponse>("_axiom/composer/readAsset", params);
     this.assertAccountContext(context);
     if (result.sha256 !== sha256 || typeof result.data !== "string" || result.data.length > 56_000_000) {
       throw new ProtocolError("Saved composer asset identity differs");
@@ -1036,10 +1042,11 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   /** Prepare the selected model while its composer is active. */
-  prewarmSecurity(modelId: string): Promise<VerifySecurityResponse> {
+  prewarmSecurity(modelId: string, options?: { refresh?: boolean }): Promise<VerifySecurityResponse> {
+    const refresh = options?.refresh === true;
     const accountContext = this.state.accountContextToken();
     const cached = this.securityWarmups.get(modelId);
-    const previous = cached?.context === accountContext ? cached : undefined;
+    const previous = !refresh && cached?.context === accountContext ? cached : undefined;
     const now = Date.now();
     // A usable report avoids RPC until its early refresh window.
     // Account/runtime transitions invalidate the context; disconnect clears the map.
@@ -1048,17 +1055,25 @@ export class AxiomAcpClient extends EventEmitter {
     if (!snapshot.connected || !modelId || modelId.length > 512 || snapshot.account?.state !== "valid") {
       return Promise.reject(new ProtocolError("Sign in and select a model before verifying"));
     }
-    for (const [threadId, verification] of this.securityVerifications) {
-      if (snapshot.sessions[threadId]?.settings?.model === modelId
-        && this.state.securityContextToken(threadId) === verification.context) return verification.promise;
+    if (!refresh) {
+      for (const [threadId, verification] of this.securityVerifications) {
+        if (snapshot.sessions[threadId]?.settings?.model === modelId
+          && this.state.securityContextToken(threadId) === verification.context) return verification.promise;
+      }
+    } else {
+      this.securityWarmups.delete(modelId);
     }
     const contexts = Object.values(snapshot.sessions)
       .filter((session) => session.settings?.model === modelId && !session.running)
       .map((session) => [session.sessionId, this.state.securityContextToken(session.sessionId)] as const);
-    const entry = { context: accountContext, promise: null! as Promise<VerifySecurityResponse>, pending: true, validUntil: 0, retryAt: 0, failures: previous?.failures ?? 0 };
+    const entry = { context: accountContext, promise: null! as Promise<VerifySecurityResponse>, pending: true, validUntil: 0, retryAt: 0, failures: refresh ? 0 : (previous?.failures ?? 0) };
     entry.promise = Promise.resolve().then(async () => {
       try {
-        const result = await this.process.request<VerifySecurityResponse>("_axiom/security/prewarm", { modelId }, 0);
+        const result = await this.process.request<VerifySecurityResponse>(
+          "_axiom/security/prewarm",
+          refresh ? { modelId, refresh: true } : { modelId },
+          0,
+        );
         this.assertAccountContext(accountContext);
         if (this.securityWarmups.get(modelId) !== entry) throw new ProtocolError("Verification context changed");
         const evidence = publicSecurityEvidence(result, modelId);

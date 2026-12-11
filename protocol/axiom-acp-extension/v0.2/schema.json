@@ -1820,7 +1820,11 @@
       "enum": [
         "1:1",
         "16:9",
-        "9:16"
+        "9:16",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3"
       ]
     },
     "GenerateVideoResponse": {
@@ -5630,6 +5634,9 @@
       "properties": {
         "modelId": {
           "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -5970,6 +5977,22 @@
     },
     "ListComposerHistoryRequest": {
       "type": "object",
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "ListComposerHistoryResponse": {
@@ -5980,6 +6003,20 @@
           "items": {
             "$ref": "#/$defs/ComposerHistoryItem"
           }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "totalCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
@@ -6066,12 +6103,29 @@
         },
         "sha256": {
           "type": "string"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerAssetVariant"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
         "itemId",
         "sha256"
+      ]
+    },
+    "ComposerAssetVariant": {
+      "type": "string",
+      "enum": [
+        "full",
+        "thumbnail"
       ]
     },
     "ReadComposerAssetResponse": {
@@ -6111,6 +6165,16 @@
         },
         "sha256": {
           "type": "string"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerAssetVariant"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

@@ -11,6 +11,13 @@ pub enum ComposerMediaKind {
     Video,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerAssetVariant {
+    Full,
+    Thumbnail,
+}
+
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest,
 )]
@@ -60,7 +67,12 @@ pub struct ComposerHistoryItem {
 )]
 #[request(method = "_axiom/composer/history", response = ListComposerHistoryResponse)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ListComposerHistoryRequest {}
+pub struct ListComposerHistoryRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
 
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse,
@@ -68,6 +80,10 @@ pub struct ListComposerHistoryRequest {}
 #[serde(rename_all = "camelCase")]
 pub struct ListComposerHistoryResponse {
     pub items: Vec<ComposerHistoryItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
@@ -76,6 +92,8 @@ pub struct ListComposerHistoryResponse {
 pub struct ReadComposerAssetRequest {
     pub item_id: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<ComposerAssetVariant>,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
@@ -90,6 +108,8 @@ pub struct ReadComposerAssetResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<ComposerAssetVariant>,
 }
 
 impl std::fmt::Debug for ReadComposerAssetResponse {
