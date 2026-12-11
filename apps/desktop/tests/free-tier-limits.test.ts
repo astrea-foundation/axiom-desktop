@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ClientSessionState, ClientTimelineItem, ToolActivity } from "@axiom/axiom-acp-client";
+import { parseFreeTierLimitError, timelineFreeTierLimit } from "@axiom/chat-core/replyErrors";
+import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
+import { FreeLimitNotice } from "../src/renderer/src/components/FreeLimitNotice";
+import { TimelineView } from "../src/renderer/src/components/TimelineView";
+import { toolFailureReason } from "../src/renderer/src/components/toolPresentation";
+
+test("parseFreeTierLimitError parses structured gateway codes and desktop messages without leaking diagnostics", () => {
+  const retryAt = 1_791_849_600;
+  for (const [code, kind] of [
+    ["FREE_DAILY_IMAGE_LIMIT", "daily_image"],
+    ["FREE_DAILY_VIDEO_LIMIT", "daily_video"],
+    ["FREE_CONCURRENT_CHAT_LIMIT", "concurrent_chat"],
+    ["FREE_CONCURRENT_IMAGE_LIMIT", "concurrent_image"],
+    ["FREE_CONCURRENT_VIDEO_LIMIT", "concurrent_video"],
+  ] as const) {
+    assert.deepEqual(
+      parseFreeTierLimitError({ code, retryAt, message: "untrusted diagnostic" }),
+      { kind, retryAt },
+    );
+  }
+
+  assert.deepEqual(
+    parseFreeTierLimitError("provider error: Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM tomorrow."),
+    { kind: "daily_image", resetLabel: "at 2:30 PM tomorrow" },
+  );
+  assert.deepEqual(
+    parseFreeTierLimitError("Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue, or wait until 2026-12-11T00:00:00+00:00."),
+    { kind: "daily_video", resetLabel: "2026-12-11T00:00:00+00:00" },
+  );
+  assert.deepEqual(
+    parseFreeTierLimitError("Free plan concurrency limit reached: up to 2 concurrent chats at a time. Wait for a chat to finish or upgrade your plan."),
+    { kind: "concurrent_chat" },
+  );
+  assert.deepEqual(
+    parseFreeTierLimitError("Free plan concurrency limit reached: up to 2 concurrent image generations at a time. Wait for one to finish or upgrade your plan."),
+    { kind: "concurrent_image" },
+  );
+  assert.deepEqual(
+    parseFreeTierLimitError("Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan."),
+    { kind: "concurrent_video" },
+  );
+
+  assert.equal(parseFreeTierLimitError("Free trials are currently at capacity. Please try again later."), null);
+  assert.equal(parseFreeTierLimitError({ code: "TRIAL_CAPACITY", retryAt }), null);
+  assert.equal(parseFreeTierLimitError({ code: "RATE_LIMITED" }), null);
+});
+
+test("timelineFreeTierLimit surfaces unresolved latest limit errors and ignores superseded turns", () => {
+  const errorRow: ClientTimelineItem = {
+    id: "err-1",
+    kind: "error",
+    text: "Free plan concurrency limit reached: up to 2 concurrent chats at a time. Wait for a chat to finish or upgrade your plan.",
+    status: "failed",
+  };
+  const failedImageTool: ClientTimelineItem = {
+    id: "tool-1",
+    kind: "tool",
+    text: "generate_image",
+    status: "failed",
+    tool: {
+      callId: "c1",
+      name: "generate_image",
+      title: "generate_image",
+      kind: "other",
+      status: "failed",
+      input: { prompt: "cat" },
+      content: [{ type: "text", text: "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue." }],
+      locations: [],
+    },
+  };
+  const nextUser: ClientTimelineItem = { id: "u2", kind: "user", text: "Retry after upgrade", status: "completed" };
+
+  assert.deepEqual(timelineFreeTierLimit([errorRow]), { id: "err-1", limit: { kind: "concurrent_chat" } });
+  assert.deepEqual(timelineFreeTierLimit([failedImageTool]), { id: "tool-1", limit: { kind: "daily_image" } });
+  assert.equal(timelineFreeTierLimit([errorRow, nextUser]), null);
+});
+
+test("FreeLimitNotice renders both composer and banner variants in English and Japanese", () => {
+  for (const locale of ["en", "ja"] as const) {
+    const composerHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "daily_image", resetLabel: "at 2:30 PM" },
+          variant: "composer",
+          onSeePlans: () => {},
+          onDismiss: () => {},
+        }),
+      ),
+    );
+    assert.match(composerHtml, /data-usage-nudge="limit"/);
+    assert.match(composerHtml, /data-free-limit="daily_image"/);
+    assert.match(composerHtml, locale === "ja" ? /プランを見る/ : /See plans/);
+
+    const bannerHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "concurrent_video" },
+          variant: "banner",
+          onSeePlans: () => {},
+          onDismiss: () => {},
+        }),
+      ),
+    );
+    assert.match(bannerHtml, /data-announcement="limit"/);
+    assert.match(bannerHtml, /data-free-limit="concurrent_video"/);
+    assert.match(bannerHtml, locale === "ja" ? /プランを見る/ : /See plans/);
+  }
+});
+
+test("TimelineView and toolFailureReason render actionable free-tier limit UI", () => {
+  const session: ClientSessionState = {
+    sessionId: "t1",
+    title: null,
+    cwd: "",
+    settings: null,
+    security: { state: "verified", modelId: "m1" },
+    modes: [],
+    currentModeId: null,
+    configOptions: [],
+    timeline: [
+      { id: "u1", turnId: "turn-1", kind: "user", text: "hello", status: "completed" },
+      {
+        id: "e1",
+        turnId: "turn-1",
+        kind: "error",
+        text: "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan.",
+        status: "failed",
+      },
+    ],
+    interactions: [],
+    running: false,
+    needsResync: false,
+    threadRevision: 1,
+    lastTimelineSequence: 0,
+  };
+  const html = renderToStaticMarkup(createElement(TimelineView, { session, onUpgrade: () => {} }));
+  assert.match(html, /data-announcement="limit"/);
+  assert.match(html, /See plans/);
+
+  const tool: ToolActivity = {
+    callId: "t1",
+    name: "generate_video",
+    title: "generate_video",
+    kind: "other",
+    status: "failed",
+    input: {},
+    content: [{ type: "text", text: "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue." }],
+    locations: [],
+  };
+  assert.equal(toolFailureReason(tool), "Daily video limit reached");
+});

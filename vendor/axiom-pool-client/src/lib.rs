@@ -56,6 +56,86 @@ impl std::fmt::Display for TrialCapacity {
 
 impl std::error::Error for TrialCapacity {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreeTierLimitKind {
+    DailyImage,
+    DailyVideo,
+    ConcurrentChat,
+    ConcurrentImage,
+    ConcurrentVideo,
+}
+
+impl FreeTierLimitKind {
+    pub const fn as_code(self) -> &'static str {
+        match self {
+            Self::DailyImage => "free_daily_image_limit",
+            Self::DailyVideo => "free_daily_video_limit",
+            Self::ConcurrentChat => "free_concurrent_chat_limit",
+            Self::ConcurrentImage => "free_concurrent_image_limit",
+            Self::ConcurrentVideo => "free_concurrent_video_limit",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "free_daily_image_limit" => Some(Self::DailyImage),
+            "free_daily_video_limit" => Some(Self::DailyVideo),
+            "free_concurrent_chat_limit" => Some(Self::ConcurrentChat),
+            "free_concurrent_image_limit" => Some(Self::ConcurrentImage),
+            "free_concurrent_video_limit" => Some(Self::ConcurrentVideo),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct FreeTierLimit {
+    pub kind: FreeTierLimitKind,
+    pub retry_at: Option<i64>,
+}
+
+impl std::fmt::Display for FreeTierLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self.kind {
+            FreeTierLimitKind::DailyImage => {
+                "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue."
+            }
+            FreeTierLimitKind::DailyVideo => {
+                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue."
+            }
+            FreeTierLimitKind::ConcurrentChat => {
+                "Free plan concurrency limit reached: up to 2 concurrent chats at a time. Wait for a chat to finish or upgrade your plan."
+            }
+            FreeTierLimitKind::ConcurrentImage => {
+                "Free plan concurrency limit reached: up to 2 concurrent image generations at a time. Wait for one to finish or upgrade your plan."
+            }
+            FreeTierLimitKind::ConcurrentVideo => {
+                "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan."
+            }
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for FreeTierLimit {}
+
+fn too_many_requests_error(body: &Value) -> anyhow::Error {
+    if let Some(kind) = body["detail"]["code"]
+        .as_str()
+        .and_then(FreeTierLimitKind::from_code)
+    {
+        FreeTierLimit {
+            kind,
+            retry_at: body["detail"]["retry_at_unix_seconds"]
+                .as_i64()
+                .filter(|at| (1..=253_402_300_799).contains(at)),
+        }
+        .into()
+    } else {
+        direct::CapacityUnavailable::Preparation.into()
+    }
+}
+
 fn unavailable_error(body: &Value) -> anyhow::Error {
     if body["detail"]["code"] == "trial_capacity" {
         TrialCapacity {
@@ -236,7 +316,11 @@ impl PoolClient {
             return Ok(Value::Null);
         }
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(direct::CapacityUnavailable::Preparation.into());
+            let body = tokio::select! {
+                _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+                body = attestation::bounded_json(response, 4096) => body.unwrap_or(Value::Null),
+            };
+            return Err(too_many_requests_error(&body));
         }
         if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
             let body = tokio::select! {
@@ -621,6 +705,35 @@ mod tests {
             invalid.downcast_ref::<TrialCapacity>().unwrap().retry_at,
             None
         );
+    }
+
+    #[test]
+    fn free_tier_limit_parses_all_five_codes_and_ignores_untrusted_text() {
+        for (code, expected) in [
+            ("free_daily_image_limit", FreeTierLimitKind::DailyImage),
+            ("free_daily_video_limit", FreeTierLimitKind::DailyVideo),
+            ("free_concurrent_chat_limit", FreeTierLimitKind::ConcurrentChat),
+            ("free_concurrent_image_limit", FreeTierLimitKind::ConcurrentImage),
+            ("free_concurrent_video_limit", FreeTierLimitKind::ConcurrentVideo),
+        ] {
+            let err = too_many_requests_error(&json!({
+                "detail": {
+                    "code": code,
+                    "message": "untrusted remote diagnostic",
+                    "retry_at_unix_seconds": 1_791_849_600
+                }
+            }));
+            let limit = err.downcast_ref::<FreeTierLimit>().unwrap();
+            assert_eq!(limit.kind, expected);
+            assert_eq!(limit.retry_at, Some(1_791_849_600));
+            assert!(!err.to_string().contains("untrusted"));
+        }
+        let invalid_retry = too_many_requests_error(&json!({
+            "detail": {"code": "free_daily_image_limit", "retry_at_unix_seconds": -5}
+        }));
+        assert_eq!(invalid_retry.downcast_ref::<FreeTierLimit>().unwrap().retry_at, None);
+        let busy = too_many_requests_error(&json!({"detail": {"error": "pool_busy"}}));
+        assert!(busy.is::<direct::CapacityUnavailable>());
     }
 
     #[test]

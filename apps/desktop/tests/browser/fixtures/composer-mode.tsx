@@ -1,7 +1,8 @@
 /** @jsxRuntime automatic */
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatLocaleProvider, ComposerModeView, type MediaGenerationResult, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
+import { ChatLocaleProvider, ComposerModeView, FreeLimitNotice, type MediaGenerationResult, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
+import type { FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import "../../../src/renderer/src/index.css";
 
@@ -42,6 +43,8 @@ const models: ProviderModel[] = [
 let resolveRewrite: ((value: string) => void) | null = null;
 let rejectRewrite: ((error: Error) => void) | null = null;
 const recordedKinds: string[] = [];
+let nextGenerateError: string | null = null;
+let plansOpened = 0;
 const recordedRewrites: Array<{
   kind: PromptRewriteRequest["kind"];
   prompt: string;
@@ -126,6 +129,8 @@ let setHarnessExtraModels: ((count: number) => void) | null = null;
   setMounted: (mounted: boolean) => setHarnessMounted?.(mounted),
   setVisible: (visible: boolean) => setHarnessVisible?.(visible),
   setExtraModels: (count: number) => setHarnessExtraModels?.(count),
+  setNextGenerateError: (message: string | null) => { nextGenerateError = message; },
+  plansOpenedCount: () => plansOpened,
 };
 
 function makePaginatedItem(id: string, prompt: string, createdAt: number): MediaHistoryItem {
@@ -209,6 +214,7 @@ function Harness() {
   const [showView, setShowView] = useState(true);
   const [visible, setVisible] = useState(true);
   const [extraCount, setExtraCount] = useState(0);
+  const [limit, setLimit] = useState<FreeTierLimitInfo | null>(null);
 
   const history = paginatedMode ? paginatedHistory : singleHistory;
   const setActiveHistory = paginatedMode ? setPaginatedHistory : setSingleHistory;
@@ -288,7 +294,21 @@ function Harness() {
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
           onKindChange={(nextKind) => { recordedKinds.push(nextKind); }}
+          limitNotice={limit ? (
+            <FreeLimitNotice
+              limit={limit}
+              variant="banner"
+              onSeePlans={() => { plansOpened += 1; }}
+              onDismiss={() => setLimit(null)}
+            />
+          ) : undefined}
+          onLimitHit={setLimit}
           onGenerate={(request, options) => {
+            if (nextGenerateError) {
+              const message = nextGenerateError;
+              nextGenerateError = null;
+              return Promise.reject(new Error(message));
+            }
             const index = generateAbortCounts.length;
             generateAbortCounts.push(false);
             options?.signal?.addEventListener("abort", () => {

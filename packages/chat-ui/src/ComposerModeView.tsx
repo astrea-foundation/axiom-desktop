@@ -35,6 +35,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useChatLocale } from "./ChatLocale";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import type { ChatMessageKey } from "./messages";
@@ -185,6 +186,10 @@ export interface ComposerModeViewProps {
   hostManagesPending?: boolean;
   /** Called when the user cancels a host-managed pending item in history. */
   onCancelPendingItem?: (item: MediaHistoryItem) => void;
+  /** Optional non-blocking quota/plan notice displayed at the top of Composer mode. */
+  limitNotice?: ReactNode;
+  /** Called when generation fails due to a free-tier daily or concurrency quota. */
+  onLimitHit?: (limit: FreeTierLimitInfo) => void;
 }
 
 interface Reference {
@@ -1061,6 +1066,8 @@ export function ComposerModeView({
   visible = true,
   hostManagesPending = false,
   onCancelPendingItem,
+  limitNotice,
+  onLimitHit,
 }: ComposerModeViewProps) {
   const { t } = useChatLocale();
   const idPrefix = useId();
@@ -1287,8 +1294,10 @@ export function ComposerModeView({
     if (hostManagesPending) {
       try {
         await onGenerate(request);
-      } catch {
-        // The host owns pending and failed tile state in history.
+      } catch (error) {
+        if (!mounted.current) return;
+        const limit = parseFreeTierLimitError(error);
+        if (limit && onLimitHit) onLimitHit(limit);
       }
       return;
     }
@@ -1313,6 +1322,12 @@ export function ComposerModeView({
       generationControllers.current.delete(id);
       if (!mounted.current || controller.signal.aborted) {
         if (mounted.current) setSessionItems((current) => current.filter((item) => item.id !== id));
+        return;
+      }
+      const limit = parseFreeTierLimitError(error);
+      if (limit && onLimitHit) {
+        setSessionItems((current) => current.filter((item) => item.id !== id));
+        onLimitHit(limit);
         return;
       }
       const message = error instanceof Error && error.message ? error.message : undefined;
@@ -1455,6 +1470,7 @@ export function ComposerModeView({
   return (
     <div
       className="cm-container"
+      data-has-limit={limitNotice ? "true" : undefined}
       onDragEnterCapture={(event) => {
         if (!hasComposerFiles(event)) return;
         event.preventDefault();
@@ -1497,6 +1513,7 @@ export function ComposerModeView({
         addReferences(kind, files);
       }}
     >
+      {limitNotice ? <div className="cm-limit-slot">{limitNotice}</div> : null}
       <div className="cm-scroll">
       <div className="cm-root">
         <div className="cm-form">

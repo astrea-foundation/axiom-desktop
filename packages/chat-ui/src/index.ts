@@ -33,6 +33,7 @@ export * from "./ImagePreviewDialog";
 export * from "./DismissibleNotice";
 export * from "./OutdatedTeeNotice";
 export * from "./UsageNudge";
+export * from "./FreeLimitNotice";
 export * from "./AnnouncementBanner";
 export * from "./ToolCallCard";
 export * from "./InteractionCard";

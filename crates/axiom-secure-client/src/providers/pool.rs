@@ -487,7 +487,26 @@ impl Session {
     }
 }
 fn pool_error(error: &anyhow::Error, detail: &'static str) -> SecureClientError {
-    if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
+        let code = match limit.kind {
+            axiom_pool_client::FreeTierLimitKind::DailyImage => {
+                crate::error::SecureErrorCode::FreeDailyImageLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::DailyVideo => {
+                crate::error::SecureErrorCode::FreeDailyVideoLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentChat => {
+                crate::error::SecureErrorCode::FreeConcurrentChatLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentImage => {
+                crate::error::SecureErrorCode::FreeConcurrentImageLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentVideo => {
+                crate::error::SecureErrorCode::FreeConcurrentVideoLimit
+            }
+        };
+        SecureClientError::free_tier_limit(code, limit.retry_at)
+    } else if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
         SecureClientError::trial_capacity(capacity.retry_at)
     } else if error.is::<axiom_pool_client::InsufficientCredit>() {
         SecureClientError::new(

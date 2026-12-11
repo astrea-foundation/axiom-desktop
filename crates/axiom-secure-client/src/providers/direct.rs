@@ -45,6 +45,26 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
             false,
         );
     }
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
+        let code = match limit.kind {
+            axiom_pool_client::FreeTierLimitKind::DailyImage => {
+                crate::error::SecureErrorCode::FreeDailyImageLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::DailyVideo => {
+                crate::error::SecureErrorCode::FreeDailyVideoLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentChat => {
+                crate::error::SecureErrorCode::FreeConcurrentChatLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentImage => {
+                crate::error::SecureErrorCode::FreeConcurrentImageLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentVideo => {
+                crate::error::SecureErrorCode::FreeConcurrentVideoLimit
+            }
+        };
+        return SecureClientError::free_tier_limit(code, limit.retry_at);
+    }
     if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
         return SecureClientError::trial_capacity(capacity.retry_at);
     }
@@ -2389,6 +2409,41 @@ mod tests {
             image_ctx.kind(),
             axiom_inference::ProviderFailureKind::InvalidRequest
         );
+    }
+
+    #[test]
+    fn free_tier_limit_maps_without_retryable_flag_before_capacity_unavailable() {
+        for (kind, expected) in [
+            (
+                axiom_pool_client::FreeTierLimitKind::DailyImage,
+                crate::error::SecureErrorCode::FreeDailyImageLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::DailyVideo,
+                crate::error::SecureErrorCode::FreeDailyVideoLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::ConcurrentChat,
+                crate::error::SecureErrorCode::FreeConcurrentChatLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::ConcurrentImage,
+                crate::error::SecureErrorCode::FreeConcurrentImageLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::ConcurrentVideo,
+                crate::error::SecureErrorCode::FreeConcurrentVideoLimit,
+            ),
+        ] {
+            let error = anyhow::Error::new(axiom_pool_client::FreeTierLimit {
+                kind,
+                retry_at: Some(1_791_849_600),
+            });
+            let mapped = exchange_error(&error, false, false);
+            assert_eq!(mapped.code(), expected);
+            assert_eq!(mapped.retry_at(), Some(1_791_849_600));
+            assert!(!mapped.retryable());
+        }
     }
 
     #[test]

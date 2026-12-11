@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usdFromMicrousd } from "@axiom/chat-ui/currency";
 import { MAX_IMAGE_BYTES } from "@axiom/chat-core/attachmentValidation";
+import { parseFreeTierLimitError } from "@axiom/chat-core/replyErrors";
 import type {
   MediaGenerationOptions,
   MediaGenerationProgress,
@@ -337,10 +338,14 @@ export function useComposerMode(params: {
         throw new DOMException("Aborted", "AbortError");
       }
       if (scopeRef.current === expectedScope) {
-        const message = error instanceof Error && error.message ? error.message : undefined;
-        setPendingJobs((current) => current.map((entry) => entry.id === jobId
-          ? { ...entry, status: "failed", error: message, progress: undefined }
-          : entry));
+        if (parseFreeTierLimitError(error)) {
+          setPendingJobs((current) => current.filter((entry) => entry.id !== jobId));
+        } else {
+          const message = error instanceof Error && error.message ? error.message : undefined;
+          setPendingJobs((current) => current.map((entry) => entry.id === jobId
+            ? { ...entry, status: "failed", error: message, progress: undefined }
+            : entry));
+        }
       }
       throw error;
     } finally {

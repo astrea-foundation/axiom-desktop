@@ -585,3 +585,25 @@ test("ComposerModeView menu Home/End, IME Escape, hidden cleanup, history ref wi
     await page.close();
   }
 });
+
+test("free-tier limit errors in Composer mode show FreeLimitNotice without leaving a failed card", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    await page.getByLabel("Prompt").fill("A calm mountain cabin");
+    await page.evaluate(() => (window as any).__composerTest.setNextGenerateError(
+      "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM tomorrow.",
+    ));
+    await page.getByRole("button", { name: /Generate image/ }).click();
+
+    const banner = page.locator('[data-announcement="limit"][data-free-limit="daily_image"]');
+    await banner.waitFor();
+    assert.equal(await page.locator(".cm-tile").count(), 0, "unstarted limit rejection should not leave a failed history card");
+    await banner.getByRole("button", { name: "See plans" }).click();
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.plansOpenedCount()), 1);
+    await banner.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await banner.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
