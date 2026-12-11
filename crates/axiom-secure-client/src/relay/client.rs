@@ -417,6 +417,26 @@ pub(crate) fn error_for_status_body(status: StatusCode, body: &[u8]) -> SecureCl
                 .and_then(|d| d.retry_at_unix_seconds);
             SecureClientError::trial_capacity(retry_at)
         }
+        Some(
+            wire @ ("free_daily_image_limit"
+            | "free_daily_video_limit"
+            | "free_concurrent_chat_limit"
+            | "free_concurrent_image_limit"
+            | "free_concurrent_video_limit"),
+        ) if status == StatusCode::TOO_MANY_REQUESTS => {
+            let code = match wire {
+                "free_daily_image_limit" => crate::SecureErrorCode::FreeDailyImageLimit,
+                "free_daily_video_limit" => crate::SecureErrorCode::FreeDailyVideoLimit,
+                "free_concurrent_chat_limit" => crate::SecureErrorCode::FreeConcurrentChatLimit,
+                "free_concurrent_image_limit" => crate::SecureErrorCode::FreeConcurrentImageLimit,
+                _ => crate::SecureErrorCode::FreeConcurrentVideoLimit,
+            };
+            let retry_at = public
+                .as_ref()
+                .and_then(|p| p.detail.as_ref())
+                .and_then(|d| d.retry_at_unix_seconds);
+            SecureClientError::free_tier_limit(code, retry_at)
+        }
         Some("ATTESTATION_KEY_CHANGED") => SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::AttestationRejected,
             crate::SecureErrorCode::AttestationKeyChanged,
@@ -579,6 +599,29 @@ mod tests {
         assert!(error.retryable());
         assert!(!error.requires_reattest_and_reencrypt());
         assert!(!error.safe_detail().contains("secret"));
+    }
+
+    #[test]
+    fn free_tier_limits_preserve_typed_code_non_retryable_flag_and_retry_time() {
+        for (wire, expected) in [
+            ("free_daily_image_limit", crate::SecureErrorCode::FreeDailyImageLimit),
+            ("free_daily_video_limit", crate::SecureErrorCode::FreeDailyVideoLimit),
+            ("free_concurrent_chat_limit", crate::SecureErrorCode::FreeConcurrentChatLimit),
+            ("free_concurrent_image_limit", crate::SecureErrorCode::FreeConcurrentImageLimit),
+            ("free_concurrent_video_limit", crate::SecureErrorCode::FreeConcurrentVideoLimit),
+        ] {
+            let body = format!(
+                r#"{{"detail":{{"code":"{wire}","message":"private upstream secret","retry_at_unix_seconds":1791849600}}}}"#
+            );
+            let error = error_for_status_body(StatusCode::TOO_MANY_REQUESTS, body.as_bytes());
+            assert_eq!(error.code(), expected);
+            assert_eq!(error.retry_at(), Some(1_791_849_600));
+            assert!(!error.retryable());
+            assert!(!error.safe_detail().contains("secret"));
+
+            let wrong_status = error_for_status_body(StatusCode::BAD_GATEWAY, body.as_bytes());
+            assert_ne!(wrong_status.code(), expected);
+        }
     }
 
     #[test]

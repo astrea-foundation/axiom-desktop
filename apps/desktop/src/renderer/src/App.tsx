@@ -1,6 +1,7 @@
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { isChatPreparation } from "@axiom/chat-core/account";
+import { parseFreeTierLimitError, timelineFreeTierLimit, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
@@ -8,6 +9,7 @@ import { ChatView } from "./components/ChatView";
 import { BackToChatButton, ComposerModeView } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
+import { FreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
 import { OverflowTitle } from "./components/OverflowTitle";
@@ -152,9 +154,60 @@ export function App() {
     accountScope: agentAccountScope,
     defaultModelId: modelId || models[0]?.id || "",
   });
+  const [composerLimit, setComposerLimit] = useState<{ nonce: number; limit: FreeTierLimitInfo } | null>(null);
+  const [dismissedLimitKey, setDismissedLimitKey] = useState<string | null>(null);
+  const errorLimit = errorNotice ? parseFreeTierLimitError(errorNotice.text) : null;
+  const timelineLimit = surface === "thread" && activeSession ? timelineFreeTierLimit(activeSession.timeline) : null;
+  const openPlansFromLimit = agentState.account?.state === "valid"
+    ? () => {
+      accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setAccountScreen("balance");
+    }
+    : undefined;
+  const composerBannerEntry = composerMode
+    ? composerLimit
+      ? { key: `composer:${agentAccountScope}:${composerLimit.nonce}`, limit: composerLimit.limit, isUiError: false }
+      : errorLimit && errorNotice
+        ? { key: `error:${agentAccountScope}:${errorNotice.source}:${errorNotice.text}:${errorNotice.source === "agent" ? errorRevision : 0}`, limit: errorLimit, isUiError: errorNotice.source === "ui" }
+        : null
+    : null;
+  const chatLimitEntry = !composerMode
+    ? errorLimit && errorNotice
+      ? { key: `error:${agentAccountScope}:${errorNotice.source}:${errorNotice.text}:${errorNotice.source === "agent" ? errorRevision : 0}`, limit: errorLimit, isUiError: errorNotice.source === "ui" }
+      : timelineLimit
+        ? { key: `timeline:${agentAccountScope}:${activeThreadId}:${timelineLimit.id}`, limit: timelineLimit.limit, isUiError: false }
+        : null
+    : null;
+  const composerLimitNotice = composerBannerEntry && dismissedLimitKey !== composerBannerEntry.key ? (
+    <FreeLimitNotice
+      key={composerBannerEntry.key}
+      limit={composerBannerEntry.limit}
+      variant="banner"
+      onSeePlans={openPlansFromLimit}
+      onDismiss={() => {
+        setDismissedLimitKey(composerBannerEntry.key);
+        if (composerBannerEntry.isUiError) setUiError(null);
+        else setComposerLimit(null);
+      }}
+    />
+  ) : undefined;
+  const chatLimitNotice = chatLimitEntry && dismissedLimitKey !== chatLimitEntry.key ? (
+    <FreeLimitNotice
+      key={chatLimitEntry.key}
+      limit={chatLimitEntry.limit}
+      variant="composer"
+      onSeePlans={openPlansFromLimit}
+      onDismiss={() => {
+        setDismissedLimitKey(chatLimitEntry.key);
+        if (chatLimitEntry.isUiError) setUiError(null);
+      }}
+    />
+  ) : undefined;
   useEffect(() => {
     setComposerMounted(false);
     setComposerMode(false);
+    setComposerLimit(null);
+    setDismissedLimitKey(null);
   }, [agentAccountScope]);
 
   const showProxy = useCallback(() => {
@@ -388,7 +441,7 @@ export function App() {
             </div>
           ) : null}
 
-          {errorNotice && !accountPreparing ? (
+          {errorNotice && !errorLimit && !accountPreparing ? (
             <DismissibleNotice key={JSON.stringify([billingAccountId, agentState.runtimeInstanceId, errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0])}
               onDismiss={errorNotice.source === "ui" ? () => setUiError(null) : undefined}
               className={`shadow-glass-pop absolute left-1/2 top-12 z-40 max-w-[80%] -translate-x-1/2 rounded-xl bg-[var(--surface-float)] px-4 py-2 text-[12.5px] ${errorNotice.source === "catalog" ? "text-[var(--color-text-secondary)]" : "text-[var(--color-danger-strong)]"} backdrop-blur`}>
@@ -405,7 +458,13 @@ export function App() {
                   historyLoading={composer.historyLoading}
                   onDismissHistoryItem={composer.onDismissHistoryItem}
                   onRewritePrompt={composer.onRewritePrompt}
-                  onGenerate={composer.onGenerate}
+                  onGenerate={composer.onGenerate ? async (request, options) => {
+                    const result = await composer.onGenerate!(request, options);
+                    setComposerLimit(null);
+                    return result;
+                  } : undefined}
+                  limitNotice={composerLimitNotice}
+                  onLimitHit={(limit) => setComposerLimit((prev) => ({ nonce: (prev?.nonce ?? 0) + 1, limit }))}
                   supportedKinds={composer.supportedKinds}
                   aspectRatios={composer.aspectRatios}
                   priceLabels={composer.priceLabels}
@@ -418,11 +477,8 @@ export function App() {
                 attachmentPreviews={conversations.attachmentPreviews}
                 onRevise={!isStreaming && agentState.account?.state === "valid" ? reviseMessage : undefined}
                 onContinue={!isStreaming && activeThreadId && agentState.account?.state === "valid" ? continueReply : undefined}
-                onUpgrade={agentState.account?.state === "valid" ? () => {
-                  // Plans live on the Balance screen; return focus here when it closes.
-                  accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-                  setAccountScreen("balance");
-                } : undefined}
+                usageNotice={chatLimitNotice}
+                onUpgrade={openPlansFromLimit}
                 agentControl={agentControl}
                 queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
@@ -477,6 +533,7 @@ export function App() {
               <WelcomeView
                 savedMessages={<MessageQueue messages={messageQueue.preparations(billingAccountId)} paused canSend={agentState.connected && !draft.trim()}
                   onSendNow={(id) => void reviewPreparation(id)} onRemove={(id) => messageQueue?.remove(id)} />}
+                usageNotice={chatLimitNotice}
                 agentControl={agentControl}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}

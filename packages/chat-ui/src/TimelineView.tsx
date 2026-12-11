@@ -3,19 +3,26 @@ import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle } from "lucide-re
 import { memo } from "react";
 import type { ClientSessionState, ClientTimelineItem } from "@axiom/chat-core/viewTypes";
 import type { PendingUserMessage } from "@axiom/chat-core/types";
-import { replyErrorPresentation, trialCapacityMessage } from "@axiom/chat-core/replyErrors";
+import { parseFreeTierLimitError, replyErrorPresentation, trialCapacityMessage } from "@axiom/chat-core/replyErrors";
 import { AttachmentCards, StoredAttachments, attachmentSummaries } from "./Attachments";
 import type { AttachmentPreviews } from "@axiom/chat-core/attachmentPreviews";
 import { MessageBubble } from "./MessageBubble";
 import { ToolCallCard } from "./ToolCallCard";
 import { InteractionCard } from "./InteractionCard";
 import { DismissibleNotice } from "./DismissibleNotice";
+import { FreeLimitNotice } from "./FreeLimitNotice";
 import { hasActiveResponse, messageRevisionSources, presentTimeline } from "./timelinePresentation";
 
 function ActivityRow({ item, onRetry, onUpgrade }: {
   item: ClientTimelineItem; onRetry?: () => Promise<void>; onUpgrade?: () => void;
 }) {
   const error = item.kind === "error";
+  const freeLimit = error ? parseFreeTierLimitError(item.text) : null;
+  if (freeLimit) return (
+    <div data-timeline-kind="activity">
+      <FreeLimitNotice limit={freeLimit} variant="banner" onSeePlans={onUpgrade} />
+    </div>
+  );
   const capacity = error ? trialCapacityMessage(item.text) : null;
   // Plans and paid credit are not limited by the shared free-trial window.
   if (capacity) return <DismissibleNotice data-timeline-kind="activity" role="alert" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">

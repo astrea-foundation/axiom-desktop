@@ -1,7 +1,8 @@
 /** @jsxRuntime automatic */
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatLocaleProvider, ComposerModeView, type PromptRewriteRequest } from "@axiom/chat-ui";
+import { ChatLocaleProvider, ComposerModeView, FreeLimitNotice, type PromptRewriteRequest } from "@axiom/chat-ui";
+import type { FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import "../../../src/renderer/src/index.css";
 
@@ -35,6 +36,8 @@ const models: ProviderModel[] = [
 ];
 
 let resolveRewrite: ((value: string) => void) | null = null;
+let nextGenerateError: string | null = null;
+let plansOpened = 0;
 const recordedRewrites: Array<{
   kind: PromptRewriteRequest["kind"];
   prompt: string;
@@ -52,19 +55,38 @@ const recordedRewrites: Array<{
     resolveRewrite = null;
     finish?.(text);
   },
+  setNextGenerateError: (message: string | null) => { nextGenerateError = message; },
+  plansOpenedCount: () => plansOpened,
 };
 
 function Harness() {
   const [defaultModelId] = useState("text-only:model");
+  const [limit, setLimit] = useState<FreeTierLimitInfo | null>(null);
   return (
-    <ChatLocaleProvider locale="en">
+    <ChatLocaleProvider locale="en" onChange={() => {}}>
       <div className="h-screen w-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
         <ComposerModeView
           models={models}
           defaultRewriteModelId={defaultModelId}
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
-          onGenerate={async () => ({ id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" })}
+          limitNotice={limit ? (
+            <FreeLimitNotice
+              limit={limit}
+              variant="banner"
+              onSeePlans={() => { plansOpened += 1; }}
+              onDismiss={() => setLimit(null)}
+            />
+          ) : undefined}
+          onLimitHit={setLimit}
+          onGenerate={async () => {
+            if (nextGenerateError) {
+              const message = nextGenerateError;
+              nextGenerateError = null;
+              throw new Error(message);
+            }
+            return { id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" };
+          }}
           onRewritePrompt={(request, options) => {
             recordedRewrites.push({
               kind: request.kind,

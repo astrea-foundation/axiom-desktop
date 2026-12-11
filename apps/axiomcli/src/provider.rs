@@ -1018,37 +1018,86 @@ fn trial_capacity_message<Tz: chrono::TimeZone>(
 where
     Tz::Offset: std::fmt::Display,
 {
-    let Some(at) = retry_at.and_then(|at| chrono::DateTime::from_timestamp(at, 0)) else {
-        return "Free trials are currently at capacity. Please try again later.".to_owned();
-    };
-    let at = at.with_timezone(&now.timezone());
+    match format_retry_when(retry_at, now) {
+        Some(when) => format!("Free trials are currently at capacity. Check back {when}."),
+        None => "Free trials are currently at capacity. Please try again later.".to_owned(),
+    }
+}
+
+fn format_retry_when<Tz: chrono::TimeZone>(
+    retry_at: Option<i64>,
+    now: &chrono::DateTime<Tz>,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = retry_at
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))?
+        .with_timezone(&now.timezone());
     let time = at.format("%-I:%M %p");
     if at.date_naive() == now.date_naive() {
-        format!("Free trials are currently at capacity. Check back at {time}.")
+        Some(format!("at {time}"))
     } else if now.date_naive().succ_opt() == Some(at.date_naive()) {
-        format!("Free trials are currently at capacity. Check back at {time} tomorrow.")
+        Some(format!("at {time} tomorrow"))
     } else {
-        format!(
-            "Free trials are currently at capacity. Check back on {} at {time}.",
-            at.format("%b %-d")
-        )
+        Some(format!("on {} at {time}", at.format("%b %-d")))
+    }
+}
+
+fn free_tier_limit_message<Tz: chrono::TimeZone>(
+    code: axiom_secure_client::SecureErrorCode,
+    safe_detail: &str,
+    retry_at: Option<i64>,
+    now: &chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use axiom_secure_client::SecureErrorCode;
+    match code {
+        SecureErrorCode::FreeDailyImageLimit => match format_retry_when(retry_at, now) {
+            Some(when) => format!(
+                "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back {when}."
+            ),
+            None => safe_detail.to_owned(),
+        },
+        SecureErrorCode::FreeDailyVideoLimit => match format_retry_when(retry_at, now) {
+            Some(when) => format!(
+                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue, or check back {when}."
+            ),
+            None => safe_detail.to_owned(),
+        },
+        _ => safe_detail.to_owned(),
     }
 }
 
 #[allow(clippy::needless_pass_by_value)]
 fn map_secure_error(error: axiom_secure_client::SecureClientError) -> AxiomError {
-    if error.code() == axiom_secure_client::SecureErrorCode::TrialCapacity {
-        return AxiomError::TrialCapacity(trial_capacity_message(
+    use axiom_secure_client::SecureErrorCode;
+    match error.code() {
+        SecureErrorCode::TrialCapacity => AxiomError::TrialCapacity(trial_capacity_message(
             error.retry_at(),
             &chrono::Local::now(),
-        ));
-    }
-    match error.kind() {
-        ProviderFailureKind::Cancelled => AxiomError::Cancelled,
-        kind => AxiomError::SecureProvider {
-            kind,
-            code: error.code().as_str(),
-            message: error.safe_detail(),
+        )),
+        code @ (SecureErrorCode::FreeDailyImageLimit
+        | SecureErrorCode::FreeDailyVideoLimit
+        | SecureErrorCode::FreeConcurrentChatLimit
+        | SecureErrorCode::FreeConcurrentImageLimit
+        | SecureErrorCode::FreeConcurrentVideoLimit) => {
+            AxiomError::FreeTierLimit(free_tier_limit_message(
+                code,
+                error.safe_detail(),
+                error.retry_at(),
+                &chrono::Local::now(),
+            ))
+        }
+        _ => match error.kind() {
+            ProviderFailureKind::Cancelled => AxiomError::Cancelled,
+            kind => AxiomError::SecureProvider {
+                kind,
+                code: error.code().as_str(),
+                message: error.safe_detail(),
+            },
         },
     }
 }
@@ -1649,6 +1698,33 @@ mod tests {
             crate::AxiomError::TrialCapacity("Free trials are currently at capacity.".into())
                 .to_string(),
             "Free trials are currently at capacity."
+        );
+        assert_eq!(
+            super::free_tier_limit_message(
+                axiom_secure_client::SecureErrorCode::FreeDailyImageLimit,
+                "fallback",
+                Some(retry),
+                &new_york.with_ymd_and_hms(2026, 11, 20, 11, 0, 0).unwrap(),
+            ),
+            "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM."
+        );
+        assert_eq!(
+            super::free_tier_limit_message(
+                axiom_secure_client::SecureErrorCode::FreeDailyVideoLimit,
+                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue.",
+                None,
+                &tokyo.with_ymd_and_hms(2026, 11, 20, 23, 45, 0).unwrap(),
+            ),
+            "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue."
+        );
+        assert_eq!(
+            super::free_tier_limit_message(
+                axiom_secure_client::SecureErrorCode::FreeConcurrentVideoLimit,
+                "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan.",
+                None,
+                &tokyo.with_ymd_and_hms(2026, 11, 20, 23, 45, 0).unwrap(),
+            ),
+            "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan."
         );
     }
 

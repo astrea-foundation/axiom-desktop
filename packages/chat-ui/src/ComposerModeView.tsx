@@ -32,6 +32,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useChatLocale } from "./ChatLocale";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import type { ChatMessageKey } from "./messages";
@@ -131,6 +132,10 @@ export interface ComposerModeViewProps {
   /** Exact price text from the host's pricing, such as "$0.50". Omitted when unknown. */
   priceLabels?: Partial<Record<MediaKind, string>>;
   aspectRatios?: Partial<Record<MediaKind, readonly string[]>>;
+  /** Optional non-blocking quota/plan notice displayed at the top of Composer mode. */
+  limitNotice?: ReactNode;
+  /** Called when generation fails due to a free-tier daily or concurrency quota. */
+  onLimitHit?: (limit: FreeTierLimitInfo) => void;
 }
 
 interface Reference {
@@ -550,6 +555,8 @@ export function ComposerModeView({
   supportedKinds,
   priceLabels = {},
   aspectRatios = {},
+  limitNotice,
+  onLimitHit,
 }: ComposerModeViewProps) {
   const { t } = useChatLocale();
   const idPrefix = useId();
@@ -715,6 +722,12 @@ export function ComposerModeView({
         : item));
     } catch (error) {
       if (!mounted.current) return;
+      const limit = parseFreeTierLimitError(error);
+      if (limit && onLimitHit) {
+        setSessionItems((current) => current.filter((item) => item.id !== id));
+        onLimitHit(limit);
+        return;
+      }
       const message = error instanceof Error && error.message ? error.message : undefined;
       setSessionItems((current) => current.map((item) => item.id === id ? { ...item, status: "failed", error: message, progress: undefined } : item));
     }
@@ -751,7 +764,8 @@ export function ComposerModeView({
   const shortcut = coarsePointer ? "" : typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘↵" : "Ctrl+↵";
 
   return (
-    <div className="cm-container">
+    <div className="cm-container" data-has-limit={limitNotice ? "true" : undefined}>
+      {limitNotice ? <div className="cm-limit-slot">{limitNotice}</div> : null}
       <div className="cm-scroll">
       <div className="cm-root">
         <div className="cm-form">

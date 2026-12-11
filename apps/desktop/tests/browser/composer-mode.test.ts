@@ -89,3 +89,42 @@ test("Enhance shows Enhancing only on the wand button and forwards attached refe
     await page.close();
   }
 });
+
+test("free-tier limit errors in Composer mode show FreeLimitNotice without leaving a failed card", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url === origin) {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="light"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (url.startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Prompt").fill("A calm mountain cabin");
+    await page.evaluate(() => (window as any).__composerTest.setNextGenerateError(
+      "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM tomorrow.",
+    ));
+    await page.getByRole("button", { name: /Generate image/ }).click();
+
+    const banner = page.locator('[data-announcement="limit"][data-free-limit="daily_image"]');
+    await banner.waitFor();
+    assert.equal(await page.locator(".cm-tile").count(), 0, "unstarted limit rejection should not leave a failed history card");
+    await banner.getByRole("button", { name: "See plans" }).click();
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.plansOpenedCount()), 1);
+    await banner.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await banner.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
