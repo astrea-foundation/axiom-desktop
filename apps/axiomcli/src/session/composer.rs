@@ -2,7 +2,7 @@
 
 use super::{
     SessionStore,
-    assets::{AssetRef, composer_owner},
+    assets::{AssetManager, AssetRef, composer_owner},
     codec::storage_error,
 };
 use crate::{AxiomError, Result};
@@ -67,7 +67,9 @@ fn parse_history_cursor(cursor: &str) -> Result<(i64, String)> {
         .split_once(':')
         .ok_or_else(|| AxiomError::Storage("invalid composer history cursor".into()))?;
     if created_raw.is_empty() || !created_raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AxiomError::Storage("invalid composer history cursor".into()));
+        return Err(AxiomError::Storage(
+            "invalid composer history cursor".into(),
+        ));
     }
     let created_at: i64 = created_raw
         .parse()
@@ -253,7 +255,8 @@ impl SessionStore {
         cursor: Option<&str>,
     ) -> Result<ComposerHistoryPage> {
         let parsed_cursor = cursor.map(parse_history_cursor).transpose()?;
-        let effective_limit = limit.map_or(MAX_COMPOSER_ITEMS, |n| n.clamp(1, MAX_COMPOSER_PAGE_SIZE));
+        let effective_limit =
+            limit.map_or(MAX_COMPOSER_ITEMS, |n| n.clamp(1, MAX_COMPOSER_PAGE_SIZE));
         let query_limit = i64::from(effective_limit) + 1;
 
         let connection = self.lock()?;
@@ -348,18 +351,7 @@ impl SessionStore {
     ) -> Result<ReadComposerAssetResponse> {
         validate_item_id(item_id)?;
         let owner = composer_owner(item_id);
-        let (
-            kind,
-            mime_type,
-            width,
-            height,
-            frames,
-            fps,
-            sha256,
-            assets,
-            full_ref,
-            stored_thumb,
-        ) = {
+        let (kind, mime_type, width, height, frames, fps, sha256, assets, full_ref, stored_thumb) = {
             let connection = self.lock()?;
             let row = connection
                 .query_row(
@@ -417,20 +409,21 @@ impl SessionStore {
                     row.thumb_height,
                     row.thumb_ref_json,
                 ) {
-                let thumb_ref: AssetRef = serde_json::from_str(&tref_json)
-                    .map_err(|_| AxiomError::Storage("invalid composer thumbnail reference".into()))?;
+                let thumb_ref: AssetRef = serde_json::from_str(&tref_json).map_err(|_| {
+                    AxiomError::Storage("invalid composer thumbnail reference".into())
+                })?;
                 let tw = u32::try_from(tw)
                     .map_err(|_| AxiomError::Storage("invalid composer thumbnail width".into()))?;
                 let th = u32::try_from(th)
                     .map_err(|_| AxiomError::Storage("invalid composer thumbnail height".into()))?;
-                if !assets.authorize(&connection, &owner, &thumb_ref)? {
+                if !AssetManager::authorize(&connection, &owner, &thumb_ref)? {
                     return Err(AxiomError::Storage(
                         "saved asset is unavailable (Unauthorized)".into(),
                     ));
                 }
                 Some((thumb_ref, tmime, tw, th))
             } else {
-                if !assets.authorize(&connection, &owner, &full_ref)? {
+                if !AssetManager::authorize(&connection, &owner, &full_ref)? {
                     return Err(AxiomError::Storage(
                         "saved asset is unavailable (Unauthorized)".into(),
                     ));
@@ -610,7 +603,10 @@ mod tests {
         }
         let mut png_bytes = Vec::new();
         image::DynamicImage::ImageRgba8(rgba)
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
             .unwrap();
         let sha256 = hex::encode(Sha256::digest(&png_bytes));
         (STANDARD.encode(png_bytes), sha256)
@@ -650,7 +646,11 @@ mod tests {
         let page1 = store.list_composer_items_page(Some(2), None).unwrap();
         assert_eq!(page1.total_count, 5);
         assert_eq!(
-            page1.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            page1
+                .items
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["img_e", "img_d"]
         );
         let cursor1 = page1.next_cursor.expect("page 1 cursor");
@@ -671,22 +671,38 @@ mod tests {
         };
         store.save_composer_item(&newer, &data).unwrap();
 
-        let page2 = store.list_composer_items_page(Some(2), Some(&cursor1)).unwrap();
+        let page2 = store
+            .list_composer_items_page(Some(2), Some(&cursor1))
+            .unwrap();
         assert_eq!(page2.total_count, 6);
         assert_eq!(
-            page2.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            page2
+                .items
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["img_c", "img_b"]
         );
         let cursor2 = page2.next_cursor.expect("page 2 cursor");
 
-        let page3 = store.list_composer_items_page(Some(2), Some(&cursor2)).unwrap();
+        let page3 = store
+            .list_composer_items_page(Some(2), Some(&cursor2))
+            .unwrap();
         assert_eq!(
-            page3.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            page3
+                .items
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["img_a"]
         );
         assert!(page3.next_cursor.is_none());
 
-        assert!(store.list_composer_items_page(Some(2), Some("bad-cursor")).is_err());
+        assert!(
+            store
+                .list_composer_items_page(Some(2), Some("bad-cursor"))
+                .is_err()
+        );
     }
 
     #[test]

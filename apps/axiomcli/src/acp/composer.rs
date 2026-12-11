@@ -10,12 +10,13 @@ use crate::composer::{
     validate_composer_prompt, validate_generated_image,
 };
 use axiom_acp_extension::{
-    ComposerAssetVariant, ComposerCancelRequest, ComposerCancelResponse, ComposerCapabilitiesRequest,
-    ComposerCapabilitiesResponse, ComposerGenerateProgressNotification, ComposerGenerateRequest,
-    ComposerGenerateResponse, ComposerHistoryItem, ComposerMediaKind,
-    ComposerRewriteDeltaNotification, ComposerRewriteRequest, ComposerRewriteResponse,
-    DeleteComposerItemRequest, DeleteComposerItemResponse, ListComposerHistoryRequest,
-    ListComposerHistoryResponse, ReadComposerAssetRequest, ReadComposerAssetResponse,
+    ComposerAssetVariant, ComposerCancelRequest, ComposerCancelResponse,
+    ComposerCapabilitiesRequest, ComposerCapabilitiesResponse,
+    ComposerGenerateProgressNotification, ComposerGenerateRequest, ComposerGenerateResponse,
+    ComposerHistoryItem, ComposerMediaKind, ComposerRewriteDeltaNotification,
+    ComposerRewriteRequest, ComposerRewriteResponse, DeleteComposerItemRequest,
+    DeleteComposerItemResponse, ListComposerHistoryRequest, ListComposerHistoryResponse,
+    ReadComposerAssetRequest, ReadComposerAssetResponse,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;

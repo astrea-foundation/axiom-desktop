@@ -201,7 +201,6 @@ impl AssetManager {
         Ok(reference)
     }
     pub(super) fn authorize(
-        &self,
         connection: &Connection,
         owner: &str,
         reference: &AssetRef,
@@ -237,7 +236,7 @@ impl AssetManager {
         owner: &str,
         reference: &AssetRef,
     ) -> Result<AssetLoad<String>> {
-        if !self.authorize(connection, owner, reference)? {
+        if !Self::authorize(connection, owner, reference)? {
             return Ok(AssetLoad::Unavailable(AssetUnavailable::Unauthorized));
         }
         Ok(match self.read_available(reference)? {

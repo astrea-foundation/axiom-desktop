@@ -605,11 +605,26 @@ mod tests {
     #[test]
     fn free_tier_limits_preserve_typed_code_non_retryable_flag_and_retry_time() {
         for (wire, expected) in [
-            ("free_daily_image_limit", crate::SecureErrorCode::FreeDailyImageLimit),
-            ("free_daily_video_limit", crate::SecureErrorCode::FreeDailyVideoLimit),
-            ("free_concurrent_chat_limit", crate::SecureErrorCode::FreeConcurrentChatLimit),
-            ("free_concurrent_image_limit", crate::SecureErrorCode::FreeConcurrentImageLimit),
-            ("free_concurrent_video_limit", crate::SecureErrorCode::FreeConcurrentVideoLimit),
+            (
+                "free_daily_image_limit",
+                crate::SecureErrorCode::FreeDailyImageLimit,
+            ),
+            (
+                "free_daily_video_limit",
+                crate::SecureErrorCode::FreeDailyVideoLimit,
+            ),
+            (
+                "free_concurrent_chat_limit",
+                crate::SecureErrorCode::FreeConcurrentChatLimit,
+            ),
+            (
+                "free_concurrent_image_limit",
+                crate::SecureErrorCode::FreeConcurrentImageLimit,
+            ),
+            (
+                "free_concurrent_video_limit",
+                crate::SecureErrorCode::FreeConcurrentVideoLimit,
+            ),
         ] {
             let body = format!(
                 r#"{{"detail":{{"code":"{wire}","message":"private upstream secret","retry_at_unix_seconds":1791849600}}}}"#

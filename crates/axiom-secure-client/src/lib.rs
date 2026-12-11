@@ -28,9 +28,7 @@ pub use providers::direct::{
     IMAGE_MODEL as ASTREAAI_IMAGE_MODEL, MODEL as ASTREAAI_QWEN_MODEL,
     VIDEO_MODEL as ASTREAAI_VIDEO_MODEL,
 };
-pub use providers::direct_config::{
-    SharedDirectConfig, capabilities_of as direct_capabilities_of,
-};
+pub use providers::direct_config::{SharedDirectConfig, capabilities_of as direct_capabilities_of};
 pub use providers::images::GeneratedImage;
 pub use providers::pool::{PoolClientConfig, PoolOffering};
 pub use providers::videos::GeneratedVideo;

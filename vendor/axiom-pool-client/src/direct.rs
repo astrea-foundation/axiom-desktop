@@ -75,6 +75,9 @@ pub struct AccountAuthority {
 }
 
 impl DirectConfig {
+    /// Verify a publisher-signed direct client config update against this
+    /// installed config's pinned offline publisher key, account authority and
+    /// policy sequence floor, returning the parsed document and merged config.
     pub fn effective_video_presets(&self) -> Vec<axiom_pool_protocol::video::VideoPreset> {
         axiom_pool_protocol::video::VideoPreset::effective(
             self.video_generation,
@@ -89,9 +92,6 @@ impl DirectConfig {
                 || self.effective_video_presets().contains(&preset))
     }
 
-    /// Verify a publisher-signed direct client config update against this
-    /// installed config's pinned offline publisher key, account authority and
-    /// policy sequence floor, returning the parsed document and merged config.
     pub fn apply_signed_update(
         &self,
         doc: &SignedDocument,
@@ -1569,7 +1569,14 @@ mod tests {
         let post = || {
             let client = &client;
             let origin = &origin;
-            async move { client.post(format!("{origin}/v1/exchange")).body("{}").send().await.unwrap() }
+            async move {
+                client
+                    .post(format!("{origin}/v1/exchange"))
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap()
+            }
         };
 
         let err403 = check_exchange_response_at(
@@ -1776,7 +1783,8 @@ mod tests {
             updated.image_generation
                 && updated.video_generation
                 && updated.video_multi_aspect
-                && updated.video_presets == axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND
+                && updated.video_presets
+                    == axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND
                 && updated.reference_webp
                 && updated.binary_exchange
         );
@@ -1828,13 +1836,17 @@ mod tests {
 
     #[tokio::test]
     async fn submit_receipt_retries_transient_errors_and_stops_on_401() {
-        fn receipt_server(responses: &'static [(u16, &'static str)]) -> (String, std::thread::JoinHandle<()>) {
+        fn receipt_server(
+            responses: &'static [(u16, &'static str)],
+        ) -> (String, std::thread::JoinHandle<()>) {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             let task = std::thread::spawn(move || {
                 for &(status, body) in responses {
                     let (mut stream, _) = listener.accept().unwrap();
-                    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
                     let mut req = Vec::new();
                     let mut buf = [0u8; 4096];
                     loop {
@@ -1881,7 +1893,8 @@ mod tests {
         };
 
         // Recovers from 503 + 429 on 3rd attempt.
-        let (origin, server) = receipt_server(&[(503, "{}"), (429, "{}"), (200, r#"{"accepted":true}"#)]);
+        let (origin, server) =
+            receipt_server(&[(503, "{}"), (429, "{}"), (200, r#"{"accepted":true}"#)]);
         let client = crate::PoolClient::construct(
             origin,
             &issuer_key,

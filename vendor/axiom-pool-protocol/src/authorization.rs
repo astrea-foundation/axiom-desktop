@@ -173,8 +173,12 @@ mod tests {
             issued_at + 90,
             issued_at + MAX_PROOF_AGE_SECS,
         ] {
-            verify(&encoded, &jkt, token, uri, &worker_key, payload, now)
-                .unwrap_or_else(|err| panic!("expected proof valid at offset {}: {err}", now as i128 - issued_at as i128));
+            verify(&encoded, &jkt, token, uri, &worker_key, payload, now).unwrap_or_else(|err| {
+                panic!(
+                    "expected proof valid at offset {}: {err}",
+                    now as i128 - issued_at as i128
+                )
+            });
         }
         for now in [
             issued_at.saturating_sub(31),

@@ -712,9 +712,18 @@ mod tests {
         for (code, expected) in [
             ("free_daily_image_limit", FreeTierLimitKind::DailyImage),
             ("free_daily_video_limit", FreeTierLimitKind::DailyVideo),
-            ("free_concurrent_chat_limit", FreeTierLimitKind::ConcurrentChat),
-            ("free_concurrent_image_limit", FreeTierLimitKind::ConcurrentImage),
-            ("free_concurrent_video_limit", FreeTierLimitKind::ConcurrentVideo),
+            (
+                "free_concurrent_chat_limit",
+                FreeTierLimitKind::ConcurrentChat,
+            ),
+            (
+                "free_concurrent_image_limit",
+                FreeTierLimitKind::ConcurrentImage,
+            ),
+            (
+                "free_concurrent_video_limit",
+                FreeTierLimitKind::ConcurrentVideo,
+            ),
         ] {
             let err = too_many_requests_error(&json!({
                 "detail": {
@@ -731,7 +740,13 @@ mod tests {
         let invalid_retry = too_many_requests_error(&json!({
             "detail": {"code": "free_daily_image_limit", "retry_at_unix_seconds": -5}
         }));
-        assert_eq!(invalid_retry.downcast_ref::<FreeTierLimit>().unwrap().retry_at, None);
+        assert_eq!(
+            invalid_retry
+                .downcast_ref::<FreeTierLimit>()
+                .unwrap()
+                .retry_at,
+            None
+        );
         let busy = too_many_requests_error(&json!({"detail": {"error": "pool_busy"}}));
         assert!(busy.is::<direct::CapacityUnavailable>());
     }

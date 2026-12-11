@@ -323,10 +323,10 @@ impl VideoRuntimePolicy {
 
     #[must_use]
     pub fn aspect_ratios(&self) -> &[VideoAspectRatio] {
-        if !self.aspect_ratios.is_empty() {
-            &self.aspect_ratios
-        } else {
+        if self.aspect_ratios.is_empty() {
             VideoAspectRatio::available(true, self.preset == "h3-ref2va-1x1-5s-v2")
+        } else {
+            &self.aspect_ratios
         }
     }
 

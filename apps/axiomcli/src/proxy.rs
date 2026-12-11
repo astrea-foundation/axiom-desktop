@@ -26,31 +26,22 @@ impl ClientSource for NativeClient {
         Box::pin(async move {
             // Managed authentication checks the shared keyring and refreshes
             // before inference. No retry is made after ciphertext is sent.
-            let client = self
-                .provider
-                .client(&cancellation)
-                .await
-                .map_err(|error| {
-                    if crate::auth::is_authoritative_auth_loss(&error)
-                        || !self.auth.has_credential()
-                    {
-                        self.shutdown.cancel();
-                        SecureClientError::new(
-                            ProviderFailureKind::LocalAuthentication,
-                            "Sign in and restart the proxy",
-                        )
-                    } else if matches!(error, crate::AxiomError::Cancelled) {
-                        SecureClientError::new(
-                            ProviderFailureKind::Cancelled,
-                            "Operation cancelled",
-                        )
-                    } else {
-                        SecureClientError::new(
-                            ProviderFailureKind::Transient,
-                            "Session refresh is temporarily unavailable",
-                        )
-                    }
-                })?;
+            let client = self.provider.client(&cancellation).await.map_err(|error| {
+                if crate::auth::is_authoritative_auth_loss(&error) || !self.auth.has_credential() {
+                    self.shutdown.cancel();
+                    SecureClientError::new(
+                        ProviderFailureKind::LocalAuthentication,
+                        "Sign in and restart the proxy",
+                    )
+                } else if matches!(error, crate::AxiomError::Cancelled) {
+                    SecureClientError::new(ProviderFailureKind::Cancelled, "Operation cancelled")
+                } else {
+                    SecureClientError::new(
+                        ProviderFailureKind::Transient,
+                        "Session refresh is temporarily unavailable",
+                    )
+                }
+            })?;
             if !matches!(
                 self.auth.credential_source(),
                 CredentialSource::SystemKeyring | CredentialSource::LocalDevelopmentFile

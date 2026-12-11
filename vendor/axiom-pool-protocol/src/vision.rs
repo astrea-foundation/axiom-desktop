@@ -95,7 +95,10 @@ pub fn clean_webp(bytes: &[u8]) -> bool {
         riff_header[6],
         riff_header[7],
     ]);
-    let Some(expected_len) = usize::try_from(riff_size).ok().and_then(|s| s.checked_add(8)) else {
+    let Some(expected_len) = usize::try_from(riff_size)
+        .ok()
+        .and_then(|s| s.checked_add(8))
+    else {
         return false;
     };
     if expected_len != bytes.len() || bytes.len() < 20 {
@@ -161,7 +164,12 @@ fn encode_reference_png(pixels: &image::RgbaImage) -> Result<Vec<u8>> {
         PngEncoder::new_with_quality(&mut output, CompressionType::Default, FilterType::Adaptive);
     if opaque {
         let rgb = packed_rgb(pixels);
-        encoder.write_image(&rgb, pixels.width(), pixels.height(), ExtendedColorType::Rgb8)?;
+        encoder.write_image(
+            &rgb,
+            pixels.width(),
+            pixels.height(),
+            ExtendedColorType::Rgb8,
+        )?;
     } else {
         encoder.write_image(
             pixels.as_raw(),
@@ -193,7 +201,12 @@ impl InlineImage {
     /// Generation references retain up to 2048² pixels, independently of chat
     /// vision thumbnails. Resize once onto Comfy's grid and strip metadata.
     pub fn from_reference_upload(mime_type: &str, data: &str) -> Result<Self> {
-        Self::from_reference_upload_with(mime_type, data, MAX_REFERENCE_PIXELS, ReferenceFormat::Png)
+        Self::from_reference_upload_with(
+            mime_type,
+            data,
+            MAX_REFERENCE_PIXELS,
+            ReferenceFormat::Png,
+        )
     }
 
     /// Normalize a video generation reference, capped to H3's equal-area pixel budget.
@@ -202,12 +215,7 @@ impl InlineImage {
         data: &str,
         output_format: ReferenceFormat,
     ) -> Result<Self> {
-        Self::from_reference_upload_with(
-            mime_type,
-            data,
-            MAX_VIDEO_REFERENCE_PIXELS,
-            output_format,
-        )
+        Self::from_reference_upload_with(mime_type, data, MAX_VIDEO_REFERENCE_PIXELS, output_format)
     }
 
     pub fn from_reference_upload_with(
@@ -249,7 +257,8 @@ impl InlineImage {
             .min(1.0);
         // Round down to Comfy's 32-pixel grid with tiny IEEE-754 epsilon so exact
         // grid hits (e.g. 1920x1080 -> 1024x576) keep their exact dimensions.
-        let mut width = (((f64::from(pixels.width()) * scale / 32.0) + 1e-9).floor() as u32 * 32).max(32);
+        let mut width =
+            (((f64::from(pixels.width()) * scale / 32.0) + 1e-9).floor() as u32 * 32).max(32);
         let mut height =
             (((f64::from(pixels.height()) * scale / 32.0) + 1e-9).floor() as u32 * 32).max(32);
         while u64::from(width) * u64::from(height) > max_pixels && (width > 32 || height > 32) {
@@ -591,26 +600,38 @@ mod tests {
 
     #[test]
     fn video_references_cap_to_h3_area_and_hit_exact_32px_canvases() {
-        let portrait =
-            InlineImage::from_video_reference_upload("image/png", &png(1216, 1824), ReferenceFormat::Png)
-                .unwrap();
+        let portrait = InlineImage::from_video_reference_upload(
+            "image/png",
+            &png(1216, 1824),
+            ReferenceFormat::Png,
+        )
+        .unwrap();
         assert_eq!((portrait.width, portrait.height), (608, 928));
         assert!(portrait.pixels() <= MAX_VIDEO_REFERENCE_PIXELS);
 
-        let landscape =
-            InlineImage::from_video_reference_upload("image/png", &png(1920, 1080), ReferenceFormat::Png)
-                .unwrap();
+        let landscape = InlineImage::from_video_reference_upload(
+            "image/png",
+            &png(1920, 1080),
+            ReferenceFormat::Png,
+        )
+        .unwrap();
         assert_eq!((landscape.width, landscape.height), (1024, 576));
         assert_eq!(landscape.pixels(), MAX_VIDEO_REFERENCE_PIXELS);
 
-        let tall =
-            InlineImage::from_video_reference_upload("image/png", &png(1080, 1920), ReferenceFormat::Png)
-                .unwrap();
+        let tall = InlineImage::from_video_reference_upload(
+            "image/png",
+            &png(1080, 1920),
+            ReferenceFormat::Png,
+        )
+        .unwrap();
         assert_eq!((tall.width, tall.height), (576, 1024));
 
-        let square =
-            InlineImage::from_video_reference_upload("image/png", &png(1536, 1536), ReferenceFormat::Png)
-                .unwrap();
+        let square = InlineImage::from_video_reference_upload(
+            "image/png",
+            &png(1536, 1536),
+            ReferenceFormat::Png,
+        )
+        .unwrap();
         assert_eq!((square.width, square.height), (768, 768));
     }
 

@@ -243,7 +243,9 @@ where
                 delay
             }
             _ => match error.downcast_ref::<Rejection>() {
-                Some(refusal) if matches!(refusal.code.as_str(), "WORKER_BUSY" | "QUEUE_TIMEOUT") => {
+                Some(refusal)
+                    if matches!(refusal.code.as_str(), "WORKER_BUSY" | "QUEUE_TIMEOUT") =>
+                {
                     Duration::from_secs(u64::from(refusal.retry_after_secs))
                 }
                 _ => return Err(error),
@@ -2430,7 +2432,11 @@ mod tests {
         assert_eq!(busy.code(), crate::error::SecureErrorCode::RateLimited);
         assert!(!busy.retryable());
         assert!(busy.retry_at().is_some());
-        let untrusted = exchange_error(&anyhow::anyhow!("WORKER_BUSY"), false, DirectOperation::Chat);
+        let untrusted = exchange_error(
+            &anyhow::anyhow!("WORKER_BUSY"),
+            false,
+            DirectOperation::Chat,
+        );
         assert_eq!(
             untrusted.code(),
             crate::error::SecureErrorCode::AttestationRejected
@@ -2543,7 +2549,11 @@ mod tests {
 
         let untrusted = anyhow::anyhow!("incomplete stream");
         let chat_msg = exchange_error(&untrusted, false, DirectOperation::Chat);
-        assert!(chat_msg.safe_detail().starts_with("AstreaAI response incomplete"));
+        assert!(
+            chat_msg
+                .safe_detail()
+                .starts_with("AstreaAI response incomplete")
+        );
         let image_msg = image_error(anyhow::anyhow!("incomplete stream"), false);
         assert!(image_msg.safe_detail().contains("AstreaAI image response"));
         let video_msg = video_error(anyhow::anyhow!("incomplete stream"), false);

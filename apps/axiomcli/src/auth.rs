@@ -3425,11 +3425,13 @@ mod tests {
         if state.exchange_terminal_error.load(Ordering::Acquire) {
             return AxumStatus::GONE.into_response();
         }
-        let remaining = state
-            .exchange_transient_failures
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        let remaining = state.exchange_transient_failures.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |n| {
                 if n > 0 { Some(n - 1) } else { None }
-            });
+            },
+        );
         if remaining.is_ok() {
             return AxumStatus::SERVICE_UNAVAILABLE.into_response();
         }
@@ -5243,7 +5245,10 @@ mod tests {
 
         // Wait long enough for both 503 poll attempts to happen and confirm task stays alive.
         tokio::time::sleep(Duration::from_millis(90)).await;
-        assert!(!task.is_finished(), "login must survive probes and 503 poll responses");
+        assert!(
+            !task.is_finished(),
+            "login must survive probes and 503 poll responses"
+        );
 
         // Now approve and deliver the valid loopback callback.
         state.approved.store(true, Ordering::Release);
