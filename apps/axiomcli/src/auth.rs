@@ -40,6 +40,8 @@ const MAX_HTTP_REQUEST_BYTES: usize = 16 * 1024;
 const CREDENTIAL_OPERATION_TIMEOUT: Duration = Duration::from_secs(3);
 const CREDENTIAL_TIMEOUT_MARKER: &str =
     "timed out; the system credential store remains unavailable";
+const AUTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const AUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_MINIMUM_ACCESS_LIFETIME: Duration = Duration::from_secs(120);
 /// Session validation leases an access token with at least this much lifetime
 /// left. The same short bound limits how long a completed validation may be
@@ -1168,19 +1170,33 @@ impl AuthManager {
                 revision,
             };
         }
+        let had_pending_only = {
+            let state = self
+                .shared
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.refresh_token_pending
+                && state.refresh_token.is_none()
+                && state.automation_key.is_none()
+        };
         let cancellation = CancellationToken::new();
-        let lease = match self
-            .access_token_internal(VALIDATION_ACCESS_LIFETIME, &cancellation, true)
+        let (mut lease, mut from_cache) = match self
+            .access_token_internal_tracked(VALIDATION_ACCESS_LIFETIME, &cancellation, true)
             .await
         {
-            Ok(lease) => lease,
-            Err(error) => {
+            Ok(result) => result,
+            Err(failure) => {
                 let status = if let Some(detail) = self.unavailable_detail() {
                     ValidationStatus::Unavailable(detail)
                 } else if !self.has_credential() {
-                    ValidationStatus::Expired
+                    if had_pending_only && failure.store_was_empty {
+                        ValidationStatus::Missing
+                    } else {
+                        ValidationStatus::Expired
+                    }
                 } else {
-                    ValidationStatus::Unavailable(error.to_string())
+                    ValidationStatus::Unavailable(failure.error.to_string())
                 };
                 return VersionedValidationStatus {
                     status,
@@ -1188,23 +1204,59 @@ impl AuthManager {
                 };
             }
         };
-        let generation = self.generation();
-        let response = self
-            .client
-            .get(self.endpoint("/api/v1/auth/session"))
-            .bearer_auth(lease.expose_for_authorization())
-            .send()
-            .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                return VersionedValidationStatus {
-                    status: ValidationStatus::Unavailable(format!(
-                        "could not reach Axiom to validate this session: {error}"
-                    )),
-                    revision,
-                };
+        let mut generation = self.generation();
+        let mut retried_cached_unauthorized = false;
+        let response = loop {
+            let response = self
+                .client
+                .get(self.endpoint("/api/v1/auth/session"))
+                .bearer_auth(lease.expose_for_authorization())
+                .send()
+                .await;
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    return VersionedValidationStatus {
+                        status: ValidationStatus::Unavailable(format!(
+                            "could not reach Axiom to validate this session: {error}"
+                        )),
+                        revision,
+                    };
+                }
+            };
+            if response.status() == StatusCode::UNAUTHORIZED
+                && from_cache
+                && !retried_cached_unauthorized
+                && self.credential_source() != CredentialSource::Environment
+            {
+                retried_cached_unauthorized = true;
+                self.invalidate_cached_access_token(generation, lease.expose_for_authorization());
+                match self
+                    .access_token_internal_tracked(VALIDATION_ACCESS_LIFETIME, &cancellation, true)
+                    .await
+                {
+                    Ok((refreshed, refreshed_from_cache)) => {
+                        lease = refreshed;
+                        from_cache = refreshed_from_cache;
+                        generation = self.generation();
+                        continue;
+                    }
+                    Err(failure) => {
+                        let status = if let Some(detail) = self.unavailable_detail() {
+                            ValidationStatus::Unavailable(detail)
+                        } else if !self.has_credential() {
+                            ValidationStatus::Expired
+                        } else {
+                            ValidationStatus::Unavailable(failure.error.to_string())
+                        };
+                        return VersionedValidationStatus {
+                            status,
+                            revision: self.current_revision(),
+                        };
+                    }
+                }
             }
+            break response;
         };
         if response.status() == StatusCode::UNAUTHORIZED {
             let clear_revision = self
@@ -1411,6 +1463,13 @@ impl AuthManager {
         })
     }
 
+    /// Wait for any in-flight credential rotation or persistence task to
+    /// finish before process shutdown so a committed server rotation is not
+    /// abandoned before its rotated refresh token reaches the credential store.
+    pub async fn drain_pending_operations(&self) {
+        let _operation = Arc::clone(&self.shared.operations).lock_owned().await;
+    }
+
     pub async fn logout_async(&self) -> Result<()> {
         self.logout_with_cancellation(&CancellationToken::new())
             .await
@@ -1549,48 +1608,34 @@ impl AuthManager {
         }
     }
 
+    fn invalidate_cached_access_token(&self, generation: u64, rejected_token: &str) {
+        let mut state = self
+            .shared
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.generation == generation
+            && state
+                .access_token
+                .as_ref()
+                .is_some_and(|cached| cached.token.expose_secret() == rejected_token)
+        {
+            state.access_token = None;
+        }
+    }
+
     async fn save_persisted_credential(
         &self,
         credential: String,
         credential_lock: &fs::File,
     ) -> Result<()> {
         let store = Arc::clone(&self.store);
-        let cleanup_store = Arc::clone(&self.store);
-        let cleanup_credential = credential.clone();
         let lock = credential_lock.try_clone()?;
-        let mut task = tokio::task::spawn_blocking(move || (store.save(&credential), lock));
-        match tokio::time::timeout(CREDENTIAL_OPERATION_TIMEOUT, &mut task).await {
-            Ok(Ok((Ok(()), _lock))) => Ok(()),
-            Ok(Ok((Err(error), _lock))) => Err(AxiomError::Storage(error)),
-            Ok(Err(_)) => Err(AxiomError::Storage(
-                "credential persistence task failed".into(),
-            )),
-            Err(_) => {
-                // `spawn_blocking` cannot cancel an OS keyring call. Preserve
-                // the audience lock in the task result, then compare-and-delete
-                // the exact late value before releasing that lock. A newly
-                // saved credential can therefore never be mistaken for ours.
-                tokio::spawn(async move {
-                    let Ok((saved, lock)) = task.await else {
-                        return;
-                    };
-                    if saved.is_err() {
-                        drop(lock);
-                        return;
-                    }
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if cleanup_store.load().ok().flatten().as_deref()
-                            == Some(cleanup_credential.as_str())
-                        {
-                            let _ = cleanup_store.delete();
-                        }
-                        drop(lock);
-                    })
-                    .await;
-                });
-                Err(credential_timeout_error("credential persistence"))
-            }
-        }
+        credential_task("credential persistence", move || {
+            let _lock_keepalive = lock;
+            store.save(&credential)
+        })
+        .await
     }
 
     async fn delete_persisted_credential(
@@ -1780,10 +1825,31 @@ impl AuthManager {
             .save_persisted_credential(refresh.clone(), credential_lock)
             .await;
         if let Err(error) = persistence {
-            // The server has already rotated or issued this session. If the
-            // new refresh token cannot be made durable, never retain or reuse
-            // the superseded token. Revoke with the newly issued access token
-            // where possible, clear the keyring entry, and fail closed.
+            let can_recover_rotation = !force_identity_generation
+                && expected_refresh.is_some_and(|value| {
+                    decode_refresh_credential(value)
+                        .ok()
+                        .and_then(|credential| credential.rotation_id)
+                        .is_some()
+                });
+            if can_recover_rotation {
+                // The prior refresh token and its matching rotation_id remain
+                // persisted in the credential store. Keep the server session
+                // and local recovery attempt intact so a later retry finishes
+                // once the credential store is writable again.
+                let mut state = self
+                    .shared
+                    .state
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.access_token = None;
+                return Err(AxiomError::Storage(format!(
+                    "could not persist the rotated native session in the system credential store; your saved recovery attempt was kept: {error}"
+                )));
+            }
+            // Initial login (or a legacy token without a durable rotation_id)
+            // cannot recover this rotation from the credential store. Revoke
+            // the newly issued session and clear the unrecoverable credential.
             let _ = self
                 .client
                 .delete(self.endpoint("/api/v1/auth/session"))
@@ -1793,21 +1859,12 @@ impl AuthManager {
             let detail = format!(
                 "could not persist the rotated native session in the system credential store: {error}"
             );
-            if credential_operation_timed_out(&error) {
-                // A blocking platform keyring call cannot be cancelled once
-                // the OS has entered it. Its task retains a cloned audience
-                // lock until completion, so clear this process immediately
-                // but do not race it with a delete that could run first and
-                // allow the delayed save to resurrect a revoked token.
-                self.clear_local_authorization(Some(detail.clone()));
-            } else {
-                let _ = self
-                    .delete_if_matches_and_clear_under_credential_lock(
-                        expected_refresh,
-                        credential_lock,
-                    )
-                    .await;
-            }
+            let _ = self
+                .delete_if_matches_and_clear_under_credential_lock(
+                    expected_refresh,
+                    credential_lock,
+                )
+                .await;
             return Err(AxiomError::Storage(detail));
         }
         let mut state = self
@@ -1903,8 +1960,14 @@ impl AuthManager {
         state.revision
     }
 
-    async fn refresh_under_lock(&self, allow_external_change: bool) -> Result<AccessTokenLease> {
-        let mut snapshot = self.acquire_credential_snapshot().await?;
+    async fn refresh_under_lock(
+        &self,
+        allow_external_change: bool,
+    ) -> std::result::Result<AccessTokenLease, AccessTokenFailure> {
+        let mut snapshot = self
+            .acquire_credential_snapshot()
+            .await
+            .map_err(AccessTokenFailure::other)?;
         let credential_lock = &snapshot.lock;
         let persisted = snapshot.value.clone();
         self.resolve_pending_credential(persisted.as_deref());
@@ -1915,20 +1978,26 @@ impl AuthManager {
         // session. Keep its identity until the server authenticates the new
         // bundle; changing the identity generation here invalidates live work.
         if changed_externally && (previous_account.is_none() || persisted.is_none()) {
-            self.adopt_external_credential(persisted.clone())?;
+            self.adopt_external_credential(persisted.clone())
+                .map_err(AccessTokenFailure::other)?;
             if !allow_external_change {
-                return Err(account_changed());
+                return Err(AccessTokenFailure::other(account_changed()));
             }
         }
-        let mut refresh = persisted.ok_or_else(authentication_required)?;
-        let mut credential = decode_refresh_credential(&refresh)?;
+        let Some(mut refresh) = persisted else {
+            return Err(AccessTokenFailure::empty_store(authentication_required()));
+        };
+        let mut credential =
+            decode_refresh_credential(&refresh).map_err(AccessTokenFailure::other)?;
         if credential.rotation_id.is_none() {
             // Upgrade a legacy credential before dispatch. The same keyring
             // entry and process-shared lock make retries survive process death.
-            refresh = encode_refresh_credential(&credential.refresh_token)?;
+            refresh = encode_refresh_credential(&credential.refresh_token)
+                .map_err(AccessTokenFailure::other)?;
             self.save_persisted_credential(refresh.clone(), credential_lock)
-                .await?;
-            credential = decode_refresh_credential(&refresh)?;
+                .await
+                .map_err(AccessTokenFailure::other)?;
+            credential = decode_refresh_credential(&refresh).map_err(AccessTokenFailure::other)?;
             snapshot.value = Some(refresh.clone());
             self.shared
                 .state
@@ -1948,33 +2017,33 @@ impl AuthManager {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                return Err(AxiomError::Provider(format!(
+                return Err(AccessTokenFailure::other(AxiomError::Provider(format!(
                     "session refresh is temporarily unavailable; your saved session was kept: {}",
                     error.without_url()
-                )));
+                ))));
             }
         };
         if response.status() == StatusCode::UNAUTHORIZED {
             let _ = self
                 .delete_if_matches_and_clear_under_credential_lock(Some(&refresh), credential_lock)
                 .await;
-            return Err(authentication_required());
+            return Err(AccessTokenFailure::other(authentication_required()));
         }
         if !response.status().is_success() {
             let status = response.status();
-            return Err(AxiomError::Provider(format!(
+            return Err(AccessTokenFailure::other(AxiomError::Provider(format!(
                 "Axiom session refresh returned HTTP {status}; your saved session was kept for retry"
-            )));
+            ))));
         }
         let response = response.json::<RefreshResponse>().await.map_err(|_| {
-            AxiomError::Protocol(
+            AccessTokenFailure::other(AxiomError::Protocol(
                 "invalid session refresh response; saved recovery attempt was kept".into(),
-            )
+            ))
         })?;
         let bundle = response.bundle().ok_or_else(|| {
-            AxiomError::Protocol(
+            AccessTokenFailure::other(AxiomError::Protocol(
                 "session refresh omitted rotated tokens; saved recovery attempt was kept".into(),
-            )
+            ))
         })?;
         let switched_account = changed_externally
             && previous_account.is_some()
@@ -1982,12 +2051,14 @@ impl AuthManager {
         if switched_account {
             // Preserve the peer's newly rotated credential, but never give it
             // to work registered against the previous account's local store.
-            self.adopt_external_credential(Some(refresh.clone()))?;
+            self.adopt_external_credential(Some(refresh.clone()))
+                .map_err(AccessTokenFailure::other)?;
         }
         self.commit_bundle_under_credential_lock(bundle, false, Some(&refresh), &snapshot)
-            .await?;
+            .await
+            .map_err(AccessTokenFailure::other)?;
         if switched_account && !allow_external_change {
-            return Err(account_changed());
+            return Err(AccessTokenFailure::other(account_changed()));
         }
         let state = self
             .shared
@@ -2005,6 +2076,27 @@ impl AuthManager {
     }
 }
 
+struct AccessTokenFailure {
+    error: AxiomError,
+    store_was_empty: bool,
+}
+
+impl AccessTokenFailure {
+    fn other(error: AxiomError) -> Self {
+        Self {
+            error,
+            store_was_empty: false,
+        }
+    }
+
+    fn empty_store(error: AxiomError) -> Self {
+        Self {
+            error,
+            store_was_empty: true,
+        }
+    }
+}
+
 #[async_trait]
 impl AccessTokenSource for AuthManager {
     async fn access_token(
@@ -2012,18 +2104,20 @@ impl AccessTokenSource for AuthManager {
         minimum_remaining: Duration,
         cancellation: &CancellationToken,
     ) -> Result<AccessTokenLease> {
-        self.access_token_internal(minimum_remaining, cancellation, false)
+        self.access_token_internal_tracked(minimum_remaining, cancellation, false)
             .await
+            .map(|(lease, _)| lease)
+            .map_err(|failure| failure.error)
     }
 }
 
 impl AuthManager {
-    async fn access_token_internal(
+    async fn access_token_internal_tracked(
         &self,
         minimum_remaining: Duration,
         cancellation: &CancellationToken,
         allow_external_change: bool,
-    ) -> Result<AccessTokenLease> {
+    ) -> std::result::Result<(AccessTokenLease, bool), AccessTokenFailure> {
         {
             let state = self
                 .shared
@@ -2031,31 +2125,37 @@ impl AuthManager {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(key) = &state.automation_key {
-                return Ok(AccessTokenLease {
-                    token: key.clone(),
-                    expires_at: None,
-                });
+                return Ok((
+                    AccessTokenLease {
+                        token: key.clone(),
+                        expires_at: None,
+                    },
+                    false,
+                ));
             }
             if state.external_change_pending && !allow_external_change {
-                return Err(account_changed());
+                return Err(AccessTokenFailure::other(account_changed()));
             }
             if let Some(token) = &state.access_token
                 && token.expires_at > minimum_expiry(minimum_remaining)
             {
-                return Ok(AccessTokenLease {
-                    token: token.token.clone(),
-                    expires_at: Some(token.expires_at),
-                });
+                return Ok((
+                    AccessTokenLease {
+                        token: token.token.clone(),
+                        expires_at: Some(token.expires_at),
+                    },
+                    true,
+                ));
             }
         }
         let operation_future = Arc::clone(&self.shared.operations).lock_owned();
         let operation = tokio::select! {
             biased;
-            () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+            () = cancellation.cancelled() => return Err(AccessTokenFailure::other(AxiomError::Cancelled)),
             operation = operation_future => operation,
         };
         if cancellation.is_cancelled() {
-            return Err(AxiomError::Cancelled);
+            return Err(AccessTokenFailure::other(AxiomError::Cancelled));
         }
         {
             let state = self
@@ -2064,15 +2164,18 @@ impl AuthManager {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.external_change_pending && !allow_external_change {
-                return Err(account_changed());
+                return Err(AccessTokenFailure::other(account_changed()));
             }
             if let Some(token) = &state.access_token
                 && token.expires_at > minimum_expiry(minimum_remaining)
             {
-                return Ok(AccessTokenLease {
-                    token: token.token.clone(),
-                    expires_at: Some(token.expires_at),
-                });
+                return Ok((
+                    AccessTokenLease {
+                        token: token.token.clone(),
+                        expires_at: Some(token.expires_at),
+                    },
+                    true,
+                ));
             }
         }
         // Once this rotating request is dispatched it is intentionally not
@@ -2080,12 +2183,17 @@ impl AuthManager {
         // outer provider/ACP future being dropped cannot lose the only current
         // refresh token. The HTTP client timeout remains the outer bound.
         let manager = self.clone();
-        tokio::spawn(async move {
+        let lease = tokio::spawn(async move {
             let _operation = operation;
             manager.refresh_under_lock(allow_external_change).await
         })
         .await
-        .map_err(|error| AxiomError::Storage(format!("session refresh task failed: {error}")))?
+        .map_err(|error| {
+            AccessTokenFailure::other(AxiomError::Storage(format!(
+                "session refresh task failed: {error}"
+            )))
+        })??;
+        Ok((lease, false))
     }
 }
 
@@ -2375,8 +2483,10 @@ fn build_client(api_base_url: &str, timeout: Duration) -> Result<(Client, Url, U
     let auth_url =
         std::env::var("AXIOM_AUTH_URL").unwrap_or_else(|_| "https://auth.axiom.stream".to_owned());
     let auth_base_url = parse_service_url(&auth_url, "authentication website")?;
+    let effective_timeout = effective_auth_timeout(timeout);
     let mut builder = Client::builder()
-        .timeout(timeout)
+        .connect_timeout(effective_timeout.min(AUTH_CONNECT_TIMEOUT))
+        .timeout(effective_timeout)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(pem) = axiom_secure_client::local_relay_ca_pem(&api_base_url)
         .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?
@@ -2390,6 +2500,10 @@ fn build_client(api_base_url: &str, timeout: Duration) -> Result<(Client, Url, U
         .build()
         .map_err(|error| AxiomError::Config(format!("could not build auth client: {error}")))?;
     Ok((client, api_base_url, auth_base_url))
+}
+
+fn effective_auth_timeout(timeout: Duration) -> Duration {
+    timeout.min(AUTH_REQUEST_TIMEOUT)
 }
 
 pub(crate) fn credential_scope(api_base_url: &Url, client_id_path: &Path) -> (String, PathBuf) {
@@ -2442,10 +2556,6 @@ where
 
 fn credential_timeout_error(label: &str) -> AxiomError {
     AxiomError::Storage(format!("{label} {CREDENTIAL_TIMEOUT_MARKER}"))
-}
-
-fn credential_operation_timed_out(error: &AxiomError) -> bool {
-    matches!(error, AxiomError::Storage(detail) if detail.contains(CREDENTIAL_TIMEOUT_MARKER))
 }
 
 fn acquire_refresh_file_lock(path: &Path) -> Result<fs::File> {
@@ -3093,6 +3203,7 @@ mod tests {
         session_account_id: Mutex<Option<String>>,
         sessions: AtomicUsize,
         session_unauthorized: AtomicBool,
+        session_reject_token: Mutex<Option<String>>,
         cancelled: AtomicBool,
         revocations: AtomicUsize,
         searches: AtomicUsize,
@@ -3216,9 +3327,24 @@ mod tests {
         .into_response()
     }
 
-    async fn session(State(state): State<Arc<MockState>>) -> Response {
+    async fn session(
+        State(state): State<Arc<MockState>>,
+        headers: axum::http::HeaderMap,
+    ) -> Response {
         state.sessions.fetch_add(1, Ordering::AcqRel);
         if state.session_unauthorized.load(Ordering::Acquire) {
+            return AxumStatus::UNAUTHORIZED.into_response();
+        }
+        if let Some(rejected) = state
+            .session_reject_token
+            .lock()
+            .expect("reject token lock")
+            .as_deref()
+            && headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                == Some(format!("Bearer {rejected}").as_str())
+        {
             return AxumStatus::UNAUTHORIZED.into_response();
         }
         let mut account = account_json();
@@ -3346,6 +3472,7 @@ mod tests {
             session_account_id: Mutex::new(None),
             sessions: AtomicUsize::new(0),
             session_unauthorized: AtomicBool::new(false),
+            session_reject_token: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             revocations: AtomicUsize::new(0),
             searches: AtomicUsize::new(0),
@@ -3910,7 +4037,9 @@ mod tests {
         assert!(after.revision > first.revision);
         assert!(!auth.has_credential());
         assert!(store.load().unwrap().is_none());
-        assert_eq!(server.sessions.load(Ordering::Acquire), 2);
+        // Initial valid check, cached-token 401, then one forced refresh + session recheck.
+        assert_eq!(server.sessions.load(Ordering::Acquire), 3);
+        assert_eq!(server.refreshes.load(Ordering::Acquire), 2);
     }
 
     #[tokio::test]
@@ -3971,10 +4100,25 @@ mod tests {
     async fn a_session_removed_after_metadata_lookup_is_not_refreshed_or_recreated() {
         let (auth, server, store) = manager().await;
         auth.shared.state.write().unwrap().refresh_token_pending = true;
-        assert!(matches!(auth.validate().await, ValidationStatus::Expired));
+        assert!(matches!(auth.validate().await, ValidationStatus::Missing));
         assert_eq!(store.loads.load(Ordering::Acquire), 1);
         assert_eq!(store.saves.load(Ordering::Acquire), 0);
         assert_eq!(server.refreshes.load(Ordering::Acquire), 0);
+        assert!(!auth.has_credential());
+    }
+
+    #[tokio::test]
+    async fn a_revoked_deferred_credential_still_reports_expired() {
+        let (auth, server, store) = manager().await;
+        let refresh = "revoked-deferred-refresh-token-with-enough-entropy";
+        let wrapped = encode_refresh_credential(refresh).unwrap();
+        *store.credential.lock().unwrap() = Some(wrapped);
+        auth.shared.state.write().unwrap().refresh_token_pending = true;
+        server.refresh_failure.store(4, Ordering::Release);
+
+        assert!(matches!(auth.validate().await, ValidationStatus::Expired));
+        assert_eq!(server.refreshes.load(Ordering::Acquire), 1);
+        assert!(store.load().unwrap().is_none());
         assert!(!auth.has_credential());
     }
 
@@ -4381,27 +4525,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_persistence_failure_revokes_and_clears_every_local_secret() {
+    async fn refresh_persistence_failure_keeps_recovery_attempt_without_revoking_session() {
         let (auth, state, store) = manager().await;
         let refresh_token = "initial-refresh-token-with-enough-entropy";
-        *store.credential.lock().expect("credential lock") = Some(refresh_token.into());
-        auth.shared.state.write().expect("state lock").refresh_token =
-            Some(SecretString::from(refresh_token.to_owned()));
         let wrapped = encode_refresh_credential(refresh_token).unwrap();
         *store.credential.lock().unwrap() = Some(wrapped.clone());
-        auth.shared.state.write().unwrap().refresh_token = Some(SecretString::from(wrapped));
+        auth.shared.state.write().unwrap().refresh_token =
+            Some(SecretString::from(wrapped.clone()));
         store.fail_save.store(true, Ordering::Release);
 
         let error = auth
             .access_token(Duration::ZERO, &CancellationToken::new())
             .await
             .expect_err("a rotated token that cannot reach the keyring must fail closed");
+        assert!(error.to_string().contains("recovery attempt was kept"));
+        assert!(auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert_eq!(
+            store.load().expect("load").as_deref(),
+            Some(wrapped.as_str())
+        );
+        assert_eq!(store.deletes.load(Ordering::Acquire), 0);
+        assert_eq!(state.revocations.load(Ordering::Acquire), 0);
+
+        // Once the credential store is writable again, retry recovers cleanly.
+        store.fail_save.store(false, Ordering::Release);
+        assert!(matches!(auth.validate().await, ValidationStatus::Valid(_)));
+        assert_eq!(state.refreshes.load(Ordering::Acquire), 2);
+        let attempts = state.refresh_attempts.lock().unwrap().clone();
+        assert_eq!(attempts[0], attempts[1]);
+        assert_ne!(
+            store.load().expect("load").as_deref(),
+            Some(wrapped.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn initial_login_persistence_failure_still_revokes_unpersisted_session() {
+        let (auth, state, store) = manager().await;
+        let login = auth.start_native_login(None).await.expect("start login");
+        state.approved.store(true, Ordering::Release);
+        store.fail_save.store(true, Ordering::Release);
+
+        let error = login
+            .complete(CancellationToken::new())
+            .await
+            .expect_err("unpersisted initial login must fail");
         assert!(error.to_string().contains("system credential store"));
         assert!(!auth.has_credential());
         assert!(store.load().expect("load").is_none());
-        assert_eq!(store.deletes.load(Ordering::Acquire), 1);
         assert_eq!(state.revocations.load(Ordering::Acquire), 1);
-        assert!(matches!(auth.validate().await, ValidationStatus::Missing));
     }
 
     #[tokio::test]
@@ -4523,32 +4696,154 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn credential_save_timeout_revokes_and_never_races_a_cleanup_delete() {
+    async fn credential_save_waits_for_the_store_and_keeps_the_session() {
         let (auth, state, store) = manager().await;
         let refresh = "save-timeout-refresh-token-with-enough-entropy";
-        *store.credential.lock().expect("credential lock") = Some(refresh.into());
-        auth.shared.state.write().expect("state lock").refresh_token =
-            Some(SecretString::from(refresh.to_owned()));
         let wrapped = encode_refresh_credential(refresh).unwrap();
         *store.credential.lock().unwrap() = Some(wrapped.clone());
-        auth.shared.state.write().unwrap().refresh_token = Some(SecretString::from(wrapped));
+        auth.shared.state.write().unwrap().refresh_token =
+            Some(SecretString::from(wrapped.clone()));
         store
             .save_delay_ms
             .store(stalled_credential_delay_ms(), Ordering::Release);
 
-        let error = auth
-            .access_token(Duration::ZERO, &CancellationToken::new())
+        let cancellation = CancellationToken::new();
+        let pending = auth.access_token(Duration::ZERO, &cancellation);
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(
+                CREDENTIAL_OPERATION_TIMEOUT + Duration::from_millis(100),
+                &mut pending
+            )
             .await
-            .expect_err("stalled rotated-token save must fail closed");
-        assert!(error.to_string().contains(CREDENTIAL_TIMEOUT_MARKER));
-        assert!(!auth.has_credential());
-        assert!(auth.unavailable_detail().is_some());
-        assert_eq!(state.revocations.load(Ordering::Acquire), 1);
+            .is_err()
+        );
+        assert!(auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert_eq!(state.revocations.load(Ordering::Acquire), 0);
 
-        tokio::time::sleep(CREDENTIAL_OPERATION_TIMEOUT * 5).await;
         store.save_delay_ms.store(0, Ordering::Release);
-        assert!(store.load().expect("late-save cleanup").is_none());
-        assert_eq!(store.deletes.load(Ordering::Acquire), 1);
+        tokio::time::timeout(Duration::from_secs(12), pending)
+            .await
+            .expect("slow save eventually completes")
+            .expect("valid access token");
+        assert!(auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert_eq!(state.revocations.load(Ordering::Acquire), 0);
+        assert_eq!(store.deletes.load(Ordering::Acquire), 0);
+        assert_ne!(
+            store.load().expect("persisted rotated token").as_deref(),
+            Some(wrapped.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_refreshes_once_when_cached_access_token_is_rejected() {
+        let (auth, state, store) = manager().await;
+        let refresh = "cached-401-refresh-token-with-enough-entropy";
+        let wrapped = encode_refresh_credential(refresh).unwrap();
+        let stale_access = "stale-cached-access-token-with-enough-entropy";
+        *store.credential.lock().unwrap() = Some(wrapped.clone());
+        {
+            let mut local = auth.shared.state.write().unwrap();
+            local.refresh_token = Some(SecretString::from(wrapped));
+            local.access_token = Some(CachedAccessToken {
+                token: SecretString::from(stale_access.to_owned()),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+            });
+        }
+        *state.session_reject_token.lock().unwrap() = Some(stale_access.to_owned());
+
+        let result = auth.validate().await;
+        assert!(matches!(result, ValidationStatus::Valid(_)));
+        assert_eq!(state.sessions.load(Ordering::Acquire), 2);
+        assert_eq!(state.refreshes.load(Ordering::Acquire), 1);
+        assert!(auth.has_credential());
+        assert_eq!(store.deletes.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn validate_marks_expired_when_refresh_after_cached_401_also_returns_401() {
+        let (auth, state, store) = manager().await;
+        let refresh = "cached-401-revoked-refresh-token-with-enough-entropy";
+        let wrapped = encode_refresh_credential(refresh).unwrap();
+        let stale_access = "stale-cached-access-token-with-enough-entropy";
+        *store.credential.lock().unwrap() = Some(wrapped.clone());
+        {
+            let mut local = auth.shared.state.write().unwrap();
+            local.refresh_token = Some(SecretString::from(wrapped));
+            local.access_token = Some(CachedAccessToken {
+                token: SecretString::from(stale_access.to_owned()),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+            });
+        }
+        *state.session_reject_token.lock().unwrap() = Some(stale_access.to_owned());
+        state.refresh_failure.store(4, Ordering::Release);
+
+        let result = auth.validate().await;
+        assert!(matches!(result, ValidationStatus::Expired));
+        assert_eq!(state.sessions.load(Ordering::Acquire), 1);
+        assert_eq!(state.refreshes.load(Ordering::Acquire), 1);
+        assert!(!auth.has_credential());
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn drain_pending_operations_waits_for_in_flight_refresh_persistence() {
+        let (auth, state, store) = manager().await;
+        let refresh = "drain-refresh-token-with-enough-entropy-1234";
+        let wrapped = encode_refresh_credential(refresh).unwrap();
+        *store.credential.lock().unwrap() = Some(wrapped.clone());
+        auth.shared.state.write().unwrap().refresh_token =
+            Some(SecretString::from(wrapped.clone()));
+        state.hold_refresh.store(true, Ordering::Release);
+
+        let refresh_auth = auth.clone();
+        let refresh_task = tokio::spawn(async move {
+            refresh_auth
+                .access_token(Duration::ZERO, &CancellationToken::new())
+                .await
+        });
+        state.refresh_started.notified().await;
+
+        let drain = auth.drain_pending_operations();
+        tokio::pin!(drain);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut drain)
+                .await
+                .is_err(),
+            "shutdown drain must wait while a rotation is in flight"
+        );
+
+        state.hold_refresh.store(false, Ordering::Release);
+        state.refresh_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), drain)
+            .await
+            .expect("drain completes once rotation finishes");
+        refresh_task
+            .await
+            .expect("refresh task")
+            .expect("refresh succeeds");
+        assert_ne!(
+            store.load().expect("load").as_deref(),
+            Some(wrapped.as_str())
+        );
+    }
+
+    #[test]
+    fn auth_http_timeout_is_capped_independently_of_inference_timeout() {
+        assert_eq!(
+            effective_auth_timeout(Duration::from_secs(120)),
+            AUTH_REQUEST_TIMEOUT
+        );
+        assert_eq!(
+            effective_auth_timeout(Duration::from_secs(600)),
+            AUTH_REQUEST_TIMEOUT
+        );
+        assert_eq!(
+            effective_auth_timeout(Duration::from_secs(5)),
+            Duration::from_secs(5)
+        );
     }
 
     #[tokio::test]
