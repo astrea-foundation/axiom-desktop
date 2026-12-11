@@ -219,12 +219,7 @@ export class AgentSidecar {
     void client.accountStatus().catch((error: unknown) => {
       if (this.shuttingDown || this.client !== client) return;
       const detail = error instanceof Error ? error.message : String(error);
-      const revision = client.state.snapshot().account?.revision ?? 0;
-      client.state.setAccount({
-        revision,
-        state: "unavailable",
-        detail: `Could not refresh the Axiom account: ${detail}`,
-      });
+      client.state.setAccountUnavailable(`Could not refresh the Axiom account: ${detail}`);
     });
   }
 

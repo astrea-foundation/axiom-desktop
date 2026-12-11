@@ -527,3 +527,26 @@ test("queued messages do not capture or forward a per-message image toggle", asy
   assert.equal(calls.length,2);
   assert.ok(calls.every(args=>args.length===6));
 });
+
+test("resume unpauses a failed thread queue, clears queued errors, and dispatches in order", async () => {
+  const f = fixture();
+  const first = f.queue.enqueue("thread", "first queued", false);
+  const second = f.queue.enqueue("thread", "second queued", false);
+  const original = f.api.promptWithWebConsent;
+  f.api.promptWithWebConsent = async () => { throw new Error("network down"); };
+  f.state.sessions.thread!.running = false;
+  f.sync();
+  await settle();
+  assert.equal(f.queue.isPaused("thread"), true);
+  assert.match(f.queue.list("thread")[0]?.error ?? "", /network down/);
+  assert.equal(f.queue.list("thread").length, 2);
+
+  f.api.promptWithWebConsent = original;
+  f.queue.resume("thread");
+  await settle();
+  assert.equal(f.queue.isPaused("thread"), false);
+  assert.equal(f.queue.list("thread")[0]?.error, undefined);
+  await f.finish(first);
+  await f.finish(second);
+  assert.deepEqual(f.queue.list("thread"), []);
+});

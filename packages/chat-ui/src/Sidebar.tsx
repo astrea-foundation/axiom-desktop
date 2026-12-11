@@ -135,6 +135,8 @@ function FolderBlock({
   threads,
   activeThreadId,
   menuThreadId,
+  menuFolderId,
+  hideEmptyHint = false,
   onToggle,
   onSelectThread,
   onOpenMenu,
@@ -143,11 +145,14 @@ function FolderBlock({
   threads: Thread[];
   activeThreadId: string | null;
   menuThreadId?: string;
+  menuFolderId?: string;
+  hideEmptyHint?: boolean;
   onToggle: () => void;
   onSelectThread: (id: string) => void;
   onOpenMenu: (target: SidebarMenuTarget | null) => void;
 }) {
   const { t } = useChatLocale();
+  const folderMenuOpen = menuFolderId === folder.id;
   const { setNodeRef, isOver } = useDroppable({
     id: `folder:${folder.id}`,
     data: { type: "folder", folderId: folder.id },
@@ -161,7 +166,7 @@ function FolderBlock({
         isOver ? "bg-[var(--color-cherry-glow)] ring-1 ring-[var(--color-border-accent)]" : "",
       ].join(" ")}
     >
-      <div className="group flex items-center">
+      <div className="thread-row group relative flex items-center rounded-lg">
         <button
           type="button"
           onClick={onToggle}
@@ -176,13 +181,30 @@ function FolderBlock({
           <Folder size={14} className="shrink-0 text-[var(--color-text-tertiary)]" />
           <OverflowTitle text={folder.name} className="flex-1" />
         </button>
+        <button
+          type="button"
+          aria-label={t("sidebar.actionsFor", { title: folder.name })}
+          aria-haspopup="menu"
+          aria-expanded={folderMenuOpen}
+          title={t("sidebar.folderActions")}
+          className="thread-menu-trigger mr-1 grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)] aria-expanded:bg-[var(--wash-hover)]"
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            const { right, bottom } = trigger.getBoundingClientRect();
+            onOpenMenu(folderMenuOpen ? null : { kind: "folder", id: folder.id, trigger, x: right, y: bottom, fromMenuButton: true });
+          }}
+        >
+          <EllipsisVertical size={15} aria-hidden="true" />
+        </button>
       </div>
       {!folder.collapsed ? (
         <div className="ml-3 pl-1 pb-1">
           {threads.length === 0 ? (
-            <div className="px-3 py-1.5 text-[11.5px] text-[var(--color-text-muted)]">
-              {t("sidebar.emptyFolder")}
-            </div>
+            hideEmptyHint ? null : (
+              <div className="px-3 py-1.5 text-[11.5px] text-[var(--color-text-muted)]">
+                {t("sidebar.emptyFolder")}
+              </div>
+            )
           ) : (
             threads.map((thread) => (
               <ThreadRow
@@ -386,7 +408,9 @@ function SidebarFrame({
   const { isMac = false, fullScreen = false, trafficLightInsetClass: MAC_TRAFFIC_LIGHT_INSET_CLASS = "" } = useChatHost().chrome ?? {};
   const trafficLightInset = isMac && !fullScreen;
   const [menu, setMenu] = useState<SidebarMenuTarget | null>(null);
-  const menuThreadId = menu?.fromMenuButton ? menu.id : undefined;
+  const menuThreadId = menu?.kind === "thread" && menu.fromMenuButton ? menu.id : undefined;
+  const menuFolderId = menu?.kind === "folder" && menu.fromMenuButton ? menu.id : undefined;
+  const hasQuery = query.trim().length > 0;
   const closeMenu = useCallback(() => setMenu(null), []);
   // A menu must never outlive its row (search, deletion, collapse, or account switch).
   useEffect(() => {
@@ -486,18 +510,23 @@ function SidebarFrame({
             </button>
           </div>
           {account.kind === "starting" && filtered.length === 0 && !query ? <p className="px-2 py-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">{t("sidebar.waiting")}</p> : null}
-          {folders.map((folder) => (
-            <FolderBlock
-              key={folder.id}
-              folder={folder}
-              threads={filtered.filter((thread) => thread.folderId === folder.id)}
-              activeThreadId={activeThreadId}
-              menuThreadId={menuThreadId}
-              onToggle={() => onToggleFolder(folder.id)}
-              onSelectThread={onSelectThread}
-              onOpenMenu={setMenu}
-            />
-          ))}
+          {folders.map((folder) => {
+            const folderThreads = filtered.filter((thread) => thread.folderId === folder.id);
+            return (
+              <FolderBlock
+                key={folder.id}
+                folder={hasQuery && folderThreads.length > 0 ? { ...folder, collapsed: false } : folder}
+                threads={folderThreads}
+                activeThreadId={activeThreadId}
+                menuThreadId={menuThreadId}
+                menuFolderId={menuFolderId}
+                hideEmptyHint={hasQuery}
+                onToggle={() => onToggleFolder(folder.id)}
+                onSelectThread={onSelectThread}
+                onOpenMenu={setMenu}
+              />
+            );
+          })}
 
           <div
             ref={setLooseRef}
@@ -518,7 +547,7 @@ function SidebarFrame({
             ))}
             {filtered.length === 0 && query ? (
               <div className="px-3 pt-6 text-[12.5px] text-[var(--color-text-tertiary)]">
-                No threads match “{query}”.
+                {t("sidebar.noMatches", { query })}
               </div>
             ) : null}
           </div>

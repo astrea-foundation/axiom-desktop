@@ -1374,6 +1374,13 @@ input {
   max-width: 100%;
   overflow: hidden;
 }
+.user-bubble:has(.code-block, pre) {
+  width: 100%;
+}
+.user-bubble .markdown-prose .code-block,
+.user-bubble .markdown-prose pre {
+  contain: none;
+}
 .markdown-prose .code-block > pre {
   background: transparent;
   border: 0;
@@ -1454,6 +1461,7 @@ input {
   --color-text-tertiary: #b9afa3;
   --color-text-muted: #9a9085;
   --color-bg-input: rgba(255, 255, 255, 0.06);
+  --color-bg-surface-hover: rgba(255, 255, 255, 0.14);
   --color-border: rgba(255, 255, 255, 0.12);
   --wash-code: rgba(255, 255, 255, 0.12);
   --wash-chip: rgba(255, 255, 255, 0.08);
@@ -1902,14 +1910,15 @@ input {
   border-radius: 999px; background: var(--cm-chip-scrim); color: #fff; font-size: 10.5px; font-weight: 600;
   font-variant-numeric: tabular-nums; pointer-events: none;
 }
-.cm-tile-more {
+.cm-tile-more, .cm-tile-dismiss {
   position: absolute; right: 8px; top: 8px; width: 26px; height: 26px; display: grid; place-items: center;
   border: 0; border-radius: 999px; background: var(--cm-chip-scrim); color: #fff;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14); backdrop-filter: blur(6px);
   opacity: 0; transition: opacity 150ms, background-color 150ms, transform 150ms;
 }
-.cm-tile:hover .cm-tile-more, .cm-tile:focus-within .cm-tile-more, .cm-tile-more:focus-visible, .cm-tile-more[data-open] { opacity: 1; }
-.cm-tile-more:hover, .cm-tile-more[data-open] { background: rgba(18, 16, 14, 0.84); }
+.cm-tile:hover .cm-tile-more, .cm-tile:focus-within .cm-tile-more, .cm-tile-more:focus-visible, .cm-tile-more[data-open],
+.cm-tile:hover .cm-tile-dismiss, .cm-tile:focus-within .cm-tile-dismiss, .cm-tile-dismiss:focus-visible { opacity: 1; }
+.cm-tile-more:hover, .cm-tile-more[data-open], .cm-tile-dismiss:hover { background: rgba(18, 16, 14, 0.84); }
 .cm-tile-pending, .cm-tile-failed {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   padding: 12px; font-size: 12.5px; text-align: center; color: var(--color-text-secondary);
@@ -2058,7 +2067,7 @@ input {
 .cm-exit:focus-visible { outline: 2px solid var(--link-accent); outline-offset: 2px; }
 
 @media (hover: none) {
-  .cm-reference-remove, .cm-tile-more { opacity: 1; }
+  .cm-reference-remove, .cm-tile-more, .cm-tile-dismiss { opacity: 1; }
 }
 @media (pointer: coarse) {
   .sidebar-mode-toggle { height: 44px; }
@@ -2068,9 +2077,9 @@ input {
   .cm-wand, .cm-undo { height: 40px; }
   .cm-icon-button { width: 38px; height: 38px; }
   .cm-reference-remove { width: 26px; height: 26px; }
-  .cm-tile-more { width: 30px; height: 30px; }
+  .cm-tile-more, .cm-tile-dismiss { width: 30px; height: 30px; }
   /* Fingers get a 44px target around the small corner buttons without covering the media. */
-  .cm-reference-remove::after, .cm-tile-more::after { content: ""; position: absolute; inset: -9px; }
+  .cm-reference-remove::after, .cm-tile-more::after, .cm-tile-dismiss::after { content: ""; position: absolute; inset: -9px; }
   .cm-generate { height: 52px; }
   .cm-prompt-field { font-size: 16px; }
 }

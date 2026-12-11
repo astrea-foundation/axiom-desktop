@@ -88,3 +88,49 @@ test("local close locks are independent from update notifications and stale fail
   releaseLocalStateFlush();
   await flushForUpdate(); releaseUpdateFlush(); assert.equal(updateRestartPending(), false);
 });
+
+test("trackCancellable leaves busy false without flushing and cancels on close, quit, or cancelPending", async () => {
+  const gate1 = deferred(), gate2 = deferred(), calls: string[] = [];
+  const lifecycle = new LocalStateLifecycle<string>({
+    flush: async (reason) => { calls.push(`flush:${reason}`); },
+    release: () => { calls.push("release"); },
+    close: () => { calls.push("close"); },
+    stop: async () => { calls.push("stop"); },
+    quit: () => { calls.push("quit"); },
+    failed: error => { throw error; },
+  });
+  const login = lifecycle.trackCancellable(() => gate1.promise, async () => {
+    calls.push("cancel1");
+    gate1.reject(Error("cancelled-1"));
+  });
+  assert.equal(lifecycle.busy, false);
+  assert.deepEqual(calls, []);
+  await lifecycle.cancelPending();
+  await assert.rejects(login, /cancelled-1/);
+  assert.deepEqual(calls, ["cancel1"]);
+
+  const second = lifecycle.trackCancellable(() => gate2.promise, async () => {
+    calls.push("cancel2");
+    gate2.reject(Error("cancelled-2"));
+  });
+  await lifecycle.close("window");
+  await assert.rejects(second, /cancelled-2/);
+  assert.deepEqual(calls, ["cancel1", "cancel2", "flush:close", "close", "release"]);
+
+  const closeGate = deferred();
+  const closingLifecycle = new LocalStateLifecycle<string>({
+    flush: () => closeGate.promise,
+    release: () => {},
+    close: () => {},
+    stop: async () => {},
+    quit: () => {},
+    failed: error => { throw error; },
+  });
+  const closing = closingLifecycle.close("window");
+  await assert.rejects(
+    closingLifecycle.trackCancellable(async () => "nope", async () => {}),
+    /closing Axiom/,
+  );
+  closeGate.resolve();
+  await closing;
+});

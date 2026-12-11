@@ -90,7 +90,7 @@ test("Enhance shows Enhancing only on the wand button and forwards attached refe
   }
 });
 
-test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rejects unsupported files", async () => {
+async function openHarnessPage() {
   const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -107,11 +107,14 @@ test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rej
     if (url.startsWith(origin)) return route.continue();
     return route.abort();
   });
+  await page.goto(origin);
+  await page.getByLabel("Prompt").waitFor();
+  return { page, errors };
+}
 
+test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rejects unsupported files", async () => {
+  const { page, errors } = await openHarnessPage();
   try {
-    await page.goto(origin);
-    await page.getByLabel("Prompt").waitFor();
-
     await page.evaluate((pngBase64) => {
       const bytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
       const dropzone = document.querySelector(".cm-dropzone")!;
@@ -419,6 +422,44 @@ test("Tile buttons show hover tooltips, 3-dots menu supports full-res Download a
   }
 });
 
+test("dismissing freshly generated item never resurrects it, and cancelling or unmounting aborts generation cleanly", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    // Bug #24: Generate item -> persisted in history -> Delete -> must remain gone.
+    await page.getByLabel("Prompt").fill("sunlit studio");
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.locator(".cm-tile").first().waitFor();
+    assert.equal(await page.locator(".cm-tile").count(), 1);
+    await page.locator(".cm-tile").first().hover();
+    await page.getByRole("button", { name: "More actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    const confirmDialog = page.getByRole("alertdialog", { name: "Delete image?" });
+    await confirmDialog.waitFor();
+    await confirmDialog.getByRole("button", { name: "Delete image", exact: true }).click();
+    assert.equal(await page.locator(".cm-tile").count(), 0);
+
+    // Bug #25: Deferred generation exposes Cancel generation button, aborts signal, and removes tile without error.
+    await page.evaluate(() => (window as any).__composerTest.setDeferredGenerate(true));
+    await page.getByLabel("Prompt").fill("deferred shot");
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    const cancelBtn = page.getByRole("button", { name: "Cancel generation" });
+    await cancelBtn.waitFor();
+    await cancelBtn.click();
+    assert.equal(await page.locator(".cm-tile").count(), 0);
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.generateAborts()))[1], true);
+
+    // Unmounting aborts in-flight generation too.
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.getByRole("button", { name: "Cancel generation" }).waitFor();
+    await page.evaluate(() => (window as any).__composerTest.setMounted(false));
+    await page.locator(".cm-container").waitFor({ state: "detached" });
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.generateAborts()))[2], true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("Enhance failure surfaces actionable error detail, clears on model switch or edit, and tab changes report onKindChange", async () => {
   const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
   const errors: string[] = [];
@@ -469,6 +510,76 @@ test("Enhance failure surfaces actionable error detail, clears on model switch o
     assert.equal(await page.evaluate(() => (window as any).__composerTest.kinds().at(-1)), "video");
     await page.getByRole("tab", { name: "Image" }).click();
     assert.equal(await page.evaluate(() => (window as any).__composerTest.kinds().at(-1)), "image");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("ComposerModeView menu Home/End, IME Escape, hidden cleanup, history ref without tab yank, and dragLeave child transition work", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    // Bug #33: Rewrite model menu (>8 models) renders search textbox, preserves Home/End, ignores IME Escape, and closes when visible=false.
+    await page.evaluate(() => (window as any).__composerTest.setExtraModels(8));
+    await page.getByRole("button", { name: "Choose the rewrite model" }).click();
+    const search = page.getByRole("textbox", { name: "Search models" });
+    await search.waitFor();
+    await search.fill("DeepSeek");
+    await page.keyboard.press("Home");
+    await page.keyboard.press("End");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Search models");
+    await page.evaluate(() => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      Object.defineProperty(event, "keyCode", { value: 229 });
+      Object.defineProperty(event, "isComposing", { value: true });
+      document.dispatchEvent(event);
+    });
+    assert.equal(await page.locator(".cm-menu").count(), 1);
+    await page.evaluate(() => (window as any).__composerTest.setVisible(false));
+    await page.locator(".cm-menu").waitFor({ state: "detached" });
+    await page.evaluate(() => (window as any).__composerTest.setVisible(true));
+
+    // Bug #33: Adding a 3rd history reference on Video tab stays on Video tab, shows tooManyReferences notice, and rejects non-image history items.
+    const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    await page.evaluate((url) => {
+      (window as any).__composerTest.setHistory([
+        { id: "h_bad", kind: "image", prompt: "bad", aspectRatio: "1:1", status: "ready", url: "data:text/plain;base64,aGVsbG8=", createdAt: 2 },
+        { id: "h1", kind: "image", prompt: "ref", aspectRatio: "1:1", status: "ready", url, createdAt: 1 },
+      ]);
+    }, pngDataUrl);
+    await page.getByRole("tab", { name: "Video" }).click();
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "r1.png", mimeType: "image/png", buffer: TINY_PNG },
+      { name: "r2.png", mimeType: "image/png", buffer: TINY_PNG },
+    ]);
+    await page.getByRole("button", { name: "Use as reference" }).nth(1).click();
+    assert.equal(await page.getByRole("tab", { name: "Video" }).getAttribute("aria-selected"), "true");
+    await page.getByText("Up to 2 reference images.").waitFor();
+    await page.getByRole("button", { name: "Use as reference" }).nth(0).click();
+    await page.getByText("Use PNG or JPEG images.").waitFor();
+
+    // Bug #33: dragLeave onto a child inside .cm-references keeps data-dragging set when room is available.
+    await page.getByRole("button", { name: "Remove reference 1" }).click();
+    await page.evaluate(() => {
+      const section = document.querySelector(".cm-references") as HTMLElement;
+      const dt = new DataTransfer();
+      dt.items.add(new File(["x"], "drop.png", { type: "image/png" }));
+      section.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    });
+    await page.locator('.cm-references[data-dragging="true"]').waitFor();
+    const afterChildLeave = await page.evaluate(async () => {
+      const section = document.querySelector(".cm-references") as HTMLElement;
+      const child = section.firstElementChild as HTMLElement;
+      section.dispatchEvent(new DragEvent("dragleave", { bubbles: true, cancelable: true, relatedTarget: child }));
+      await new Promise((r) => setTimeout(r, 50));
+      return section.getAttribute("data-dragging");
+    });
+    assert.equal(afterChildLeave, "true");
+    await page.evaluate(() => {
+      const section = document.querySelector(".cm-references") as HTMLElement;
+      section.dispatchEvent(new DragEvent("dragleave", { bubbles: true, cancelable: true, relatedTarget: document.body }));
+    });
+    await page.locator('.cm-references:not([data-dragging])').waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

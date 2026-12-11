@@ -2,7 +2,7 @@
 import { useChatLocale } from "./ChatLocale";
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { LogIn, MessageSquare, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
-import { attachmentAccept } from "@axiom/chat-core/attachments";
+import { imageAttachmentAccept } from "@axiom/chat-core/attachments";
 import { AxiomMark } from "./AxiomLogo";
 import { GreetingHeadline } from "./GreetingHeadline";
 import { isChatPreparation, type AccountPresentation } from "@axiom/chat-core/account";
@@ -174,7 +174,7 @@ export function WelcomeView({
               </button>
             );
           })}
-          {attachments ? <input ref={starterFiles} type="file" accept={attachmentAccept(mediaModel)} hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) attachments.onAddFiles(files); composer.current?.focus(); }} /> : null}
+          {attachments ? <input ref={starterFiles} type="file" accept={imageAttachmentAccept()} hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) attachments.onAddFiles(files); composer.current?.focus(); }} /> : null}
         </div>
         {recentThreads?.length && onOpenThread ? (
           <section className="welcome-recent" aria-labelledby="welcome-recent-title">

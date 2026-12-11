@@ -5,6 +5,7 @@ import type { ClientSessionState, DesktopMcpServer } from "@axiom/chat-core/view
 import type { ProviderModel } from "@axiom/chat-core/types";
 import { PROOF_IDLE_AFTER_MS, PROOF_REFRESH_MAX_RETRY_MS, PROOF_REFRESH_RETRY_MS, proofBadge, proofRefreshDue, proofState } from "./privacyProof";
 import { PrivacyProofDialog } from "./PrivacyProofDialog";
+import { useChatLocale } from "./ChatLocale";
 
 type TeeVerificationBadgeProps = {
   session: ClientSessionState;
@@ -19,6 +20,7 @@ type TeeVerificationBadgeProps = {
 };
 
 export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpServers, selectedMcpTools, disabledReason, onVerify, onEnsure }: TeeVerificationBadgeProps) {
+  const { t } = useChatLocale();
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [refreshing, setRefreshing] = useState(false);
@@ -81,13 +83,13 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
   const currentProofState = refreshing && !keepValidReport ? "verifying" : reportState;
   const idle = !session.running && now - lastActivityAt.current >= PROOF_IDLE_AFTER_MS;
   const state = idle && !["development", "outdated", "degraded"].includes(currentProofState) ? "idle" : currentProofState;
-  const badge = proofBadge(session, state);
+  const badge = proofBadge(session, state, t);
   const verifying = currentProofState === "verifying";
-  const blockedReason = disabledReason || (session.needsResync ? "Wait for the thread to reconnect"
+  const blockedReason = disabledReason || (session.needsResync ? t("privacy.waitReconnect")
     : refreshing || verifying ? refreshMode.current === "automatic" && onEnsure
-      ? "Refreshing verification automatically" : "Verification in progress" : undefined);
+      ? t("privacy.refreshingAuto") : t("privacy.inProgress") : undefined);
   const runningReason = session.running ? onEnsure
-    ? "Verification refreshes automatically during the reply" : "Wait for the current reply to finish" : undefined;
+    ? t("privacy.refreshAutoReply") : t("privacy.waitReplyFinish") : undefined;
   const reason = blockedReason || runningReason;
   const automaticReason = blockedReason || (onEnsure ? undefined : runningReason);
   const toneClasses = {
@@ -116,13 +118,13 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
       refreshFailures.current = Math.min(refreshFailures.current + 1, 5);
       nextRefresh.current = Date.now() + Math.min(PROOF_REFRESH_MAX_RETRY_MS,
         PROOF_REFRESH_RETRY_MS * 2 ** (refreshFailures.current - 1));
-      if (mounted.current) setError("Couldn’t refresh the verification report. Try again.");
+      if (mounted.current) setError(t("privacy.refreshFailed"));
     }
     finally {
       busy.current = false;
       if (mounted.current) { setRefreshing(false); setNow(Date.now()); }
     }
-  }, [onVerify, onEnsure, reason, automaticReason]);
+  }, [onVerify, onEnsure, reason, automaticReason, t]);
   useEffect(() => {
     const expiryKey = session.securityEvidence?.hardExpiresAtUnixSeconds ?? null;
     if (reportState === "verified" || reportState === "degraded"
@@ -149,7 +151,7 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
   return <>
     <div data-tone={badge.tone} data-state={state} className={`tee-badge inline-flex h-7 shrink-0 items-center rounded-full text-[12px] font-semibold tracking-[-0.01em] ${toneClasses}`}>
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-expanded={open}
-        aria-label={`${badge.label}. View privacy proof`} title={`Model inference: ${badge.label}. View privacy proof`}
+        aria-label={t("privacy.viewProof", { label: badge.label })} title={t("privacy.viewProofTitle", { label: badge.label })}
         className="tee-badge-open relative inline-flex h-full items-center gap-1.5 rounded-l-full pl-2.5 pr-2 transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]">
         <span className="relative flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
           {verifying ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" />
@@ -160,7 +162,7 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
         <span aria-live="polite" className="tee-badge-label whitespace-nowrap">{badge.label}</span>
       </button>
       <span aria-hidden="true" className="tee-badge-separator h-3 w-px bg-current opacity-20" />
-      <button type="button" onClick={() => void refresh()} disabled={!!reason} aria-label="Refresh privacy verification" title={reason ?? "Refresh privacy verification"}
+      <button type="button" onClick={() => void refresh()} disabled={!!reason} aria-label={t("privacy.refreshAria")} title={reason ?? t("privacy.refreshAria")}
         className="tee-badge-refresh flex h-full w-7 items-center justify-center rounded-r-full opacity-75 transition-colors hover:bg-black/[0.06] hover:opacity-100 disabled:cursor-default disabled:opacity-45 dark:hover:bg-white/[0.08]">
         <RotateCcw size={12} aria-hidden="true" className={verifying ? "animate-spin motion-reduce:animate-none" : ""} />
       </button>

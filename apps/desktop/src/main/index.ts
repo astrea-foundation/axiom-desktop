@@ -76,7 +76,8 @@ const localLifecycle = new LocalStateLifecycle<BrowserWindow>({
   },
 });
 const factoryReset = new FactoryResetController({
-  isInstalling: () => updates?.snapshot().status === "installing" || shutdownStarted || localLifecycle.busy,
+  isInstalling: () => updates?.snapshot().status === "installing" || shutdownStarted,
+  isSavingLocalState: () => localLifecycle.busy,
   prepare: async () => {
     const executable = await resolveSidecar();
     await checkFactoryResetSupport(executable);
@@ -90,7 +91,10 @@ const factoryReset = new FactoryResetController({
     });
     return () => app.relaunch(relaunch);
   },
-  stop: async () => { await Promise.all([updates?.dispose(), proxy.dispose(), sidecar.stop()]); },
+  stop: async () => {
+    await localLifecycle.cancelPending();
+    await Promise.all([updates?.dispose(), proxy.dispose(), sidecar.stop()]);
+  },
   quit: () => { shutdownStarted = true; app.quit(); },
 });
 // Dev-only: preview another platform's chrome (AXIOM_DESKTOP_PLATFORM_PREVIEW=win32).
@@ -490,7 +494,7 @@ function installAgentIpc(): void {
   agentHandle("agent:native-login-complete", (_event, loginId: unknown) => {
     const id = boundedString(loginId, "login ID", 128);
     let cancelled = false;
-    return localLifecycle.account(async () => {
+    return localLifecycle.trackCancellable(async () => {
       await proxy.stop();
       if (cancelled) throw new Error("Account change cancelled while closing Axiom.");
       return sidecar.nativeLoginComplete(id);

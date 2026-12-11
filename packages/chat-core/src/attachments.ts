@@ -18,10 +18,45 @@ export function acceptsAttachment(model: ProviderModel | undefined, attachment: 
   return false;
 }
 
+export function imageAttachmentAccept(): string {
+  const values = new Set<string>();
+  for (const [ext, mime] of imageTypes) {
+    values.add(mime);
+    values.add(`.${ext}`);
+  }
+  return [...values].join(",");
+}
+
 export function attachmentAccept(model: ProviderModel | undefined): string {
-  const types = new Set(model?.fileMimeTypes ?? []);
-  if (model?.supportsImages === true) for (const mime of imageTypes.values()) types.add(mime);
+  const acceptedMimes = new Set(model?.fileMimeTypes ?? []);
+  const types = new Set<string>(acceptedMimes);
+  for (const [ext, mime] of fileTypes) {
+    if (acceptedMimes.has(mime)) types.add(`.${ext}`);
+  }
+  if (acceptedMimes.has("text/plain")) {
+    for (const ext of codeExtensions) types.add(`.${ext}`);
+  }
+  if (model?.supportsImages === true) {
+    for (const [ext, mime] of imageTypes) {
+      types.add(mime);
+      types.add(`.${ext}`);
+    }
+  }
   return [...types].join(",") || ".unsupported";
+}
+
+export function extractPastedFiles(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  if (data.files && data.files.length > 0) return Array.from(data.files);
+  const files: File[] = [];
+  if (data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  return files;
 }
 
 /** Keep generation-sized originals locally; providers prepare their own vision copies. */

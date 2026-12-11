@@ -324,7 +324,11 @@ impl SecureAxiomProvider {
                 {
                     Ok(token) => token.expose_for_authorization().to_owned(),
                     Err(error) => {
-                        self.clear_account_sessions();
+                        if crate::auth::is_authoritative_auth_loss(&error)
+                            || !manager.has_credential()
+                        {
+                            self.clear_account_sessions();
+                        }
                         return Err(error);
                     }
                 }
@@ -2071,6 +2075,49 @@ mod tests {
         let replacement = provider.client(&cancellation).await.unwrap();
         assert!(provider.client_cache.lock().unwrap().is_some());
         drop(replacement);
+    }
+
+    #[tokio::test]
+    async fn transient_refresh_failure_preserves_cached_secure_client() {
+        let harness = crate::auth::AuthManager::test_signed_in().await;
+        let provider = SecureAxiomProvider::with_auth(
+            "https://api.axiom.stream",
+            harness.auth.clone(),
+            Duration::from_secs(30),
+        )
+        .expect("secure provider");
+        let cancellation = CancellationToken::new();
+        let initial = provider
+            .client(&cancellation)
+            .await
+            .expect("initial client");
+        let weak = Arc::downgrade(&initial);
+        drop(initial);
+
+        harness.clear_cached_access_token();
+        harness.set_refresh_failure(1);
+        let transient_err = provider
+            .client(&cancellation)
+            .await
+            .expect_err("transient failure errors cleanly");
+        assert!(!crate::auth::is_authoritative_auth_loss(&transient_err));
+        assert!(harness.auth.has_credential());
+        assert!(
+            weak.upgrade().is_some(),
+            "transient refresh failure must preserve cached SecureClient"
+        );
+
+        harness.set_refresh_failure(4);
+        let auth_err = provider
+            .client(&cancellation)
+            .await
+            .expect_err("unauthorized refresh fails");
+        assert!(crate::auth::is_authoritative_auth_loss(&auth_err));
+        assert!(!harness.auth.has_credential());
+        assert!(
+            weak.upgrade().is_none(),
+            "authoritative auth loss must clear cached SecureClient"
+        );
     }
 
     #[tokio::test]

@@ -87,6 +87,22 @@ export function ChatView({
 }: ChatViewProps) {
   const { t } = useChatLocale();
   const autoScroll = useChatAutoScroll(preparation?.id ?? session?.sessionId ?? "");
+  const handleSubmit = () => {
+    autoScroll.resume();
+    onSubmit();
+  };
+  const handleRevise = onRevise
+    ? async (userItemId: string, text: string) => {
+        autoScroll.resume();
+        await onRevise(userItemId, text);
+      }
+    : undefined;
+  const handleContinue = onContinue
+    ? async () => {
+        autoScroll.resume();
+        await onContinue();
+      }
+    : undefined;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -103,7 +119,7 @@ export function ChatView({
         {...autoScroll.handlers}
       >
         <div ref={autoScroll.contentRef} className="mx-auto flex w-full max-w-[760px] flex-col pb-8 pt-[88px]">
-          <TimelineView key={securityScope} session={session} isStopping={isStopping} pendingUserMessage={pendingUserMessage} onRevise={onRevise} onContinue={onContinue} onUpgrade={onUpgrade} attachmentPreviews={attachmentPreviews} />
+          <TimelineView key={securityScope} session={session} isStopping={isStopping} pendingUserMessage={pendingUserMessage} onRevise={handleRevise} onContinue={handleContinue} onUpgrade={onUpgrade} attachmentPreviews={attachmentPreviews} />
         </div>
       </div>
 
@@ -136,7 +152,7 @@ export function ChatView({
             onWebToggle={onWebToggle}
             value={draft}
             onChange={onDraftChange}
-            onSubmit={onSubmit}
+            onSubmit={handleSubmit}
             onStop={onStop}
             isStreaming={isStreaming}
             isStopping={isStopping}

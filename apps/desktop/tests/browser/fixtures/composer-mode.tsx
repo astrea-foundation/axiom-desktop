@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
-import { StrictMode, useMemo, useState } from "react";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatLocaleProvider, ComposerModeView, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
+import { ChatLocaleProvider, ComposerModeView, type MediaGenerationResult, type MediaHistoryItem, type PromptRewriteRequest } from "@axiom/chat-ui";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import "../../../src/renderer/src/index.css";
 
@@ -69,6 +69,15 @@ URL.revokeObjectURL = (url: string) => {
   originalRevokeObjectURL(url);
 };
 
+let deferredGenerate = false;
+let pendingGenerate: { resolve: (value: MediaGenerationResult) => void; reject: (error: unknown) => void } | null = null;
+const generateAbortCounts: boolean[] = [];
+const cancelledHostIds: string[] = [];
+let setHarnessHistory: ((updater: MediaHistoryItem[] | ((cur: MediaHistoryItem[]) => MediaHistoryItem[])) => void) | null = null;
+let setHarnessMounted: ((mounted: boolean) => void) | null = null;
+let setHarnessVisible: ((visible: boolean) => void) | null = null;
+let setHarnessExtraModels: ((count: number) => void) | null = null;
+
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
   historyLoads: () => [...recordedHistoryLoads],
@@ -100,6 +109,23 @@ URL.revokeObjectURL = (url: string) => {
     fail?.(new Error(message));
   },
   kinds: () => [...recordedKinds],
+  setDeferredGenerate: (enabled: boolean) => { deferredGenerate = enabled; },
+  finishGenerate: (result: MediaGenerationResult) => {
+    const job = pendingGenerate;
+    pendingGenerate = null;
+    job?.resolve(result);
+  },
+  failGenerate: (message: string) => {
+    const job = pendingGenerate;
+    pendingGenerate = null;
+    job?.reject(new Error(message));
+  },
+  generateAborts: () => [...generateAbortCounts],
+  cancelledHostIds: () => [...cancelledHostIds],
+  setHistory: (items: MediaHistoryItem[]) => setHarnessHistory?.(items),
+  setMounted: (mounted: boolean) => setHarnessMounted?.(mounted),
+  setVisible: (visible: boolean) => setHarnessVisible?.(visible),
+  setExtraModels: (count: number) => setHarnessExtraModels?.(count),
 };
 
 function makePaginatedItem(id: string, prompt: string, createdAt: number): MediaHistoryItem {
@@ -180,18 +206,46 @@ function Harness() {
   });
   const [hasMore, setHasMore] = useState(paginatedMode);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [showView, setShowView] = useState(true);
+  const [visible, setVisible] = useState(true);
+  const [extraCount, setExtraCount] = useState(0);
 
   const history = paginatedMode ? paginatedHistory : singleHistory;
+  const setActiveHistory = paginatedMode ? setPaginatedHistory : setSingleHistory;
+  setHarnessHistory = setActiveHistory;
+  setHarnessMounted = setShowView;
+  setHarnessVisible = setVisible;
+  setHarnessExtraModels = setExtraCount;
+  const activeModels: ProviderModel[] = extraCount > 0
+    ? [
+        ...models,
+        ...Array.from({ length: extraCount }, (_, idx) => ({
+          id: `extra:model-${idx}`,
+          label: `Extra Model ${idx}`,
+          shortLabel: `Extra ${idx}`,
+          providerId: "test",
+          providerLabel: "Test",
+          model: `extra-${idx}`,
+          supportsImages: false,
+          fileMimeTypes: [],
+          contextWindowTokens: 128_000,
+          inputPriceMicrousdPerMillionTokens: null,
+          outputPriceMicrousdPerMillionTokens: null,
+        })),
+      ]
+    : models;
+  if (!showView) return null;
   return (
     <ChatLocaleProvider locale="en">
       <div style={{ height: "100vh", width: "100vw", overflow: "hidden" }} className="bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)]">
         <ComposerModeView
-          models={models}
+          models={activeModels}
           defaultRewriteModelId={defaultModelId}
           history={history}
           historyTotal={paginatedMode ? 18 : undefined}
           historyHasMore={paginatedMode ? hasMore : false}
           historyLoadingMore={loadingMore}
+          visible={visible}
           onLoadMoreHistory={paginatedMode ? () => {
             if (!hasMore || loadingMore) return;
             setLoadingMore(true);
@@ -216,13 +270,14 @@ function Harness() {
             });
           } : undefined}
           onDismissHistoryItem={(item) => {
-            if (paginatedMode) {
-              setPaginatedHistory((current) => current.filter((entry) => entry.id !== item.id));
-            } else {
-              setSingleHistory((current) => current.filter((entry) => entry.id !== item.id));
-            }
+            setActiveHistory((current) => current.filter((entry) => entry.id !== item.id));
+          }}
+          onCancelPendingItem={(entry) => {
+            cancelledHostIds.push(entry.id);
+            setActiveHistory((cur) => cur.filter((item) => item.id !== entry.id));
           }}
           onLoadHistoryReference={async (item) => {
+            if (!item.id.startsWith("hist-")) return null;
             recordedHistoryLoads.push(item.id);
             return new File([TINY_PNG_BYTES], `reference-${item.id}.png`, { type: "image/png" });
           }}
@@ -233,7 +288,46 @@ function Harness() {
           supportedKinds={{ image: true, video: true }}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
           onKindChange={(nextKind) => { recordedKinds.push(nextKind); }}
-          onGenerate={async () => ({ id: "img_test", url: "data:image/png;base64,iVBORw0KGgo=" })}
+          onGenerate={(request, options) => {
+            const index = generateAbortCounts.length;
+            generateAbortCounts.push(false);
+            options?.signal?.addEventListener("abort", () => {
+              generateAbortCounts[index] = true;
+            }, { once: true });
+            if (deferredGenerate) {
+              return new Promise<MediaGenerationResult>((resolve, reject) => {
+                pendingGenerate = {
+                  resolve: (result) => {
+                    if (result.id) {
+                      setActiveHistory((cur) => [{
+                        id: result.id!,
+                        kind: request.kind,
+                        prompt: request.prompt,
+                        aspectRatio: request.aspectRatio,
+                        status: "ready",
+                        url: result.url,
+                        createdAt: Date.now(),
+                      }, ...cur]);
+                    }
+                    resolve(result);
+                  },
+                  reject,
+                };
+              });
+            }
+            const id = "img_test";
+            const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+            setActiveHistory((cur) => [{
+              id,
+              kind: request.kind,
+              prompt: request.prompt,
+              aspectRatio: request.aspectRatio,
+              status: "ready",
+              url,
+              createdAt: Date.now(),
+            }, ...cur]);
+            return Promise.resolve({ id, url });
+          }}
           onRewritePrompt={(request, options) => {
             recordedRewrites.push({
               kind: request.kind,

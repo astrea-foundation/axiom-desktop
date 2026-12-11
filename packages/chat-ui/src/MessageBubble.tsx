@@ -2,6 +2,8 @@
 import { AlertTriangle, ChevronDown, LoaderCircle, Pencil, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useState } from "react";
 import type { Message } from "@axiom/chat-core/types";
+import { useChatLocale } from "./ChatLocale";
+import type { ChatTranslator } from "./messages";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CopyButton } from "./CopyButton";
 import { DismissibleNotice } from "./DismissibleNotice";
@@ -10,10 +12,10 @@ import { StarterPill } from "./StarterPill";
 
 const actionClass = "message-action rounded-md p-1.5 text-[var(--color-text-secondary)] transition-colors enabled:hover:bg-[var(--color-bg-surface-hover)] enabled:hover:text-[var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-35";
 
-function thoughtLabel(durationMs?: number): string {
-  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return "Thought";
+function thoughtLabel(t: ChatTranslator, durationMs?: number): string {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return t("message.thought");
   const seconds = Math.max(1, Math.round(durationMs / 1000));
-  return `Thought for ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+  return t(seconds === 1 ? "message.thoughtOne" : "message.thoughtMany", { seconds });
 }
 
 export function MessageBubble({ message, onRevise, onContinue, revisionText, revisionHasAttachments = false, showFailureNotice = true, responseActive = false, isThinking = false, showGenerationIndicator = true, copyContent }: {
@@ -26,19 +28,20 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
   /** Whole reply body for the turn when it was split by tool calls. */
   copyContent?: string;
 }) {
+  const { t } = useChatLocale();
   const [revisionMode, setRevisionMode] = useState<"edit" | "regenerate" | null>(null);
   const [revisionDraft, setRevisionDraft] = useState("");
   const [revising, setRevising] = useState(false);
   const originalText = revisionText ?? (message.role === "user" ? message.content : "");
   const revisionControls = revisionMode ? <div data-preserve-follow className="my-2 rounded-lg border border-[var(--color-border)] p-3 text-[12px]">
-    {revisionMode === "edit" ? <textarea aria-label="Edited message" value={revisionDraft} onChange={(event) => setRevisionDraft(event.target.value)}
+    {revisionMode === "edit" ? <textarea aria-label={t("message.editedLabel")} value={revisionDraft} onChange={(event) => setRevisionDraft(event.target.value)}
       className="mb-2 min-h-24 w-full rounded bg-[var(--color-bg-surface)] p-2 text-[14px]" /> : null}
-    <p>This replaces the reply and all later messages. Files already changed stay as they are.</p>
+    <p>{t("message.reviseWarning")}</p>
     <div className="mt-2 flex gap-3"><button type="button" disabled={!onRevise || revising || (!revisionHasAttachments && !(revisionMode === "edit" ? revisionDraft : originalText).trim())}
       onClick={() => { setRevising(true); void onRevise?.(revisionMode === "edit" ? revisionDraft : originalText)
         .then(() => setRevisionMode(null)).catch(() => {}).finally(() => setRevising(false)); }}
-      className="rounded bg-[var(--color-cherry)] px-3 py-1.5 text-on-accent disabled:opacity-40">{revisionMode === "edit" ? "Save and send" : "Regenerate from here"}</button>
-    <button type="button" disabled={revising} onClick={() => setRevisionMode(null)}>Cancel</button></div>
+      className="rounded bg-[var(--color-cherry)] px-3 py-1.5 text-on-accent disabled:opacity-40">{t(revisionMode === "edit" ? "message.saveAndSend" : "message.regenerateFromHere")}</button>
+    <button type="button" disabled={revising} onClick={() => setRevisionMode(null)}>{t("action.cancel")}</button></div>
   </div> : null;
   const reasoning = message.reasoningContent?.trim();
   const thinking = isThinking && Boolean(reasoning);
@@ -61,32 +64,34 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
             {starter ? starter.rest.trim() ? <ChatMarkdown text={starter.rest} /> : null : <ChatMarkdown text={message.content} />}
           </div> : null}
           {message.status === "pending" ? (
-            <div role="status" aria-label="Sending message" className="flex items-center gap-1.5 px-1 py-1 text-[11px] text-[var(--color-text-tertiary)]">
+            <div role="status" aria-label={t("message.sending")} className="flex items-center gap-1.5 px-1 py-1 text-[11px] text-[var(--color-text-tertiary)]">
               <LoaderCircle size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              Sending…
+              {t("message.sendingText")}
             </div>
           ) : <div className="flex items-center gap-0.5">
             <button
               type="button"
+              data-preserve-follow
               className={actionClass}
-              aria-label="Edit message"
+              aria-label={t("message.edit")}
               disabled={!onRevise || revising}
               onClick={() => { setRevisionDraft(message.content); setRevisionMode("edit"); }}
-              title="Edit and resend from this message"
+              title={t("message.editTitle")}
             >
               <Pencil size={13} />
             </button>
             <button
               type="button"
+              data-preserve-follow
               className={actionClass}
-              aria-label="Regenerate message"
+              aria-label={t("message.regenerateUser")}
               disabled={!onRevise || revising}
               onClick={() => setRevisionMode("regenerate")}
-              title="Regenerate from this message"
+              title={t("message.regenerateTitle")}
             >
               <RotateCcw size={13} />
             </button>
-            <CopyButton text={message.content} label="Copy message" disabled={!message.content} className={actionClass} />
+            <CopyButton text={message.content} label={t("message.copyMessage")} disabled={!message.content} className={actionClass} />
           </div>}
           {revisionControls}
         </div>
@@ -108,7 +113,7 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
               size={14}
               className={`transition-transform ${reasoningOpen ? "rotate-0" : "-rotate-90"}`}
             />
-            <span>{thinking ? "Thinking" : thoughtLabel(message.reasoningDurationMs)}</span>
+            <span>{thinking ? t("message.thinking") : thoughtLabel(t, message.reasoningDurationMs)}</span>
           </button>
           {reasoningOpen ? (
             <div className="selectable mt-1.5 rounded-[10px] bg-[var(--wash-row)] px-3.5 py-2.5 text-[var(--color-text-secondary)]">
@@ -121,7 +126,7 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
       <div className="w-full min-w-0 max-w-full self-start px-1.5 py-1 text-[15px] leading-7 text-[var(--color-text-primary)]">
         <div className="min-w-0 max-w-full">
           {message.content ? message.status === "interrupted" ? <details data-preserve-follow>
-            <summary className="cursor-pointer text-[12px] text-[var(--color-text-tertiary)]">Interrupted attempt · Show partial answer</summary>
+            <summary className="cursor-pointer text-[12px] text-[var(--color-text-tertiary)]">{t("message.interruptedPartial")}</summary>
             <ChatMarkdown text={message.content} />
           </details> : <ChatMarkdown text={message.content} /> : null}
           {showGenerationIndicator && !thinking && isStreaming && !message.content && !message.continues ? (
@@ -137,19 +142,19 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
                   style={{ animationDelay: "0.32s" }}
                 />
               </span>
-              <span>Generating</span>
+              <span>{t("message.generating")}</span>
             </div>
           ) : null}
           {message.finishReason === "length" && message.status === "complete" && !message.continues && !responseActive ? <div className="mt-2 flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)]">
-            <span>The model reached its output limit.</span>
-            {onContinue ? <button type="button" disabled={revising} className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => {
+            <span>{t("message.lengthLimit")}</span>
+            {onContinue ? <button type="button" data-preserve-follow disabled={revising} className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => {
               setRevising(true); void onContinue().catch(() => {}).finally(() => setRevising(false));
-            }}>Continue</button> : <span>You can ask it to continue.</span>}
+            }}>{t("message.continue")}</button> : <span>{t("message.askContinue")}</span>}
           </div> : null}
           {terminalFailure && showFailureNotice ? (
             <DismissibleNotice key={message.id} className="mt-3 flex items-center gap-2 rounded-[8px] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] leading-5 text-[var(--color-danger-strong)]">
               <AlertTriangle size={13} className="shrink-0 text-[var(--color-danger)]" />
-              <span className="min-w-0">The reply couldn’t finish. Try again.</span>
+              <span className="min-w-0">{t("message.failedNotice")}</span>
             </DismissibleNotice>
           ) : null}
         </div>
@@ -161,17 +166,18 @@ export function MessageBubble({ message, onRevise, onContinue, revisionText, rev
           <div className="flex items-center gap-0.5">
             <CopyButton
               text={replyBody}
-              label="Copy"
+              label={t("action.copy")}
               disabled={!replyBody || Boolean(terminalFailure)}
               className={actionClass}
             />
             <button
               type="button"
+              data-preserve-follow
               disabled={!onRevise || isStreaming || revising}
               onClick={() => setRevisionMode("regenerate")}
-              title="Regenerate from this message"
+              title={t("message.regenerateTitle")}
               className={actionClass}
-              aria-label="Regenerate"
+              aria-label={t("message.regenerate")}
             >
               <RotateCcw size={13} />
             </button>

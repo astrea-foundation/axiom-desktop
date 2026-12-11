@@ -67,14 +67,22 @@ export function useComposerMode(params: {
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [pendingJobs, setPendingJobs] = useState<MediaHistoryItem[]>([]);
   const loadedKeys = useRef(new Map<string, { itemId: string; sha256: string; variant: "full" | "thumbnail" }>());
   const inFlightHydrations = useRef(new Set<string>());
   const initializedRef = useRef(false);
   const nextCursorRef = useRef<string | null>(null);
   const loadingMoreRef = useRef(false);
+  const jobControllers = useRef(new Map<string, AbortController>());
   const scopeRef = useRef(accountScope);
   const recordsRef = useRef<HydratedRecord[]>(records);
   recordsRef.current = records;
+
+  const abortAllJobs = useCallback(() => {
+    for (const controller of jobControllers.current.values()) controller.abort();
+    jobControllers.current.clear();
+    setPendingJobs([]);
+  }, []);
 
   const releaseAll = useCallback(() => {
     const api = window.axiomDesktop?.agent;
@@ -91,6 +99,7 @@ export function useComposerMode(params: {
       nextCursorRef.current = null;
       loadingMoreRef.current = false;
       inFlightHydrations.current.clear();
+      abortAllJobs();
       releaseAll();
       setRecords([]);
       setHistoryTotal(undefined);
@@ -99,9 +108,12 @@ export function useComposerMode(params: {
       setHistoryLoadingMore(false);
       setCapabilities(null);
     }
-  }, [accountScope, releaseAll]);
+  }, [accountScope, abortAllJobs, releaseAll]);
 
-  useEffect(() => releaseAll, [releaseAll]);
+  useEffect(() => () => {
+    abortAllJobs();
+    releaseAll();
+  }, [abortAllJobs, releaseAll]);
 
   const hydrateItem = useCallback(async (meta: ComposerHistoryItem, expectedScope: string) => {
     const api = window.axiomDesktop?.agent;
@@ -259,11 +271,28 @@ export function useComposerMode(params: {
       throw new Error("Generating from composer mode isn’t available in this build.");
     }
     const expectedScope = scopeRef.current;
-    const references = await Promise.all(request.references.map(encodeReferenceFile));
+    const jobId = crypto.randomUUID();
     const requestId = crypto.randomUUID();
+    const controller = new AbortController();
+    const externalSignal = options?.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal?.aborted) throw new DOMException("Aborted", "AbortError");
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    jobControllers.current.set(jobId, controller);
+    setPendingJobs((current) => [{
+      id: jobId,
+      kind: request.kind,
+      prompt: request.prompt,
+      aspectRatio: request.aspectRatio,
+      status: "pending",
+      createdAt: Date.now(),
+    }, ...current]);
+
     const onAbort = () => { void api.cancelComposerRequest?.(requestId).catch(() => {}); };
-    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    controller.signal.addEventListener("abort", onAbort, { once: true });
     try {
+      const references = await Promise.all(request.references.map(encodeReferenceFile));
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
       const response = await api.generateComposerMedia(
         {
           requestId,
@@ -274,6 +303,7 @@ export function useComposerMode(params: {
           ...(defaultModelId ? { modelId: defaultModelId } : {}),
         },
         (progress) => {
+          if (controller.signal.aborted || scopeRef.current !== expectedScope) return;
           if (progress.stage !== "queued" && progress.stage !== "generating" && progress.stage !== "finishing") return;
           const mapped: MediaGenerationProgress = {
             stage: progress.stage,
@@ -285,23 +315,55 @@ export function useComposerMode(params: {
               },
             } : {}),
           };
+          setPendingJobs((current) => current.map((entry) => entry.id === jobId ? { ...entry, progress: mapped } : entry));
           options?.onProgress?.(mapped);
         },
       );
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
       const item = response.item;
       const loaded = await hydrateItem(item, expectedScope);
       if (!loaded) throw new Error("Couldn’t load the generated media from encrypted storage.");
       if (scopeRef.current === expectedScope) {
+        setPendingJobs((current) => current.filter((entry) => entry.id !== jobId));
         setRecords((current) => [{ meta: item, url: loaded.url, variant: loaded.variant }, ...current.filter((entry) => entry.meta.id !== item.id)]);
         setHistoryTotal((current) => (current !== undefined ? current + 1 : undefined));
       }
       return { id: item.id, url: loaded.url };
+    } catch (error) {
+      if (controller.signal.aborted) {
+        if (scopeRef.current === expectedScope) {
+          setPendingJobs((current) => current.filter((entry) => entry.id !== jobId));
+        }
+        throw new DOMException("Aborted", "AbortError");
+      }
+      if (scopeRef.current === expectedScope) {
+        const message = error instanceof Error && error.message ? error.message : undefined;
+        setPendingJobs((current) => current.map((entry) => entry.id === jobId
+          ? { ...entry, status: "failed", error: message, progress: undefined }
+          : entry));
+      }
+      throw error;
     } finally {
-      options?.signal?.removeEventListener("abort", onAbort);
+      jobControllers.current.delete(jobId);
+      controller.signal.removeEventListener("abort", onAbort);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
     }
   }, [defaultModelId, hydrateItem]);
 
+  const onCancelPendingItem = useCallback((item: MediaHistoryItem) => {
+    jobControllers.current.get(item.id)?.abort();
+    jobControllers.current.delete(item.id);
+    setPendingJobs((current) => current.filter((entry) => entry.id !== item.id));
+  }, []);
+
   const onDismissHistoryItem = useCallback(async (item: MediaHistoryItem) => {
+    let wasEphemeral = false;
+    setPendingJobs((current) => {
+      if (!current.some((entry) => entry.id === item.id)) return current;
+      wasEphemeral = true;
+      return current.filter((entry) => entry.id !== item.id);
+    });
+    if (wasEphemeral) return;
     const api = window.axiomDesktop?.agent;
     setRecords((current) => {
       const target = current.find((entry) => entry.meta.id === item.id);
@@ -343,16 +405,20 @@ export function useComposerMode(params: {
     return file;
   }, [readFullHistoryFile]);
 
-  const history: MediaHistoryItem[] = useMemo(() => records.map((entry) => ({
-    id: entry.meta.id,
-    kind: entry.meta.kind,
-    prompt: entry.meta.prompt,
-    aspectRatio: entry.meta.aspectRatio,
-    status: entry.url ? "ready" : entry.failed ? "failed" : "loading",
-    url: entry.url,
-    error: entry.failed ? "Saved media is unavailable." : undefined,
-    createdAt: entry.meta.createdAt,
-  })), [records]);
+  const history: MediaHistoryItem[] = useMemo(() => {
+    const persisted: MediaHistoryItem[] = records.map((entry) => ({
+      id: entry.meta.id,
+      kind: entry.meta.kind,
+      prompt: entry.meta.prompt,
+      aspectRatio: entry.meta.aspectRatio,
+      status: entry.url ? "ready" : entry.failed ? "failed" : "loading",
+      url: entry.url,
+      error: entry.failed ? "Saved media is unavailable." : undefined,
+      createdAt: entry.meta.createdAt,
+    }));
+    const recordIds = new Set(persisted.map((entry) => entry.id));
+    return [...pendingJobs.filter((entry) => !recordIds.has(entry.id)), ...persisted];
+  }, [pendingJobs, records]);
 
   const hasBridge = Boolean(window.axiomDesktop?.agent?.generateComposerMedia);
   const supportedKinds: Partial<Record<MediaKind, boolean>> | undefined = capabilities
@@ -370,12 +436,13 @@ export function useComposerMode(params: {
   return {
     history,
     historyTotal,
-    historyLoading: historyLoading && records.length === 0,
+    historyLoading: historyLoading && records.length === 0 && pendingJobs.length === 0,
     historyHasMore,
     historyLoadingMore,
     onLoadMoreHistory,
     onEnsureHistoryItem,
     onDismissHistoryItem,
+    onCancelPendingItem,
     onLoadHistoryReference,
     onLoadHistoryMedia,
     onRewritePrompt: connected && hasBridge ? onRewritePrompt : undefined,

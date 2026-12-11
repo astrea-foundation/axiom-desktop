@@ -2,6 +2,8 @@
 import { Check, FileText, Image, Search, X } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useChatLocale } from "./ChatLocale";
+import type { ChatMessageKey } from "./messages";
 import type { ProviderModel } from "./types";
 import { ModelBrandIcon } from "./ModelBrandIcon";
 import { COARSE_POINTER_QUERY, TOUCH_SHEET_QUERY, useMediaQuery } from "./useMediaQuery";
@@ -79,9 +81,9 @@ function visibleBounds(element: HTMLElement) {
   return { top: top + EDGE_GAP, left: left + EDGE_GAP, right: right - EDGE_GAP, bottom: bottom - EDGE_GAP };
 }
 
-const CAPABILITIES: Record<ModelCapability, { label: string; summary: string; Icon: typeof Image }> = {
-  images: { label: "Only models that accept images", summary: "Images", Icon: Image },
-  files: { label: "Only models that accept files", summary: "Files", Icon: FileText },
+const CAPABILITIES: Record<ModelCapability, { label: ChatMessageKey; summary: ChatMessageKey; Icon: typeof Image }> = {
+  images: { label: "modelPicker.imagesLabel", summary: "modelPicker.imagesSummary", Icon: Image },
+  files: { label: "modelPicker.filesLabel", summary: "modelPicker.filesSummary", Icon: FileText },
 };
 
 const chipBase = "flex shrink-0 items-center transition-colors disabled:cursor-default disabled:opacity-40";
@@ -95,6 +97,7 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
   unavailable: boolean;
   onSelect: (modelId: string) => void;
 }) {
+  const { t } = useChatLocale();
   const rowId = useId();
   const [tagsExpanded, setTagsExpanded] = useState(false);
   const pricing = formatModelPricing(model);
@@ -118,7 +121,7 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
       <span className="min-w-0 flex-1">
         <button
           type="button"
-          title={unavailable ? "Temporarily unavailable" : model.model}
+          title={unavailable ? t("modelPicker.unavailable") : model.model}
           aria-current={selected ? "true" : undefined}
           aria-describedby={priceId}
           disabled={unavailable}
@@ -129,8 +132,8 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
           <span className={`block truncate text-[12.5px] font-medium text-[var(--color-text-primary)] ${dimmed}`}>
             {model.label}
             <span className="relative z-[1] ml-1.5 inline-flex gap-1 align-middle text-[var(--color-text-tertiary)]">
-              {model.supportsImages ? <span role="img" aria-label="Image uploads" title="Image uploads"><Image size={13} aria-hidden="true" /></span> : null}
-              {model.fileMimeTypes?.length ? <span role="img" aria-label="File uploads" title="File uploads"><FileText size={13} aria-hidden="true" /></span> : null}
+              {model.supportsImages ? <span role="img" aria-label={t("modelPicker.imageUploads")} title={t("modelPicker.imageUploads")}><Image size={13} aria-hidden="true" /></span> : null}
+              {model.fileMimeTypes?.length ? <span role="img" aria-label={t("modelPicker.fileUploads")} title={t("modelPicker.fileUploads")}><FileText size={13} aria-hidden="true" /></span> : null}
             </span>
           </span>
         </button>
@@ -145,7 +148,12 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
                   type="button"
                   aria-expanded={tagsExpanded}
                   aria-controls={extraTagsId}
-                  aria-label={`${tagsExpanded ? "Hide" : "Show"} ${extraTags.length} extra ${extraTags.length === 1 ? "tag" : "tags"} for ${model.label}`}
+                  aria-label={t(
+                    tagsExpanded
+                      ? (extraTags.length === 1 ? "modelPicker.hideTagsOne" : "modelPicker.hideTagsMany")
+                      : (extraTags.length === 1 ? "modelPicker.showTagsOne" : "modelPicker.showTagsMany"),
+                    { count: extraTags.length, model: model.label },
+                  )}
                   onClick={() => setTagsExpanded((expanded) => !expanded)}
                   className={`${rowTag} model-tag-overflow relative z-[1] min-w-6`}
                 >
@@ -166,7 +174,7 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
       <span id={priceId} className="w-[8.25rem] max-w-[42%] shrink-0 text-right">
         {unavailable ? (
           <span className="block text-[10px] text-[var(--color-text-muted)]">
-            Temporarily unavailable
+            {t("modelPicker.unavailable")}
           </span>
         ) : pricing ? (
           <>
@@ -174,12 +182,12 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
               {pricing}
             </span>
             <span className="mt-0.5 block text-[9.5px] text-[var(--color-text-muted)]">
-              per 1M tokens
+              {t("modelPicker.perMillion")}
             </span>
           </>
         ) : (
           <span className="block text-[10px] text-[var(--color-text-muted)]">
-            Price unavailable
+            {t("modelPicker.priceUnavailable")}
           </span>
         )}
       </span>
@@ -188,6 +196,7 @@ function ModelRow({ model, selected, unavailable, onSelect }: {
 }
 
 export function ModelPicker({ models, unavailableModels, selectedModelId, onSelect, onClose }: ModelPickerProps) {
+  const { t } = useChatLocale();
   const pickerRef = useRef<HTMLDivElement>(null);
   // Phones get a bottom sheet; focusing its search would raise the keyboard over the list.
   const sheet = useMediaQuery(TOUCH_SHEET_QUERY);
@@ -232,7 +241,7 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
   const summary = [
     ...tagOptions.filter((tag) => filters.tags.has(tag.id)).map((tag) => tag.label),
     ...capabilityOptions.filter((capability) => filters.capabilities.has(capability))
-      .map((capability) => CAPABILITIES[capability].summary),
+      .map((capability) => t(CAPABILITIES[capability].summary)),
   ].join(" + ");
 
   const clearFilters = () => {
@@ -299,8 +308,8 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
             ref={searchRef}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder={tagOptions.length ? "Search models or tags" : "Search models"}
-            aria-label="Search models"
+            placeholder={tagOptions.length ? t("modelPicker.searchOrTags") : t("modelPicker.search")}
+            aria-label={t("modelPicker.search")}
             className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-tertiary)]"
           />
         </label>
@@ -308,7 +317,7 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
         {tagOptions.length || capabilityOptions.length ? (
           <div className="flex items-start gap-2 pt-2">
             {tagOptions.length ? (
-              <div role="group" aria-label="Filter by tag" className="flex min-w-0 flex-1 flex-wrap gap-1">
+              <div role="group" aria-label={t("modelPicker.filterByTagGroup")} className="flex min-w-0 flex-1 flex-wrap gap-1">
                 {tagOptions.map((tag) => {
                   const active = filters.tags.has(tag.id);
                   const count = active ? visible.length : countModels(sorted, filters, { tags: new Set([...filters.tags, tag.id]) });
@@ -318,7 +327,7 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
                       type="button"
                       aria-pressed={active}
                       disabled={!active && count === 0}
-                      title={`${count} ${count === 1 ? "model" : "models"}`}
+                      title={`${count} ${t(count === 1 ? "modelPicker.countOne" : "modelPicker.countMany")}`}
                       onClick={() => setSelectedTags(toggled(filters.tags, tag.id))}
                       className={[chipBase, "h-6 rounded-full px-2.5 text-[11.5px]", active ? chipActive : chipIdle].join(" ")}
                     >
@@ -329,9 +338,10 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
               </div>
             ) : null}
             {capabilityOptions.length ? (
-              <div role="group" aria-label="Filter by capability" className="ml-auto flex shrink-0 gap-1">
+              <div role="group" aria-label={t("modelPicker.filterByCapabilityGroup")} className="ml-auto flex shrink-0 gap-1">
                 {capabilityOptions.map((capability) => {
-                  const { label, Icon } = CAPABILITIES[capability];
+                  const { label: labelKey, Icon } = CAPABILITIES[capability];
+                  const label = t(labelKey);
                   const active = filters.capabilities.has(capability);
                   const count = active ? visible.length : countModels(sorted, filters, { capabilities: new Set([...filters.capabilities, capability]) });
                   return (
@@ -358,8 +368,8 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
       <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-2 text-[11px] text-[var(--color-text-muted)]">
         <span aria-live="polite" className="min-w-0 truncate">
           <span className="font-medium text-[var(--color-text-secondary)]">{visible.length}</span>
-          {" "}{visible.length === 1 ? "model" : "models"}{summary ? `: ${summary}` : ""}
-          {visibleUnavailable.length ? `, ${visibleUnavailable.length} temporarily unavailable` : ""}
+          {" "}{t(visible.length === 1 ? "modelPicker.countOne" : "modelPicker.countMany")}{summary ? `: ${summary}` : ""}
+          {visibleUnavailable.length ? t("modelPicker.unavailableCount", { count: visibleUnavailable.length }) : ""}
         </span>
         {filtering ? (
           <button
@@ -367,12 +377,12 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
             onClick={clearFilters}
             className="shrink-0 text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)] hover:underline"
           >
-            Clear filters
+            {t("modelPicker.clearFilters")}
           </button>
         ) : null}
       </div>
 
-      <div role="group" aria-label="Models" className={`flex flex-col gap-0.5 p-2 pt-1.5 ${cramped ? "shrink-0" : "min-h-0 overflow-y-auto"}`}>
+      <div role="group" aria-label={t("modelPicker.modelsGroup")} className={`flex flex-col gap-0.5 p-2 pt-1.5 ${cramped ? "shrink-0" : "min-h-0 overflow-y-auto"}`}>
         {visible.length + visibleUnavailable.length ? (
           <>
             {visible.map((model) => (
@@ -386,7 +396,7 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
           <div className="flex min-h-28 flex-col items-center justify-center px-6 text-center">
             <Search size={17} className="mb-2 text-[var(--color-text-muted)]" />
             <div className="text-[12.5px] text-[var(--color-text-secondary)]">
-              {filters.query ? `No models match “${search.trim()}”.` : "No models match these filters."}
+              {filters.query ? t("modelPicker.noQueryMatches", { query: search.trim() }) : t("modelPicker.noFilterMatches")}
             </div>
             {filtering ? (
               <button
@@ -394,7 +404,7 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
                 onClick={clearFilters}
                 className="mt-1 text-[11px] text-[var(--color-text-muted)] underline transition-colors hover:text-[var(--color-text-secondary)]"
               >
-                Clear filters
+                {t("modelPicker.clearFilters")}
               </button>
             ) : null}
           </div>
@@ -406,11 +416,11 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
   if (sheet) return createPortal(
     <div data-composer-popover className="model-sheet-root">
       <div className="model-sheet-scrim" aria-hidden="true" onClick={onClose} />
-      <div ref={pickerRef} role="dialog" aria-label="Choose a model" tabIndex={-1}
+      <div ref={pickerRef} role="dialog" aria-label={t("modelPicker.title")} tabIndex={-1}
         className="model-sheet shadow-glass-pop flex flex-col overflow-hidden outline-none">
         <div className="flex shrink-0 items-center justify-between pl-4 pr-1.5 pt-1.5">
-          <h2 className="text-[15px] font-medium text-[var(--color-text-primary)]">Choose a model</h2>
-          {onClose ? <button type="button" aria-label="Close model list" onClick={onClose}
+          <h2 className="text-[15px] font-medium text-[var(--color-text-primary)]">{t("modelPicker.title")}</h2>
+          {onClose ? <button type="button" aria-label={t("modelPicker.close")} onClick={onClose}
             className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--color-text-tertiary)] hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]"><X size={18} aria-hidden="true" /></button> : null}
         </div>
         {body}
@@ -423,7 +433,7 @@ export function ModelPicker({ models, unavailableModels, selectedModelId, onSele
     <div
       ref={pickerRef}
       role="dialog"
-      aria-label="Choose a model"
+      aria-label={t("modelPicker.title")}
       tabIndex={-1}
       style={{
         translate: `${placement.right}px ${placement.down}px`,

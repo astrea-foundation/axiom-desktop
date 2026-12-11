@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { useChatLocale } from "./ChatLocale";
-import { acceptsAttachment, attachmentAccept } from "@axiom/chat-core/attachments";
+import { acceptsAttachment, attachmentAccept, extractPastedFiles } from "@axiom/chat-core/attachments";
 import {
   ArrowUp,
   BrainCog,
@@ -12,7 +12,8 @@ import {
   Plus,
   Square,
 } from "lucide-react";
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel, ReasoningEffort } from "@axiom/chat-core/types";
 import { explicitReasoningEfforts, reconcileReasoningEffort } from "@axiom/chat-core/reasoningSettings";
@@ -27,7 +28,74 @@ import { StarterPill } from "./StarterPill";
 
 let previousComposerBounds: DOMRect | undefined;
 
+export { extractPastedFiles };
+
 type OpenMenu = "model" | "thinking" | "agent" | "plus" | null;
+
+function ComposerAnchoredMenu({
+  anchorRef,
+  ariaLabel,
+  className,
+  children,
+}: {
+  anchorRef: RefObject<HTMLElement | null>;
+  ariaLabel: string;
+  className: string;
+  children: ReactNode;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const update = () => {
+      const anchor = anchorRef.current;
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      const rect = anchor.getBoundingClientRect();
+      const pad = 8;
+      const topSafe = Math.max(pad, Math.min(52, rect.top));
+      menu.style.maxHeight = `${Math.max(120, window.innerHeight - pad * 2)}px`;
+      const box = menu.getBoundingClientRect();
+      const gap = 10;
+      const left = Math.max(pad, Math.min(rect.left, window.innerWidth - box.width - pad));
+      const roomAbove = rect.top - topSafe - gap;
+      const roomBelow = window.innerHeight - rect.bottom - pad - gap;
+      let top: number;
+      let maxHeight: number;
+      if (box.height <= roomAbove || roomAbove >= roomBelow) {
+        const upwardLimit = rect.top - pad - gap < 120 ? pad : topSafe;
+        maxHeight = Math.max(120, rect.top - upwardLimit - gap);
+        const effectiveHeight = Math.min(box.height, maxHeight);
+        top = Math.max(upwardLimit, rect.top - gap - effectiveHeight);
+      } else {
+        maxHeight = Math.max(120, roomBelow);
+        top = Math.min(rect.bottom + gap, window.innerHeight - pad - Math.min(box.height, maxHeight));
+      }
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+      menu.style.maxHeight = `${maxHeight}px`;
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [anchorRef]);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      data-composer-popover
+      aria-label={ariaLabel}
+      className={className}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
 
 /** Lets a host surface (welcome starters) put the caret at the end of a prefilled draft. */
 export interface ChatComposerHandle {
@@ -113,7 +181,9 @@ export function ChatComposer({
   const ref = useRef<HTMLTextAreaElement>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
+  const thinkingRef = useRef<HTMLDivElement>(null);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [pasteNotice, setPasteNotice] = useState(false);
   // Touch keyboards have no Shift+Return, so Return adds a line there.
   const coarsePointer = useMediaQuery(COARSE_POINTER_QUERY);
   const selectedModel = models.find((model) => model.id === selectedModelId) ?? (selectedModelId ? undefined : models[0]);
@@ -184,6 +254,10 @@ export function ChatComposer({
   }, [agentControl?.scope]);
 
   useEffect(() => {
+    setPasteNotice(false);
+  }, [canAttach, selectedModelId]);
+
+  useEffect(() => {
     if (modelSelectionLocked || models.length === 0) {
       setOpenMenu((current) => current === "model" ? null : current);
     }
@@ -192,18 +266,25 @@ export function ChatComposer({
   useEffect(() => {
     // Agent owns its top-layer modal, including dismissal and focus.
     if (!openMenu || openMenu === "agent") return;
-    const closeMenu = (event: MouseEvent) => {
-      const target = event.target as Element;
+    const closeMenu = (event: PointerEvent) => {
+      const target = event.target as Element | null;
       // Phone sheets render outside the controls and close themselves.
-      if (!controlsRef.current?.contains(target) && !plusRef.current?.contains(target) && !target.closest?.("[data-composer-popover]")) setOpenMenu(null);
+      if (
+        !controlsRef.current?.contains(target)
+        && !plusRef.current?.contains(target)
+        && !thinkingRef.current?.contains(target)
+        && !target?.closest?.("[data-composer-popover]")
+      ) {
+        setOpenMenu(null);
+      }
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpenMenu(null);
     };
-    document.addEventListener("mousedown", closeMenu);
+    document.addEventListener("pointerdown", closeMenu);
     document.addEventListener("keydown", closeOnEscape);
     return () => {
-      document.removeEventListener("mousedown", closeMenu);
+      document.removeEventListener("pointerdown", closeMenu);
       document.removeEventListener("keydown", closeOnEscape);
     };
   }, [openMenu]);
@@ -218,6 +299,7 @@ export function ChatComposer({
       <fieldset disabled={preparing} aria-busy={preparing || undefined} className="composer-shell relative flex min-w-0 flex-col rounded-[22px] pl-4 pr-2.5 pb-2 pt-3">
         {attachments ? <><DraftAttachments control={attachments} /><input ref={fileInput} type="file" accept={attachmentAccept(selectedModel)} multiple hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; attachments.onAddFiles(files); }} /></> : null}
         {imageMismatch ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.incompatibleFiles")}</p> : null}
+        {pasteNotice && !canAttach ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.pasteUnavailable")}</p> : null}
         <div className="composer-layout">
           <div className="composer-input flex items-start gap-2.5">
             <div ref={plusRef} className="composer-plus relative shrink-0">
@@ -234,11 +316,10 @@ export function ChatComposer({
                 <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
               </button>
               {openMenu === "plus" ? (
-                <div
-                  role="menu"
-                  data-composer-popover
-                  aria-label={t("composer.addMenu")}
-                  className="glass-panel-solid shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[216px] origin-bottom-left overflow-hidden rounded-[12px] p-1"
+                <ComposerAnchoredMenu
+                  anchorRef={plusRef}
+                  ariaLabel={t("composer.addMenu")}
+                  className="glass-panel-solid shadow-glass-pop animate-pop-in fixed z-40 w-[216px] origin-bottom-left overflow-y-auto rounded-[12px] p-1"
                 >
                   {attachments ? (
                     <>
@@ -275,7 +356,7 @@ export function ChatComposer({
                       </button>
                     );
                   })}
-                </div>
+                </ComposerAnchoredMenu>
               ) : null}
             </div>
             {starter ? <StarterPill action={starter.action} labelId={starterLabelId} onRemove={() => { onChange(starter.rest); ref.current?.focus(); }} /> : null}
@@ -287,16 +368,17 @@ export function ChatComposer({
               onChange={(event) => setTyped(event.target.value)}
               onPaste={(event) => {
                 if (!attachments) return;
-                const direct = event.clipboardData.files.length ? Array.from(event.clipboardData.files) : [];
-                const pasted = direct.length ? direct : Array.from(event.clipboardData.items ?? [])
-                  .flatMap((item) => {
-                    if (item.kind !== "file") return [];
-                    const file = item.getAsFile();
-                    return file ? [file] : [];
-                  });
-                if (!pasted.length) return;
+                const pastedFiles = extractPastedFiles(event.clipboardData);
+                if (!pastedFiles.length) return;
+                const plainText = event.clipboardData?.getData("text/plain") ?? "";
+                if (plainText) return;
                 event.preventDefault();
-                if (canAttach) attachments.onAddFiles(pasted);
+                if (canAttach) {
+                  setPasteNotice(false);
+                  attachments.onAddFiles(pastedFiles);
+                } else {
+                  setPasteNotice(true);
+                }
               }}
               onKeyDown={(event) => {
                 // Enter can commit an IME candidate instead of submitting a message.
@@ -367,7 +449,7 @@ export function ChatComposer({
             </div>
 
             {showThinkingSelector ? (
-              <div className="relative shrink-0">
+              <div ref={thinkingRef} className="relative shrink-0">
                 <button
                   type="button"
                   onClick={() =>
@@ -388,10 +470,10 @@ export function ChatComposer({
                   <ChevronDown size={12} className="composer-thinking-chevron opacity-70" />
                 </button>
                 {openMenu === "thinking" ? (
-                  <div
-                    role="menu"
-                    aria-label={t("composer.thinking")}
-                    className="glass-panel-solid shadow-glass-pop animate-pop-in absolute bottom-9 left-0 z-30 w-[168px] origin-bottom-left overflow-hidden rounded-[10px] p-1"
+                  <ComposerAnchoredMenu
+                    anchorRef={thinkingRef}
+                    ariaLabel={t("composer.thinking")}
+                    className="glass-panel-solid shadow-glass-pop animate-pop-in fixed z-40 w-[168px] origin-bottom-left overflow-y-auto rounded-[10px] p-1"
                   >
                     {supportedReasoningEfforts.map((effort) => (
                       <button
@@ -413,7 +495,7 @@ export function ChatComposer({
                         </span>
                       </button>
                     ))}
-                  </div>
+                  </ComposerAnchoredMenu>
                 ) : null}
               </div>
             ) : null}

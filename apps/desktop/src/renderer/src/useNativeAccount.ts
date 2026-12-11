@@ -11,6 +11,7 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
   const signInGeneration = useRef(0);
   const signInPending = useRef(false);
   const activeLoginId = useRef<string | null>(null);
+  const pendingCancel = useRef<Promise<unknown> | null>(null);
   const signInCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountView = accountPresentation(agentState.connected, desktopReady, agentState.account, locale);
   const requiresSignIn = accountView.kind === "signed-out" || accountView.kind === "expired";
@@ -60,6 +61,15 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     await api.billingStatus();
   }, [agentState.account?.state, agentState.connected]);
 
+  const cancelLogin = useCallback((loginId: string) => {
+    const cancel = window.axiomDesktop?.agent.nativeLoginCancel(loginId)
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingCancel.current === cancel) pendingCancel.current = null;
+      }) ?? null;
+    pendingCancel.current = cancel;
+  }, []);
+
   const cancelNativeSignIn = useCallback(() => {
     signInGeneration.current += 1;
     signInPending.current = false;
@@ -70,10 +80,8 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     const loginId = activeLoginId.current;
     activeLoginId.current = null;
     setSignInState({ kind: "closed" });
-    if (loginId) {
-      void window.axiomDesktop?.agent.nativeLoginCancel(loginId).catch(() => undefined);
-    }
-  }, []);
+    if (loginId) cancelLogin(loginId);
+  }, [cancelLogin]);
 
   const openSignIn = useCallback(() => {
     onOpenSignIn();
@@ -99,12 +107,14 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
 
     void (async () => {
       try {
+        await pendingCancel.current?.catch(() => undefined);
+        if (generation !== signInGeneration.current) return;
         const started = await api.nativeLoginStart();
         const loginId = started.login.loginId;
         if (generation !== signInGeneration.current) {
           // A cancelled start can still finish its ACP round trip. Explicitly cancel
           // the short-lived server authorization without trying to complete it.
-          void api.nativeLoginCancel(loginId).catch(() => undefined);
+          cancelLogin(loginId);
           return;
         }
 
@@ -132,14 +142,14 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
         setSignInState({ kind: "error", message: signInErrorMessage(error) });
       }
     })();
-  }, [agentState.connected, onOpenSignIn, refreshModels, setUiError]);
+  }, [agentState.connected, cancelLogin, onOpenSignIn, refreshModels, setUiError]);
 
   useEffect(() => () => {
     signInGeneration.current += 1;
     if (signInCloseTimer.current) clearTimeout(signInCloseTimer.current);
     const loginId = activeLoginId.current;
-    if (loginId) void window.axiomDesktop?.agent.nativeLoginCancel(loginId).catch(() => undefined);
-  }, []);
+    if (loginId) cancelLogin(loginId);
+  }, [cancelLogin]);
   const openAccountPortal = () => {
     refreshAfterAccountPortal.current = true;
     void window.axiomDesktop?.agent.openAccountPortal().catch((error: unknown) => {

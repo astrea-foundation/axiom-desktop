@@ -6,7 +6,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from "react-dom";
 import type { BillingStatus } from "@axiom/chat-core/viewTypes";
 import type { AccountPresentation } from "@axiom/chat-core/account";
-import { creditAmount, hasWeeklyAllowance } from "@axiom/chat-core/creditBalances";
+import { creditBalanceParts, hasWeeklyAllowance } from "@axiom/chat-core/creditBalances";
 import { usdFromMicrousd } from "./currency";
 
 export interface AccountMenuProps {
@@ -28,8 +28,9 @@ export interface AccountMenuProps {
  */
 export function balanceLabel(billing: BillingStatus, t: ChatTranslator = chatTranslator("en")): string {
   const dollars = usdFromMicrousd(billing.availableMicrousd, 2);
-  return billing.credits && hasWeeklyAllowance(billing.credits)
-    ? t("account.creditBalance", { credits: creditAmount(billing.credits.allowance.remaining_units), dollars }) : dollars;
+  if (!billing.credits || !hasWeeklyAllowance(billing.credits)) return dollars;
+  const { formatted, singular } = creditBalanceParts(billing.credits.allowance.remaining_units);
+  return t(singular ? "account.creditBalanceOne" : "account.creditBalance", { credits: formatted, dollars });
 }
 
 export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance, onOpenProxy }: AccountMenuProps) {

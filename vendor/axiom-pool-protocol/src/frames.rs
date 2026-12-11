@@ -39,7 +39,11 @@ pub struct Rejection {
 }
 impl std::fmt::Display for Rejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "worker busy; inference was not dispatched")
+        if self.code == "CONTEXT_LENGTH_EXCEEDED" {
+            write!(f, "context length exceeded; inference was not dispatched")
+        } else {
+            write!(f, "worker busy; inference was not dispatched")
+        }
     }
 }
 impl std::error::Error for Rejection {}
@@ -278,12 +282,16 @@ impl FrameVerifier {
         match f.kind.as_str() {
             "rejected" => {
                 let value: Rejection = strict::decode(&serde_json::to_vec(&f.data)?)?;
-                ensure!(
-                    !self.output_started
-                        && matches!(value.code.as_str(), "WORKER_BUSY" | "QUEUE_TIMEOUT")
-                        && (1..=30).contains(&value.retry_after_secs),
-                    "invalid admission refusal"
-                );
+                let valid = !self.output_started
+                    && match value.code.as_str() {
+                        "WORKER_BUSY" | "QUEUE_TIMEOUT" => (1..=30).contains(&value.retry_after_secs),
+                        "CONTEXT_LENGTH_EXCEEDED" => {
+                            self.binding.operation == crate::types::Operation::Chat
+                                && value.retry_after_secs == 0
+                        }
+                        _ => false,
+                    };
+                ensure!(valid, "invalid admission refusal");
                 self.rejection = Some(value);
             }
             "accepted" => ensure!(f.sequence == 0, "late acceptance"),
@@ -430,4 +438,108 @@ impl FrameVerifier {
 
 pub fn text_delta(text: &str) -> Value {
     json!({"text":text,"provisional":true})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Limits, Operation, WorkerIdentity};
+
+    #[test]
+    fn context_length_exceeded_rejection_requires_pre_output_chat_and_zero_retry() {
+        let worker_key = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
+        let binding = Binding {
+            account: "acct".into(),
+            account_session: "sess".into(),
+            client_jkt: "jkt".into(),
+            request_id: "11".repeat(16),
+            attempt_id: "22".repeat(16),
+            reservation_id: "33".repeat(16),
+            fencing: 1,
+            worker: WorkerIdentity {
+                worker_id: "44".repeat(16),
+                boot_id: "55".repeat(32),
+                encryption_key: "66".repeat(32),
+                identity_key: hex::encode(worker_key.verifying_key().as_bytes()),
+                model_manifest: "77".repeat(32),
+                logical_origin: "https://worker.example".into(),
+                evidence_profile: "test-fixture-only".into(),
+                deployment_digest: "88".repeat(32),
+            },
+            grant_jti: "99".repeat(16),
+            operation: Operation::Chat,
+            limits: Limits {
+                context_tokens: 1024,
+                output_tokens: 128,
+                input_bytes: 1024,
+                output_bytes: 4096,
+                image_pixels: 0,
+                image_steps: 0,
+                input_image_pixels: 0,
+                video: None,
+                deadline: 1_900_000_000,
+            },
+        };
+        let exact_binding = serde_json::to_string(&binding).unwrap();
+        let binding_sha256 = sha256(exact_binding.as_bytes());
+        let request_hash = sha256(b"req");
+        let mut chat = FrameVerifier::new(binding, &exact_binding, &request_hash, &[2u8; 32]).unwrap();
+        chat.validate_kind(&Frame {
+            protocol: PROTOCOL.into(),
+            binding_sha256: binding_sha256.clone(),
+            request_wire_sha256: request_hash.clone(),
+            sequence: 0,
+            kind: "rejected".into(),
+            data: json!({"code":"CONTEXT_LENGTH_EXCEEDED","retry_after_secs":0}),
+        })
+        .unwrap();
+        assert_eq!(
+            chat.rejection().unwrap().unwrap().code,
+            "CONTEXT_LENGTH_EXCEEDED"
+        );
+
+        let rejection = Rejection {
+            code: "CONTEXT_LENGTH_EXCEEDED".into(),
+            retry_after_secs: 0,
+        };
+        assert_eq!(
+            rejection.to_string(),
+            "context length exceeded; inference was not dispatched"
+        );
+
+        // Retry != 0 must fail.
+        assert!(
+            chat.validate_kind(&Frame {
+                protocol: PROTOCOL.into(),
+                binding_sha256: binding_sha256.clone(),
+                request_wire_sha256: request_hash.clone(),
+                sequence: 1,
+                kind: "rejected".into(),
+                data: json!({"code":"CONTEXT_LENGTH_EXCEEDED","retry_after_secs":2}),
+            })
+            .is_err()
+        );
+
+        // Post-output must fail.
+        chat.validate_kind(&Frame {
+            protocol: PROTOCOL.into(),
+            binding_sha256: binding_sha256.clone(),
+            request_wire_sha256: request_hash.clone(),
+            sequence: 1,
+            kind: "text_delta".into(),
+            data: text_delta("hello"),
+        })
+        .unwrap();
+        assert!(
+            chat.validate_kind(&Frame {
+                protocol: PROTOCOL.into(),
+                binding_sha256,
+                request_wire_sha256: request_hash,
+                sequence: 2,
+                kind: "rejected".into(),
+                data: json!({"code":"CONTEXT_LENGTH_EXCEEDED","retry_after_secs":0}),
+            })
+            .is_err()
+        );
+    }
 }

@@ -5,6 +5,7 @@ export class LocalStateLifecycle<Window> {
   private windows = new Set<Window>();
   private quitting = false;
   private cancelAccount?: () => Promise<unknown>;
+  private cancellables = new Set<() => Promise<unknown>>();
   constructor(private host: {
     flush(reason: "close" | "account"): Promise<void>;
     release(): void;
@@ -14,11 +15,28 @@ export class LocalStateLifecycle<Window> {
     failed(error: unknown): void;
   }) {}
   get busy(): boolean { return this.pending !== null; }
-  close(window: Window): Promise<unknown> { this.windows.add(window); this.cancelTransition(); return this.drain(); }
-  quit(): Promise<unknown> { this.quitting = true; this.cancelTransition(); return this.drain(); }
-  private cancelTransition(): void {
-    const cancel = this.cancelAccount; this.cancelAccount = undefined;
-    if (cancel) void cancel().catch(() => undefined);
+  close(window: Window): Promise<unknown> { this.windows.add(window); void this.cancelPending(); return this.drain(); }
+  quit(): Promise<unknown> { this.quitting = true; void this.cancelPending(); return this.drain(); }
+  async cancelPending(): Promise<void> {
+    const cancels: Array<() => Promise<unknown>> = [];
+    if (this.cancelAccount) {
+      cancels.push(this.cancelAccount);
+      this.cancelAccount = undefined;
+    }
+    if (this.cancellables.size) {
+      cancels.push(...this.cancellables);
+      this.cancellables.clear();
+    }
+    await Promise.allSettled(cancels.map((cancel) => {
+      try { return Promise.resolve(cancel()); }
+      catch (error) { return Promise.reject(error); }
+    }));
+  }
+  async trackCancellable<T>(operation: () => Promise<T>, cancel: () => Promise<unknown>): Promise<T> {
+    if (this.quitting || this.windows.size) throw new Error("Account change cancelled while closing Axiom.");
+    this.cancellables.add(cancel);
+    try { return await operation(); }
+    finally { this.cancellables.delete(cancel); }
   }
   private drain(): Promise<unknown> {
     if (this.pending) return this.pending;

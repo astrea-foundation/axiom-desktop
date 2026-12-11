@@ -1,7 +1,8 @@
 /** @jsxRuntime automatic */
-import { memo, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useChatLocale } from "./ChatLocale";
 import { remarkCurrencyMath } from "./currencyMath";
 import { CopyButton } from "./CopyButton";
 
@@ -27,24 +28,27 @@ function codeLanguage(pre: HastNode | undefined): string | null {
   return null;
 }
 
+function CodeBlockPre({ children, node }: { children: ReactNode; node?: HastNode }) {
+  const { t } = useChatLocale();
+  const language = codeLanguage(node);
+  return (
+    <div className="code-block">
+      <div className="code-block__header">
+        <span className="code-block__language">{language ?? t("markdown.code")}</span>
+        <CopyButton text={() => hastText(node).replace(/\n$/, "")}
+          label={t("markdown.copyCode")} showLabel size={12} className="code-block__copy" />
+      </div>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
 // Keep component identities stable: chat interaction/streaming can rerender
 // Markdown between pointer-down and click, and must not replace the link DOM.
 const markdownComponents: Components = {
   // Fenced code gets a header with its language and a copy button. The copied
   // text is the raw source (highlighting spans flattened), read at click time.
-  pre: ({ children, node }) => {
-    const language = codeLanguage(node as HastNode | undefined);
-    return (
-      <div className="code-block">
-        <div className="code-block__header">
-          <span className="code-block__language">{language ?? "code"}</span>
-          <CopyButton text={() => hastText(node as HastNode | undefined).replace(/\n$/, "")}
-            label="Copy code" showLabel size={12} className="code-block__copy" />
-        </div>
-        <pre>{children}</pre>
-      </div>
-    );
-  },
+  pre: ({ children, node }) => <CodeBlockPre node={node as HastNode | undefined}>{children}</CodeBlockPre>,
   ol: ({ start = 1, children, node }) => {
     const count = node?.children.filter((child) => child.type === "element" && child.tagName === "li").length ?? 1;
     const digits = Math.max(String(start).length, String(start + count - 1).length);
