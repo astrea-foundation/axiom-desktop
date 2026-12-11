@@ -589,7 +589,9 @@ pub async fn serve_stdio(
         tokio::io::stdin().compat(),
     )))
     .await;
-    // Drain owned processes while Tokio is alive; guard Drop handles aborted tasks.
+    // Drain owned processes and any in-flight refresh persistence while Tokio
+    // is alive so shutdown does not abandon a committed server rotation.
     context.runner.shutdown().await;
+    context.auth.drain_pending_operations().await;
     result
 }
