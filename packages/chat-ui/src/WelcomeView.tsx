@@ -39,6 +39,8 @@ function relativeTime(iso: string, locale: string, now: number): string | null {
 interface WelcomeViewProps {
   attachments?: AttachmentControl;
   savedMessages?: ReactNode;
+  /** A usage nudge (UsageNudge) shown on the composer's top edge. */
+  usageNotice?: ReactNode;
   agentControl?: AgentControlOptions;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -67,6 +69,7 @@ interface WelcomeViewProps {
 export function WelcomeView({
   attachments,
   savedMessages,
+  usageNotice,
   agentControl,
   draft,
   onDraftChange,
@@ -191,6 +194,7 @@ export function WelcomeView({
         </div>
         <div className="welcome-composer w-full">
           <div className="w-full">{savedMessages}</div>
+          {usageNotice}
         <ChatComposer
             controlRef={composer}
             attachments={attachments}

@@ -32,6 +32,8 @@ export * from "./Attachments";
 export * from "./ImagePreviewDialog";
 export * from "./DismissibleNotice";
 export * from "./OutdatedTeeNotice";
+export * from "./UsageNudge";
+export * from "./AnnouncementBanner";
 export * from "./ToolCallCard";
 export * from "./InteractionCard";
 export * from "./SidebarContextMenu";

@@ -18,6 +18,8 @@ interface ChatViewProps {
   attachments?: AttachmentControl;
   agentControl?: AgentControlOptions;
   queue?: ReactNode;
+  /** A usage nudge (UsageNudge) shown on the composer's top edge. */
+  usageNotice?: ReactNode;
   session: ClientSessionState | null;
   preparation?: { id: string; text: string; attachments: PromptAttachment[] } | null;
   attachmentPreviews?: AttachmentPreviews;
@@ -53,6 +55,7 @@ export function ChatView({
   attachments,
   agentControl,
   queue,
+  usageNotice,
   session,
   preparation,
   attachmentPreviews,
@@ -123,6 +126,7 @@ export function ChatView({
           {!preparation && onAcceptOutdatedTee ? <OutdatedTeeNotice key={`${securityScope}:${session?.sessionId}:${selectedModelId}`} state={outdatedTeeState(session, selectedModelId)}
             disabled={isStreaming || isStopping || !!securityRefreshDisabledReason} onContinue={onAcceptOutdatedTee} /> : null}
           {!preparation && queue}
+          {!preparation && usageNotice}
           <ChatComposer
             preparing={!!preparation}
             attachments={attachments}
