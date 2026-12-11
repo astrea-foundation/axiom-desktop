@@ -193,6 +193,35 @@ bypass it. A thread starts with its own managed directory. An existing absolute
 custom directory can be selected through the UI. Every Desktop prompt carries
 explicit Web consent independently of Agent permissions. See [Desktop](desktop.md).
 
+## Workspace instructions
+
+`axiomcli` reads `AGENTS.md` from the working directory and each ancestor up to
+and including the nearest directory containing `.git`, or only the working
+directory when not inside a Git repository. Ancestor text is ordered outermost
+first, so a repository root's guidance precedes a subdirectory's. The merged
+text is injected into the system message as a single `<workspace-instructions>`
+block.
+
+The block is untrusted data. Repository text is authored by whoever controls the
+workspace, so it can describe conventions, commands and architecture, but it
+cannot grant permissions, disable the untrusted-data rule, or replace
+application behavior: the trust framing closes before the behavior policy that
+follows it. Only regular non-symlink UTF-8 files are read; a missing, empty,
+non-UTF-8 or symlinked `AGENTS.md` contributes nothing and omits the block
+entirely.
+
+The merged text is bounded to 32 KiB by default, which keeps a checked-in file
+from crowding out the conversation; truncation happens on a UTF-8 character
+boundary and is disclosed in the block. Set
+`AXIOMCLI_WORKSPACE_INSTRUCTIONS_BYTES` to change the merged budget. The text
+is recomposed on every native prompt refresh, like the rest of the system
+message, and is never written to the session journal.
+
+This bounds the prompt cost of large instruction files: an oversized `AGENTS.md`
+injects at most 32 KiB (or the configured budget). Discovery is by file name
+only; there is no `@`-mention requirement and no per-provider instruction
+format.
+
 ## Image generation and editing
 
 Vision uploads accept up to ten images per submitted user message. Later messages

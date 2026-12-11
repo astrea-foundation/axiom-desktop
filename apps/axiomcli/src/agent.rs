@@ -5740,6 +5740,13 @@ fn system_prompt(
             )
         },
     );
+    // Repository guidance is authored by whoever controls the workspace, so it
+    // is framed as untrusted data and placed before the behavior policy that
+    // follows. It can shape conventions and commands, never authority.
+    if let Some(instructions) = crate::workspace_instructions::load(cwd) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&instructions.render());
+    }
     prompt.push_str("\n\n");
     prompt.push_str(UNCENSORED_SYSTEM_PROMPT.trim());
     // Select from trusted native model state on every refresh. Never persist a
@@ -6623,6 +6630,81 @@ mod engine_tests {
             system_prompt(&cwd, &settings, None),
             system_prompt(&cwd, &reopened, None)
         );
+    }
+
+    #[test]
+    fn system_prompt_embeds_workspace_instructions_before_behavior_policy() {
+        let root = tempfile::tempdir().expect("temporary workspace");
+        std::fs::create_dir_all(root.path().join(".git")).expect("git marker");
+        std::fs::write(
+            root.path()
+                .join(crate::workspace_instructions::WORKSPACE_INSTRUCTIONS_FILE_NAME),
+            "Prefer `yarn test` for this repository.\n",
+        )
+        .expect("write instructions");
+        let settings = SessionSettings {
+            model: "test-model".into(),
+            thinking: ThinkingLevel::default(),
+            started_at: chrono::Utc::now(),
+        };
+
+        let prompt = system_prompt(root.path(), &settings, None);
+
+        let guidance = prompt
+            .find("Prefer `yarn test`")
+            .expect("workspace instructions are injected");
+        let policy = prompt
+            .find(UNCENSORED_SYSTEM_PROMPT.trim())
+            .expect("behavior policy is present");
+        assert!(
+            guidance < policy,
+            "repository guidance must precede the behavior policy it cannot override"
+        );
+        assert!(prompt.contains(crate::workspace_instructions::INSTRUCTIONS_OPEN));
+        assert!(prompt.contains(crate::workspace_instructions::INSTRUCTIONS_CLOSE));
+        // The framing must be closed before the policy so repository text can
+        // never run past its own block.
+        assert!(
+            prompt
+                .find(crate::workspace_instructions::INSTRUCTIONS_CLOSE)
+                .expect("close")
+                < policy
+        );
+    }
+
+    #[test]
+    fn system_prompt_omits_instructions_block_without_a_file() {
+        let root = tempfile::tempdir().expect("temporary workspace");
+        std::fs::create_dir_all(root.path().join(".git")).expect("git marker");
+        let settings = SessionSettings {
+            model: "test-model".into(),
+            thinking: ThinkingLevel::default(),
+            started_at: chrono::Utc::now(),
+        };
+        let prompt = system_prompt(root.path(), &settings, None);
+        assert!(!prompt.contains(crate::workspace_instructions::INSTRUCTIONS_OPEN));
+    }
+
+    #[test]
+    fn custom_system_prompt_still_receives_workspace_instructions() {
+        let root = tempfile::tempdir().expect("temporary workspace");
+        std::fs::create_dir_all(root.path().join(".git")).expect("git marker");
+        std::fs::write(
+            root.path()
+                .join(crate::workspace_instructions::WORKSPACE_INSTRUCTIONS_FILE_NAME),
+            "Repository-specific convention.\n",
+        )
+        .expect("write instructions");
+        let settings = SessionSettings {
+            model: "test-model".into(),
+            thinking: ThinkingLevel::default(),
+            started_at: chrono::Utc::now(),
+        };
+
+        let prompt = system_prompt(root.path(), &settings, Some("Terse replies only."));
+
+        assert!(prompt.contains("Terse replies only."));
+        assert!(prompt.contains("Repository-specific convention."));
     }
 
     #[async_trait]

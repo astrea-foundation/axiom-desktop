@@ -37,6 +37,7 @@ pub mod updates;
 pub mod video_tool;
 pub mod web;
 pub mod workspace;
+pub mod workspace_instructions;
 
 mod tool_display;
 
