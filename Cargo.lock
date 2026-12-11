@@ -582,6 +582,7 @@ dependencies = [
  "sha2 0.10.9",
  "tinfoil-ehbp",
  "url",
+ "webp",
  "zeroize",
 ]
 

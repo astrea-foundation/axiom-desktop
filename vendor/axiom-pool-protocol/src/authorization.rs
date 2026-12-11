@@ -7,6 +7,9 @@ use p256::ecdsa::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Maximum DPoP proof age accepted by workers, aligned with Grant's 120s TTL.
+pub const MAX_PROOF_AGE_SECS: u64 = 120;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientKey {
@@ -138,7 +141,7 @@ pub fn verify(
         claims.htm == "POST"
             && claims.htu == uri
             && claims.iat <= now.saturating_add(30)
-            && claims.iat.saturating_add(60) >= now
+            && claims.iat.saturating_add(MAX_PROOF_AGE_SECS) >= now
             && claims.ath == token_hash(token)
             && claims.pool_protocol == PROTOCOL
             && claims.worker_key == worker_key
@@ -146,4 +149,41 @@ pub fn verify(
         "proof binding mismatch"
     );
     Ok(claims)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proof_freshness_matches_grant_window_and_bounded_clock_skew() {
+        let key = SigningKey::from_bytes((&[5u8; 32]).into()).unwrap();
+        let jkt = ClientKey::from_signing(&key).thumbprint().unwrap();
+        let token = r#"{"grant":"token"}"#;
+        let uri = "https://worker.example/v1/exchange";
+        let worker_key = "13".repeat(32);
+        let payload = r#"{"binding":"b","input":{}}"#;
+        let issued_at = 1_800_000_000u64;
+        let encoded = proof(&key, token, uri, &worker_key, payload, issued_at).unwrap();
+
+        for now in [
+            issued_at.saturating_sub(30),
+            issued_at,
+            issued_at + 60,
+            issued_at + 90,
+            issued_at + MAX_PROOF_AGE_SECS,
+        ] {
+            verify(&encoded, &jkt, token, uri, &worker_key, payload, now)
+                .unwrap_or_else(|err| panic!("expected proof valid at offset {}: {err}", now as i128 - issued_at as i128));
+        }
+        for now in [
+            issued_at.saturating_sub(31),
+            issued_at + MAX_PROOF_AGE_SECS + 1,
+        ] {
+            assert!(
+                verify(&encoded, &jkt, token, uri, &worker_key, payload, now).is_err(),
+                "expected proof rejected at now={now}"
+            );
+        }
+    }
 }

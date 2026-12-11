@@ -43,6 +43,11 @@ async fn main() -> Result<()> {
         !std::path::Path::new(&args[2]).try_exists()?,
         "choose a new output path"
     );
+    let format = if cfg.reference_webp {
+        axiom_pool_protocol::vision::ReferenceFormat::Webp
+    } else {
+        axiom_pool_protocol::vision::ReferenceFormat::Png
+    };
     let references = job
         .references
         .into_iter()
@@ -52,7 +57,11 @@ async fn main() -> Result<()> {
                     <= axiom_pool_protocol::vision::MAX_REFERENCE_BYTES as u64,
                 "reference byte limit"
             );
-            InlineImage::from_reference_upload("image/png", &STANDARD.encode(std::fs::read(path)?))
+            InlineImage::from_video_reference_upload(
+                "image/png",
+                &STANDARD.encode(std::fs::read(path)?),
+                format,
+            )
         })
         .collect::<Result<Vec<_>>>()?;
     let preset = job.preset.unwrap_or(if cfg.video_multi_aspect {

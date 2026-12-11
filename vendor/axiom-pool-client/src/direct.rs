@@ -51,6 +51,10 @@ pub struct DirectConfig {
     pub video_generation: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_multi_aspect: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_webp: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary_exchange: bool,
 }
 
 fn default_chat() -> bool {
@@ -116,6 +120,8 @@ impl DirectConfig {
         updated.image_generation = parsed.image_generation;
         updated.video_generation = parsed.video_generation;
         updated.video_multi_aspect = parsed.video_multi_aspect;
+        updated.reference_webp = parsed.reference_webp;
+        updated.binary_exchange = parsed.binary_exchange;
         updated.account = Some(AccountAuthority {
             origin: installed_account.origin.clone(),
             issuer_key: installed_account.issuer_key.clone(),
@@ -196,6 +202,24 @@ impl std::fmt::Display for ExchangeRejected {
     }
 }
 impl std::error::Error for ExchangeRejected {}
+
+/// The verified worker returned HTTP 403 after the client upload elapsed
+/// past the DPoP proof or grant freshness window. Callers must not replay
+/// automatically and must not claim inference was not started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadExpired {
+    pub elapsed_secs: u64,
+}
+impl std::fmt::Display for UploadExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "AstreaAI request upload expired after {}s before acceptance",
+            self.elapsed_secs
+        )
+    }
+}
+impl std::error::Error for UploadExpired {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueueStatus {
@@ -288,13 +312,26 @@ async fn public_challenge(
     }
     unreachable!("bounded public preparation")
 }
-fn check_exchange_response(response: reqwest::Response) -> Result<reqwest::Response> {
+fn check_exchange_response_at(
+    response: reqwest::Response,
+    upload_elapsed: Duration,
+    grant_expires_at: u64,
+    now_secs: u64,
+    binary_exchange: bool,
+) -> Result<reqwest::Response> {
     if matches!(response.status().as_u16(), 429 | 503) {
         // Dispatch is ambiguous at the transport boundary. This error
         // never asserts that inference was not started and never retries.
         return Err(CapacityUnavailable::Exchange.into());
     }
     if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let proof_threshold = Duration::from_secs(if binary_exchange { 115 } else { 55 });
+        if now_secs >= grant_expires_at || upload_elapsed >= proof_threshold {
+            return Err(UploadExpired {
+                elapsed_secs: upload_elapsed.as_secs(),
+            }
+            .into());
+        }
         return Err(ExchangeRejected { status: 403 }.into());
     }
     Ok(response.error_for_status()?)
@@ -372,6 +409,10 @@ impl DirectClient {
         ensure!(
             !config.video_multi_aspect || config.video_generation,
             "video presets require video generation"
+        );
+        ensure!(
+            !config.reference_webp || config.image_generation || config.video_generation,
+            "WebP references require image or video generation"
         );
         axiom_pool_protocol::origin(&config.origin, false)?;
         axiom_pool_protocol::hex_bytes(&config.model_manifest, 32)?;
@@ -1033,6 +1074,7 @@ impl DirectClient {
             binding: exact_binding.clone(),
             input,
         })?);
+        let proof_issued_at = Instant::now();
         let proof = authorization::proof(
             &key,
             &token,
@@ -1057,14 +1099,36 @@ impl DirectClient {
                 },
             "fresh evidence required for the complete bounded request"
         );
-        let (sealed, context) = RequestContext::seal(&expected.encryption_key, &plaintext)?;
-        let wire = sealed.digest()?;
-        let response = client
-            .post(format!("{transport}/v1/exchange"))
-            .json(&sealed)
-            .send()
-            .await?;
-        let response = check_exchange_response(response)?;
+        let (wire, context, response) = if cfg.binary_exchange {
+            let (wire_body, wire, context) =
+                RequestContext::seal_binary(&expected.encryption_key, &plaintext)?;
+            let response = client
+                .post(format!("{transport}/v1/exchange"))
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    axiom_pool_protocol::crypto::BINARY_EXCHANGE_CONTENT_TYPE,
+                )
+                .body(wire_body)
+                .send()
+                .await?;
+            (wire, context, response)
+        } else {
+            let (sealed, context) = RequestContext::seal(&expected.encryption_key, &plaintext)?;
+            let wire = sealed.digest()?;
+            let response = client
+                .post(format!("{transport}/v1/exchange"))
+                .json(&sealed)
+                .send()
+                .await?;
+            (wire, context, response)
+        };
+        let response = check_exchange_response_at(
+            response,
+            proof_issued_at.elapsed(),
+            grant.expires_at,
+            now(),
+            cfg.binary_exchange,
+        )?;
         let nonce = response
             .headers()
             .get("axiom-pool-response-nonce")
@@ -1452,42 +1516,105 @@ mod tests {
         server.join().unwrap();
     }
     #[tokio::test]
-    async fn exchange_http_403_is_typed_as_exchange_rejected_not_untyped_error() {
+    async fn exchange_http_403_classifies_fresh_rejection_vs_upload_expiry_and_backpressure() {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let (origin, server) = preparation_server("/v1/exchange", &[403, 503, 500]);
+        let (origin, server) =
+            preparation_server("/v1/exchange", &[403, 403, 403, 403, 403, 503, 500]);
 
-        let r403 = client
-            .post(format!("{origin}/v1/exchange"))
-            .body("{}")
-            .send()
-            .await
-            .unwrap();
-        let err403 = check_exchange_response(r403).unwrap_err();
+        let post = || {
+            let client = &client;
+            let origin = &origin;
+            async move { client.post(format!("{origin}/v1/exchange")).body("{}").send().await.unwrap() }
+        };
+
+        let err403 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(10),
+            2_000_000_120,
+            2_000_000_010,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(
             err403.downcast_ref::<ExchangeRejected>(),
             Some(&ExchangeRejected { status: 403 })
         );
 
-        let r503 = client
-            .post(format!("{origin}/v1/exchange"))
-            .body("{}")
-            .send()
-            .await
-            .unwrap();
-        let err503 = check_exchange_response(r503).unwrap_err();
+        let err_expired_legacy = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(56),
+            2_000_000_120,
+            2_000_000_056,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_expired_legacy.downcast_ref::<UploadExpired>(),
+            Some(&UploadExpired { elapsed_secs: 56 })
+        );
+
+        let err_binary_at_60 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(60),
+            2_000_000_120,
+            2_000_000_060,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_binary_at_60.downcast_ref::<ExchangeRejected>(),
+            Some(&ExchangeRejected { status: 403 })
+        );
+
+        let err_expired_binary = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(116),
+            2_000_000_120,
+            2_000_000_116,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_expired_binary.downcast_ref::<UploadExpired>(),
+            Some(&UploadExpired { elapsed_secs: 116 })
+        );
+
+        let err_grant_expired = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(5),
+            2_000_000_120,
+            2_000_000_120,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_grant_expired.downcast_ref::<UploadExpired>(),
+            Some(&UploadExpired { elapsed_secs: 5 })
+        );
+
+        let err503 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(5),
+            2_000_000_120,
+            2_000_000_005,
+            false,
+        )
+        .unwrap_err();
         assert!(matches!(
             err503.downcast_ref::<CapacityUnavailable>(),
             Some(CapacityUnavailable::Exchange)
         ));
 
-        let r500 = client
-            .post(format!("{origin}/v1/exchange"))
-            .body("{}")
-            .send()
-            .await
-            .unwrap();
-        let err500 = check_exchange_response(r500).unwrap_err();
+        let err500 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(5),
+            2_000_000_120,
+            2_000_000_005,
+            false,
+        )
+        .unwrap_err();
         assert!(err500.downcast_ref::<ExchangeRejected>().is_none());
+        assert!(err500.downcast_ref::<UploadExpired>().is_none());
         assert!(err500.downcast_ref::<CapacityUnavailable>().is_none());
         server.join().unwrap();
     }
@@ -1589,6 +1716,8 @@ mod tests {
             image_generation: true,
             video_generation: true,
             video_multi_aspect: true,
+            reference_webp: true,
+            binary_exchange: true,
         };
         let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();
@@ -1597,7 +1726,13 @@ mod tests {
         assert_eq!(updated.connect_ip, None);
         assert_eq!(updated.model_manifest, "98".repeat(32));
         assert!(!updated.chat && !updated.vision && !updated.tools);
-        assert!(updated.image_generation && updated.video_generation && updated.video_multi_aspect);
+        assert!(
+            updated.image_generation
+                && updated.video_generation
+                && updated.video_multi_aspect
+                && updated.reference_webp
+                && updated.binary_exchange
+        );
         assert_eq!(updated.verifier.binary, base.verifier.binary);
         assert_eq!(updated.verifier.binary_sha256, base.verifier.binary_sha256);
         assert_eq!(updated.verifier.publisher_key, base.verifier.publisher_key);

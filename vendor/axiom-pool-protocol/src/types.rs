@@ -282,7 +282,10 @@ impl Input {
                 );
                 let mut pixels = 0;
                 for image in references {
-                    ensure!(image.mime_type == "image/png", "PNG reference required");
+                    ensure!(
+                        matches!(image.mime_type.as_str(), "image/png" | "image/webp"),
+                        "PNG or WebP reference required"
+                    );
                     pixels += image.validate_reference()?;
                 }
                 ensure!(
@@ -372,7 +375,10 @@ impl Input {
                 );
                 let mut pixels = 0u64;
                 for image in references {
-                    ensure!(image.mime_type == "image/png", "PNG reference required");
+                    ensure!(
+                        matches!(image.mime_type.as_str(), "image/png" | "image/webp"),
+                        "PNG or WebP reference required"
+                    );
                     pixels += image.validate_reference()?;
                 }
                 ensure!(
