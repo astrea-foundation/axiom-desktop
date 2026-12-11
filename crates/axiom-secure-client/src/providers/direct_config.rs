@@ -629,9 +629,9 @@ mod tests {
                     let (status, body) = if req.starts_with("GET /api/v1/pool/direct-config ") {
                         let lower = req.to_ascii_lowercase();
                         assert!(
-                            lower.contains("axiom-video-presets: 2")
+                            lower.contains("axiom-video-presets: 3")
                                 && lower.contains("axiom-direct-config-version: 3"),
-                            "expected v2 video preset and v3 direct config headers, got: {req}"
+                            "expected v3 video preset and v3 direct config headers, got: {req}"
                         );
                         direct_response
                             .lock()

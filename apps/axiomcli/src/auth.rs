@@ -2206,10 +2206,7 @@ impl AuthManager {
         let manager = self.clone();
         let lease = tokio::spawn(async move {
             let _operation = operation;
-            manager
-                .refresh_under_lock(allow_external_change)
-                .await
-                .map(|lease| (lease, false))
+            manager.refresh_under_lock(allow_external_change).await
         })
         .await
         .map_err(|error| {
