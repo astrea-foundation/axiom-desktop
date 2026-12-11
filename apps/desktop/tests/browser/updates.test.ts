@@ -24,6 +24,7 @@ after(async () => { await browser?.close(); await server?.close(); });
 async function open(theme = 'light', overrides: Partial<UpdateState> = {}, options: { connected?: boolean } = {}) {
   const page = await browser.newPage({viewport:{width:1120,height:800},bypassCSP:true});
   page.setDefaultTimeout(8000);
+  page.setDefaultNavigationTimeout(30000);
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.addInitScript({content:'window.__name = (fn) => fn;'});

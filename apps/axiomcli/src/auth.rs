@@ -5243,15 +5243,22 @@ mod tests {
         let mut buf = String::new();
         let _ = favicon.read_to_string(&mut buf).await;
 
-        // Wait long enough for both 503 poll attempts to happen and confirm task stays alive.
-        tokio::time::sleep(Duration::from_millis(90)).await;
+        // Wait deterministically for both 503 poll attempts to happen and confirm task stays alive.
+        let poll_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while state.exchange_transient_failures.load(Ordering::Acquire) > 0 {
+            assert!(
+                tokio::time::Instant::now() < poll_deadline,
+                "timed out waiting for transient 503 poll attempts"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(
             !task.is_finished(),
             "login must survive probes and 503 poll responses"
         );
 
-        // Now approve and deliver the valid loopback callback.
-        state.approved.store(true, Ordering::Release);
+        // Deliver the valid loopback callback before approving so the 25ms poll
+        // loop cannot complete login and drop the loopback listener before 200 OK flushes.
         let mut valid = TcpStream::connect(addr).await.expect("valid connect");
         valid
             .write_all(
@@ -5265,6 +5272,9 @@ mod tests {
         let mut reply = String::new();
         let _ = valid.read_to_string(&mut reply).await;
         assert!(reply.contains("200 OK"));
+
+        // Now approve and verify login completes cleanly.
+        state.approved.store(true, Ordering::Release);
 
         let account = tokio::time::timeout(Duration::from_secs(2), task)
             .await
