@@ -397,6 +397,24 @@ export class AgentSidecar {
     await shell.openExternal(account.toString());
   }
 
+  async fetchAnnouncements(): Promise<unknown> {
+    try {
+      const url = new URL("/api/v1/announcements", this.origins.api);
+      const response = await fetch(url, {
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return null;
+      const body = await response.text();
+      if (body.length > 64 * 1024) return null;
+      return JSON.parse(body) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
   logout() {
     return this.requireClient().logout();
   }

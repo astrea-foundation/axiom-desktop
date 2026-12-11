@@ -1,5 +1,17 @@
 @import "@axiom/chat-ui/styles.css";
 
+/* The desktop header floats over the stage, so an announcement banner starts cleanly below it. */
+.stage-card > header + .announcement-banner {
+  margin-top: 44px;
+}
+.announcement-banner ~ div [data-chat-scroll] > div {
+  padding-top: 24px;
+}
+.announcement-banner ~ div .title-fade {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px);
+  mask-image: linear-gradient(to bottom, transparent, #000 20px);
+}
+
 .crypto-deposit-dialog[open], .crypto-deposit-dialog[open]::backdrop {
   animation: crypto-deposit-enter 160ms ease-out;
 }

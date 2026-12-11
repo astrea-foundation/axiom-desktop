@@ -851,6 +851,7 @@ fn extension_billing_status(
         available_microusd: status.available_microusd,
         ledger_sequence: status.ledger_sequence,
         trial_microusd: status.trial_microusd,
+        trial_granted_microusd: status.trial_granted_microusd,
         paid_microusd: status.paid_microusd,
         payment_review_required: status.payment_review_required,
         currency: status.currency,

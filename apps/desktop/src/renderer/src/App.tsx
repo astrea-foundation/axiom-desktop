@@ -1,7 +1,9 @@
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { isChatPreparation } from "@axiom/chat-core/account";
+import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AnnouncementBanner, type Announcement } from "./components/AnnouncementBanner";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
 import { ChatView } from "./components/ChatView";
@@ -21,6 +23,7 @@ import { StorageMigrationScreen } from "./components/StorageMigrationScreen";
 import { TeeVerificationBadge } from "./components/TeeVerificationBadge";
 import { TrafficLightGhost } from "./components/TrafficLightGhost";
 import { UpdateNotice } from "./components/UpdateNotice";
+import { UsageNudge } from "./components/UsageNudge";
 import { WebConsentDialog } from "./components/WebConsentDialog";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowControls } from "./components/WindowControls";
@@ -28,6 +31,7 @@ import { FirstLaunchUpdate } from "./components/FirstLaunchUpdate";
 import { desktopMessages } from "./lib/desktopMessages";
 import { setThemePreference, useTheme } from "./lib/theme";
 import { isMac, MAC_TRAFFIC_LIGHT_INSET_CLASS, useFullScreen } from "./lib/window-chrome";
+import { announcementKey, formatDollars, nudgeKey, parseAnnouncements, readDismissed, trialMilestone, visibleAnnouncement, writeDismissed } from "./notices";
 import { useDesktopUpdates } from "./useDesktopUpdates";
 import { useChatFileDrop } from "./useChatFileDrop";
 import { useComposerMode } from "./useComposerMode";
@@ -137,6 +141,130 @@ export function App() {
   const preparation = threadPreparation?.accountId === billingAccountId
     && threadPreparation?.runtimeId === agentState.runtimeInstanceId
     && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
+
+  // Operator announcements (outages/warnings/news) and free-trial usage nudges (20% / 80%).
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [dismissedNotices, setDismissedNotices] = useState<Set<string>>(() => new Set());
+  const [creditSummaryState, setCreditSummaryState] = useState<{ key: string; summary: CreditBalanceSummary | null } | null>(null);
+  const [planFrom, setPlanFrom] = useState<string>();
+  const noticeOwner = billingAccountId ?? "signed-out";
+  useEffect(() => { setDismissedNotices(readDismissed(noticeOwner)); }, [noticeOwner]);
+  useEffect(() => { setCreditSummaryState(null); setPlanFrom(undefined); }, [billingAccountId]);
+  const dismissNotice = useCallback((key: string) => {
+    setDismissedNotices((previous) => {
+      const next = new Set(previous);
+      next.add(key);
+      writeDismissed(noticeOwner, next);
+      return next;
+    });
+  }, [noticeOwner]);
+  useEffect(() => {
+    const fetchAnnouncements = window.axiomDesktop?.agent.announcements;
+    if (!fetchAnnouncements) return;
+    let alive = true;
+    let lastFetchedAt = 0;
+    const poll = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastFetchedAt < 60_000) return;
+      lastFetchedAt = now;
+      try {
+        const parsed = parseAnnouncements(await fetchAnnouncements());
+        if (alive && parsed !== null) setAnnouncements(parsed);
+      } catch {
+        // Outage/status polling fails silently so offline or degraded networks never break chat.
+      }
+    };
+    void poll(true);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void poll(true);
+    }, 5 * 60_000);
+    const onFocus = () => {
+      if (!document.hidden) void poll(false);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      alive = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
+  const wasStreamingRef = useRef(false);
+  useEffect(() => {
+    const wasStreaming = wasStreamingRef.current;
+    wasStreamingRef.current = isStreaming;
+    if (wasStreaming && !isStreaming && agentState.connected && agentState.account?.state === "valid") {
+      void refreshBilling();
+    }
+  }, [isStreaming, agentState.connected, agentState.account?.state, refreshBilling]);
+  const hasCreditBilling = typeof window !== "undefined" && Boolean(window.axiomDesktop?.agent.creditBilling);
+  const candidateMilestone = !accountPreparing && agentState.account?.state === "valid"
+    ? trialMilestone(agentState.billing, agentState.billing?.trialGrantedMicrousd)
+    : null;
+  const creditCheckKey = billingAccountId && agentState.billing
+    ? `${billingAccountId}:${agentState.billing.revision}`
+    : null;
+  const creditSummaryChecked = !hasCreditBilling || (creditCheckKey !== null && creditSummaryState?.key === creditCheckKey);
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (!api || !billingAccountId || !agentState.connected || !candidateMilestone || !creditCheckKey) return;
+    if (dismissedNotices.has(nudgeKey(candidateMilestone)) || creditSummaryState?.key === creditCheckKey) return;
+    let alive = true;
+    void api({ kind: "summary" }, billingAccountId)
+      .then((response) => {
+        if (!alive) return;
+        const summary = response.result.kind === "summary"
+          ? ((response.result.value as CreditBalanceSummary | null | undefined) ?? null)
+          : null;
+        setCreditSummaryState({ key: creditCheckKey, summary });
+      })
+      .catch((error: unknown) => {
+        if (!alive) return;
+        if (error instanceof Error && /Restart Axiom with the updated native app/.test(error.message)) {
+          setCreditSummaryState({ key: creditCheckKey, summary: null });
+        }
+      });
+    return () => { alive = false; };
+  }, [billingAccountId, agentState.connected, candidateMilestone, creditCheckKey, dismissedNotices, creditSummaryState?.key]);
+  const milestone = creditSummaryChecked && !accountPreparing && agentState.account?.state === "valid"
+    ? trialMilestone(
+        agentState.billing,
+        agentState.billing?.trialGrantedMicrousd,
+        creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null,
+      )
+    : null;
+  const shownNudge = milestone && !dismissedNotices.has(nudgeKey(milestone)) ? milestone : null;
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (shownNudge !== "trial-early" || planFrom || !billingAccountId || !agentState.connected || !api) return;
+    let alive = true;
+    void api({ kind: "plans" }, billingAccountId)
+      .then((response) => {
+        if (!alive || response.result.kind !== "plans") return;
+        const plans = response.result.value.plans ?? [];
+        const cents = Math.min(...plans.map((plan) => plan.amount_cents).filter(Number.isSafeInteger));
+        if (Number.isFinite(cents)) setPlanFrom(formatDollars(cents * 10_000));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [shownNudge, planFrom, billingAccountId, agentState.connected]);
+  const announcement = !accountPreparing ? visibleAnnouncement(announcements, dismissedNotices) : null;
+  const usageNotice = shownNudge ? (
+    <UsageNudge
+      key={shownNudge}
+      milestone={shownNudge}
+      planFrom={planFrom}
+      trialRemaining={agentState.billing ? formatDollars(agentState.billing.trialMicrousd) : undefined}
+      onSeePlans={() => {
+        dismissNotice(nudgeKey(shownNudge));
+        accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAccountScreen("balance");
+      }}
+      onDismiss={() => dismissNotice(nudgeKey(shownNudge))}
+    />
+  ) : null;
+
   const errorNotice = uiError ? { source: "ui", text: uiError }
     : webAccess.error ? { source: "web", text: webAccess.error }
     : agentState.error ? { source: "agent", text: agentState.error }
@@ -382,8 +510,16 @@ export function App() {
             </div>
           </header>
 
+          {announcement ? (
+            <AnnouncementBanner
+              key={announcementKey(announcement)}
+              announcement={announcement}
+              onDismiss={() => dismissNotice(announcementKey(announcement))}
+            />
+          ) : null}
+
           {signInState.kind !== "closed" && !agentState.account?.preparationPhase ? (
-            <div className="mx-5 mb-2 mt-12 shrink-0">
+            <div className={`mx-5 mb-2 shrink-0 ${announcement ? "mt-2" : "mt-12"}`}>
               <SignInStatus state={signInState} onCancel={cancelNativeSignIn} onRetry={openSignIn} />
             </div>
           ) : null}
@@ -423,6 +559,7 @@ export function App() {
                   accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
                   setAccountScreen("balance");
                 } : undefined}
+                usageNotice={usageNotice}
                 agentControl={agentControl}
                 queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
@@ -496,6 +633,7 @@ export function App() {
                 signInActive={signInState.kind !== "closed" && !agentState.account?.preparationPhase}
                 onSignIn={openSignIn}
                 onRefreshAccount={refreshAccount}
+                usageNotice={usageNotice}
                 onOpenSettings={trigger => {
                   accountScreenReturnFocus.current = trigger;
                   setSettingsCategory("account");

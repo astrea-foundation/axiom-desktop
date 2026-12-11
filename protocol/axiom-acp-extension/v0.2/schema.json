@@ -3276,6 +3276,14 @@
           "format": "uint64",
           "minimum": 0
         },
+        "trialGrantedMicrousd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "paidMicrousd": {
           "type": "integer",
           "format": "int64"

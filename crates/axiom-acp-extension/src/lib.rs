@@ -863,6 +863,8 @@ pub struct BillingStatus {
     pub available_microusd: i64,
     pub ledger_sequence: u64,
     pub trial_microusd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_granted_microusd: Option<u64>,
     pub paid_microusd: i64,
     #[serde(default)]
     pub payment_review_required: bool,

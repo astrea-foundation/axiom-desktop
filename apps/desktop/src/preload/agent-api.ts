@@ -111,6 +111,7 @@ export interface AgentApi {
   nativeLoginComplete: (loginId: string) => Promise<AccountStatusResponse>;
   nativeLoginCancel: (loginId: string) => Promise<AccountStatusResponse>;
   openAccountPortal: (section?: "subscriptions") => Promise<void>;
+  announcements?: () => Promise<unknown>;
   logout: () => Promise<AccountStatusResponse>;
   prewarmSecurity: (modelId: string) => Promise<VerifySecurityResponse>;
   ensureSecurity: (sessionId: string) => Promise<VerifySecurityResponse>;
@@ -314,6 +315,7 @@ export const agentApi: AgentApi = {
   nativeLoginComplete: (loginId) => invoke("native-login-complete", loginId),
   nativeLoginCancel: (loginId) => invoke("native-login-cancel", loginId),
   openAccountPortal: (section) => invoke("account-open", section),
+  announcements: () => invoke("announcements"),
   logout: () => invoke("logout"),
   prewarmSecurity: (modelId) => invoke("security-prewarm", modelId),
   ensureSecurity: (sessionId) => invoke("security-ensure", sessionId),

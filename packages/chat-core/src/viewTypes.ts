@@ -229,6 +229,7 @@ export interface BillingStatus {
   availableMicrousd: number;
   ledgerSequence: number;
   trialMicrousd: number;
+  trialGrantedMicrousd?: number | null;
   paidMicrousd: number;
   paymentReviewRequired?: boolean;
   currency: string;
