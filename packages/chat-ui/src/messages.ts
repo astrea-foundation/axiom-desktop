@@ -38,7 +38,7 @@ const messages = {
   "sidebar.close": { en: "Close sidebar", ja: "サイドバーを閉じる" },
   "sidebar.collapse": { en: "Collapse sidebar", ja: "サイドバーを閉じる" },
   "sidebar.newThread": { en: "New thread", ja: "新しいチャット" },
-  "sidebar.composerMode": { en: "Composer mode", ja: "コンポーザーモード" },
+  "sidebar.composerMode": { en: "Composer", ja: "コンポーザー" },
   "sidebar.composerModeHint": { en: "Create images and videos", ja: "画像や動画を作成" },
   "sidebar.newFolder": { en: "New folder", ja: "新しいフォルダー" },
   "sidebar.search": { en: "Search threads", ja: "チャットを検索" },

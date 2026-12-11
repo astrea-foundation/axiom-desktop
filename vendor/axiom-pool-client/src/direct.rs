@@ -51,6 +51,8 @@ pub struct DirectConfig {
     pub video_generation: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_multi_aspect: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_presets: Vec<axiom_pool_protocol::video::VideoPreset>,
 }
 
 fn default_chat() -> bool {
@@ -69,6 +71,20 @@ pub struct AccountAuthority {
 }
 
 impl DirectConfig {
+    pub fn effective_video_presets(&self) -> Vec<axiom_pool_protocol::video::VideoPreset> {
+        axiom_pool_protocol::video::VideoPreset::effective(
+            self.video_generation,
+            self.video_multi_aspect,
+            &self.video_presets,
+        )
+    }
+
+    pub fn supports_video_preset(&self, preset: axiom_pool_protocol::video::VideoPreset) -> bool {
+        self.video_generation
+            && (preset == axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1
+                || self.effective_video_presets().contains(&preset))
+    }
+
     /// Verify a publisher-signed direct client config update against this
     /// installed config's pinned offline publisher key, account authority and
     /// policy sequence floor, returning the parsed document and merged config.
@@ -116,6 +132,7 @@ impl DirectConfig {
         updated.image_generation = parsed.image_generation;
         updated.video_generation = parsed.video_generation;
         updated.video_multi_aspect = parsed.video_multi_aspect;
+        updated.video_presets = parsed.video_presets.clone();
         updated.account = Some(AccountAuthority {
             origin: installed_account.origin.clone(),
             issuer_key: installed_account.issuer_key.clone(),
@@ -369,10 +386,11 @@ async fn admit(
 
 impl DirectClient {
     pub fn validate_config(config: &DirectConfig) -> Result<()> {
-        ensure!(
-            !config.video_multi_aspect || config.video_generation,
-            "video presets require video generation"
-        );
+        axiom_pool_protocol::video::VideoPreset::validate_configured(
+            config.video_generation,
+            config.video_multi_aspect,
+            &config.video_presets,
+        )?;
         axiom_pool_protocol::origin(&config.origin, false)?;
         axiom_pool_protocol::hex_bytes(&config.model_manifest, 32)?;
         if let Some(account) = &config.account {
@@ -835,9 +853,8 @@ impl DirectClient {
         let video_operation = operation == Operation::Video;
         if let Input::Video { preset, .. } = &input {
             ensure!(
-                *preset == axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1
-                    || self.config.video_multi_aspect,
-                "five-second video presets unavailable on this worker"
+                self.config.supports_video_preset(*preset),
+                "requested video preset unavailable on this worker"
             );
         }
         let image_operation = operation == Operation::Image;
@@ -1589,6 +1606,7 @@ mod tests {
             image_generation: true,
             video_generation: true,
             video_multi_aspect: true,
+            video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
         };
         let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();
@@ -1597,7 +1615,12 @@ mod tests {
         assert_eq!(updated.connect_ip, None);
         assert_eq!(updated.model_manifest, "98".repeat(32));
         assert!(!updated.chat && !updated.vision && !updated.tools);
-        assert!(updated.image_generation && updated.video_generation && updated.video_multi_aspect);
+        assert!(
+            updated.image_generation
+                && updated.video_generation
+                && updated.video_multi_aspect
+                && updated.video_presets == axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND
+        );
         assert_eq!(updated.verifier.binary, base.verifier.binary);
         assert_eq!(updated.verifier.binary_sha256, base.verifier.binary_sha256);
         assert_eq!(updated.verifier.publisher_key, base.verifier.publisher_key);

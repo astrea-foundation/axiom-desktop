@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { chatTranslator, type ChatTranslator } from "./messages";
 import { useChatLocale } from "./ChatLocale";
-import { ChevronUp, LoaderCircle, LogIn, LogOut, Settings, WalletCards } from "lucide-react";
+import { ChevronUp, LoaderCircle, LogIn, LogOut, Settings, Shield, WalletCards } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { BillingStatus } from "@axiom/chat-core/viewTypes";
@@ -19,6 +19,7 @@ export interface AccountMenuProps {
   onLogout: () => void;
   onOpenSettings: (trigger: HTMLElement) => void;
   onOpenBalance: (trigger: HTMLElement) => void;
+  onOpenProxy?: (trigger: HTMLElement) => void;
 }
 
 /**
@@ -31,7 +32,7 @@ export function balanceLabel(billing: BillingStatus, t: ChatTranslator = chatTra
     ? t("account.creditBalance", { credits: creditAmount(billing.credits.allowance.remaining_units), dollars }) : dollars;
 }
 
-export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance }: AccountMenuProps) {
+export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance, onOpenProxy }: AccountMenuProps) {
   const { t } = useChatLocale();
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState<"loading" | "ready" | "failed">("ready");
@@ -118,6 +119,11 @@ export function AccountMenu({ account, accountId, billing, connected, onRefreshB
       <button type="button" role="menuitem" aria-disabled={account.kind === "starting" || undefined} className={`${itemClass} aria-disabled:opacity-50`} onClick={() => { if (account.kind === "starting") return; restore(); onOpenBalance(trigger.current!); }}>
         <WalletCards size={15} className="shrink-0" aria-hidden="true" /><span>{t("account.billing")}</span><span className="ml-auto text-[12px] tabular-nums text-[var(--color-text-tertiary)]">{balance}</span>
       </button>
+      {onOpenProxy ? (
+        <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onOpenProxy(trigger.current!); }}>
+          <Shield size={15} className="shrink-0" aria-hidden="true" /><span>{t("sidebar.proxy")}</span>
+        </button>
+      ) : null}
       {account.kind === "valid" ? <>
         <div className="mx-2 my-1 h-px bg-[var(--color-border)]" />
         <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onLogout(); }}><LogOut size={15} aria-hidden="true" />{t("account.logOut")}</button>

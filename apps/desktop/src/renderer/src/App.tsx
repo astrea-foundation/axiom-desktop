@@ -88,10 +88,9 @@ export function App() {
 
   useTheme();
 
-  const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | null>(null);
+  const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | "proxy" | null>(null);
   const accountScreenOpen = accountScreen !== null;
   const accountScreenReturnFocus = useRef<HTMLElement | null>(null);
-  const [proxyInspecting, setProxyInspecting] = useState(false);
   // Composer mode takes the whole window: the sidebar slides away and the chat underneath keeps its place.
   const [composerMode, setComposerMode] = useState(false);
   const [composerMounted, setComposerMounted] = useState(false);
@@ -114,7 +113,7 @@ export function App() {
   const [uiError, setUiError] = useState<string | null>(null);
   const { agentState, errorRevision, connectionContext } = useDesktopState(setUiError);
   const navigation = useConversationNavigation();
-  const { surface, setSurface, activeThreadId, cancelThreadPreparation } = navigation;
+  const { surface, activeThreadId } = navigation;
   const catalog = useModelCatalog(agentState, navigation, setUiError);
   const { models, unavailableModels, modelId, effectiveReasoningEffort, modelCatalogError, modelStatusLabel, updateSettings } = catalog;
   const closeAccountScreen = useCallback(() => setAccountScreen(null), []);
@@ -254,22 +253,24 @@ export function App() {
   }, [agentAccountScope]);
 
   const showProxy = useCallback(() => {
-    cancelThreadPreparation();
-    setProxyInspecting(false);
-    setSurface("proxy");
-  }, [cancelThreadPreparation]);
+    setAccountScreen("proxy");
+  }, []);
 
   useEffect(() => {
     window.__axiomDemo = {
       setTheme: (theme) => setThemePreference(theme, { persist: false }),
       setSidebar: setSidebarOpen,
       showSettings: (open) => setAccountScreen(open ? "settings" : null),
-      showWelcome,
+      showWelcome: () => {
+        setAccountScreen(null);
+        showWelcome();
+      },
       openModelPicker: () => {
         document.querySelector<HTMLButtonElement>('[data-model-picker-trigger]')?.click();
       },
       showProxy,
       showFolder: () => {
+        setAccountScreen(null);
         for (const folder of folders) {
           if (folder.collapsed) void window.axiomDesktop?.agent.setCollectionCollapsed(folder.id, false);
         }
@@ -277,6 +278,7 @@ export function App() {
         if (first) void loadThread(first.id);
       },
       showThread: (id) => {
+        setAccountScreen(null);
         const target = id && threads.some((thread) => thread.id === id) ? id : threads[0]?.id;
         if (target) void loadThread(target);
       },
@@ -302,11 +304,9 @@ export function App() {
     return () => { delete window.__axiomDemo; };
   }, [folders, loadThread, showProxy, showWelcome, threads]);
 
-  const title = composerMode ? t("composerMode.title") : surface === "proxy"
-    ? (proxyInspecting ? copy.attestation : t("sidebar.proxy"))
-    : surface === "welcome" || !activeThread
-      ? t("sidebar.newThread")
-      : activeThread.title;
+  const title = surface === "welcome" || !activeThread
+    ? t("sidebar.newThread")
+    : activeThread.title;
 
   const runCollectionIntent = (intent: Promise<unknown> | undefined) => {
     void intent?.catch((error: unknown) => {
@@ -363,12 +363,15 @@ export function App() {
           folders={folders}
           threads={threads}
           activeThreadId={surface === "thread" ? activeThreadId : null}
-          proxyActive={surface === "proxy"}
+          proxyActive={accountScreen === "proxy"}
           welcomeActive={surface === "welcome"}
           onOpenComposer={() => switchComposerMode(true)}
           onCollapse={() => setSidebarOpen(false)}
           onNewChat={showWelcome}
-          onOpenProxy={showProxy}
+          onOpenProxy={(trigger) => {
+            accountScreenReturnFocus.current = trigger;
+            setAccountScreen("proxy");
+          }}
           onSelectThread={(id) => void loadThread(id)}
           onCreateFolder={() => runCollectionIntent(
             window.axiomDesktop?.agent.createCollection("Untitled folder"),
@@ -447,7 +450,7 @@ export function App() {
             {composerMode ? <BackToChatButton onClick={() => switchComposerMode(false)} className="no-drag mr-2" />
               : !sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} data-sidebar-open className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 text-[13px] font-medium tracking-tight">
-              <OverflowTitle text={title} />
+              {!composerMode ? <OverflowTitle text={title} /> : null}
               {!composerMode && surface === "thread" && activeThread?.folderId ? (() => {
                 const folder = folders.find((entry) => entry.id === activeThread.folderId);
                 return folder ? (
@@ -535,7 +538,7 @@ export function App() {
                 />
               </div>
             ) : null}
-            {composerMode && !accountPreparing ? null : !accountPreparing && surface === "proxy" ? <ProxyView accountId={agentState.connected ? billingAccountId : null} runtimeId={agentState.runtimeInstanceId} onInspecting={setProxyInspecting} /> : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
+            {composerMode && !accountPreparing ? null : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
               <ChatView
                 preparation={preparation}
                 attachmentPreviews={conversations.attachmentPreviews}
@@ -686,6 +689,13 @@ export function App() {
           billing={agentState.billing}
           onRefreshBilling={refreshBilling}
           onLogin={openSignIn}
+        />
+      ) : null}
+      {accountScreen === "proxy" ? (
+        <ProxyView
+          onClose={closeAccountScreen}
+          accountId={agentState.connected ? billingAccountId : null}
+          runtimeId={agentState.runtimeInstanceId}
         />
       ) : null}
     </div>

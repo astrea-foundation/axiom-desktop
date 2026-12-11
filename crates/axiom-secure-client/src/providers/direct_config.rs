@@ -251,7 +251,7 @@ impl SharedDirectConfig {
 }
 
 #[must_use]
-pub(crate) fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
+pub fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
     let image_price = cfg.account.as_ref().map(|a| &a.image_price).filter(|p| {
         p.currency == "USD" && p.image_microusd_per_megapixel_step == 0 && p.request_microusd > 0
     });
@@ -264,11 +264,7 @@ pub(crate) fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
             .then(|| image_price.map(|p| p.request_microusd))
             .flatten(),
         video_generation: cfg.video_generation,
-        video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
-            cfg.video_generation,
-            cfg.video_multi_aspect,
-        )
-        .to_vec(),
+        video_aspect_ratios: super::direct::video_aspect_ratios_for_config(cfg),
         video_price_microusd: cfg
             .video_generation
             .then(|| video_price.map(|p| p.request_microusd))
@@ -587,6 +583,7 @@ mod tests {
             image_generation: true,
             video_generation: true,
             video_multi_aspect: true,
+            video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
         };
         let signed = sign(&doc, key, DIRECT_CONFIG_DOMAIN).unwrap();
         serde_json::to_string(&signed).unwrap()
@@ -688,12 +685,12 @@ mod tests {
         assert!(!caps.chat && caps.image_generation && caps.video_generation);
         assert_eq!(
             caps.video_aspect_ratios,
-            axiom_inference::VideoAspectRatio::available(true, true)
+            axiom_inference::VideoAspectRatio::ALL_FIVE_SECOND
         );
         assert_eq!(caps.video_price_microusd, Some(250_000));
         let video_policy = client.video_planning_policy().unwrap();
         assert_eq!(video_policy.frames, 120);
-        assert_eq!(video_policy.aspect_ratios().len(), 3);
+        assert_eq!(video_policy.aspect_ratios().len(), 7);
         assert_eq!(video_policy.price_microusd, Some(250_000));
 
         // 3. Restarting a client recovers persisted sequence=1 without network contact.

@@ -484,34 +484,7 @@ impl InferenceProvider for SecureAxiomProvider {
         if let Some(shared) = &self.config.shared_direct_config {
             shared.capabilities()
         } else if let Some(direct) = &self.config.direct {
-            let image_price = direct.account.as_ref().map(|a| &a.image_price).filter(|p| {
-                p.currency == "USD"
-                    && p.image_microusd_per_megapixel_step == 0
-                    && p.request_microusd > 0
-            });
-            let video_price = direct.account.as_ref().and_then(|a| a.video_price.as_ref());
-            axiom_inference::DirectMediaCapabilities {
-                chat: direct.chat,
-                image_generation: direct.image_generation,
-                image_price_microusd: direct
-                    .image_generation
-                    .then(|| image_price.map(|p| p.request_microusd))
-                    .flatten(),
-                video_generation: direct.video_generation,
-                video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
-                    direct.video_generation,
-                    direct.video_multi_aspect,
-                )
-                .to_vec(),
-                video_price_microusd: direct
-                    .video_generation
-                    .then(|| video_price.map(|p| p.request_microusd))
-                    .flatten(),
-                video_price_version: direct
-                    .video_generation
-                    .then(|| video_price.map(|p| p.version.clone()))
-                    .flatten(),
-            }
+            axiom_secure_client::direct_capabilities_of(direct)
         } else {
             axiom_inference::DirectMediaCapabilities::default()
         }

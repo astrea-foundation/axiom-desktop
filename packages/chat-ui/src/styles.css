@@ -2046,13 +2046,15 @@ input {
 
 /* "Back to chat" sits in the stage header where the sidebar toggle would be. */
 .cm-exit {
-  position: relative; display: inline-flex; flex-shrink: 0; align-items: center; gap: 7px;
-  height: 30px; padding: 0 12px 0 10px; border: 0; border-radius: 999px;
+  position: relative; display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px;
+  height: 30px; padding: 0 12px 0 9px; border: 0; border-radius: 999px;
   background: var(--wash-chip); color: var(--color-text-secondary);
   font-size: 13px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
   transition: background-color 180ms, color 180ms;
 }
+.cm-exit svg { transition: transform 180ms var(--ease-out-expo); }
 .cm-exit:hover { background: var(--wash-chip-hover); color: var(--color-text-primary); }
+.cm-exit:hover svg { transform: translateX(-2px); }
 .cm-exit:focus-visible { outline: 2px solid var(--link-accent); outline-offset: 2px; }
 
 @media (hover: none) {

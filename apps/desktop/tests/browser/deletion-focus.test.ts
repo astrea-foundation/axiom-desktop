@@ -3446,7 +3446,12 @@ test("proxy view follows native state and sends start, restart, stop and clipboa
         copyToken: async (account: string, runtime: string) => { calls.push(["copyToken", account, runtime]); },
       };
     });
-    await page.getByRole("button", { name: "Proxy", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "Proxy", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Account menu", exact: true }).click();
+    const items = await page.getByRole("menuitem").allInnerTexts();
+    assert.ok(items.findIndex(text => /^Billing\b/.test(text)) < items.findIndex(text => text.trim() === "Proxy"));
+    await page.getByRole("menuitem", { name: "Proxy", exact: true }).click();
+    await page.getByRole("heading", { name: "Proxy", exact: true }).waitFor();
     await page.getByText("Stopped", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Copy token", exact: true }).isDisabled(), true);
     assert.doesNotMatch(await page.locator("body").innerText(), /12\.4k|axiom-local/);
@@ -3462,12 +3467,16 @@ test("proxy view follows native state and sends start, restart, stop and clipboa
       await page.getByRole("heading", { name: "Attestation", exact: true }).waitFor();
       assert.doesNotMatch(await page.locator("body").innerText(), /Response receipt|verified completion|Reply verified|Reply incomplete/);
       await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page.getByRole("heading", { name: "Proxy", exact: true }).waitFor();
     }
     await page.getByRole("textbox", { name: "Port", exact: true }).fill("8585");
     await page.getByRole("button", { name: "Restart proxy", exact: true }).click();
     await page.getByText("http://127.0.0.1:8585/v1", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop proxy", exact: true }).click();
     await page.getByText("Stopped", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("heading", { name: "Proxy", exact: true }).waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Account menu");
     assert.deepEqual(await page.evaluate(() => (window as any).__proxyCalls), [
       ["start", 8484, "test-account", "test-runtime"], ["copyToken", "test-account", "test-runtime"],
       ["start", 8585, "test-account", "test-runtime"], ["stop"],

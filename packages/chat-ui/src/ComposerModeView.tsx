@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -10,7 +11,6 @@ import {
   ImageIcon,
   ImagePlus,
   LoaderCircle,
-  MessageSquare,
   Play,
   Plus,
   Search,
@@ -48,7 +48,7 @@ export type MediaKind = "image" | "video";
 /** The ratios the image tool accepts today. */
 export const COMPOSER_IMAGE_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1", "9:21", "21:9"] as const;
 /** The ratios the video tool accepts today. */
-export const COMPOSER_VIDEO_ASPECT_RATIOS = ["1:1", "16:9", "9:16"] as const;
+export const COMPOSER_VIDEO_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"] as const;
 
 /** Image references are optional; video needs one or two. */
 const REFERENCE_LIMITS: Record<MediaKind, { min: number; max: number }> = {
@@ -995,7 +995,7 @@ export function BackToChatButton({ onClick, className }: { onClick: () => void; 
   const { t } = useChatLocale();
   return (
     <button type="button" className={className ? `cm-exit ${className}` : "cm-exit"} onClick={onClick} data-composer-mode-exit>
-      <MessageSquare size={14} aria-hidden="true" />
+      <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
       <span>{t("composerMode.backToChat")}</span>
     </button>
   );

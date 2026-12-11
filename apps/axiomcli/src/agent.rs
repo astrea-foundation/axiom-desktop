@@ -2400,11 +2400,7 @@ impl TurnRunner for AgentEngine {
                 policy
                     .aspect_ratios()
                     .iter()
-                    .map(|ratio| match ratio {
-                        axiom_inference::VideoAspectRatio::Square => "1:1".to_owned(),
-                        axiom_inference::VideoAspectRatio::Landscape => "16:9".to_owned(),
-                        axiom_inference::VideoAspectRatio::Portrait => "9:16".to_owned(),
-                    })
+                    .map(|ratio| ratio.as_str().to_owned())
                     .collect()
             })
             .unwrap_or_default();

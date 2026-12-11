@@ -31,7 +31,7 @@ export function proofState(session: ClientSessionState, modelId: string, now: nu
 export const proofLabels: Record<ProofState, string> = {
   idle: "Idle",
   degraded: "Privacy updates needed", outdated: "Privacy updates required",
-  verified: "Privacy verified", verifying: "Verifying privacy", failed: "Paused for privacy",
+  verified: "Privacy verified", verifying: "Verifying privacy", failed: "Unable to verify privacy",
   expired: "Report needs refresh", unavailable: "Proof unavailable", unverified: "Verify privacy", development: "Unattested dev",
 };
 

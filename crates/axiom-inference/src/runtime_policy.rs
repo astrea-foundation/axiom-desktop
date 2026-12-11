@@ -220,9 +220,54 @@ pub enum VideoAspectRatio {
     Landscape,
     #[serde(rename = "9:16")]
     Portrait,
+    #[serde(rename = "4:3")]
+    FourThree,
+    #[serde(rename = "3:4")]
+    ThreeFour,
+    #[serde(rename = "3:2")]
+    ThreeTwo,
+    #[serde(rename = "2:3")]
+    TwoThree,
 }
 
 impl VideoAspectRatio {
+    /// All qualified five-second video aspect ratios supported by this client.
+    pub const ALL_FIVE_SECOND: &'static [Self] = &[
+        Self::Square,
+        Self::Landscape,
+        Self::Portrait,
+        Self::FourThree,
+        Self::ThreeFour,
+        Self::ThreeTwo,
+        Self::TwoThree,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Square => "1:1",
+            Self::Landscape => "16:9",
+            Self::Portrait => "9:16",
+            Self::FourThree => "4:3",
+            Self::ThreeFour => "3:4",
+            Self::ThreeTwo => "3:2",
+            Self::TwoThree => "2:3",
+        }
+    }
+
+    #[must_use]
+    pub const fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Square => (768, 768),
+            Self::Landscape => (1024, 576),
+            Self::Portrait => (576, 1024),
+            Self::FourThree => (896, 672),
+            Self::ThreeFour => (672, 896),
+            Self::ThreeTwo => (960, 640),
+            Self::TwoThree => (640, 960),
+        }
+    }
+
     #[must_use]
     pub fn available(video_enabled: bool, multi_aspect: bool) -> &'static [Self] {
         match (video_enabled, multi_aspect) {
@@ -242,6 +287,8 @@ pub struct VideoRuntimePolicy {
     pub frames: u32,
     pub fps: u32,
     pub max_references: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aspect_ratios: Vec<VideoAspectRatio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_microusd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,6 +304,7 @@ impl Default for VideoRuntimePolicy {
             frames: 124,
             fps: 24,
             max_references: 2,
+            aspect_ratios: Vec::new(),
             price_microusd: None,
             price_version: None,
         }
@@ -274,8 +322,12 @@ impl VideoRuntimePolicy {
     }
 
     #[must_use]
-    pub fn aspect_ratios(&self) -> &'static [VideoAspectRatio] {
-        VideoAspectRatio::available(true, self.preset == "h3-ref2va-1x1-5s-v2")
+    pub fn aspect_ratios(&self) -> &[VideoAspectRatio] {
+        if !self.aspect_ratios.is_empty() {
+            &self.aspect_ratios
+        } else {
+            VideoAspectRatio::available(true, self.preset == "h3-ref2va-1x1-5s-v2")
+        }
     }
 
     /// Exact whole-second duration advertised by this worker, when available.
@@ -297,6 +349,20 @@ impl VideoRuntimePolicy {
             || self.max_references != 2
         {
             return Err(bad);
+        }
+        if !self.aspect_ratios.is_empty() {
+            if !self.aspect_ratios.contains(&VideoAspectRatio::Square) {
+                return Err(bad);
+            }
+            if self.preset == "h3-ref2va-768-v1" && self.aspect_ratios != [VideoAspectRatio::Square]
+            {
+                return Err(bad);
+            }
+            for (index, ratio) in self.aspect_ratios.iter().enumerate() {
+                if self.aspect_ratios[..index].contains(ratio) {
+                    return Err(bad);
+                }
+            }
         }
         Ok(())
     }
