@@ -3,19 +3,19 @@
   "canonical_repository": "https://github.com/astrea-foundation/axiom-inference",
   "package": "axiom-pool-protocol",
   "files": {
-    "Cargo.toml": "794b301e13a2d0d0934255644f771fec524f5ea201e553a2ea6b7be050363963",
-    "src/authorization.rs": "7e8b9b264a1491da53c1bb02c8d844277609ce25a8fd237bb76be1e7f94f92f3",
-    "src/crypto.rs": "44d631ed676328601e0cd43a9bdec6b4af6faf33d61626cdca16615f0a12e107",
-    "src/direct_config.rs": "4ae8919f263084ed7f680b633bdbf349adfd2082bf9203cb453ce621629231e7",
+    "Cargo.toml": "2e324159cefa3e7848ace8d556476559e391b4cf4ef31875b022f15c03dfe763",
+    "src/authorization.rs": "a41ffb4730c393fb810be778fd633b7a6cbaa807a926c777ac6f5780bd1c106a",
+    "src/crypto.rs": "9bc5cf4fbd23af3218daae5b486631e14f009b3d788491c4661ccf0ff02f7820",
+    "src/direct_config.rs": "c1220f5c6673543d095ece95c7635a530edb853ef362c0ac2b884811b3ebf4ce",
     "src/frames.rs": "1bfc1fa9927965c0c0d337309a58e197b3170b481ef6013b5604ea57e15d8c92",
     "src/lib.rs": "af78eeebbdb50804f72612d7db327041d98fb43eda80ddaa8ca6f84097244f87",
     "src/pricing.rs": "5aff5c71081a6b196208278a2166d8203faef9dd154fea0359a74efdc9e0f4da",
     "src/strict.rs": "e1cee46660ae266bab4c4c1e96a3b5854f9601b68e09f97b9c2d368c2093e953",
     "src/test_support.rs": "b866fbb23082a7aae0ec43586d53945d2c5cdb5740456f9d6684e11f4c2da7ab",
     "src/tools.rs": "6698e2f818fdacf00befc5e3e20dc8efe2b254f3b8cbe2273df8c3564c06fd21",
-    "src/types.rs": "44acaa86f2c9600a614a25dda2b6fb72f0c5f4ea57b4297d6f43decc2e21e1c8",
-    "src/video.rs": "d5f5f2c4fcb7e4991611f4a8dffbe6c789fa7ab0bc5751f27cd632cf78f4d97c",
-    "src/vision.rs": "876108febd874801313296071ddb5779538f306ad7f5a48c2c25d38be532dfea",
+    "src/types.rs": "24d8bbf0c42fae2721ef9610166602a46f074f1a2d3262c3ab5e1acc5a9b06f9",
+    "src/video.rs": "615e0ad845b900326a07a85ab40cb3604e00fde0e36263c9260fc0f1c947659e",
+    "src/vision.rs": "e8ada38c2b2887a8362324a1d3cadc6c4b34a4c9269777f496c4974b626bbc62",
     "examples/generate_vectors.rs": "574e4cfdbec81f69484b922d2b3d0acf21c61ba3f7894216e302f79812c13fdb"
   }
 }

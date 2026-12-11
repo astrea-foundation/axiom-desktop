@@ -226,6 +226,36 @@ test("tool failure summaries distinguish cancellation, consent, and account/sear
   assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Sign in to Axiom again to use web search." }] }), "Sign in to Axiom again");
   assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Axiom web search is temporarily unavailable" }] }), "Search service unavailable");
   assert.equal(toolFailureReason({ ...fetch, content: [{ text: "Unknown error: Bearer confidential-value" }] }), "Couldn’t fetch page");
+  assert.equal(
+    toolFailureReason({
+      callId: "video-timeout",
+      name: "generate_video",
+      title: "generate_video",
+      kind: "other",
+      status: "failed",
+      content: [{
+        type: "text",
+        text: "Request upload timed out before AstreaAI could accept it. Your request did not complete; it was not replayed.",
+      }],
+      locations: [],
+    }),
+    "Request timed out",
+  );
+  assert.equal(
+    toolFailureReason({
+      callId: "image-timeout",
+      name: "generate",
+      title: "generate",
+      kind: "other",
+      status: "failed",
+      content: [{
+        type: "text",
+        text: "Request upload timed out before AstreaAI could accept it. Your request did not complete; it was not replayed.",
+      }],
+      locations: [],
+    }),
+    "Request timed out",
+  );
 });
 
 test("failed commands show their exit status and keep diagnostics behind the disclosure", () => {

@@ -207,6 +207,7 @@ impl<'a> RelayClient<'a> {
             response = client
                 .get(endpoint)
                 .header("Axiom-Video-Presets", "3")
+                .header("Axiom-Direct-Config-Version", "3")
                 .timeout(self.config.attestation_timeout)
                 .header(header::ACCEPT, "application/json")
                 .send() => response.map_err(|_| SecureClientError::new(

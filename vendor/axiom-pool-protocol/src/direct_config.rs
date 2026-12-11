@@ -51,6 +51,12 @@ pub struct DirectClientConfigDocument {
     /// When omitted, `video_multi_aspect: true` continues to imply 1:1, 16:9 and 9:16.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_presets: Vec<VideoPreset>,
+    /// The publisher qualified WebP image/video reference uploads on this worker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_webp: bool,
+    /// The publisher qualified raw binary (`application/octet-stream`) `/v1/exchange` uploads on this worker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary_exchange: bool,
 }
 
 impl DirectClientConfigDocument {
@@ -117,6 +123,10 @@ impl DirectClientConfigDocument {
             self.video_multi_aspect,
             &self.video_presets,
         )?;
+        ensure!(
+            !self.reference_webp || self.image_generation || self.video_generation,
+            "WebP references require image or video generation"
+        );
         if self.video_generation {
             let price = self.video_price.as_ref().context("video price required")?;
             price.validate()?;
@@ -199,7 +209,39 @@ mod tests {
             video_generation: true,
             video_multi_aspect: false,
             video_presets: Vec::new(),
+            reference_webp: false,
+            binary_exchange: false,
         }
+    }
+
+    #[test]
+    fn signed_media_config_v3_flags_are_optional_and_validated() {
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let pub_hex = hex::encode(signing.verifying_key().as_bytes());
+        let now = 1_800_000_000;
+        let base = media_doc(2, now - 10, Some(now + 3600));
+        let json = serde_json::to_value(&base).unwrap();
+        assert!(json.get("reference_webp").is_none());
+        assert!(json.get("binary_exchange").is_none());
+
+        let mut v3 = base;
+        v3.sequence = 3;
+        v3.reference_webp = true;
+        v3.binary_exchange = true;
+        let signed_v3 = sign(&v3, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert_eq!(
+            verify_direct_client_config(&signed_v3, &pub_hex, 3, now, false).unwrap(),
+            v3
+        );
+
+        let mut chat_only = v3;
+        chat_only.chat = true;
+        chat_only.chat_price = Some(sample_price("astreaai-chat-v1", 0));
+        chat_only.image_generation = false;
+        chat_only.video_generation = false;
+        chat_only.video_price = None;
+        let signed_bad = sign(&chat_only, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(verify_direct_client_config(&signed_bad, &pub_hex, 3, now, false).is_err());
     }
 
     #[test]

@@ -11,11 +11,15 @@ use axiom_inference::{
 };
 use axiom_pool_client::{
     attestation::VerifiedWorker,
-    direct::{CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions},
+    direct::{
+        CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions,
+        UploadExpired,
+    },
 };
 use axiom_pool_protocol::{
     frames::Rejection,
     types::{Input, Limits, Message},
+    vision::ReferenceFormat,
 };
 use std::{
     path::PathBuf,
@@ -25,7 +29,18 @@ use std::{
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> SecureClientError {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectOperation {
+    Chat,
+    Image,
+    Video,
+}
+
+fn exchange_error(
+    error: &anyhow::Error,
+    cancelled: bool,
+    operation: DirectOperation,
+) -> SecureClientError {
     if cancelled {
         return SecureClientError::cancelled();
     }
@@ -89,6 +104,17 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
             i64::try_from(now().saturating_add(2)).unwrap_or(i64::MAX),
         ));
     }
+    if error.is::<UploadExpired>() {
+        // The worker returned HTTP 403 after the upload elapsed past the proof
+        // or grant freshness window. Never claim inference was not started and
+        // never auto-replay at the transport boundary.
+        return SecureClientError::with_code(
+            axiom_inference::ProviderFailureKind::Transient,
+            crate::error::SecureErrorCode::StreamTimeout,
+            "Request upload timed out before AstreaAI could accept it. Your request did not complete; it was not replayed.",
+            false,
+        );
+    }
     if error.is::<ExchangeRejected>() {
         // The attested worker refused /v1/exchange at the HTTP boundary (for
         // example while quarantined, draining, or unleased). Never mislabel
@@ -96,10 +122,13 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
         return SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::ModelUnavailable,
             crate::error::SecureErrorCode::ModelUnavailable,
-            if image {
-                "AstreaAI media worker is currently unavailable. Your request did not complete; it was not replayed."
-            } else {
-                "AstreaAI worker is currently unavailable. Your request did not complete; it was not replayed."
+            match operation {
+                DirectOperation::Image | DirectOperation::Video => {
+                    "AstreaAI media worker is currently unavailable. Your request did not complete; it was not replayed."
+                }
+                DirectOperation::Chat => {
+                    "AstreaAI worker is currently unavailable. Your request did not complete; it was not replayed."
+                }
             },
             false,
         );
@@ -107,7 +136,7 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
     if let Some(refusal) = error.downcast_ref::<Rejection>() {
         // Only the request-bound encrypted refusal followed by clean EOF can
         // reach this type. A terminal error for the caller carries no replay permission.
-        if refusal.code == "CONTEXT_LENGTH_EXCEEDED" && !image {
+        if refusal.code == "CONTEXT_LENGTH_EXCEEDED" && operation == DirectOperation::Chat {
             return SecureClientError::with_code(
                 axiom_inference::ProviderFailureKind::InvalidRequest,
                 crate::error::SecureErrorCode::ContextLengthExceeded,
@@ -126,10 +155,16 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
                 .unwrap_or(i64::MAX),
         ));
     }
-    SecureClientError::attestation(if image {
-        "AstreaAI image response incomplete or unauthenticated; inference was not replayed"
-    } else {
-        "AstreaAI response incomplete or unauthenticated; inference was not replayed"
+    SecureClientError::attestation(match operation {
+        DirectOperation::Image => {
+            "AstreaAI image response incomplete or unauthenticated; inference was not replayed"
+        }
+        DirectOperation::Video => {
+            "AstreaAI video response incomplete or unauthenticated; inference was not replayed"
+        }
+        DirectOperation::Chat => {
+            "AstreaAI response incomplete or unauthenticated; inference was not replayed"
+        }
     })
 }
 
@@ -139,7 +174,7 @@ fn image_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     }
     error
         .downcast::<SecureClientError>()
-        .unwrap_or_else(|error| exchange_error(&error, false, true))
+        .unwrap_or_else(|error| exchange_error(&error, false, DirectOperation::Image))
 }
 
 pub const ID: &str = "axiom-direct";
@@ -156,7 +191,7 @@ fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     }
     error
         .downcast::<SecureClientError>()
-        .unwrap_or_else(|error| exchange_error(&error, false, true))
+        .unwrap_or_else(|error| exchange_error(&error, false, DirectOperation::Video))
 }
 
 async fn wait_for_image_capacity<T, F, Fut>(
@@ -869,21 +904,31 @@ impl DirectProvider {
         }
         let mut source_image_ids = Vec::new();
         let mut identities = std::collections::BTreeSet::new();
-        let mut references = Vec::new();
-        for (id, image) in request.references {
+        for (id, _) in request.references {
             if id.is_empty() || id.len() > 128 || !identities.insert(*id) {
                 return Err(SecureClientError::capability(
                     "invalid or duplicate local image ID",
                 ));
             }
+            source_image_ids.push((*id).to_owned());
+        }
+        let (cfg, client) = self.active_client().await?;
+        let reference_format = if cfg.reference_webp {
+            ReferenceFormat::Webp
+        } else {
+            ReferenceFormat::Png
+        };
+        let mut references = Vec::with_capacity(request.references.len());
+        for (_, image) in request.references {
             references.push(
-                axiom_pool_protocol::vision::InlineImage::from_reference_upload(
+                axiom_pool_protocol::vision::InlineImage::from_reference_upload_with(
                     &image.mime_type,
                     &image.data,
+                    axiom_pool_protocol::vision::MAX_REFERENCE_PIXELS,
+                    reference_format,
                 )
                 .map_err(|_| SecureClientError::capability("invalid image reference"))?,
             );
-            source_image_ids.push((*id).to_owned());
         }
         let input_image_pixels: u64 = references
             .iter()
@@ -899,7 +944,6 @@ impl DirectProvider {
             seed: rand_core::RngCore::next_u32(&mut rand_core::OsRng),
         };
         let input_bytes = request_input_budget(&input)?;
-        let (cfg, client) = self.active_client().await?;
         let logical_request_id = axiom_pool_protocol::random_id();
         let execute = |image_queue_deadline: Option<Instant>| {
             let cancel = &cancel;
@@ -1114,13 +1158,19 @@ impl DirectProvider {
             request.aspect_ratio,
             request.duration_seconds,
         )?;
+        let reference_format = if cfg.reference_webp {
+            ReferenceFormat::Webp
+        } else {
+            ReferenceFormat::Png
+        };
         let mut references = Vec::with_capacity(request.references.len());
         let mut source_image_ids = Vec::with_capacity(request.references.len());
         for (id, image) in request.references {
             references.push(
-                axiom_pool_protocol::vision::InlineImage::from_reference_upload(
+                axiom_pool_protocol::vision::InlineImage::from_video_reference_upload(
                     &image.mime_type,
                     &image.data,
+                    reference_format,
                 )
                 .map_err(|_| SecureClientError::capability("invalid video reference image"))?,
             );
@@ -1697,7 +1747,7 @@ impl SecureProvider for DirectProvider {
                 .downcast_ref::<axiom_pool_client::direct::CapacityUnavailable>()
                 .is_some()
             {
-                exchange_error(&error, false, false)
+                exchange_error(&error, false, DirectOperation::Chat)
             } else {
                 SecureClientError::attestation(
                     "AstreaAI workload attestation failed; no message was sent",
@@ -1918,7 +1968,7 @@ impl Session {
             .await
             .map_err(|error| {
                 tracing::warn!(detail = %error, "direct attested exchange failed");
-                exchange_error(&error, cancel.is_cancelled(), false)
+                exchange_error(&error, cancel.is_cancelled(), DirectOperation::Chat)
             })?;
         if !self.policy.is_valid_at(now()) {
             return Err(SecureClientError::attestation(
@@ -2376,23 +2426,23 @@ mod tests {
             code: "WORKER_BUSY".into(),
             retry_after_secs: 2,
         });
-        let busy = exchange_error(&error, false, false);
+        let busy = exchange_error(&error, false, DirectOperation::Chat);
         assert_eq!(busy.code(), crate::error::SecureErrorCode::RateLimited);
         assert!(!busy.retryable());
         assert!(busy.retry_at().is_some());
-        let untrusted = exchange_error(&anyhow::anyhow!("WORKER_BUSY"), false, false);
+        let untrusted = exchange_error(&anyhow::anyhow!("WORKER_BUSY"), false, DirectOperation::Chat);
         assert_eq!(
             untrusted.code(),
             crate::error::SecureErrorCode::AttestationRejected
         );
-        let cancelled = exchange_error(&error, true, false);
+        let cancelled = exchange_error(&error, true, DirectOperation::Chat);
         assert_eq!(cancelled.code(), crate::error::SecureErrorCode::Cancelled);
 
         let context = anyhow::Error::new(axiom_pool_protocol::frames::Rejection {
             code: "CONTEXT_LENGTH_EXCEEDED".into(),
             retry_after_secs: 0,
         });
-        let chat_ctx = exchange_error(&context, false, false);
+        let chat_ctx = exchange_error(&context, false, DirectOperation::Chat);
         assert_eq!(
             chat_ctx.kind(),
             axiom_inference::ProviderFailureKind::InvalidRequest
@@ -2404,7 +2454,7 @@ mod tests {
         assert!(!chat_ctx.retryable());
         assert_eq!(chat_ctx.retry_at(), None);
 
-        let image_ctx = exchange_error(&context, false, true);
+        let image_ctx = exchange_error(&context, false, DirectOperation::Image);
         assert_ne!(
             image_ctx.kind(),
             axiom_inference::ProviderFailureKind::InvalidRequest
@@ -2439,7 +2489,7 @@ mod tests {
                 kind,
                 retry_at: Some(1_791_849_600),
             });
-            let mapped = exchange_error(&error, false, false);
+            let mapped = exchange_error(&error, false, DirectOperation::Chat);
             assert_eq!(mapped.code(), expected);
             assert_eq!(mapped.retry_at(), Some(1_791_849_600));
             assert!(!mapped.retryable());
@@ -2449,7 +2499,7 @@ mod tests {
     #[test]
     fn transport_backpressure_never_claims_the_request_was_not_dispatched() {
         let error = anyhow::Error::new(axiom_pool_client::direct::CapacityUnavailable::Exchange);
-        let mapped = exchange_error(&error, false, false);
+        let mapped = exchange_error(&error, false, DirectOperation::Chat);
         assert_eq!(mapped.code(), crate::error::SecureErrorCode::RateLimited);
         assert!(!mapped.retryable());
         assert!(mapped.safe_detail().contains("did not complete"));
@@ -2459,8 +2509,12 @@ mod tests {
     #[test]
     fn worker_http_403_exchange_rejection_maps_to_model_unavailable_not_attestation_rejected() {
         let error = anyhow::Error::new(ExchangeRejected { status: 403 });
-        for image in [false, true] {
-            let mapped = exchange_error(&error, false, image);
+        for op in [
+            DirectOperation::Chat,
+            DirectOperation::Image,
+            DirectOperation::Video,
+        ] {
+            let mapped = exchange_error(&error, false, op);
             assert_eq!(
                 mapped.code(),
                 crate::error::SecureErrorCode::ModelUnavailable
@@ -2469,6 +2523,32 @@ mod tests {
             assert!(mapped.safe_detail().contains("did not complete"));
             assert!(!mapped.safe_detail().contains("not started"));
         }
+    }
+
+    #[test]
+    fn upload_expired_maps_to_stream_timeout_and_operation_messages_stay_distinct() {
+        let expired = anyhow::Error::new(UploadExpired { elapsed_secs: 72 });
+        for op in [
+            DirectOperation::Chat,
+            DirectOperation::Image,
+            DirectOperation::Video,
+        ] {
+            let mapped = exchange_error(&expired, false, op);
+            assert_eq!(mapped.code(), crate::error::SecureErrorCode::StreamTimeout);
+            assert!(!mapped.retryable());
+            assert!(mapped.safe_detail().contains("timed out"));
+            assert!(mapped.safe_detail().contains("did not complete"));
+            assert!(!mapped.safe_detail().contains("not started"));
+        }
+
+        let untrusted = anyhow::anyhow!("incomplete stream");
+        let chat_msg = exchange_error(&untrusted, false, DirectOperation::Chat);
+        assert!(chat_msg.safe_detail().starts_with("AstreaAI response incomplete"));
+        let image_msg = image_error(anyhow::anyhow!("incomplete stream"), false);
+        assert!(image_msg.safe_detail().contains("AstreaAI image response"));
+        let video_msg = video_error(anyhow::anyhow!("incomplete stream"), false);
+        assert!(video_msg.safe_detail().contains("AstreaAI video response"));
+        assert!(!video_msg.safe_detail().contains("image"));
     }
 
     #[tokio::test(start_paused = true)]
