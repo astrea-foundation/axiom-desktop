@@ -607,3 +607,106 @@ test("free-tier limit errors in Composer mode show FreeLimitNotice without leavi
     await page.close();
   }
 });
+
+test("Delete all button hides when empty, confirms before clearing history, and shows busy state while preserving pending items", async () => {
+  const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const base = new URL(origin);
+    if (url.origin === base.origin && url.pathname === "/") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><html data-theme="dark"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+      });
+    }
+    if (route.request().url().startsWith(origin)) return route.continue();
+    return route.abort();
+  });
+
+  try {
+    // Hidden when history is empty.
+    await page.goto(origin);
+    await page.getByLabel("Prompt").waitFor();
+    assert.equal(await page.locator(".cm-history-clear").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Delete all", exact: true }).count(), 0);
+
+    // Visible when history is non-empty (?showcase=1 starts with 3 items).
+    await page.goto(`${origin}?showcase=1`);
+    await page.locator(".cm-tile").first().waitFor();
+    assert.equal(await page.locator(".cm-tile").count(), 3);
+    const deleteAllBtn = page.locator(".cm-history-clear");
+    await deleteAllBtn.waitFor();
+    assert.equal((await deleteAllBtn.textContent())?.trim(), "Delete all");
+
+    // Clicking opens accessible alertdialog with item count and auto-focused Cancel button.
+    await deleteAllBtn.click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete all history?" });
+    await dialog.waitFor();
+    const bodyText = await dialog.innerText();
+    assert.match(bodyText, /3 items/);
+    assert.match(bodyText, /images and videos/i);
+    assert.match(bodyText, /permanently deleted/i);
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.textContent?.trim()),
+      "Cancel",
+      "Cancel button should receive autoFocus",
+    );
+
+    // Cancel closes the dialog and preserves all items without invoking onClearHistory.
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.equal(await page.locator(".cm-tile").count(), 3);
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.clearHistoryCalls()), 0);
+
+    // Escape closes the dialog and preserves all items too.
+    await deleteAllBtn.click();
+    await dialog.waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.equal(await page.locator(".cm-tile").count(), 3);
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.clearHistoryCalls()), 0);
+
+    // Confirming invokes onClearHistory, empties the grid, and hides Delete all.
+    await deleteAllBtn.click();
+    await dialog.waitFor();
+    await dialog.getByRole("button", { name: "Delete all", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".cm-tile").length === 0);
+    assert.equal(await page.locator("dialog[open]").count(), 0);
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.clearHistoryCalls()), 1);
+    await page.getByText("Nothing here yet", { exact: true }).waitFor();
+    assert.equal(await page.locator(".cm-history-clear").count(), 0);
+
+    // Deferred async clear shows disabled busy state while in flight and preserves active pending items.
+    const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    await page.evaluate((url) => {
+      (window as any).__composerTest.setDeferredClear(true);
+      (window as any).__composerTest.setHistory([
+        { id: "pending-1", kind: "image", prompt: "In progress", aspectRatio: "1:1", status: "pending", createdAt: 3 },
+        { id: "ready-1", kind: "image", prompt: "Finished shot", aspectRatio: "1:1", status: "ready", url, createdAt: 2 },
+      ]);
+    }, pngDataUrl);
+    await deleteAllBtn.waitFor();
+    await deleteAllBtn.click();
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /1 item/);
+    await dialog.getByRole("button", { name: "Delete all", exact: true }).click();
+
+    await page.waitForFunction(() => {
+      const btn = document.querySelector(".cm-history-clear") as HTMLButtonElement | null;
+      return Boolean(btn && btn.disabled && btn.textContent?.includes("Deleting…"));
+    });
+    assert.equal(await page.evaluate(() => (window as any).__composerTest.clearHistoryCalls()), 2);
+
+    await page.evaluate(() => (window as any).__composerTest.finishClear());
+    await page.waitForFunction(() => document.querySelectorAll(".cm-history-clear").length === 0);
+    assert.equal(await page.locator('.cm-tile[data-status="pending"]').count(), 1);
+    assert.equal(await page.locator('.cm-tile[data-status="ready"]').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

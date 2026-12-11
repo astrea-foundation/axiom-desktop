@@ -16,6 +16,77 @@ import type { ComposerCapabilitiesResponse, ComposerHistoryItem } from "@axiom/a
 
 const VALID_REF_TYPES = new Set(["image/png", "image/jpeg"]);
 const HISTORY_PAGE_SIZE = 24;
+const CLEAR_HISTORY_PAGE_SIZE = 100;
+const MAX_CLEAR_HISTORY_PAGES = 100;
+
+export async function clearPersistedComposerHistory(options: {
+  listComposerHistory?: (params?: { limit?: number; cursor?: string }) => Promise<{
+    items: ReadonlyArray<{ id: string }>;
+    nextCursor?: string | null;
+  }>;
+  deleteComposerItem?: (itemId: string) => Promise<{ deleted?: boolean } | void>;
+  loadedIds?: readonly string[];
+  shouldContinue?: () => boolean;
+  pageSize?: number;
+  maxPages?: number;
+}): Promise<void> {
+  const {
+    listComposerHistory,
+    deleteComposerItem,
+    loadedIds = [],
+    shouldContinue = () => true,
+    pageSize = CLEAR_HISTORY_PAGE_SIZE,
+    maxPages = MAX_CLEAR_HISTORY_PAGES,
+  } = options;
+  if (!deleteComposerItem) return;
+
+  const attempted = new Set<string>();
+  const deleteIds = async (ids: readonly string[]): Promise<boolean> => {
+    let deletedAny = false;
+    for (const id of ids) {
+      if (!shouldContinue()) return deletedAny;
+      if (attempted.has(id)) continue;
+      attempted.add(id);
+      try {
+        const result = await deleteComposerItem(id);
+        if (!result || result.deleted !== false) deletedAny = true;
+      } catch {
+        // Best-effort deletion; continue clearing remaining items.
+      }
+    }
+    return deletedAny;
+  };
+
+  if (!listComposerHistory) {
+    await deleteIds(loadedIds);
+    return;
+  }
+
+  let cursor: string | undefined;
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    if (!shouldContinue()) return;
+    let page: { items: ReadonlyArray<{ id: string }>; nextCursor?: string | null };
+    try {
+      page = await listComposerHistory(cursor ? { limit: pageSize, cursor } : { limit: pageSize });
+    } catch {
+      await deleteIds(loadedIds);
+      return;
+    }
+    if (!shouldContinue()) return;
+    if (page.items.length === 0) break;
+
+    const freshIds = page.items.map((item) => item.id).filter((id) => !attempted.has(id));
+    if (freshIds.length === 0) break;
+
+    const deletedAny = await deleteIds(freshIds);
+    if (!shouldContinue()) return;
+
+    const nextCursor = page.nextCursor ?? undefined;
+    if (!nextCursor) break;
+    if (!deletedAny && nextCursor === cursor) break;
+    cursor = nextCursor;
+  }
+}
 
 function preferredVariant(meta: ComposerHistoryItem): "full" | "thumbnail" {
   return meta.kind === "image" ? "thumbnail" : "full";
@@ -76,6 +147,7 @@ export function useComposerMode(params: {
   const loadingMoreRef = useRef(false);
   const jobControllers = useRef(new Map<string, AbortController>());
   const scopeRef = useRef(accountScope);
+  const clearEpochRef = useRef(0);
   const recordsRef = useRef<HydratedRecord[]>(records);
   recordsRef.current = records;
 
@@ -96,6 +168,7 @@ export function useComposerMode(params: {
   useEffect(() => {
     if (scopeRef.current !== accountScope) {
       scopeRef.current = accountScope;
+      clearEpochRef.current += 1;
       initializedRef.current = false;
       nextCursorRef.current = null;
       loadingMoreRef.current = false;
@@ -116,14 +189,17 @@ export function useComposerMode(params: {
     releaseAll();
   }, [abortAllJobs, releaseAll]);
 
-  const hydrateItem = useCallback(async (meta: ComposerHistoryItem, expectedScope: string) => {
+  const hydrateItem = useCallback(async (meta: ComposerHistoryItem, expectedScope: string, expectedClearEpoch?: number) => {
     const api = window.axiomDesktop?.agent;
     if (!api?.loadComposerAsset) return undefined;
     const variant = preferredVariant(meta);
     const key = `${meta.id}:${meta.sha256}:${variant}`;
     try {
       const asset = await api.loadComposerAsset(meta.id, meta.sha256, variant);
-      if (scopeRef.current !== expectedScope) {
+      if (
+        scopeRef.current !== expectedScope
+        || (expectedClearEpoch !== undefined && clearEpochRef.current !== expectedClearEpoch)
+      ) {
         api.releaseComposerAsset?.(meta.id, meta.sha256, variant);
         return undefined;
       }
@@ -142,11 +218,12 @@ export function useComposerMode(params: {
     const record = recordsRef.current.find((entry) => entry.meta.id === itemId);
     if (!record || record.url || record.failed) return;
     const expectedScope = scopeRef.current;
-    const flightKey = `${expectedScope}:${record.meta.id}:${record.meta.sha256}`;
+    const expectedClearEpoch = clearEpochRef.current;
+    const flightKey = `${expectedScope}:${expectedClearEpoch}:${record.meta.id}:${record.meta.sha256}`;
     if (inFlightHydrations.current.has(flightKey)) return;
     inFlightHydrations.current.add(flightKey);
-    void hydrateItem(record.meta, expectedScope).then((loaded) => {
-      if (scopeRef.current !== expectedScope) return;
+    void hydrateItem(record.meta, expectedScope, expectedClearEpoch).then((loaded) => {
+      if (scopeRef.current !== expectedScope || clearEpochRef.current !== expectedClearEpoch) return;
       setRecords((current) => current.map((entry) => (
         entry.meta.id === record.meta.id && entry.meta.sha256 === record.meta.sha256
           ? (loaded
@@ -165,6 +242,7 @@ export function useComposerMode(params: {
     if (!api?.composerCapabilities || !api.listComposerHistory) return;
     let cancelled = false;
     const expectedScope = accountScope;
+    const expectedClearEpoch = clearEpochRef.current;
 
     void api.composerCapabilities().then((caps) => {
       if (!cancelled && scopeRef.current === expectedScope) setCapabilities(caps);
@@ -172,7 +250,7 @@ export function useComposerMode(params: {
 
     if (!initializedRef.current) setHistoryLoading(true);
     void api.listComposerHistory({ limit: HISTORY_PAGE_SIZE }).then((page) => {
-      if (cancelled || scopeRef.current !== expectedScope) return;
+      if (cancelled || scopeRef.current !== expectedScope || clearEpochRef.current !== expectedClearEpoch) return;
       const wasInitialized = initializedRef.current;
       initializedRef.current = true;
       setHistoryTotal(page.totalCount ?? page.items.length);
@@ -194,7 +272,9 @@ export function useComposerMode(params: {
         return [...nextPage, ...tail];
       });
     }).catch(() => {}).finally(() => {
-      if (!cancelled) setHistoryLoading(false);
+      if (!cancelled && scopeRef.current === expectedScope && clearEpochRef.current === expectedClearEpoch) {
+        setHistoryLoading(false);
+      }
     });
 
     return () => { cancelled = true; };
@@ -205,10 +285,11 @@ export function useComposerMode(params: {
     const cursor = nextCursorRef.current;
     if (!connected || !api?.listComposerHistory || loadingMoreRef.current || !cursor) return;
     const expectedScope = scopeRef.current;
+    const expectedClearEpoch = clearEpochRef.current;
     loadingMoreRef.current = true;
     setHistoryLoadingMore(true);
     void api.listComposerHistory({ limit: HISTORY_PAGE_SIZE, cursor }).then((page) => {
-      if (scopeRef.current !== expectedScope) return;
+      if (scopeRef.current !== expectedScope || clearEpochRef.current !== expectedClearEpoch) return;
       nextCursorRef.current = page.nextCursor ?? null;
       setHistoryHasMore(Boolean(page.nextCursor));
       if (typeof page.totalCount === "number") setHistoryTotal(page.totalCount);
@@ -220,7 +301,7 @@ export function useComposerMode(params: {
         return appended.length ? [...current, ...appended] : current;
       });
     }).catch(() => {}).finally(() => {
-      if (scopeRef.current === expectedScope) {
+      if (scopeRef.current === expectedScope && clearEpochRef.current === expectedClearEpoch) {
         loadingMoreRef.current = false;
         setHistoryLoadingMore(false);
       }
@@ -389,6 +470,30 @@ export function useComposerMode(params: {
     }
   }, []);
 
+  const onClearHistory = useCallback(async () => {
+    const api = window.axiomDesktop?.agent;
+    const expectedScope = scopeRef.current;
+    clearEpochRef.current += 1;
+    const expectedClearEpoch = clearEpochRef.current;
+    nextCursorRef.current = null;
+    loadingMoreRef.current = false;
+    inFlightHydrations.current.clear();
+    releaseAll();
+    const loadedIds = recordsRef.current.map((entry) => entry.meta.id);
+    setRecords([]);
+    setHistoryTotal(0);
+    setHistoryHasMore(false);
+    setHistoryLoading(false);
+    setHistoryLoadingMore(false);
+    setPendingJobs((current) => current.filter((entry) => entry.status === "pending"));
+    await clearPersistedComposerHistory({
+      listComposerHistory: api?.listComposerHistory,
+      deleteComposerItem: api?.deleteComposerItem,
+      loadedIds,
+      shouldContinue: () => scopeRef.current === expectedScope && clearEpochRef.current === expectedClearEpoch,
+    });
+  }, [releaseAll]);
+
   const readFullHistoryFile = useCallback(async (item: MediaHistoryItem, prefix: string): Promise<File | null> => {
     const api = window.axiomDesktop?.agent;
     if (!api?.readComposerAssetBytes) return null;
@@ -447,6 +552,7 @@ export function useComposerMode(params: {
     onLoadMoreHistory,
     onEnsureHistoryItem,
     onDismissHistoryItem,
+    onClearHistory,
     onCancelPendingItem,
     onLoadHistoryReference,
     onLoadHistoryMedia,

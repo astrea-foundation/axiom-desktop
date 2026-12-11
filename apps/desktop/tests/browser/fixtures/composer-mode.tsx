@@ -76,6 +76,9 @@ let deferredGenerate = false;
 let pendingGenerate: { resolve: (value: MediaGenerationResult) => void; reject: (error: unknown) => void } | null = null;
 const generateAbortCounts: boolean[] = [];
 const cancelledHostIds: string[] = [];
+let clearHistoryCallCount = 0;
+let deferredClear = false;
+let resolveClear: (() => void) | null = null;
 let setHarnessHistory: ((updater: MediaHistoryItem[] | ((cur: MediaHistoryItem[]) => MediaHistoryItem[])) => void) | null = null;
 let setHarnessMounted: ((mounted: boolean) => void) | null = null;
 let setHarnessVisible: ((visible: boolean) => void) | null = null;
@@ -125,6 +128,13 @@ let setHarnessExtraModels: ((count: number) => void) | null = null;
   },
   generateAborts: () => [...generateAbortCounts],
   cancelledHostIds: () => [...cancelledHostIds],
+  clearHistoryCalls: () => clearHistoryCallCount,
+  setDeferredClear: (enabled: boolean) => { deferredClear = enabled; },
+  finishClear: () => {
+    const finish = resolveClear;
+    resolveClear = null;
+    finish?.();
+  },
   setHistory: (items: MediaHistoryItem[]) => setHarnessHistory?.(items),
   setMounted: (mounted: boolean) => setHarnessMounted?.(mounted),
   setVisible: (visible: boolean) => setHarnessVisible?.(visible),
@@ -209,6 +219,7 @@ function Harness() {
       makePaginatedItem(`hist-p${index + 1}`, `Loading tile ${index + 1}`, now - index * 1000),
     );
   });
+  const [paginatedTotal, setPaginatedTotal] = useState(18);
   const [hasMore, setHasMore] = useState(paginatedMode);
   const [loadingMore, setLoadingMore] = useState(false);
   const [showView, setShowView] = useState(true);
@@ -248,7 +259,7 @@ function Harness() {
           models={activeModels}
           defaultRewriteModelId={defaultModelId}
           history={history}
-          historyTotal={paginatedMode ? 18 : undefined}
+          historyTotal={paginatedMode ? paginatedTotal : undefined}
           historyHasMore={paginatedMode ? hasMore : false}
           historyLoadingMore={loadingMore}
           visible={visible}
@@ -277,6 +288,17 @@ function Harness() {
           } : undefined}
           onDismissHistoryItem={(item) => {
             setActiveHistory((current) => current.filter((entry) => entry.id !== item.id));
+          }}
+          onClearHistory={async () => {
+            clearHistoryCallCount += 1;
+            if (deferredClear) {
+              await new Promise<void>((resolve) => { resolveClear = resolve; });
+            }
+            setActiveHistory((current) => current.filter((item) => item.status === "pending"));
+            if (paginatedMode) {
+              setPaginatedTotal(0);
+              setHasMore(false);
+            }
           }}
           onCancelPendingItem={(entry) => {
             cancelledHostIds.push(entry.id);

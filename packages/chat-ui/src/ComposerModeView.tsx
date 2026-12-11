@@ -166,6 +166,8 @@ export interface ComposerModeViewProps {
   onEnsureHistoryItem?: (itemId: string) => void;
   /** Called when the user dismisses a persisted history item. */
   onDismissHistoryItem?: (item: MediaHistoryItem) => void | Promise<void>;
+  /** Called when the user confirms deleting all Composer history items. */
+  onClearHistory?: () => void | Promise<void>;
   /** Resolves verified reference image bytes for a history item without fetching blob URLs. */
   onLoadHistoryReference?: (item: MediaHistoryItem) => Promise<File | Blob | null>;
   /** Resolves full-resolution media bytes (image or video) for downloading a history item. */
@@ -954,6 +956,90 @@ function ComposerDeleteDialog({
   );
 }
 
+function ComposerClearHistoryDialog({
+  count,
+  onCancel,
+  onConfirm,
+}: {
+  count: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useChatLocale();
+  const ref = useRef<HTMLDialogElement>(null);
+  const backdropPressed = useRef(false);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => { dialog?.close(); };
+  }, []);
+
+  const finish = (action: () => void) => {
+    ref.current?.close();
+    action();
+  };
+
+  const outside = (event: React.PointerEvent<HTMLDialogElement> | React.MouseEvent<HTMLDialogElement>) => {
+    if (event.target !== event.currentTarget) return false;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom;
+  };
+
+  return createPortal(
+    <dialog
+      ref={ref}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onCancel={(event) => {
+        event.preventDefault();
+        finish(onCancel);
+      }}
+      onPointerDown={(event) => { backdropPressed.current = outside(event); }}
+      onClick={(event) => { if (backdropPressed.current && outside(event)) finish(onCancel); }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const buttons = ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+        const first = buttons?.[0];
+        const last = buttons?.[buttons.length - 1];
+        if (!first || !last) return;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
+      className="no-drag glass-panel-solid shadow-glass-pop cm-delete-dialog"
+    >
+      <div className="cm-delete-header">
+        <span className="cm-delete-icon" aria-hidden="true"><Trash2 size={16} /></span>
+        <h2 id={titleId} className="cm-delete-title">
+          {t("composerMode.deleteAllTitle")}
+        </h2>
+      </div>
+      <p id={descriptionId} className="cm-delete-body">
+        {t(count === 1 ? "composerMode.deleteAllBodyOne" : "composerMode.deleteAllBody", { count: count.toLocaleString() })}
+      </p>
+      <div className="cm-delete-actions">
+        <button type="button" autoFocus onClick={() => finish(onCancel)} className="cm-dialog-cancel">
+          {t("composerMode.cancel")}
+        </button>
+        <button type="button" onClick={() => finish(onConfirm)} className="cm-dialog-danger">
+          {t("composerMode.deleteAllConfirm")}
+        </button>
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
+
 function downloadFilename(item: MediaHistoryItem, mimeType?: string): string {
   const ext = mimeType === "video/mp4"
     ? "mp4"
@@ -1055,6 +1141,7 @@ export function ComposerModeView({
   onLoadMoreHistory,
   onEnsureHistoryItem,
   onDismissHistoryItem,
+  onClearHistory,
   onLoadHistoryReference,
   onLoadHistoryMedia,
   onRewritePrompt,
@@ -1123,6 +1210,9 @@ export function ComposerModeView({
   const [sessionItems, setSessionItems] = useState<MediaHistoryItem[]>([]);
   const [preview, setPreview] = useState<MediaHistoryItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaHistoryItem | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const clearingHistoryRef = useRef(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const downloadUrlsRef = useRef(new Map<string, string>());
   useEffect(() => () => {
@@ -1185,6 +1275,25 @@ export function ComposerModeView({
   const totalCount = historyTotal !== undefined
     ? Math.max(historyTotal, history.length) + sessionOnly.length
     : items.length;
+  const historyNonPendingCount = useMemo(
+    () => history.filter((item) => item.status !== "pending").length,
+    [history],
+  );
+  const sessionNonPendingCount = useMemo(
+    () => sessionOnly.filter((item) => item.status !== "pending").length,
+    [sessionOnly],
+  );
+  const historyPendingCount = history.length - historyNonPendingCount;
+  const clearableCount = (
+    historyNonPendingCount === 0 && !historyHasMore
+      ? 0
+      : historyTotal !== undefined
+        ? Math.max(historyTotal - historyPendingCount, historyNonPendingCount)
+        : historyNonPendingCount
+  ) + sessionNonPendingCount;
+  useEffect(() => {
+    if (confirmClearHistory && clearableCount === 0) setConfirmClearHistory(false);
+  }, [confirmClearHistory, clearableCount]);
 
   useEffect(() => {
     const field = promptField.current;
@@ -1430,6 +1539,28 @@ export function ComposerModeView({
     }
   };
 
+  const confirmClearAll = async () => {
+    setConfirmClearHistory(false);
+    if (clearingHistoryRef.current) return;
+    clearingHistoryRef.current = true;
+    setClearingHistory(true);
+    setMenu(null);
+    setDeleteTarget(null);
+    setPreviewFull(null);
+    setPreview(null);
+    for (const url of downloadUrlsRef.current.values()) URL.revokeObjectURL(url);
+    downloadUrlsRef.current.clear();
+    setSessionItems((current) => current.filter((item) => item.status === "pending"));
+    try {
+      await onClearHistory?.();
+    } catch {
+      // Host manages failure reconciliation; keep UI responsive.
+    } finally {
+      clearingHistoryRef.current = false;
+      if (mounted.current) setClearingHistory(false);
+    }
+  };
+
   const activeTileMenu = useMemo(() => {
     if (!menu || typeof menu !== "object" || menu.kind !== "tile") return null;
     const item = items.find((entry) => entry.id === menu.itemId);
@@ -1459,7 +1590,7 @@ export function ComposerModeView({
       window.removeEventListener("blur", resetDrag);
     };
   }, [kind, preview, resetDrag]);
-  const hasComposerFiles = (event: DragEvent<HTMLElement>) => !preview && !deleteTarget
+  const hasComposerFiles = (event: DragEvent<HTMLElement>) => !preview && !deleteTarget && !confirmClearHistory
     && event.currentTarget.contains(event.target as Node)
     && Boolean(event.dataTransfer?.types.includes("Files"));
 
@@ -1504,7 +1635,7 @@ export function ComposerModeView({
         if (event.dataTransfer.files.length) addReferences(kind, Array.from(event.dataTransfer.files));
       }}
       onPaste={(event) => {
-        if (preview || deleteTarget) return;
+        if (preview || deleteTarget || confirmClearHistory) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest('[role="menu"]')) return;
         const files = clipboardFiles(event.clipboardData);
@@ -1641,6 +1772,24 @@ export function ComposerModeView({
           <div className="cm-history-head">
             <h2 id={`${idPrefix}-history`} className="cm-history-title">{t("composerMode.history")}</h2>
             {totalCount ? <span className="cm-history-count">{totalCount}</span> : null}
+            {onClearHistory && (clearableCount > 0 || clearingHistory) ? (
+              <button
+                type="button"
+                className="cm-history-clear"
+                disabled={clearingHistory}
+                aria-busy={clearingHistory || undefined}
+                onClick={() => {
+                  if (clearingHistoryRef.current) return;
+                  setMenu(null);
+                  setConfirmClearHistory(true);
+                }}
+              >
+                {clearingHistory
+                  ? <LoaderCircle size={13} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+                  : <Trash2 size={13} aria-hidden="true" />}
+                <span>{clearingHistory ? t("composerMode.deletingAll") : t("composerMode.deleteAll")}</span>
+              </button>
+            ) : null}
           </div>
           {items.length ? (
             <>
@@ -1726,6 +1875,13 @@ export function ComposerModeView({
           item={deleteTarget}
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => confirmDelete(deleteTarget)}
+        />
+      ) : null}
+      {confirmClearHistory && clearableCount > 0 ? (
+        <ComposerClearHistoryDialog
+          count={clearableCount}
+          onCancel={() => setConfirmClearHistory(false)}
+          onConfirm={() => void confirmClearAll()}
         />
       ) : null}
       {preview?.url ? (
