@@ -1,37 +1,47 @@
 /** @jsxRuntime automatic */
 import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle } from "lucide-react";
+import { memo } from "react";
 import type { ClientSessionState, ClientTimelineItem } from "@axiom/chat-core/viewTypes";
 import type { PendingUserMessage } from "@axiom/chat-core/types";
-import { replyErrorPresentation, trialCapacityMessage } from "@axiom/chat-core/replyErrors";
+import { parseFreeTierLimitError, replyErrorPresentation, trialCapacityMessage } from "@axiom/chat-core/replyErrors";
 import { AttachmentCards, StoredAttachments, attachmentSummaries } from "./Attachments";
 import type { AttachmentPreviews } from "@axiom/chat-core/attachmentPreviews";
 import { MessageBubble } from "./MessageBubble";
 import { ToolCallCard } from "./ToolCallCard";
 import { InteractionCard } from "./InteractionCard";
 import { DismissibleNotice } from "./DismissibleNotice";
+import { useChatLocale } from "./ChatLocale";
+import { FreeLimitNotice } from "./FreeLimitNotice";
 import { hasActiveResponse, messageRevisionSources, presentTimeline } from "./timelinePresentation";
 
 function ActivityRow({ item, onRetry, onUpgrade }: {
   item: ClientTimelineItem; onRetry?: () => Promise<void>; onUpgrade?: () => void;
 }) {
+  const { t } = useChatLocale();
   const error = item.kind === "error";
+  const freeLimit = error ? parseFreeTierLimitError(item.text) : null;
+  if (freeLimit) return (
+    <div data-timeline-kind="activity">
+      <FreeLimitNotice limit={freeLimit} variant="banner" onSeePlans={onUpgrade} />
+    </div>
+  );
   const capacity = error ? trialCapacityMessage(item.text) : null;
   // Plans and paid credit are not limited by the shared free-trial window.
   if (capacity) return <DismissibleNotice data-timeline-kind="activity" role="alert" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
     <div className="min-w-0">
       <p className="break-words">{capacity}</p>
-      {onUpgrade ? <p className="mt-1 text-[var(--color-text-secondary)]">Plans and paid credit aren’t affected, so you can keep chatting now.</p> : null}
+      {onUpgrade ? <p className="mt-1 text-[var(--color-text-secondary)]">{t("timeline.paidCreditUnaffected")}</p> : null}
       {onUpgrade || onRetry ? <div className="mt-2 flex flex-wrap gap-2">
-        {onUpgrade ? <button type="button" className="rounded-lg bg-[var(--color-cherry)] px-2.5 py-1 font-medium text-on-accent hover:bg-[var(--color-cherry-bright)]" onClick={onUpgrade}>Upgrade plan</button> : null}
-        {onRetry ? <button type="button" className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>Retry</button> : null}
+        {onUpgrade ? <button type="button" data-preserve-follow className="rounded-lg bg-[var(--color-cherry)] px-2.5 py-1 font-medium text-on-accent hover:bg-[var(--color-cherry-bright)]" onClick={onUpgrade}>{t("timeline.upgradePlan")}</button> : null}
+        {onRetry ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
       </div> : null}
     </div>
   </DismissibleNotice>;
   if (error && item.text.includes("Intel TDX environment is OutOfDate")) return <div role="status" data-timeline-kind="activity"
     className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[12.5px] text-[var(--color-warning)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
-    <span>Generation paused because the provider’s TEE needs security updates.</span>
+    <span>{t("timeline.tdxOutdated")}</span>
   </div>;
   const failure = error ? replyErrorPresentation(item.text) : null;
   if (failure) return (
@@ -39,9 +49,9 @@ function ActivityRow({ item, onRetry, onUpgrade }: {
       <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
       <div className="min-w-0">
         <p>{failure.message}</p>
-        {onRetry ? <button type="button" className="mt-2 rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>Retry</button> : null}
+        {onRetry ? <button type="button" data-preserve-follow className="mt-2 rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
         <details data-preserve-follow className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
-          <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-secondary)]">Details</summary>
+          <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-secondary)]">{t("action.details")}</summary>
           <p className="mt-1 break-words">{item.text}</p>
         </details>
       </div>
@@ -49,7 +59,7 @@ function ActivityRow({ item, onRetry, onUpgrade }: {
   );
   if (error) return <DismissibleNotice data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
-    <span className="min-w-0 break-words"><span>{item.text}</span>{onRetry ? <button type="button" className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>Retry</button> : null}</span>
+    <span className="min-w-0 break-words"><span>{item.text}</span>{onRetry ? <button type="button" data-preserve-follow className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}</span>
   </DismissibleNotice>;
   return (
     <div role="status" data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--wash-row)] px-3 py-2 text-[12.5px] text-[var(--color-text-tertiary)]">
@@ -59,7 +69,7 @@ function ActivityRow({ item, onRetry, onUpgrade }: {
   );
 }
 
-export function TimelineView({
+export const TimelineView = memo(function TimelineView({
   session,
   isStopping = false,
   pendingUserMessage,
@@ -77,6 +87,7 @@ export function TimelineView({
   onUpgrade?: () => void;
   attachmentPreviews?: AttachmentPreviews;
 }) {
+  const { locale, t } = useChatLocale();
   const presentation = presentTimeline(session.timeline);
   const sources = messageRevisionSources(session.timeline);
   const turnsByItem = new Map(session.timeline.map((item) => [item.id, item.turnId]));
@@ -151,7 +162,7 @@ export function TimelineView({
     );
   }
   const lastAlreadyShowsGeneration = !showPendingUser
-    && (hasThinking || hasActiveResponse(presentation));
+    && (hasThinking || hasActiveResponse(presentation, activeTurnId, turnsByItem));
 
   return (
     <div className="chat-timeline">
@@ -160,15 +171,15 @@ export function TimelineView({
         <div role="status" aria-live="polite" aria-atomic="true" data-timeline-kind="stopping"
           className="flex items-center gap-2 px-1 py-3 text-[13px] text-[var(--color-text-secondary)]">
           <LoaderCircle aria-hidden="true" size={14} className="shrink-0 animate-spin motion-reduce:animate-none" />
-          <span>Stopping…</span>
+          <span>{t("timeline.stopping")}</span>
         </div>
       ) : session.compaction ? (
         <div role="status" aria-live="polite" aria-atomic="true" data-timeline-kind="compaction"
           className="flex items-center gap-2 px-1 py-3 text-[12.5px] text-[var(--color-text-secondary)]">
           <LoaderCircle aria-hidden="true" size={15} className="shrink-0 animate-spin motion-reduce:animate-none" />
-          <span className="tabular-nums">Compacting context
-            {session.compaction.total > 1 ? `. Pass ${Math.min(session.compaction.completed + 1, session.compaction.total)}/${session.compaction.total}` : session.compaction.total === 0 ? ". Preparing" : ""}
-            {`. ${session.compaction.estimated ? "~" : ""}${new Intl.NumberFormat("en-US").format(session.compaction.generatedTokens)} tokens generated`}
+          <span className="tabular-nums">{t("timeline.compacting")}
+            {session.compaction.total > 1 ? t("timeline.compactingPass", { current: Math.min(session.compaction.completed + 1, session.compaction.total), total: session.compaction.total }) : session.compaction.total === 0 ? t("timeline.compactingPreparing") : ""}
+            {t("timeline.compactingTokens", { prefix: session.compaction.estimated ? "~" : "", count: new Intl.NumberFormat(locale).format(session.compaction.generatedTokens) })}
           </span>
         </div>
       ) : null}
@@ -176,7 +187,7 @@ export function TimelineView({
         <div data-timeline-kind="tool" data-tool-call-draft role="status" className="min-w-0 text-[13px]">
           <div className="flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 leading-5 text-[var(--color-text-secondary)]">
             <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" /></span>
-            <span className="min-w-0 truncate">Writing tool call…</span>
+            <span className="min-w-0 truncate">{t("timeline.writingTool")}</span>
           </div>
         </div>
       ) : !isStopping && session.running && !session.compaction && !lastAlreadyShowsGeneration ? (
@@ -190,4 +201,4 @@ export function TimelineView({
       ))}
     </div>
   );
-}
+});

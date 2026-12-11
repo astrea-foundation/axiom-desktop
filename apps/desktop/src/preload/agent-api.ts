@@ -1,6 +1,6 @@
 import { ipcRenderer } from "electron";
 import { AgentStateImages } from "./agent-state-images";
-import type { AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
+import type { AgentComposerAssetPacket, AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
 import type { GeneratedImageUrl, GeneratedVideoUrl } from "./agent-state-images";
 import type { PromptAttachment, GetAttachmentsResponse, ResolveImageResponse } from "@axiom/axiom-acp-client";
 import type {
@@ -24,6 +24,14 @@ import type {
   ClientState,
   CollectionStateResponse,
   CompactResponse,
+  ComposerAssetVariant,
+  ComposerCapabilitiesResponse,
+  ComposerGenerateProgressNotification,
+  ComposerGenerateRequest,
+  ComposerGenerateResponse,
+  ComposerRewriteRequest,
+  ComposerRewriteResponse,
+  DeleteComposerItemResponse,
   DeleteConfirmResponse,
   DeletePreviewResponse,
   DesktopBootstrapResponse,
@@ -32,6 +40,7 @@ import type {
   DesktopMcpResponse,
   ConfigureDesktopAgentResponse,
   ElicitationOutcome,
+  ListComposerHistoryResponse,
   ListModelsResponse,
   ListThreadsRequest,
   ListThreadsResponse,
@@ -70,6 +79,15 @@ export interface AgentApi {
   releaseGeneratedImage: (assetId: string) => void;
   loadGeneratedVideo: (assetId: string) => Promise<GeneratedVideoUrl>;
   releaseGeneratedVideo: (assetId: string) => void;
+  composerCapabilities?: () => Promise<ComposerCapabilitiesResponse>;
+  listComposerHistory?: (options?: { limit?: number; cursor?: string }) => Promise<ListComposerHistoryResponse>;
+  loadComposerAsset?: (itemId: string, sha256: string, variant?: ComposerAssetVariant) => Promise<{ url: string; mimeType: string; width: number; height: number; frames?: number; fps?: number; variant?: ComposerAssetVariant }>;
+  readComposerAssetBytes?: (itemId: string, sha256: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
+  releaseComposerAsset?: (itemId: string, sha256: string, variant?: ComposerAssetVariant) => void;
+  deleteComposerItem?: (itemId: string) => Promise<DeleteComposerItemResponse>;
+  rewriteComposerPrompt?: (request: ComposerRewriteRequest, onDelta?: (text: string) => void) => Promise<ComposerRewriteResponse>;
+  generateComposerMedia?: (request: ComposerGenerateRequest, onProgress?: (progress: ComposerGenerateProgressNotification) => void) => Promise<ComposerGenerateResponse>;
+  cancelComposerRequest?: (requestId: string) => Promise<void>;
   revisePrompt: (sessionId: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean, agentRevision: number, mcpRevision?: number) => Promise<PromptResult>;
   steer: (request: SteerTurnRequest) => Promise<SteerTurnResponse>;
   cancel: (sessionId: string) => Promise<void>;
@@ -94,8 +112,9 @@ export interface AgentApi {
   nativeLoginComplete: (loginId: string) => Promise<AccountStatusResponse>;
   nativeLoginCancel: (loginId: string) => Promise<AccountStatusResponse>;
   openAccountPortal: (section?: "subscriptions") => Promise<void>;
+  announcements?: () => Promise<unknown>;
   logout: () => Promise<AccountStatusResponse>;
-  prewarmSecurity: (modelId: string) => Promise<VerifySecurityResponse>;
+  prewarmSecurity: (modelId: string, refresh?: boolean) => Promise<VerifySecurityResponse>;
   ensureSecurity: (sessionId: string) => Promise<VerifySecurityResponse>;
   verifySecurity: (sessionId: string, acceptOutdatedTee?: boolean, modelId?: string) => Promise<VerifySecurityResponse>;
   compact: (sessionId: string, focus?: string) => Promise<CompactResponse>;
@@ -126,7 +145,103 @@ function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
   return ipcRenderer.invoke(`agent:${method}`, ...args) as Promise<T>;
 }
 
+type CachedComposerAsset = {
+  url: string;
+  blob: Blob;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number;
+  fps?: number;
+  variant?: ComposerAssetVariant;
+  bytes: number;
+  refs: number;
+};
+const COMPOSER_ASSET_CACHE_BYTES = 64 * 1024 * 1024;
+const COMPOSER_READ_CONCURRENCY = 4;
 const stateImages = new AgentStateImages();
+const composerAssetUrls = new Map<string, CachedComposerAsset>();
+const composerAssetLoads = new Map<string, Promise<CachedComposerAsset>>();
+let activeComposerReads = 0;
+const waitingComposerReads: (() => void)[] = [];
+async function withComposerReadSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (activeComposerReads < COMPOSER_READ_CONCURRENCY) activeComposerReads++;
+  else await new Promise<void>((resolve) => waitingComposerReads.push(resolve));
+  try { return await work(); }
+  finally {
+    const next = waitingComposerReads.shift();
+    if (next) next(); else activeComposerReads--;
+  }
+}
+function trimComposerAssetCache(): void {
+  let idleBytes = 0;
+  for (const entry of composerAssetUrls.values()) {
+    if (entry.refs <= 0) idleBytes += entry.bytes;
+  }
+  for (const [key, entry] of composerAssetUrls) {
+    if (idleBytes <= COMPOSER_ASSET_CACHE_BYTES) break;
+    if (entry.refs > 0) continue;
+    idleBytes -= entry.bytes;
+    URL.revokeObjectURL(entry.url);
+    composerAssetUrls.delete(key);
+  }
+}
+function touchComposerAssetEntry(key: string, entry: CachedComposerAsset): void {
+  composerAssetUrls.delete(key);
+  composerAssetUrls.set(key, entry);
+}
+async function ensureComposerAssetEntry(itemId: string, sha256: string, variant: ComposerAssetVariant): Promise<CachedComposerAsset> {
+  const key = `${localEpoch}:${itemId}:${sha256}:${variant}`;
+  const existing = composerAssetUrls.get(key);
+  if (existing) {
+    touchComposerAssetEntry(key, existing);
+    return existing;
+  }
+  let pending = composerAssetLoads.get(key);
+  if (!pending) {
+    const epoch = localEpoch;
+    const created = withComposerReadSlot(async () => {
+      if (epoch !== localEpoch) throw new Error("Account changed");
+      const asset = await invoke<AgentComposerAssetPacket>("composer-read-asset", itemId, sha256, variant);
+      if (epoch !== localEpoch) throw new Error("Account changed");
+      const blob = new Blob([asset.bytes], { type: asset.mimeType });
+      const url = URL.createObjectURL(blob);
+      const frames = asset.frames ?? undefined;
+      const fps = asset.fps ?? undefined;
+      const resolvedVariant = asset.variant ?? undefined;
+      const entry: CachedComposerAsset = {
+        url,
+        blob,
+        mimeType: asset.mimeType,
+        width: asset.width,
+        height: asset.height,
+        frames,
+        fps,
+        variant: resolvedVariant,
+        bytes: asset.bytes.byteLength,
+        refs: 0,
+      };
+      composerAssetUrls.set(key, entry);
+      return entry;
+    }).finally(() => { composerAssetLoads.delete(key); });
+    composerAssetLoads.set(key, created);
+    pending = created;
+  }
+  return pending;
+}
+const composerRewriteCallbacks = new Map<string, (text: string) => void>();
+const composerProgressCallbacks = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
+ipcRenderer.on("agent:composer-rewrite-delta", (_event, payload: { requestId?: string; text?: string }) => {
+  if (payload?.requestId && typeof payload.text === "string") composerRewriteCallbacks.get(payload.requestId)?.(payload.text);
+});
+ipcRenderer.on("agent:composer-generate-progress", (_event, payload: ComposerGenerateProgressNotification) => {
+  if (payload?.requestId) composerProgressCallbacks.get(payload.requestId)?.(payload);
+});
+function disposeComposerAssets(): void {
+  for (const entry of composerAssetUrls.values()) URL.revokeObjectURL(entry.url);
+  composerAssetUrls.clear();
+  composerAssetLoads.clear();
+}
 const stateListeners = new Set<(state: ClientState) => void>();
 // Each update listener first receives the whole state and patches after that.
 const updateListeners = new Map<(update: AgentStateUpdate) => void, { whole: boolean }>();
@@ -140,7 +255,7 @@ function acceptState(packet: AgentStatePacket): ClientState | null {
   const { state, update } = stateImages.ingest(packet);
   if (state) {
     const identity = (value: ClientState | null) => JSON.stringify([value?.connected, value?.runtimeInstanceId, value?.account?.state, value?.account?.account?.id]);
-    if (identity(state) !== identity(localState)) localEpoch++;
+    if (identity(state) !== identity(localState)) { localEpoch++; disposeComposerAssets(); }
     localState = state;
     // Listeners follow every advance, including one made by a getState reply:
     // a later patch is only meaningful on top of the state it was made from.
@@ -164,7 +279,7 @@ function requestSnapshot(): void {
 }
 
 ipcRenderer.on("agent:state-changed", (_event, packet: AgentStatePacket) => { acceptState(packet); });
-window.addEventListener("unload", () => stateImages.dispose(), { once: true });
+window.addEventListener("unload", () => { stateImages.dispose(); disposeComposerAssets(); }, { once: true });
 
 export const agentApi: AgentApi = {
   localPayload: async (request) => {
@@ -197,6 +312,77 @@ export const agentApi: AgentApi = {
   releaseGeneratedImage: (assetId) => stateImages.release(assetId),
   loadGeneratedVideo: (assetId) => stateImages.loadVideo(assetId, (context, id) => invoke<AgentVideoPacket>("video-read", context, id)),
   releaseGeneratedVideo: (assetId) => stateImages.release(assetId),
+  composerCapabilities: () => invoke("composer-capabilities"),
+  listComposerHistory: (options) => options ? invoke("composer-history", options) : invoke("composer-history"),
+  loadComposerAsset: async (itemId, sha256, variant = "full") => {
+    const epoch = localEpoch;
+    const key = `${epoch}:${itemId}:${sha256}:${variant}`;
+    let entry = await ensureComposerAssetEntry(itemId, sha256, variant);
+    if (epoch !== localEpoch) throw new Error("Account changed");
+    if (composerAssetUrls.get(key) !== entry) {
+      entry = await ensureComposerAssetEntry(itemId, sha256, variant);
+      if (epoch !== localEpoch) throw new Error("Account changed");
+    }
+    entry.refs++;
+    touchComposerAssetEntry(key, entry);
+    trimComposerAssetCache();
+    return {
+      url: entry.url,
+      mimeType: entry.mimeType,
+      width: entry.width,
+      height: entry.height,
+      frames: entry.frames,
+      fps: entry.fps,
+      variant: entry.variant,
+    };
+  },
+  readComposerAssetBytes: async (itemId, sha256) => {
+    const epoch = localEpoch;
+    const key = `${epoch}:${itemId}:${sha256}:full`;
+    let entry = await ensureComposerAssetEntry(itemId, sha256, "full");
+    if (epoch !== localEpoch) throw new Error("Account changed");
+    if (composerAssetUrls.get(key) !== entry) {
+      entry = await ensureComposerAssetEntry(itemId, sha256, "full");
+      if (epoch !== localEpoch) throw new Error("Account changed");
+    }
+    touchComposerAssetEntry(key, entry);
+    trimComposerAssetCache();
+    return { bytes: new Uint8Array(await entry.blob.arrayBuffer()), mimeType: entry.mimeType };
+  },
+  releaseComposerAsset: (itemId, sha256, variant = "full") => {
+    const key = `${localEpoch}:${itemId}:${sha256}:${variant}`;
+    const entry = composerAssetUrls.get(key);
+    if (!entry) return;
+    entry.refs = Math.max(0, entry.refs - 1);
+    trimComposerAssetCache();
+  },
+  deleteComposerItem: (itemId) => {
+    const prefix = `${localEpoch}:${itemId}:`;
+    for (const [key, entry] of composerAssetUrls) {
+      if (key.startsWith(prefix)) {
+        URL.revokeObjectURL(entry.url);
+        composerAssetUrls.delete(key);
+      }
+    }
+    return invoke("composer-delete", itemId);
+  },
+  rewriteComposerPrompt: async (request, onDelta) => {
+    if (onDelta) composerRewriteCallbacks.set(request.requestId, onDelta);
+    try {
+      return await invoke<ComposerRewriteResponse>("composer-rewrite", request);
+    } finally {
+      composerRewriteCallbacks.delete(request.requestId);
+    }
+  },
+  generateComposerMedia: async (request, onProgress) => {
+    if (onProgress) composerProgressCallbacks.set(request.requestId, onProgress);
+    try {
+      return await invoke<ComposerGenerateResponse>("composer-generate", request);
+    } finally {
+      composerProgressCallbacks.delete(request.requestId);
+    }
+  },
+  cancelComposerRequest: async (requestId) => { await invoke("composer-cancel", requestId); },
   revisePrompt: (sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision) => invoke("prompt-revise", sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision),
   steer: (request) => invoke("steer", request),
   cancel: (sessionId) => invoke("cancel", sessionId),
@@ -221,8 +407,9 @@ export const agentApi: AgentApi = {
   nativeLoginComplete: (loginId) => invoke("native-login-complete", loginId),
   nativeLoginCancel: (loginId) => invoke("native-login-cancel", loginId),
   openAccountPortal: (section) => invoke("account-open", section),
+  announcements: () => invoke("announcements"),
   logout: () => invoke("logout"),
-  prewarmSecurity: (modelId) => invoke("security-prewarm", modelId),
+  prewarmSecurity: (modelId, refresh) => refresh ? invoke("security-prewarm", modelId, true) : invoke("security-prewarm", modelId),
   ensureSecurity: (sessionId) => invoke("security-ensure", sessionId),
   verifySecurity: (sessionId, acceptOutdatedTee, modelId) => invoke("security-verify", sessionId, acceptOutdatedTee, modelId),
   compact: (sessionId, focus) => invoke("compact", sessionId, focus),

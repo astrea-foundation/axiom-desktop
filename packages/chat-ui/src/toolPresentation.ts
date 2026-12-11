@@ -147,6 +147,44 @@ export function imageRequestSummary(tool: ToolActivity): ImageRequestSummary | n
   };
 }
 
+export interface VideoReference {
+  id: string;
+  /** 1-based position in the request, so it matches the prompt's `<Picture N>`. */
+  number: number;
+}
+
+export interface VideoRequestSummary {
+  prompt: string;
+  /** Requested width:height ratio; both video tools default to 1:1. */
+  aspectRatio: string | null;
+  /** Requested clip length in whole seconds. */
+  durationSeconds: number | null;
+  references: VideoReference[];
+}
+
+/** Display fields of a video request; never the raw argument object. */
+export function videoRequestSummary(tool: ToolActivity): VideoRequestSummary | null {
+  if (!isVideoGenerationTool(tool)) return null;
+  const input = object(tool.input);
+  if (!input || typeof input.prompt !== "string") return null;
+  const duration = input.duration_seconds;
+  const ids: unknown[] = Array.isArray(input.reference_image_ids) ? input.reference_image_ids.slice(0, 8) : [];
+  return {
+    prompt: redactToolText(input.prompt).slice(0, 8192),
+    aspectRatio: typeof input.aspect_ratio === "string" && /^\d{1,4}:\d{1,4}$/.test(input.aspect_ratio) ? input.aspect_ratio : null,
+    durationSeconds: typeof duration === "number" && Number.isSafeInteger(duration) && duration > 0 && duration <= 600 ? duration : null,
+    // A rejected call can carry a malformed entry; keep the others at their real positions.
+    references: ids.flatMap((id, index) => validImageId(id) ? [{ id, number: index + 1 }] : []),
+  };
+}
+
+/** A finished clip's length, from its frame count and rate. */
+export function videoLengthSeconds(frames: unknown, fps: unknown): number | null {
+  if (typeof frames !== "number" || typeof fps !== "number" || !Number.isSafeInteger(frames) || !(fps > 0)
+    || frames <= 0 || frames > 100_000 || fps > 240) return null;
+  return frames / fps;
+}
+
 export function isFetchTool(tool: ToolActivity): boolean {
   return toolName(tool) === "fetch_url" || tool.kind === "fetch"
     || (tool.kind === "web" && typeof object(tool.input)?.url === "string");
@@ -161,14 +199,24 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   const fetch = isFetchTool(tool);
   const search = toolName(tool) === "web_search";
   const image = isImageGenerationTool(tool);
+  const video = isVideoGenerationTool(tool);
+  const media = image || video;
   // Read only bounded output text, never inputs or the whole raw object.
   const error = tool.content.slice(-8).map((entry) => contentText(entry).slice(0, 4096)).join("\n");
   if (/web is off/i.test(error)) return "Web is off";
   if (/sign in to Axiom again/i.test(error)) return "Sign in to Axiom again";
   if (/search limit reached/i.test(error)) return "Search limit reached";
-  if (image && /AstreaAI is (?:temporarily busy|busy(?: preparing a secure connection)?|overloaded)/i.test(error)) return "Image service busy";
-  if (image && /Gateway completion failed|The gateway could not complete the image request/i.test(error)) return "Gateway did not confirm completion";
-  if (image && /Axiom could not verify the final gateway response for this image/i.test(error)) return "Response verification failed";
+  if (/up to 30 images per 24 hours/i.test(error)) return "Daily image limit reached";
+  if (/up to 10 videos per 24 hours/i.test(error)) return "Daily video limit reached";
+  if (/up to 2 concurrent image generations/i.test(error)) return "Concurrent image limit reached";
+  if (/up to 1 concurrent video generation/i.test(error)) return "Concurrent video limit reached";
+  if (/up to 2 concurrent chats/i.test(error)) return "Concurrent chat limit reached";
+  if (media && /AstreaAI is (?:temporarily busy|busy(?: preparing a secure connection)?|overloaded)/i.test(error)) return `${video ? "Video" : "Image"} service busy`;
+  if (media && /Gateway completion failed|The gateway could not complete the (?:image|video) request/i.test(error)) return "Gateway did not confirm completion";
+  if (media && /Axiom could not verify the final gateway response for this (?:image|video)/i.test(error)) return "Response verification failed";
+  if (video && /requested video duration is unavailable/i.test(error)) return "Duration unavailable";
+  if (video && /unsupported aspect ratio|supports only square clips/i.test(error)) return "Aspect ratio unavailable";
+  if (video && /Reference image is not in this conversation|Use distinct valid image IDs|Provide 1 to \d+ reference images|must refer to the supplied reference_image_ids|opening_reference_id must/i.test(error)) return "Invalid reference images";
   if (/local network destinations|non-public|private.*address|credential-bearing URLs/i.test(error)) return "Blocked for safety";
   const status = Number(error.match(/\b(?:HTTP(?: status)?|status(?: code)?)\s*[:=]?\s*(\d{3})\b/i)?.[1]);
   if (status === 403) return fetch ? "Blocked by website" : "Access denied";
@@ -188,7 +236,7 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   if (/DNS lookup failed|DNS returned no addresses/i.test(error)) return "Website not found";
   if (/certificate|TLS handshake|SSL/i.test(error)) return "Secure connection failed";
   if (/permission denied/i.test(error)) return "Not permitted";
-  return fetch ? "Couldn’t fetch page" : search ? "Search failed" : image ? null : "Action failed";
+  return fetch ? "Couldn’t fetch page" : search ? "Search failed" : media ? null : "Action failed";
 }
 
 /** Match the TUI's phase-aware action + target labels, including older records. */

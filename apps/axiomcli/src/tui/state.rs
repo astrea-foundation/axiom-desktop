@@ -359,7 +359,7 @@ impl TuiState {
     pub(super) fn security_refresh_due(&self, now: Instant, unix_seconds: u64) -> bool {
         if self.running
             || self.compacting
-            || matches!(self.security, "VERIFYING" | "TEE OUTDATED")
+            || matches!(self.security, "VERIFYING" | "PRIVACY OUTDATED")
             || !self.proof_refresh.due(now)
         {
             return false;
@@ -1162,8 +1162,8 @@ impl TuiState {
                     crate::app::SecurityStatus::Unverified => "NOT VERIFIED",
                     crate::app::SecurityStatus::Verifying => "VERIFYING",
                     crate::app::SecurityStatus::Verified => "SECURE",
-                    crate::app::SecurityStatus::Degraded => "TEE WARNING",
-                    crate::app::SecurityStatus::Outdated => "TEE OUTDATED",
+                    crate::app::SecurityStatus::Degraded => "PRIVACY WARNING",
+                    crate::app::SecurityStatus::Outdated => "PRIVACY OUTDATED",
                     crate::app::SecurityStatus::UnattestedDevelopment
                     | crate::app::SecurityStatus::Failed => "SECURITY FAILED",
                 };
@@ -1260,7 +1260,7 @@ impl TuiState {
     pub(super) fn should_animate(&self) -> bool {
         self.options.animation
             && (self.running
-                || matches!(self.security, "VERIFYING" | "TEE OUTDATED")
+                || matches!(self.security, "VERIFYING" | "PRIVACY OUTDATED")
                 || self.transition_ticks > 0
                 || self.has_background_activity()
                 || matches!(

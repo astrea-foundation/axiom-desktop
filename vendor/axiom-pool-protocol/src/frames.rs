@@ -39,7 +39,11 @@ pub struct Rejection {
 }
 impl std::fmt::Display for Rejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "worker busy; inference was not dispatched")
+        if self.code == "CONTEXT_LENGTH_EXCEEDED" {
+            write!(f, "context length exceeded; inference was not dispatched")
+        } else {
+            write!(f, "worker busy; inference was not dispatched")
+        }
     }
 }
 impl std::error::Error for Rejection {}
@@ -278,12 +282,18 @@ impl FrameVerifier {
         match f.kind.as_str() {
             "rejected" => {
                 let value: Rejection = strict::decode(&serde_json::to_vec(&f.data)?)?;
-                ensure!(
-                    !self.output_started
-                        && matches!(value.code.as_str(), "WORKER_BUSY" | "QUEUE_TIMEOUT")
-                        && (1..=30).contains(&value.retry_after_secs),
-                    "invalid admission refusal"
-                );
+                let valid = !self.output_started
+                    && match value.code.as_str() {
+                        "WORKER_BUSY" | "QUEUE_TIMEOUT" => {
+                            (1..=30).contains(&value.retry_after_secs)
+                        }
+                        "CONTEXT_LENGTH_EXCEEDED" => {
+                            self.binding.operation == crate::types::Operation::Chat
+                                && value.retry_after_secs == 0
+                        }
+                        _ => false,
+                    };
+                ensure!(valid, "invalid admission refusal");
                 self.rejection = Some(value);
             }
             "accepted" => ensure!(f.sequence == 0, "late acceptance"),

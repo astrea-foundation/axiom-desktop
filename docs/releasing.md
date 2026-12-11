@@ -357,8 +357,12 @@ Small persistence, cancellation, process cleanup, protocol and security tests
 stay required. Clippy already checks all Linux targets, and native tests compile
 their targets, so CI does not precede either with a duplicate `cargo check`.
 CI omits development/test debug symbols, retains assertions, downloads the pinned
-`cargo-deny` executable with checksum verification, and limits the native matrix to two concurrent
-jobs. Release build profiles and signing checks are unchanged.
+`cargo-deny` executable with checksum verification, caches the prebuilt static
+OpenSSL 4.0.3 libraries per runner OS/arch, and runs all four native portability
+jobs in parallel. Release signing and verification checks are unchanged; release
+builds keep `lto = "thin"` and `strip = "symbols"` with parallel codegen units,
+batch Windows Artifact Signing calls, build the Windows AstreaAI verifier in
+parallel with the Rust release builds, and notarize both macOS PKGs concurrently.
 The audit installer action is pinned to a commit and disables source-build
 fallbacks, so a fresh PR does not spend minutes compiling the audit tool itself.
 
@@ -377,18 +381,20 @@ and preserve the immutable artifact checks.
 
 Branch checks use Ubuntu 24.04 with Python 3.12 and permit Bubblewrap user
 namespaces on the disposable runner. Release binaries retain Ubuntu 22.04 for
-glibc 2.35; the release/preview jobs install Python 3.12 explicitly. Rust test
-concurrency stays at two, and failure caches are retained. Test credential
-deadlines retain their scheduling headroom; production deadlines and runtime
-sandboxing are unchanged. Git attributes preserve LF across Windows checkouts.
+glibc 2.35; only the macOS assembly job installs Python 3.12 explicitly (for safe
+tarfile extraction). Rust test concurrency stays at two, and failure caches are
+retained on development branches while tag releases restore without saving
+write-only tag caches. Test credential deadlines retain their scheduling headroom;
+production deadlines and runtime sandboxing are unchanged. Git attributes preserve
+LF across Windows checkouts.
 
 ## Development previews
 
 The **Candidate validation (unpublished)** workflow runs explicitly on a
 non-`main` development branch. It rejects tag dispatches, retains the existing
 product version and requires successful `ci.yml` jobs for the exact revision.
-Select one native target for a focused packaging check; `all` requests all five
-native installer targets, with at most two jobs running together:
+Select one native target for a focused packaging check; `all` runs all five
+native installer targets in parallel:
 
 ```sh
 gh workflow run desktop-packages.yml --ref dev -f target=linux

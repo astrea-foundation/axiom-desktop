@@ -510,6 +510,17 @@ export class AxiomStateStore extends EventEmitter {
     this.flush();
   }
 
+  setAccountUnavailable(detail: string, expectedRevision?: number): boolean {
+    const current = this.value.account;
+    if (expectedRevision !== undefined && current && current.revision !== expectedRevision) return false;
+    if (current?.state === "valid") return false;
+    const revision = current?.revision ?? 0;
+    this.value.account = { revision, state: "unavailable", detail };
+    this.changed();
+    this.flush();
+    return true;
+  }
+
   private applyAccount(account: AccountStatus): boolean {
     if (this.value.account && account.revision <= this.value.account.revision) return false;
     const previousAccountId = this.value.account?.account?.id ?? null;

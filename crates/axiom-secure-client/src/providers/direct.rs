@@ -11,11 +11,15 @@ use axiom_inference::{
 };
 use axiom_pool_client::{
     attestation::VerifiedWorker,
-    direct::{CapacityUnavailable, DirectClient, DirectConfig, ExecutionOptions},
+    direct::{
+        CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions,
+        UploadExpired,
+    },
 };
 use axiom_pool_protocol::{
     frames::Rejection,
     types::{Input, Limits, Message},
+    vision::ReferenceFormat,
 };
 use std::{
     path::PathBuf,
@@ -25,7 +29,18 @@ use std::{
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> SecureClientError {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectOperation {
+    Chat,
+    Image,
+    Video,
+}
+
+fn exchange_error(
+    error: &anyhow::Error,
+    cancelled: bool,
+    operation: DirectOperation,
+) -> SecureClientError {
     if cancelled {
         return SecureClientError::cancelled();
     }
@@ -44,6 +59,26 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
             "Your Axiom session is no longer valid. Sign in again.",
             false,
         );
+    }
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
+        let code = match limit.kind {
+            axiom_pool_client::FreeTierLimitKind::DailyImage => {
+                crate::error::SecureErrorCode::FreeDailyImageLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::DailyVideo => {
+                crate::error::SecureErrorCode::FreeDailyVideoLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentChat => {
+                crate::error::SecureErrorCode::FreeConcurrentChatLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentImage => {
+                crate::error::SecureErrorCode::FreeConcurrentImageLimit
+            }
+            axiom_pool_client::FreeTierLimitKind::ConcurrentVideo => {
+                crate::error::SecureErrorCode::FreeConcurrentVideoLimit
+            }
+        };
+        return SecureClientError::free_tier_limit(code, limit.retry_at);
     }
     if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
         return SecureClientError::trial_capacity(capacity.retry_at);
@@ -69,9 +104,46 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
             i64::try_from(now().saturating_add(2)).unwrap_or(i64::MAX),
         ));
     }
+    if error.is::<UploadExpired>() {
+        // The worker returned HTTP 403 after the upload elapsed past the proof
+        // or grant freshness window. Never claim inference was not started and
+        // never auto-replay at the transport boundary.
+        return SecureClientError::with_code(
+            axiom_inference::ProviderFailureKind::Transient,
+            crate::error::SecureErrorCode::StreamTimeout,
+            "Request upload timed out before AstreaAI could accept it. Your request did not complete; it was not replayed.",
+            false,
+        );
+    }
+    if error.is::<ExchangeRejected>() {
+        // The attested worker refused /v1/exchange at the HTTP boundary (for
+        // example while quarantined, draining, or unleased). Never mislabel
+        // this as failed attestation and never auto-replay.
+        return SecureClientError::with_code(
+            axiom_inference::ProviderFailureKind::ModelUnavailable,
+            crate::error::SecureErrorCode::ModelUnavailable,
+            match operation {
+                DirectOperation::Image | DirectOperation::Video => {
+                    "AstreaAI media worker is currently unavailable. Your request did not complete; it was not replayed."
+                }
+                DirectOperation::Chat => {
+                    "AstreaAI worker is currently unavailable. Your request did not complete; it was not replayed."
+                }
+            },
+            false,
+        );
+    }
     if let Some(refusal) = error.downcast_ref::<Rejection>() {
         // Only the request-bound encrypted refusal followed by clean EOF can
         // reach this type. A terminal error for the caller carries no replay permission.
+        if refusal.code == "CONTEXT_LENGTH_EXCEEDED" && operation == DirectOperation::Chat {
+            return SecureClientError::with_code(
+                axiom_inference::ProviderFailureKind::InvalidRequest,
+                crate::error::SecureErrorCode::ContextLengthExceeded,
+                "The provider rejected the request before generation because its context limit was exceeded.",
+                false,
+            );
+        }
         return SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::RateLimited,
             crate::error::SecureErrorCode::RateLimited,
@@ -83,10 +155,16 @@ fn exchange_error(error: &anyhow::Error, cancelled: bool, image: bool) -> Secure
                 .unwrap_or(i64::MAX),
         ));
     }
-    SecureClientError::attestation(if image {
-        "AstreaAI image response incomplete or unauthenticated; inference was not replayed"
-    } else {
-        "AstreaAI response incomplete or unauthenticated; inference was not replayed"
+    SecureClientError::attestation(match operation {
+        DirectOperation::Image => {
+            "AstreaAI image response incomplete or unauthenticated; inference was not replayed"
+        }
+        DirectOperation::Video => {
+            "AstreaAI video response incomplete or unauthenticated; inference was not replayed"
+        }
+        DirectOperation::Chat => {
+            "AstreaAI response incomplete or unauthenticated; inference was not replayed"
+        }
     })
 }
 
@@ -96,7 +174,7 @@ fn image_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     }
     error
         .downcast::<SecureClientError>()
-        .unwrap_or_else(|error| exchange_error(&error, false, true))
+        .unwrap_or_else(|error| exchange_error(&error, false, DirectOperation::Image))
 }
 
 pub const ID: &str = "axiom-direct";
@@ -113,7 +191,7 @@ fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     }
     error
         .downcast::<SecureClientError>()
-        .unwrap_or_else(|error| exchange_error(&error, false, true))
+        .unwrap_or_else(|error| exchange_error(&error, false, DirectOperation::Video))
 }
 
 async fn wait_for_image_capacity<T, F, Fut>(
@@ -165,8 +243,12 @@ where
                 delay
             }
             _ => match error.downcast_ref::<Rejection>() {
-                Some(refusal) => Duration::from_secs(u64::from(refusal.retry_after_secs)),
-                None => return Err(error),
+                Some(refusal)
+                    if matches!(refusal.code.as_str(), "WORKER_BUSY" | "QUEUE_TIMEOUT") =>
+                {
+                    Duration::from_secs(u64::from(refusal.retry_after_secs))
+                }
+                _ => return Err(error),
             },
         };
         let retry_at = (Instant::now() + delay).min(retry_until);
@@ -726,7 +808,7 @@ impl DirectProvider {
         &self,
         client: &DirectClient,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<VerifiedWorker> {
         let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct image preflight failed");
             if e.is::<CapacityUnavailable>() {
@@ -742,14 +824,14 @@ impl DirectProvider {
             )
             .into());
         }
-        Ok(())
+        Ok(worker)
     }
 
     async fn prepare_video_worker(
         &self,
         client: &DirectClient,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<VerifiedWorker> {
         let worker = client.prepare(cancel).await.map_err(|e| {
             tracing::warn!(detail=%e,"direct video preflight failed");
             if e.is::<CapacityUnavailable>() {
@@ -765,7 +847,7 @@ impl DirectProvider {
             )
             .into());
         }
-        Ok(())
+        Ok(worker)
     }
     async fn generate(
         &self,
@@ -824,21 +906,31 @@ impl DirectProvider {
         }
         let mut source_image_ids = Vec::new();
         let mut identities = std::collections::BTreeSet::new();
-        let mut references = Vec::new();
-        for (id, image) in request.references {
+        for (id, _) in request.references {
             if id.is_empty() || id.len() > 128 || !identities.insert(*id) {
                 return Err(SecureClientError::capability(
                     "invalid or duplicate local image ID",
                 ));
             }
+            source_image_ids.push((*id).to_owned());
+        }
+        let (cfg, client) = self.active_client().await?;
+        let reference_format = if cfg.reference_webp {
+            ReferenceFormat::Webp
+        } else {
+            ReferenceFormat::Png
+        };
+        let mut references = Vec::with_capacity(request.references.len());
+        for (_, image) in request.references {
             references.push(
-                axiom_pool_protocol::vision::InlineImage::from_reference_upload(
+                axiom_pool_protocol::vision::InlineImage::from_reference_upload_with(
                     &image.mime_type,
                     &image.data,
+                    axiom_pool_protocol::vision::MAX_REFERENCE_PIXELS,
+                    reference_format,
                 )
                 .map_err(|_| SecureClientError::capability("invalid image reference"))?,
             );
-            source_image_ids.push((*id).to_owned());
         }
         let input_image_pixels: u64 = references
             .iter()
@@ -854,7 +946,6 @@ impl DirectProvider {
             seed: rand_core::RngCore::next_u32(&mut rand_core::OsRng),
         };
         let input_bytes = request_input_budget(&input)?;
-        let (cfg, client) = self.active_client().await?;
         let logical_request_id = axiom_pool_protocol::random_id();
         let execute = |image_queue_deadline: Option<Instant>| {
             let cancel = &cancel;
@@ -864,12 +955,12 @@ impl DirectProvider {
             let updates = progress.clone();
             async move {
                 let prepare = self.prepare_image_worker(&client, cancel);
-                match image_queue_deadline {
+                let _worker = match image_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
                         .map_err(|_| CapacityUnavailable::QueuedImage)??,
                     None => prepare.await?,
-                }
+                };
                 anyhow::ensure!(
                     policy.is_valid_at(now()),
                     "trust policy expired before image dispatch"
@@ -1065,17 +1156,23 @@ impl DirectProvider {
         let (cfg, client) = self.active_client().await?;
         video_runtime_with_policy_for(&cfg, policy)?;
         let preset = video_preset(
-            cfg.video_multi_aspect,
+            &cfg.effective_video_presets(),
             request.aspect_ratio,
             request.duration_seconds,
         )?;
+        let reference_format = if cfg.reference_webp {
+            ReferenceFormat::Webp
+        } else {
+            ReferenceFormat::Png
+        };
         let mut references = Vec::with_capacity(request.references.len());
         let mut source_image_ids = Vec::with_capacity(request.references.len());
         for (id, image) in request.references {
             references.push(
-                axiom_pool_protocol::vision::InlineImage::from_reference_upload(
+                axiom_pool_protocol::vision::InlineImage::from_video_reference_upload(
                     &image.mime_type,
                     &image.data,
+                    reference_format,
                 )
                 .map_err(|_| SecureClientError::capability("invalid video reference image"))?,
             );
@@ -1111,12 +1208,12 @@ impl DirectProvider {
             let updates = progress.clone();
             async move {
                 let prepare = self.prepare_video_worker(&client, cancel);
-                match video_queue_deadline {
+                let _worker = match video_queue_deadline {
                     Some(until) => tokio::time::timeout_at(until, prepare)
                         .await
                         .map_err(|_| CapacityUnavailable::QueuedVideo)??,
                     None => prepare.await?,
-                }
+                };
                 anyhow::ensure!(
                     policy.is_valid_at(now()),
                     "trust policy expired before video dispatch"
@@ -1388,17 +1485,49 @@ pub(crate) fn image_runtime_with_policy_for(
     Ok(runtime)
 }
 
+pub(crate) fn aspect_ratio_for_preset(
+    preset: axiom_pool_protocol::video::VideoPreset,
+) -> axiom_inference::VideoAspectRatio {
+    use axiom_inference::VideoAspectRatio;
+    use axiom_pool_protocol::video::VideoPreset;
+    match preset {
+        VideoPreset::H3Ref2va768V1 | VideoPreset::Square5s => VideoAspectRatio::Square,
+        VideoPreset::Landscape5s => VideoAspectRatio::Landscape,
+        VideoPreset::Portrait5s => VideoAspectRatio::Portrait,
+        VideoPreset::FourThree5s => VideoAspectRatio::FourThree,
+        VideoPreset::ThreeFour5s => VideoAspectRatio::ThreeFour,
+        VideoPreset::ThreeTwo5s => VideoAspectRatio::ThreeTwo,
+        VideoPreset::TwoThree5s => VideoAspectRatio::TwoThree,
+    }
+}
+
+pub(crate) fn video_aspect_ratios_for_config(
+    cfg: &DirectConfig,
+) -> Vec<axiom_inference::VideoAspectRatio> {
+    cfg.effective_video_presets()
+        .into_iter()
+        .map(aspect_ratio_for_preset)
+        .collect()
+}
+
 fn video_preset(
-    multi_aspect: bool,
+    allowed_presets: &[axiom_pool_protocol::video::VideoPreset],
     ratio: axiom_inference::VideoAspectRatio,
     duration_seconds: Option<u32>,
 ) -> Result<axiom_pool_protocol::video::VideoPreset> {
-    use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
+    use axiom_inference::VideoAspectRatio::{
+        FourThree, Landscape, Portrait, Square, ThreeFour, ThreeTwo, TwoThree,
+    };
     use axiom_pool_protocol::video::VideoPreset;
-    let preset = match (multi_aspect, ratio) {
+    let five_second = allowed_presets.iter().any(|preset| preset.is_five_second());
+    let preset = match (five_second, ratio) {
         (true, Square) => VideoPreset::Square5s,
         (true, Landscape) => VideoPreset::Landscape5s,
         (true, Portrait) => VideoPreset::Portrait5s,
+        (true, FourThree) => VideoPreset::FourThree5s,
+        (true, ThreeFour) => VideoPreset::ThreeFour5s,
+        (true, ThreeTwo) => VideoPreset::ThreeTwo5s,
+        (true, TwoThree) => VideoPreset::TwoThree5s,
         (false, Square) => VideoPreset::H3Ref2va768V1,
         (false, _) => {
             return Err(SecureClientError::capability(
@@ -1406,6 +1535,11 @@ fn video_preset(
             ));
         }
     };
+    if !allowed_presets.contains(&preset) {
+        return Err(SecureClientError::capability(
+            "The requested video aspect ratio is unavailable on this worker.",
+        ));
+    }
     let spec = preset.spec();
     if duration_seconds.is_some_and(|seconds| seconds.checked_mul(spec.fps) != Some(spec.frames)) {
         return Err(SecureClientError::capability(
@@ -1424,7 +1558,9 @@ pub(crate) fn installed_video_policy_for(
         ));
     }
     let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
+    let aspect_ratios = video_aspect_ratios_for_config(cfg);
     let runtime = axiom_inference::VideoRuntimePolicy {
+        aspect_ratios,
         price_microusd: video_price.map(|p| p.request_microusd),
         price_version: video_price.map(|p| p.version.clone()),
         ..if cfg.video_multi_aspect {
@@ -1481,7 +1617,8 @@ impl SecureProvider for DirectProvider {
     ) -> Result<axiom_inference::ImageRuntimePolicy> {
         let runtime = self.image_runtime(policy)?;
         let (_, client) = self.active_client().await?;
-        self.prepare_image_worker(&client, &cancel)
+        let _worker = self
+            .prepare_image_worker(&client, &cancel)
             .await
             .map_err(|error| image_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -1504,7 +1641,8 @@ impl SecureProvider for DirectProvider {
     ) -> Result<axiom_inference::VideoRuntimePolicy> {
         let runtime = self.video_runtime(policy)?;
         let (_, client) = self.active_client().await?;
-        self.prepare_video_worker(&client, &cancel)
+        let _worker = self
+            .prepare_video_worker(&client, &cancel)
             .await
             .map_err(|error| video_error(error, cancel.is_cancelled()))?;
         Ok(runtime)
@@ -1517,6 +1655,42 @@ impl SecureProvider for DirectProvider {
         cancel: CancellationToken,
     ) -> Result<crate::GeneratedVideo> {
         self.generate_video(policy, request, progress, cancel).await
+    }
+    async fn verify_image_security(
+        &self,
+        policy: &TrustPolicy,
+        refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        let _ = self.image_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        if refresh {
+            client.invalidate().await;
+        }
+        let worker = self
+            .prepare_image_worker(&client, &cancel)
+            .await
+            .map_err(|error| image_error(error, cancel.is_cancelled()))?;
+        let model = media_model_info(&cfg, IMAGE_MODEL, "Image generation");
+        Ok(evidence(&model, policy, &worker, worker.public_evidence()))
+    }
+    async fn verify_video_security(
+        &self,
+        policy: &TrustPolicy,
+        refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        let _ = self.video_runtime(policy)?;
+        let (cfg, client) = self.active_client().await?;
+        if refresh {
+            client.invalidate().await;
+        }
+        let worker = self
+            .prepare_video_worker(&client, &cancel)
+            .await
+            .map_err(|error| video_error(error, cancel.is_cancelled()))?;
+        let model = media_model_info(&cfg, VIDEO_MODEL, "Video generation");
+        Ok(evidence(&model, policy, &worker, worker.public_evidence()))
     }
     fn id(&self) -> &'static str {
         ID
@@ -1575,7 +1749,7 @@ impl SecureProvider for DirectProvider {
                 .downcast_ref::<axiom_pool_client::direct::CapacityUnavailable>()
                 .is_some()
             {
-                exchange_error(&error, false, false)
+                exchange_error(&error, false, DirectOperation::Chat)
             } else {
                 SecureClientError::attestation(
                     "AstreaAI workload attestation failed; no message was sent",
@@ -1796,7 +1970,7 @@ impl Session {
             .await
             .map_err(|error| {
                 tracing::warn!(detail = %error, "direct attested exchange failed");
-                exchange_error(&error, cancel.is_cancelled(), false)
+                exchange_error(&error, cancel.is_cancelled(), DirectOperation::Chat)
             })?;
         if !self.policy.is_valid_at(now()) {
             return Err(SecureClientError::attestation(
@@ -1989,30 +2163,44 @@ fn evidence(
 mod tests {
     #[test]
     fn qualified_video_ratios_select_exact_area_and_duration() {
-        use axiom_inference::VideoAspectRatio::{Landscape, Portrait, Square};
+        use axiom_inference::VideoAspectRatio::{
+            FourThree, Landscape, Portrait, Square, ThreeFour, ThreeTwo, TwoThree,
+        };
+        use axiom_pool_protocol::video::VideoPreset;
         for (ratio, width, height) in [
             (Square, 768, 768),
             (Portrait, 576, 1024),
             (Landscape, 1024, 576),
+            (FourThree, 896, 672),
+            (ThreeFour, 672, 896),
+            (ThreeTwo, 960, 640),
+            (TwoThree, 640, 960),
         ] {
-            let spec = super::video_preset(true, ratio, Some(5)).unwrap().spec();
+            let spec = super::video_preset(VideoPreset::ALL_FIVE_SECOND, ratio, Some(5))
+                .unwrap()
+                .spec();
             assert_eq!(
                 (spec.width, spec.height, spec.frames, spec.fps),
                 (width, height, 120, 24)
             );
-            assert_eq!(spec.width * spec.height, 768 * 768);
+            assert_eq!(width % 32, 0);
+            assert_eq!(height % 32, 0);
+            assert!((768 * 768..=960 * 640).contains(&(spec.width * spec.height)));
         }
+        // A v2 worker (only 1:1, 16:9, 9:16) must reject v3 aspect ratios fail-closed.
+        assert!(super::video_preset(VideoPreset::V2_MULTI_ASPECT, FourThree, Some(5)).is_err());
+        assert!(super::video_preset(VideoPreset::V2_MULTI_ASPECT, ThreeTwo, Some(5)).is_err());
         assert_eq!(
-            super::video_preset(false, Square, None)
+            super::video_preset(&[VideoPreset::H3Ref2va768V1], Square, None)
                 .unwrap()
                 .spec()
                 .frames,
             124
         );
-        assert!(super::video_preset(false, Landscape, None).is_err());
-        assert!(super::video_preset(false, Portrait, None).is_err());
-        assert!(super::video_preset(false, Square, Some(5)).is_err());
-        assert!(super::video_preset(true, Portrait, Some(10)).is_err());
+        assert!(super::video_preset(&[VideoPreset::H3Ref2va768V1], Landscape, None).is_err());
+        assert!(super::video_preset(&[VideoPreset::H3Ref2va768V1], Portrait, None).is_err());
+        assert!(super::video_preset(&[VideoPreset::H3Ref2va768V1], Square, Some(5)).is_err());
+        assert!(super::video_preset(VideoPreset::ALL_FIVE_SECOND, Portrait, Some(10)).is_err());
     }
 
     use super::*;
@@ -2240,27 +2428,137 @@ mod tests {
             code: "WORKER_BUSY".into(),
             retry_after_secs: 2,
         });
-        let busy = exchange_error(&error, false, false);
+        let busy = exchange_error(&error, false, DirectOperation::Chat);
         assert_eq!(busy.code(), crate::error::SecureErrorCode::RateLimited);
         assert!(!busy.retryable());
         assert!(busy.retry_at().is_some());
-        let untrusted = exchange_error(&anyhow::anyhow!("WORKER_BUSY"), false, false);
+        let untrusted = exchange_error(
+            &anyhow::anyhow!("WORKER_BUSY"),
+            false,
+            DirectOperation::Chat,
+        );
         assert_eq!(
             untrusted.code(),
             crate::error::SecureErrorCode::AttestationRejected
         );
-        let cancelled = exchange_error(&error, true, false);
+        let cancelled = exchange_error(&error, true, DirectOperation::Chat);
         assert_eq!(cancelled.code(), crate::error::SecureErrorCode::Cancelled);
+
+        let context = anyhow::Error::new(axiom_pool_protocol::frames::Rejection {
+            code: "CONTEXT_LENGTH_EXCEEDED".into(),
+            retry_after_secs: 0,
+        });
+        let chat_ctx = exchange_error(&context, false, DirectOperation::Chat);
+        assert_eq!(
+            chat_ctx.kind(),
+            axiom_inference::ProviderFailureKind::InvalidRequest
+        );
+        assert_eq!(
+            chat_ctx.code(),
+            crate::error::SecureErrorCode::ContextLengthExceeded
+        );
+        assert!(!chat_ctx.retryable());
+        assert_eq!(chat_ctx.retry_at(), None);
+
+        let image_ctx = exchange_error(&context, false, DirectOperation::Image);
+        assert_ne!(
+            image_ctx.kind(),
+            axiom_inference::ProviderFailureKind::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn free_tier_limit_maps_without_retryable_flag_before_capacity_unavailable() {
+        for (kind, expected) in [
+            (
+                axiom_pool_client::FreeTierLimitKind::DailyImage,
+                crate::error::SecureErrorCode::FreeDailyImageLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::DailyVideo,
+                crate::error::SecureErrorCode::FreeDailyVideoLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::ConcurrentChat,
+                crate::error::SecureErrorCode::FreeConcurrentChatLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::ConcurrentImage,
+                crate::error::SecureErrorCode::FreeConcurrentImageLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::ConcurrentVideo,
+                crate::error::SecureErrorCode::FreeConcurrentVideoLimit,
+            ),
+        ] {
+            let error = anyhow::Error::new(axiom_pool_client::FreeTierLimit {
+                kind,
+                retry_at: Some(1_791_849_600),
+            });
+            let mapped = exchange_error(&error, false, DirectOperation::Chat);
+            assert_eq!(mapped.code(), expected);
+            assert_eq!(mapped.retry_at(), Some(1_791_849_600));
+            assert!(!mapped.retryable());
+        }
     }
 
     #[test]
     fn transport_backpressure_never_claims_the_request_was_not_dispatched() {
         let error = anyhow::Error::new(axiom_pool_client::direct::CapacityUnavailable::Exchange);
-        let mapped = exchange_error(&error, false, false);
+        let mapped = exchange_error(&error, false, DirectOperation::Chat);
         assert_eq!(mapped.code(), crate::error::SecureErrorCode::RateLimited);
         assert!(!mapped.retryable());
         assert!(mapped.safe_detail().contains("did not complete"));
         assert!(!mapped.safe_detail().contains("not started"));
+    }
+
+    #[test]
+    fn worker_http_403_exchange_rejection_maps_to_model_unavailable_not_attestation_rejected() {
+        let error = anyhow::Error::new(ExchangeRejected { status: 403 });
+        for op in [
+            DirectOperation::Chat,
+            DirectOperation::Image,
+            DirectOperation::Video,
+        ] {
+            let mapped = exchange_error(&error, false, op);
+            assert_eq!(
+                mapped.code(),
+                crate::error::SecureErrorCode::ModelUnavailable
+            );
+            assert!(!mapped.retryable());
+            assert!(mapped.safe_detail().contains("did not complete"));
+            assert!(!mapped.safe_detail().contains("not started"));
+        }
+    }
+
+    #[test]
+    fn upload_expired_maps_to_stream_timeout_and_operation_messages_stay_distinct() {
+        let expired = anyhow::Error::new(UploadExpired { elapsed_secs: 72 });
+        for op in [
+            DirectOperation::Chat,
+            DirectOperation::Image,
+            DirectOperation::Video,
+        ] {
+            let mapped = exchange_error(&expired, false, op);
+            assert_eq!(mapped.code(), crate::error::SecureErrorCode::StreamTimeout);
+            assert!(!mapped.retryable());
+            assert!(mapped.safe_detail().contains("timed out"));
+            assert!(mapped.safe_detail().contains("did not complete"));
+            assert!(!mapped.safe_detail().contains("not started"));
+        }
+
+        let untrusted = anyhow::anyhow!("incomplete stream");
+        let chat_msg = exchange_error(&untrusted, false, DirectOperation::Chat);
+        assert!(
+            chat_msg
+                .safe_detail()
+                .starts_with("AstreaAI response incomplete")
+        );
+        let image_msg = image_error(anyhow::anyhow!("incomplete stream"), false);
+        assert!(image_msg.safe_detail().contains("AstreaAI image response"));
+        let video_msg = video_error(anyhow::anyhow!("incomplete stream"), false);
+        assert!(video_msg.safe_detail().contains("AstreaAI video response"));
+        assert!(!video_msg.safe_detail().contains("image"));
     }
 
     #[tokio::test(start_paused = true)]

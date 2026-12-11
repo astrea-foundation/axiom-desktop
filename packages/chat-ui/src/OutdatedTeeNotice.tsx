@@ -11,7 +11,7 @@ export function OutdatedTeeNotice({ state, disabled, onContinue }: {
   return <div role="status" data-outdated-tee-warning className="mb-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[12.5px] text-[var(--color-warning)]">
     <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
     <div className="min-w-0">
-      <p className="font-medium">The provider’s TEE is missing security updates.</p>
+      <p className="font-medium">The provider’s private environment is missing security updates.</p>
       {state === "degraded" ? <p className="mt-1">You chose to continue with this provider until Axiom restarts.</p> : <>
         <p className="mt-1">Messages remain encrypted, but the outdated environment may be vulnerable. Continue anyway?</p>
         <p className="mt-1">Your choice applies to this provider until Axiom restarts.</p>

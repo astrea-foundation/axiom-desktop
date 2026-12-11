@@ -24,8 +24,11 @@ pub use error::{INSUFFICIENT_CREDIT_MESSAGE, Result, SecureClientError, SecureEr
 pub use http::local_relay_ca_pem;
 pub use near_budget::{NEAR_REQUEST_BUDGET_BYTES, near_request_bytes};
 pub use provider::{ProviderRegistry, SecureProvider, VerifiedSession};
-pub use providers::direct::MODEL as ASTREAAI_QWEN_MODEL;
-pub use providers::direct_config::SharedDirectConfig;
+pub use providers::direct::{
+    IMAGE_MODEL as ASTREAAI_IMAGE_MODEL, MODEL as ASTREAAI_QWEN_MODEL,
+    VIDEO_MODEL as ASTREAAI_VIDEO_MODEL,
+};
+pub use providers::direct_config::{SharedDirectConfig, capabilities_of as direct_capabilities_of};
 pub use providers::images::GeneratedImage;
 pub use providers::pool::{PoolClientConfig, PoolOffering};
 pub use providers::videos::GeneratedVideo;

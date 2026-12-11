@@ -118,6 +118,7 @@ const api: DesktopApi = {
     check: () => ipcRenderer.invoke("updates:check"),
     install: () => ipcRenderer.invoke("updates:install"),
     cancel: () => ipcRenderer.invoke("updates:cancel"),
+    setAutoUpdate: (enabled) => ipcRenderer.invoke("updates:set-auto-update", enabled),
     ready: () => ipcRenderer.invoke("updates:ready"),
     continue: () => ipcRenderer.invoke("updates:continue"),
     onStateChange: (callback) => {

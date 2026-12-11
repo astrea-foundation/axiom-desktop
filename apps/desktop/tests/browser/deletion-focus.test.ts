@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
@@ -40,6 +40,11 @@ before(async () => {
   await server.listen();
   origin = server.resolvedUrls!.local[0]!;
   browser = await chromium.launch({ headless: true });
+  const warmup = await browser.newPage();
+  await warmup.route("**/*", (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+  await warmup.goto(origin);
+  await warmup.locator("#root").waitFor({ state: "attached" });
+  await warmup.close();
 });
 
 after(async () => {
@@ -426,6 +431,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
   return { page, errors, nativeDialogs, nativePayloads };
 }
 
+describe("desktop renderer browser checks", { concurrency: 2 }, () => {
 test("legacy anonymous conflict becomes a saved preparation without overwriting or automatic sending", async () => {
   const { page, errors, nativePayloads } = await openApp("linux", false, [], "medium", false, true, undefined, "test-model", true);
   try {
@@ -521,7 +527,7 @@ for (const ending of ["completion", "stop", "failure"]) test(`model selection st
   try {
     await page.locator('[data-thread-id="old-thread"]').click();
     await page.locator("[data-chat-scroll]").waitFor();
-    const selector = page.locator('.composer-shell button[aria-haspopup="menu"]').first();
+    const selector = page.locator('.composer-shell button[data-model-picker-trigger]').first();
     await selector.click();
     const picker = page.getByRole("dialog", { name: "Choose a model", exact: true });
     await picker.waitFor();
@@ -552,7 +558,7 @@ for (const ending of ["completion", "stop", "failure"]) test(`model selection st
         { id: "reply", kind: "assistant", text: "Final content", status: failed ? "failed" : "completed", terminalVerified: !failed },
       ], false), ending === "failure");
     }
-    await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.composer-shell button[aria-haspopup="menu"]')?.disabled);
+    await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.composer-shell button[data-model-picker-trigger]')?.disabled);
     assert.equal(await selector.getAttribute("aria-expanded"), "false", "the old picker stays closed after generation");
     await selector.click();
     await picker.getByRole("button", { name: /Other model/ }).click();
@@ -593,7 +599,7 @@ for (const theme of ["light", "dark"]) test(`Stop responds immediately while a t
     assert.doesNotMatch(await transcript.innerText(), /Writing tool call|Generating/);
     assert.equal(await page.evaluate(async () => (await (window as any).axiomDesktop.agent.getState()).sessions["old-thread"].running), true,
       "feedback must appear while cancellation is still blocked");
-    assert.equal(await page.locator('.composer-shell button[aria-haspopup="menu"]').first().isDisabled(), true);
+    assert.equal(await page.locator('.composer-shell button[data-model-picker-trigger]').first().isDisabled(), true);
     await stopping.evaluate((button: HTMLButtonElement) => button.click());
     assert.equal((await calls(page)).filter(call => call.method === "cancel").length, 1);
 
@@ -682,10 +688,10 @@ test("Desktop automatic TEE renewal uses its cached-report action and explicit R
       };
     }, securityEvidence());
     await page.locator('[data-thread-id="old-thread"]').click();
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.equal((await calls(page)).filter(call => call.method === "ensureSecurity").length, 1);
     assert.equal((await calls(page)).filter(call => call.method === "verifySecurity").length, 0);
-    await page.getByRole("button", { name: "Refresh TEE verification", exact: true }).click();
+    await page.getByRole("button", { name: "Refresh privacy verification", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "verifySecurity"));
     assert.equal((await calls(page)).filter(call => call.method === "ensureSecurity").length, 1);
     assert.deepEqual(errors, []);
@@ -802,7 +808,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
         const bounds = await composer.boundingBox();
         assert.ok(bounds && bounds.y > 0 && bounds.y + bounds.height <= page.viewportSize()!.height,
           "the composer is inside the window, below the transcript");
-        for (const name of ["Attach files", "Web", "Agent", "Send"]) {
+        for (const name of ["Add files or create media", "Web", "Agent", "Send"]) {
           assert.equal(await page.getByRole("button", { name, exact: true }).isDisabled(), true);
         }
       };
@@ -1091,8 +1097,8 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.match(await viewport.evaluate((element) => getComputedStyle(element).maskImage), /linear-gradient/);
       assert.equal(await track.evaluate((element) => getComputedStyle(element).animationName), "none");
       assert.equal(await row.getAttribute("aria-label"), `Viewed ${fullTitle}`);
-      // Hover the trailing empty slot, not just the text.
-      await row.locator("[data-thread-indicator]").hover();
+      // Hover the row's padding, not just the text. An idle row has no trailing indicator slot.
+      await row.hover({ position: { x: 3, y: 10 } });
       await page.waitForFunction(() => document.querySelector('[data-thread-id="old-thread"] .overflow-title-track')!.getAnimations().length > 0);
       const atEnd = await track.evaluate((element) => {
         const animation = element.getAnimations()[0]!;
@@ -1625,14 +1631,17 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await viewport.evaluate((el) => { (el.firstElementChild as HTMLElement).style.paddingBottom = "32px"; });
       await atBottom();
 
+      const pageHeight = await viewport.evaluate((el) => el.clientHeight);
       const beforeWheel = await viewport.evaluate((el) => el.scrollTop);
       await page.mouse.wheel(0, -300);
-      await jump.waitFor();
       await page.waitForFunction((before) => document.querySelector("[data-chat-scroll]")!.scrollTop <= before - 299, beforeWheel);
+      assert.equal(await jump.count(), 0, "scroll-to-bottom stays hidden within one page of the bottom");
       const pausedTop = await viewport.evaluate((el) => el.scrollTop);
       await feed(60);
       await settle();
       assert.equal(await viewport.evaluate((el) => el.scrollTop), pausedTop, "scrolling up preserves the reading position");
+      await page.mouse.wheel(0, -(pageHeight + 250));
+      await jump.waitFor();
 
       await jump.hover(); // Floating controls must pass wheel scrolling through to the chat.
       await page.mouse.wheel(0, 10_000);
@@ -1642,11 +1651,13 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await atBottom();
 
       await page.locator(".markdown-prose p").last().click();
-      await jump.waitFor();
       const clickedTop = await viewport.evaluate((el) => el.scrollTop);
       await feed(70);
       await settle();
       assert.equal(await viewport.evaluate((el) => el.scrollTop), clickedTop, "clicking text pauses even while already at the bottom");
+      assert.equal(await jump.count(), 0, "button stays hidden within one page of bottom");
+      await page.mouse.wheel(0, -(pageHeight + 250));
+      await jump.waitFor();
       await jump.click();
       await atBottom();
       await jump.waitFor({ state: "hidden" });
@@ -1654,13 +1665,20 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await atBottom();
 
       await viewport.dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
-      await viewport.evaluate((el) => { el.scrollTop -= 200; });
-      await jump.waitFor();
+      await viewport.evaluate((el) => new Promise<void>((resolve) => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollTop -= 200;
+      }));
       await viewport.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
       const draggedTop = await viewport.evaluate((el) => el.scrollTop);
       await feed(80);
       await settle();
       assert.equal(await viewport.evaluate((el) => el.scrollTop), draggedTop, "scrollbar scrolling upward also pauses following");
+      assert.equal(await jump.count(), 0);
+      await viewport.dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+      await viewport.evaluate((el, up) => { el.scrollTop -= up; }, pageHeight + 200);
+      await jump.waitFor();
+      await viewport.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
       await jump.click();
       await atBottom();
 
@@ -1669,6 +1687,11 @@ for (const platform of ["linux", "win32", "darwin"]) {
         el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch(100)] }));
         el.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, touches: [touch(200)] }));
       });
+      const touchTop = await viewport.evaluate((el) => el.scrollTop);
+      await feed(85);
+      await settle();
+      assert.equal(await viewport.evaluate((el) => el.scrollTop), touchTop, "touch swipe upward pauses following");
+      await page.mouse.wheel(0, -(pageHeight + 250));
       await jump.waitFor();
       await jump.click();
       await atBottom();
@@ -1676,6 +1699,16 @@ for (const platform of ["linux", "win32", "darwin"]) {
       // so it cannot continue moving the viewport during the drag assertion.
       await viewport.focus();
       await viewport.press("ArrowUp");
+      await settle();
+      const keyTop = await viewport.evaluate((el) => el.scrollTop);
+      await feed(90);
+      await settle();
+      const afterKey = await viewport.evaluate((el) => ({
+        top: el.scrollTop,
+        gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+      }));
+      assert(afterKey.top <= keyTop && afterKey.gap > 100, "ArrowUp pauses following");
+      await viewport.press("Home");
       await jump.waitFor();
       await jump.click();
       await atBottom();
@@ -1910,26 +1943,25 @@ test("usage distinguishes a failed partial request, exact turn totals, and auxil
     await page.locator("[data-context-usage]").hover();
     const tooltip = page.getByRole("dialog", { name: "Usage", exact: true });
     await tooltip.waitFor();
-    assert.doesNotMatch(await tooltip.innerText(), /This turn|158,499|Titles:/);
+    assert.doesNotMatch(await tooltip.innerText(), /This reply|158,499|Titles/);
     const trigger = page.getByRole("button", { name: "Usage", exact: true });
     await trigger.focus();
     await page.keyboard.press("Tab");
-    const details = tooltip.getByText("Usage details", { exact: true });
+    const details = tooltip.getByText("Details", { exact: true });
     assert.equal(await details.evaluate(element => element === document.activeElement), true);
     await page.keyboard.press("Enter");
     const text = await tooltip.innerText();
     assert.match(text, /Partial request usage/);
-    assert.match(text, /84,668 tokens/);
-    assert.match(text, /158,499 input, 3,761 output/);
-    assert.match(text, /This turn \(2 model requests\)/);
-    assert.match(text, /\$0\.010285 settled/);
-    assert.match(text, /Titles: \$0\.000100 settled/);
+    assert.match(text, /84,668 of 1,000,000 tokens/);
+    assert.match(text, /Model requests\s+2\s+Input\s+158,499\s+Output\s+3,761\s+Cost\s+\$0\.010285\s+Time\s+3s/);
+    assert.doesNotMatch(text, /pending/);
+    assert.match(text, /Titles\s+\$0\.000100/);
     await page.keyboard.press("Escape");
     await tooltip.waitFor({ state: "detached" });
     assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
     await trigger.click();
     await tooltip.waitFor();
-    assert.doesNotMatch(await tooltip.innerText(), /This turn|158,499|Titles:/);
+    assert.doesNotMatch(await tooltip.innerText(), /This reply|158,499|Titles/);
     await page.locator("textarea").click();
     await tooltip.waitFor({ state: "detached" });
     assert.deepEqual(errors, []);
@@ -1959,10 +1991,9 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.equal(await indicator.getAttribute("aria-label"), "Usage");
       assert.equal(await tooltip.getByText("Usage", { exact: true }).count(), 1);
       assert.doesNotMatch(await tooltip.innerText(), /Last reported usage|Provider counts from|Edits and compaction/);
-      assert.match(await tooltip.innerText(), /76,000 tokens/);
+      assert.match(await tooltip.innerText(), /76,000 of 100,000 tokens/);
       assert.doesNotMatch(await tooltip.innerText(), /75,000 input|1,000 output/);
       assert.doesNotMatch(await tooltip.innerText(), /About |Estimated/);
-      assert.match(await tooltip.innerText(), /100,000 token context window/);
       assert.match(await tooltip.innerText(), /76% used/);
       assert.match(await tooltip.innerText(), /85,000 tokens \(85%\)/);
       const tooltipBox = await tooltip.boundingBox();
@@ -1985,7 +2016,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await tooltip.waitFor();
       assert.doesNotMatch(await tooltip.innerText(), /Provider counts from|Edits and compaction|Updates when the current request finishes/);
       await setUsage(3_000); // new provider report after compaction
-      await page.getByText("3,000 tokens", { exact: true }).waitFor();
+      await page.getByText("3,000 of 100,000 tokens", { exact: true }).waitFor();
       assert.equal(await indicator.getAttribute("aria-valuenow"), "3");
       await page.evaluate(() => (window as any).__deletionTest.setTimeline([]));
       await setUsage(76_000, "previous-model");
@@ -2600,7 +2631,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
     try {
       await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), depositBilling(12_345_678));
       const trigger = page.getByRole("button", { name: "Account menu", exact: true });
-      assert.equal(await trigger.getByText("TU", {exact: true}).count(), 1, "Avatar comes from the account username");
+      assert.equal(await trigger.innerText(), "Settings", "The account row says Settings instead of the account's name");
       assert.equal(await page.getByRole("button", { name: "Open settings" }).count(), 0, "no separate settings gear");
       await trigger.click();
       const menu = page.getByRole("menu", { name: "Account actions", exact: true });
@@ -2725,8 +2756,7 @@ test("failed balance reads show an error, back off, and recover without blaming 
   const { page, errors } = await openApp("darwin");
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate(() => (window as any).__deletionTest.failBalance(true));
     await openAccountScreen(page, "Billing");
     const panel = page.getByRole("region", { name: "Balance and payments", exact: true });
@@ -2763,8 +2793,7 @@ test("a failed deposit refresh retains loaded credit and stops polling after lea
   const { page, errors } = await openApp();
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate((billing) => {
       (window as any).__deletionTest.setBilling(billing);
       (window as any).__deletionTest.failBalance(true);
@@ -2789,8 +2818,7 @@ test("deposit monitoring resumes when a later refresh enables a payment account"
   const { page, errors } = await openApp();
   try {
     const now = await page.evaluate(() => Date.now());
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 100);
+    await page.clock.pauseAt(now);
     await page.evaluate((billing) => (window as any).__deletionTest.setBilling({ ...billing, paymentAccount: null }), depositBilling(1_000_000));
     await openAccountScreen(page, "Billing");
     await page.waitForFunction(() => !(document.querySelector('[aria-label="Refresh balance"]') as HTMLButtonElement)?.disabled);
@@ -3418,7 +3446,12 @@ test("proxy view follows native state and sends start, restart, stop and clipboa
         copyToken: async (account: string, runtime: string) => { calls.push(["copyToken", account, runtime]); },
       };
     });
-    await page.getByRole("button", { name: "Proxy", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "Proxy", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "Account menu", exact: true }).click();
+    const items = await page.getByRole("menuitem").allInnerTexts();
+    assert.ok(items.findIndex(text => /^Billing\b/.test(text)) < items.findIndex(text => text.trim() === "Proxy"));
+    await page.getByRole("menuitem", { name: "Proxy", exact: true }).click();
+    await page.getByRole("heading", { name: "Proxy", exact: true }).waitFor();
     await page.getByText("Stopped", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Copy token", exact: true }).isDisabled(), true);
     assert.doesNotMatch(await page.locator("body").innerText(), /12\.4k|axiom-local/);
@@ -3434,12 +3467,16 @@ test("proxy view follows native state and sends start, restart, stop and clipboa
       await page.getByRole("heading", { name: "Attestation", exact: true }).waitFor();
       assert.doesNotMatch(await page.locator("body").innerText(), /Response receipt|verified completion|Reply verified|Reply incomplete/);
       await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page.getByRole("heading", { name: "Proxy", exact: true }).waitFor();
     }
     await page.getByRole("textbox", { name: "Port", exact: true }).fill("8585");
     await page.getByRole("button", { name: "Restart proxy", exact: true }).click();
     await page.getByText("http://127.0.0.1:8585/v1", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop proxy", exact: true }).click();
     await page.getByText("Stopped", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("heading", { name: "Proxy", exact: true }).waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Account menu");
     assert.deepEqual(await page.evaluate(() => (window as any).__proxyCalls), [
       ["start", 8484, "test-account", "test-runtime"], ["copyToken", "test-account", "test-runtime"],
       ["start", 8585, "test-account", "test-runtime"], ["stop"],
@@ -3790,7 +3827,7 @@ test("direct file bytes are sent intact through the attachment-aware bridge and 
   const { page, errors } = await openApp();
   try {
     const content = "local private content\n".repeat(10_000);
-    await page.locator('input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from(content) });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from(content) });
     await page.getByRole("button", { name: "Remove notes.txt" }).waitFor();
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "attachments"));
@@ -3807,7 +3844,7 @@ for (const vision of [false, true]) {
   test(`image-only input respects model capability (${vision})`, async () => {
     const { page, errors } = await openApp("linux", false, [], "medium", vision);
     try {
-      await page.locator('input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
+      await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
       await page.getByRole("button", { name: "Remove pixel.png" }).waitFor();
       const send = page.getByRole("button", { name: "Send", exact: true });
       if (!vision) {
@@ -3856,14 +3893,14 @@ function textPdf(text: string): Buffer {
 test("PDF bytes upload directly and unsupported documents keep the draft", async () => {
   const { page, errors } = await openApp("linux", false, [], "medium", false, false);
   try {
-    await page.locator('input[type="file"]').setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: textPdf("Local PDF fact") });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: textPdf("Local PDF fact") });
     await page.getByRole("button", { name: "Remove notes.pdf" }).waitFor();
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "attachments"));
     const call = (await calls(page)).find((call) => call.method === "attachments")!;
     assert.equal(JSON.parse(call.text!).attachments[0].file.data, textPdf("Local PDF fact").toString("base64"));
     await page.locator("textarea[data-chat-input]").fill("Keep this draft");
-    await page.locator('input[type="file"]').setInputFiles({ name: "binary.docx", mimeType: "application/octet-stream", buffer: Buffer.from("binary") });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "binary.docx", mimeType: "application/octet-stream", buffer: Buffer.from("binary") });
     await page.getByRole("alert").filter({ hasText: "Choose a model that supports these image or file uploads." }).waitFor();
     assert.ok(await page.getByRole("button", { name: "Send", exact: true }).isDisabled());
     assert.equal(await page.locator("textarea[data-chat-input]").inputValue(), "Keep this draft");
@@ -4362,7 +4399,7 @@ for (const existing of [false, true]) {
           throw new Error("Newly sent attachments must use their local previews");
         };
       }, existing);
-      await page.locator('input[type="file"]').setInputFiles([
+      await page.locator('.composer-shell input[type="file"]').setInputFiles([
         { name: "pixel.png", mimeType: "image/png", buffer: tinyPng },
         { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Original file bytes") },
       ]);
@@ -4470,7 +4507,7 @@ for (const existing of [false, true]) {
       if (existing) await page.locator('[data-thread-id="old-thread"]').click();
       const zone = page.locator("[data-chat-drop-zone]");
       for (const [index, selector] of ["[data-chat-drop-zone]", "[data-chat-drop-zone] header", "textarea[data-chat-input]"].entries()) {
-        await page.waitForFunction(() => (document.querySelector('button[aria-label="Attach files"]') as HTMLButtonElement | null)?.disabled === false);
+        await page.waitForFunction(() => (document.querySelector('button[aria-label="Add files or create media"]') as HTMLButtonElement | null)?.disabled === false);
         const transfer = await page.evaluateHandle((name) => {
           const data = new DataTransfer();
           data.items.add(new File(["Dropped original bytes"], name, { type: "text/plain" }));
@@ -4512,12 +4549,106 @@ for (const existing of [false, true]) {
   });
 }
 
+test("files dropped in Composer mode reach the reference picker instead of being swallowed by chat drop capture", async () => {
+  const { page, errors } = await openApp("linux", false, [], "medium", true);
+  try {
+    await page.locator("[data-composer-mode-toggle]").click();
+    const dropzone = page.locator(".cm-dropzone");
+    await dropzone.waitFor();
+    const refsCard = page.locator(".cm-references");
+
+    // Drag a PNG onto the reference dropzone and move over a nested child without flickering.
+    const pngState = await page.evaluate(async () => {
+      const target = document.querySelector(".cm-dropzone")!;
+      const child = document.querySelector(".cm-dropzone-title")!;
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], "ref-one.png", { type: "image/png" }));
+      const dropEffects: string[] = [];
+      let currentDropEffect = "none";
+      Object.defineProperty(data, "dropEffect", {
+        get: () => currentDropEffect,
+        set: (value: string) => { currentDropEffect = value; dropEffects.push(value); },
+        configurable: true,
+      });
+      target.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: data }));
+      child.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: data }));
+      child.dispatchEvent(new DragEvent("dragleave", { bubbles: true, cancelable: true, dataTransfer: data }));
+      const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data });
+      target.dispatchEvent(over);
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const draggingBeforeDrop = document.querySelector(".cm-references")?.hasAttribute("data-dragging") ?? false;
+      const chatOverlayVisible = document.querySelector("[data-file-drop-overlay]") !== null;
+      const drop = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data });
+      target.dispatchEvent(drop);
+      return {
+        overDefaultPrevented: over.defaultPrevented,
+        dropEffects,
+        draggingBeforeDrop,
+        chatOverlayVisible,
+        dropDefaultPrevented: drop.defaultPrevented,
+      };
+    });
+    assert.equal(pngState.overDefaultPrevented, true);
+    assert.deepEqual(pngState.dropEffects, ["copy"]);
+    assert.equal(pngState.draggingBeforeDrop, true);
+    assert.equal(pngState.chatOverlayVisible, false);
+    assert.equal(pngState.dropDefaultPrevented, true);
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+    assert.equal(await refsCard.getAttribute("data-dragging"), null);
+
+    // Dropping a .jpg with empty MIME type anywhere inside Composer still attaches it as a reference.
+    await page.evaluate(() => {
+      const history = document.querySelector(".cm-history")!;
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([255, 216, 255])], "ref-two.jpg", { type: "" }));
+      history.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data }));
+      history.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    });
+    await page.getByRole("img", { name: "Reference 2" }).waitFor();
+
+    // Unhandled drops outside Composer (like the stage header) are still prevented from navigating.
+    const headerOver = await page.evaluate(() => {
+      const header = document.querySelector("[data-chat-drop-zone] header")!;
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], "outside.png", { type: "image/png" }));
+      const dropEffects: string[] = [];
+      let currentDropEffect = "copy";
+      Object.defineProperty(data, "dropEffect", {
+        get: () => currentDropEffect,
+        set: (value: string) => { currentDropEffect = value; dropEffects.push(value); },
+        configurable: true,
+      });
+      const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data });
+      header.dispatchEvent(over);
+      return { defaultPrevented: over.defaultPrevented, dropEffects };
+    });
+    assert.equal(headerOver.defaultPrevented, true);
+    assert.deepEqual(headerOver.dropEffects, ["none"]);
+
+    // Returning to chat shows no leaked attachments and chat drag-and-drop still works.
+    await page.locator("[data-composer-mode-exit]").click();
+    assert.equal(await page.locator("[data-attachment-card]").count(), 0);
+    await page.waitForFunction(() => (document.querySelector('button[aria-label="Add files or create media"]') as HTMLButtonElement | null)?.disabled === false);
+    const chatTransfer = await page.evaluateHandle(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(["Back in chat"], "chat-drop.txt", { type: "text/plain" }));
+      return data;
+    });
+    await page.locator("[data-chat-drop-zone]").dispatchEvent("dragover", { dataTransfer: chatTransfer });
+    await page.locator("[data-chat-drop-zone]").dispatchEvent("drop", { dataTransfer: chatTransfer });
+    await page.getByRole("button", { name: "Remove chat-drop.txt" }).waitFor();
+    await chatTransfer.dispose();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("the composer has no Images toggle and image uploads follow the selected model", async () => {
   for (const vision of [false, true]) {
     const { page, errors } = await openApp("linux", false, [], "medium", vision);
     try {
       assert.equal(await page.getByRole("button", { name: "Images", exact: true }).count(), 0);
-      const accept = await page.locator('input[type="file"]').getAttribute("accept");
+      const accept = await page.locator('.composer-shell input[type="file"]').getAttribute("accept");
       if (vision) assert.match(accept!, /image\/png/);
       else assert.doesNotMatch(accept!, /image\//);
       assert.match(accept!, /application\/pdf/, "document capability remains separate from vision");
@@ -5066,9 +5197,9 @@ test("vision uploads accept ten normalized images and reject an eleventh", async
   const { page, errors } = await openApp("linux", false, [], "medium", true, false);
   try {
     const files = Array.from({ length: 10 }, (_, index) => ({ name: `reference-${index}.png`, mimeType: "image/png", buffer: tinyPng }));
-    await page.locator('input[type="file"]').setInputFiles(files);
+    await page.locator('.composer-shell input[type="file"]').setInputFiles(files);
     await page.waitForFunction(() => document.querySelectorAll("[data-attachment-card]").length === 10);
-    await page.locator('input[type="file"]').setInputFiles({ name: "extra.png", mimeType: "image/png", buffer: tinyPng });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "extra.png", mimeType: "image/png", buffer: tinyPng });
     await page.getByText("Attach at most 10 files per message.", { exact: true }).waitFor();
     assert.equal(await page.locator("[data-attachment-card]").count(), 10);
     assert.deepEqual(errors, []);
@@ -5087,7 +5218,7 @@ test("image card viewer enlarges local images, fits the window, and restores key
       context.fillStyle = "white"; context.font = "72px sans-serif"; context.fillText("Image preview", 120, 450);
       return canvas.toDataURL("image/png").split(",")[1]!;
     });
-    await page.locator('input[type="file"]').setInputFiles({ name: "landscape.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "landscape.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") });
     const trigger = page.getByRole("button", { name: "View image landscape.png", exact: true });
     await trigger.waitFor();
     const thumbnail = await page.locator("[data-attachment-card] img").boundingBox();
@@ -5151,7 +5282,7 @@ test("image card viewer opens during sending and after acknowledgement without r
       (window as any).__previewReads = 0;
       (window as any).axiomDesktop.agent.getAttachments = async () => { (window as any).__previewReads++; throw new Error("Unexpected preview read"); };
     });
-    await page.locator('input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({ name: "pixel.png", mimeType: "image/png", buffer: tinyPng });
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "attachments"));
     const transcript = page.getByRole("region", { name: "Chat messages", exact: true });
@@ -5199,7 +5330,7 @@ test("attachment cards wrap within narrow windows and the draft tray scrolls wit
   const { page, errors } = await openApp("linux", false, [], "medium", true);
   try {
     await page.setViewportSize({ width: 640, height: 800 });
-    await page.locator('input[type="file"]').setInputFiles(Array.from({ length: 8 }, (_, index) => ({
+    await page.locator('.composer-shell input[type="file"]').setInputFiles(Array.from({ length: 8 }, (_, index) => ({
       name: `long-attachment-name-${index}-with-extra-words.png`, mimeType: "image/png", buffer: tinyPng,
     })));
     await page.getByRole("button", { name: "Remove long-attachment-name-7-with-extra-words.png" }).waitFor();
@@ -5501,4 +5632,5 @@ test("MCP settings add and test a local server without displaying saved secrets"
     assert.doesNotMatch(await page.locator("body").innerText(), /browser-fixture-secret-value/);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
+});
 });

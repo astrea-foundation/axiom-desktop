@@ -40,7 +40,7 @@ async function open(theme = "light", mockClock = false) {
     return route.abort();
   });
   await page.goto(origin);
-  try { await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor(); }
+  try { await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor(); }
   catch (error) { console.error("Privacy harness startup failed", errors, await page.locator("body").innerText()); await page.close(); throw error; }
   await page.evaluate(() => document.fonts.ready);
   return { page, errors };
@@ -57,7 +57,7 @@ test("missing reports are obtained automatically without interrupting a running 
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
     await page.evaluate(report => (window as any).__privacyTest.finishReport(report), securityEvidence());
     await proofButton(page).click();
-    await dialog(page).getByText("TEE verified", { exact: true }).waitFor();
+    await dialog(page).getByText("Privacy verified", { exact: true }).waitFor();
     assert.equal(await page.getByText("No report available for this model.", { exact: true }).count(), 0);
     assert.equal(await count(page), 1, "opening a fresh report adds no verification request");
     await page.keyboard.press("Escape");
@@ -78,7 +78,7 @@ test("request errors remain separate from the verified environment", async () =>
       requestUsage: [{ requestId: "request", modelId: "test-model", providerId: "test", turnId: "limited",
         purpose: "conversation", state: "failed", errorCode: "RATE_LIMITED", responseVerified: false }],
     }));
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     await capture(page, "rate-limited-no-reply");
     await proofButton(page).click();
     assert.doesNotMatch(await dialog(page).innerText(), /Latest reply verification|No reply received/);
@@ -87,7 +87,7 @@ test("request errors remain separate from the verified environment", async () =>
       requestUsage: [{ requestId: "request", modelId: "test-model", providerId: "test", turnId: "limited",
         purpose: "conversation", state: "failed", errorCode: "INVALID_RESPONSE", responseVerified: false }],
     }));
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -102,13 +102,13 @@ for (const theme of ["light", "dark"]) test(`outdated TEE requires a click and k
     assert.match(await notice.innerText(), /until Axiom restarts/);
     await capture(page, `${theme}-outdated-consent`);
     await notice.getByRole("button", { name: "Continue generation" }).click();
-    await page.getByRole("button", { name: "TEE updates needed. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy updates needed. View privacy proof", exact: true }).waitFor();
     assert.equal(await page.evaluate(() => (window as any).__privacyTest.acceptances()), 1);
     assert.equal(await notice.getByRole("button").count(), 0);
     assert.match(await notice.innerText(), /You chose to continue/);
     await capture(page, `${theme}-outdated-accepted`);
     await page.evaluate(() => (window as any).__privacyTest.update({ security: { state: "verifying" }, securityVerificationPending: true }));
-    await page.getByRole("button", { name: "TEE updates needed. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy updates needed. View privacy proof", exact: true }).waitFor();
     assert.match(await notice.innerText(), /You chose to continue/);
     await page.evaluate(() => {
       // Keep the injected failed state observable instead of racing automatic
@@ -160,11 +160,11 @@ test("TEE help supports hover, keyboard, clicks and narrow dialogs without refre
   const { page, errors } = await open();
   try {
     await proofButton(page).click();
-    const help = page.getByRole("button", { name: "What does TEE verified mean?", exact: true });
+    const help = page.getByRole("button", { name: "What does Privacy verified mean?", exact: true });
     const tooltip = page.getByRole("tooltip");
     await help.hover();
     await tooltip.waitFor();
-    assert.equal(await tooltip.innerText(), "What does TEE verified mean?\n\nA TEE (Trusted Execution Environment) is a protected space on the provider’s servers. Axiom checks security evidence from the server’s hardware before sending your encrypted messages there. This helps keep your messages private while the AI processes them.");
+    assert.equal(await tooltip.innerText(), "What does Privacy verified mean?\n\nAxiom verified security evidence from the provider’s hardware-protected private server environment before sending your encrypted messages there. This helps keep your messages private while the AI processes them.");
     await tooltip.hover();
     assert.equal(await tooltip.isVisible(), true, "help stays open while reading it");
     await page.getByRole("heading", { name: "Privacy proof", exact: true }).hover();
@@ -201,7 +201,7 @@ test("TEE help supports hover, keyboard, clicks and narrow dialogs without refre
 test("refresh is separate, deduplicated, and leaves inspection accessible during verification", async () => {
   const { page, errors } = await open();
   try {
-    const refresh = page.getByRole("button", { name: "Refresh TEE verification", exact: true });
+    const refresh = page.getByRole("button", { name: "Refresh privacy verification", exact: true });
     await refresh.click();
     assert.equal(await dialog(page).count(), 0);
     assert.equal(await count(page), 1);
@@ -217,7 +217,7 @@ test("refresh is separate, deduplicated, and leaves inspection accessible during
     assert.equal(await count(page), 2);
     await page.evaluate(() => (window as any).__privacyTest.finish(true));
     await page.getByRole("alert").waitFor();
-    assert.match(await dialog(page).innerText(), /TEE check failed/);
+    assert.match(await dialog(page).innerText(), /Unable to verify privacy/);
     assert.match(await dialog(page).innerText(), /Previous report checked/);
     await capture(page, "failed");
     assert.deepEqual(errors, []);
@@ -257,7 +257,7 @@ for (const theme of ["light", "dark"]) test(`successful image turns keep environ
       { id: "view", turnId: "turn", kind: "tool", text: "Viewed image", status: "completed" },
       { id: "answer", turnId: "turn", kind: "assistant", text: "The image is ready.", status: "in_progress" },
     ] }));
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     await page.clock.fastForward(301_000);
     await page.getByRole("button", { name: "Report needs refresh. View privacy proof", exact: true }).waitFor();
     assert.equal(await count(page), 0, "refresh waits for the native inference operation to finish");
@@ -266,9 +266,9 @@ for (const theme of ["light", "dark"]) test(`successful image turns keep environ
     assert.doesNotMatch(await dialog(page).innerText(), /Latest reply verification|complete replies|reply.*authenticated/i);
     await page.evaluate(() => (window as any).__privacyTest.update({ running: false }));
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
-    await page.getByRole("button", { name: "Verifying TEE. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Verifying privacy. View privacy proof", exact: true }).waitFor();
     await page.evaluate(() => (window as any).__privacyTest.finish());
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     await capture(page, `environment-report-${theme}`);
     await page.getByRole("button", { name: "Close privacy proof", exact: true }).click();
     await page.setViewportSize({ width: 540, height: 600 });
@@ -289,7 +289,7 @@ test("reply history does not change the environment badge or add reply verdicts"
         { id: "thought", turnId: "turn", kind: "reasoning", text: "Thought", status: "completed" },
         { id: "answer", turnId: "turn", kind: "assistant", text: "Output", status },
       ] }), status);
-      await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
       await proofButton(page).click();
       assert.doesNotMatch(await dialog(page).innerText(), /Latest reply verification|Reply incomplete|Reply verified|Required for each reply/);
       await page.getByRole("button", { name: "Close privacy proof", exact: true }).click();
@@ -306,22 +306,22 @@ test("automatic cache renewal keeps a valid report visible and only a click forc
     await page.clock.fastForward(270_000);
     await page.waitForFunction(() => (window as any).__privacyTest.automaticCalls() === 1);
     assert.equal(await count(page), 0);
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Refresh TEE verification", exact: true }).isDisabled(), true);
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Refresh privacy verification", exact: true }).isDisabled(), true);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     assert.equal(await page.evaluate(() => (window as any).__privacyTest.automaticCalls()), 1);
     // The valid display is bounded by the real expiry, including during renewal.
     await page.clock.fastForward(30_000);
-    await page.getByRole("button", { name: "Verifying TEE. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Verifying privacy. View privacy proof", exact: true }).waitFor();
     await page.evaluate(() => (window as any).__privacyTest.finishReport({
       ...(window as any).__privacyTest.report(), verifiedAtUnixSeconds: Math.floor(Date.now() / 1000),
       hardExpiresAtUnixSeconds: Math.floor(Date.now() / 1000) + 300,
     }));
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Refresh TEE verification", exact: true }).click();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Refresh privacy verification", exact: true }).click();
     assert.equal(await count(page), 1);
     assert.equal(await page.evaluate(() => (window as any).__privacyTest.automaticCalls()), 1);
-    await page.getByRole("button", { name: "Verifying TEE. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Verifying privacy. View privacy proof", exact: true }).waitFor();
     await page.evaluate(() => (window as any).__privacyTest.finish());
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -339,15 +339,15 @@ test("image turns renew their report before expiry without waiting for generatio
     await page.clock.fastForward(270_000);
     await page.waitForFunction(() => (window as any).__privacyTest.automaticCalls() === 1);
     assert.equal(await count(page), 0);
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Refresh TEE verification", exact: true }).isDisabled(), true);
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Refresh privacy verification", exact: true }).isDisabled(), true);
     await page.clock.fastForward(31_000);
-    await page.getByRole("button", { name: "Verifying TEE. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Verifying privacy. View privacy proof", exact: true }).waitFor();
     await page.evaluate(() => (window as any).__privacyTest.finishReport({
       ...(window as any).__privacyTest.report(), verifiedAtUnixSeconds: Math.floor(Date.now() / 1000),
       hardExpiresAtUnixSeconds: Math.floor(Date.now() / 1000) + 300,
     }));
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop generating", exact: true }).waitFor();
     assert.equal(await count(page), 0, "automatic renewal never forces a new appraisal or stops the image turn");
     assert.deepEqual(errors, []);
@@ -376,7 +376,7 @@ test("returning from another chat renews an expired report while its image turn 
       ...(window as any).__privacyTest.report(), verifiedAtUnixSeconds: Math.floor(Date.now() / 1000),
       hardExpiresAtUnixSeconds: Math.floor(Date.now() / 1000) + 300,
     }));
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     await page.getByRole("button", { name: "Stop generating", exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -435,7 +435,7 @@ test("managed reports automatically renew before expiry without duplicate reques
     const renewed = { ...report, verifiedAtUnixSeconds: report.verifiedAtUnixSeconds + 280,
       hardExpiresAtUnixSeconds: report.hardExpiresAtUnixSeconds + 280 };
     await page.evaluate(report => (window as any).__privacyTest.finishReport(report), renewed);
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     await proofButton(page).click();
     await page.locator("summary").filter({ hasText: "Encryption key and freshness" }).click();
     assert.doesNotMatch(await dialog(page).innerText(), /Latest reply verification|replies authenticate|complete replies/i);
@@ -450,19 +450,19 @@ test("automatic refresh failures back off and recover without a manual click", a
     await page.clock.fastForward(270_000);
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
     await page.evaluate(() => (window as any).__privacyTest.finish(true));
-    await page.getByRole("button", { name: "TEE check failed. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Unable to verify privacy. View privacy proof", exact: true }).waitFor();
     await page.clock.fastForward(29_000);
     assert.equal(await count(page), 1);
     await page.clock.fastForward(1000);
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 2);
     await page.evaluate(() => (window as any).__privacyTest.finish(true));
-    await page.getByRole("button", { name: "TEE check failed. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Unable to verify privacy. View privacy proof", exact: true }).waitFor();
     await page.clock.fastForward(59_000);
     assert.equal(await count(page), 2);
     await page.clock.fastForward(1000);
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 3);
     await page.evaluate(() => (window as any).__privacyTest.finish());
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -477,7 +477,7 @@ test("idle pauses renewal and returning refreshes an expired report", async () =
     await page.keyboard.press("Shift");
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
     await page.evaluate(() => (window as any).__privacyTest.finish());
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -499,7 +499,7 @@ for (const condition of ["hidden", "offline"]) test(`${condition} pauses renewal
     }, condition);
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
     await page.evaluate(() => (window as any).__privacyTest.finish());
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -514,7 +514,7 @@ test("long replies stay active and an expired report refreshes when they finish"
     await page.evaluate(() => (window as any).__privacyTest.update({ running: false }));
     await page.waitForFunction(() => (window as any).__privacyTest.calls() === 1);
     await page.evaluate(() => (window as any).__privacyTest.finish());
-    await page.getByRole("button", { name: "TEE verified. View privacy proof", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -562,6 +562,30 @@ test("NEAR shows the environment report with safe clipboard failure", async () =
     await page.getByRole("button", { name: "Copy verification report", exact: true }).click();
     await page.getByRole("alert").waitFor();
     assert.match(await dialog(page).innerText(), /Couldn’t copy the report/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("falling out of date right after a previous check immediately begins rechecking without waiting 30s", async () => {
+  const { page, errors } = await open("light", true);
+  try {
+    await page.getByRole("button", { name: "Refresh privacy verification", exact: true }).click();
+    assert.equal(await count(page), 1);
+    const shortExpiring = await page.evaluate(() => {
+      const app = (window as any).__privacyTest;
+      const nowSec = Math.floor(Date.now() / 1000);
+      return { ...app.report(), verifiedAtUnixSeconds: nowSec, hardExpiresAtUnixSeconds: nowSec + 5 };
+    });
+    await page.evaluate((report) => (window as any).__privacyTest.finishReport(report), shortExpiring);
+    await page.getByRole("button", { name: "Privacy verified. View privacy proof", exact: true }).waitFor();
+    // Advance just 6 seconds so the proof falls out of date well inside the 30s retry window.
+    await page.clock.fastForward(6_000);
+    await page.waitForFunction(() => (window as any).__privacyTest.calls() === 2);
+    await page.getByRole("button", { name: "Verifying privacy. View privacy proof", exact: true }).waitFor();
+    // Even if a broken host returns the same expired report, do not tight-loop.
+    await page.evaluate((report) => (window as any).__privacyTest.finishReport(report), shortExpiring);
+    await page.clock.fastForward(5_000);
+    assert.equal(await count(page), 2, "identical expired report falls back to retry interval");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

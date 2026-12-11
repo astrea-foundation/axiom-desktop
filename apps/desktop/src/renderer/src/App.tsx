@@ -1,12 +1,18 @@
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { isChatPreparation } from "@axiom/chat-core/account";
+import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
+import { parseFreeTierLimitError, timelineFreeTierLimit, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AnnouncementBanner, type Announcement } from "./components/AnnouncementBanner";
+import type { ProviderModel } from "@axiom/chat-core/types";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
 import { ChatView } from "./components/ChatView";
+import { BackToChatButton, ComposerModeView, type MediaKind } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
+import { FreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
 import { OverflowTitle } from "./components/OverflowTitle";
@@ -17,8 +23,11 @@ import { SettingsSheet } from "./components/SettingsSheet";
 import { Sidebar } from "./components/Sidebar";
 import { SignInStatus } from "./components/SignInStatus";
 import { StorageMigrationScreen } from "./components/StorageMigrationScreen";
+import { TeeVerificationBadge } from "./components/TeeVerificationBadge";
 import { TrafficLightGhost } from "./components/TrafficLightGhost";
 import { UpdateNotice } from "./components/UpdateNotice";
+import { UpdateReadyPopup } from "./components/UpdateReadyPopup";
+import { UsageNudge } from "./components/UsageNudge";
 import { WebConsentDialog } from "./components/WebConsentDialog";
 import { WelcomeView } from "./components/WelcomeView";
 import { WindowControls } from "./components/WindowControls";
@@ -26,8 +35,11 @@ import { FirstLaunchUpdate } from "./components/FirstLaunchUpdate";
 import { desktopMessages } from "./lib/desktopMessages";
 import { setThemePreference, useTheme } from "./lib/theme";
 import { isMac, MAC_TRAFFIC_LIGHT_INSET_CLASS, useFullScreen } from "./lib/window-chrome";
+import { announcementKey, formatDollars, nudgeKey, parseAnnouncements, readDismissed, trialMilestone, visibleAnnouncement, writeDismissed } from "./notices";
 import { useDesktopUpdates } from "./useDesktopUpdates";
 import { useChatFileDrop } from "./useChatFileDrop";
+import { useComposerMode } from "./useComposerMode";
+import { useHeaderSecurity } from "./useHeaderSecurity";
 
 import { useConversationNavigation } from "./useConversationNavigation";
 import { useConversations } from "./useConversations";
@@ -38,24 +50,76 @@ import { PROOF_IDLE_AFTER_MS } from "./privacyProof";
 
 const SIDEBAR_WIDTH = 260;
 
+const COMPOSER_MEDIA_MODELS: Record<MediaKind, { id: string; model: ProviderModel }> = {
+  image: {
+    id: "direct:image-generation",
+    model: {
+      id: "direct:image-generation",
+      label: "Image generation · AstreaAI",
+      shortLabel: "Image generation",
+      providerId: "axiom-direct",
+      providerLabel: "AstreaAI",
+      model: "direct:image-generation",
+      supportedReasoningEfforts: [],
+      inputPriceMicrousdPerMillionTokens: null,
+      outputPriceMicrousdPerMillionTokens: null,
+      supportsImages: true,
+    },
+  },
+  video: {
+    id: "direct:video-generation",
+    model: {
+      id: "direct:video-generation",
+      label: "Video generation · AstreaAI",
+      shortLabel: "Video generation",
+      providerId: "axiom-direct",
+      providerLabel: "AstreaAI",
+      model: "direct:video-generation",
+      supportedReasoningEfforts: [],
+      inputPriceMicrousdPerMillionTokens: null,
+      outputPriceMicrousdPerMillionTokens: null,
+      supportsImages: true,
+    },
+  },
+};
+
 export function App() {
   const { locale, t } = useChatLocale();
   const copy = desktopMessages[locale];
   const updates = useDesktopUpdates();
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(null);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const fullScreen = useFullScreen();
 
   useTheme();
 
-  const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | null>(null);
+  const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | "proxy" | null>(null);
   const accountScreenOpen = accountScreen !== null;
   const accountScreenReturnFocus = useRef<HTMLElement | null>(null);
-  const [proxyInspecting, setProxyInspecting] = useState(false);
+  // Composer mode takes the whole window: the sidebar slides away and the chat underneath keeps its place.
+  const [composerMode, setComposerMode] = useState(false);
+  const [composerMounted, setComposerMounted] = useState(false);
+  const [composerKind, setComposerKind] = useState<MediaKind>("image");
+  const sidebarVisible = sidebarOpen && !composerMode;
+  const composerFocusTarget = useRef<string | null>(null);
+  const switchComposerMode = useCallback((next: boolean) => {
+    // The button that was pressed is about to become inert or unmount; hand focus to its counterpart.
+    composerFocusTarget.current = next ? "[data-composer-mode-exit]" : "[data-composer-mode-toggle], [data-sidebar-open]";
+    if (next) setComposerMounted(true);
+    setComposerMode(next);
+  }, []);
+  useEffect(() => {
+    const selector = composerFocusTarget.current;
+    composerFocusTarget.current = null;
+    if (!selector) return;
+    const target = [...document.querySelectorAll<HTMLElement>(selector)].find((element) => !element.closest("[inert]"));
+    target?.focus({ preventScroll: true });
+  }, [composerMode]);
   const [uiError, setUiError] = useState<string | null>(null);
   const { agentState, errorRevision, connectionContext } = useDesktopState(setUiError);
   const navigation = useConversationNavigation();
-  const { surface, setSurface, activeThreadId, cancelThreadPreparation } = navigation;
+  const { surface, activeThreadId } = navigation;
   const catalog = useModelCatalog(agentState, navigation, setUiError);
   const { models, unavailableModels, modelId, effectiveReasoningEffort, modelCatalogError, modelStatusLabel, updateSettings } = catalog;
   const closeAccountScreen = useCallback(() => setAccountScreen(null), []);
@@ -77,7 +141,83 @@ export function App() {
     ensureThreadLoaded, loadThread, showWelcome, reviseMessage, continueReply, submitDraft, stopStream, deleteThread, deleteAllThreads,
     messageQueue, threadLoads } = conversations;
   const selectedModel = modelId || models[0]?.id;
-  const canPrewarm = !updates.state?.firstLaunch && !accountScreenOpen && !accountPreparing && (surface === "welcome" || surface === "thread")
+  const preparation = threadPreparation?.accountId === billingAccountId
+    && threadPreparation?.runtimeId === agentState.runtimeInstanceId
+    && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
+  const errorNotice = uiError ? { source: "ui", text: uiError }
+    : webAccess.error ? { source: "web", text: webAccess.error }
+    : agentState.error ? { source: "agent", text: agentState.error }
+    : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
+  const fileDrop = useChatFileDrop(
+    !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
+    attachmentDraft.attachmentScope + surface,
+    (files) => void attachmentDraft.addFiles(files),
+  );
+  const composer = useComposerMode({
+    active: composerMode && !accountPreparing,
+    connected: agentState.connected,
+    accountScope: agentAccountScope,
+    defaultModelId: modelId || models[0]?.id || "",
+  });
+  const headerSecurity = useHeaderSecurity({
+    scopeKey: `${agentAccountScope}:${agentState.runtimeInstanceId ?? ""}:${connectionContext.revision}`,
+    connected: agentState.connected && agentState.account?.state === "valid" && !requiresSignIn,
+  });
+  const activeThreadModelId = selectedModel ?? "";
+  const activeThreadModel = models.find((model) => model.id === activeThreadModelId);
+  const badgeBlockedReason = !agentState.connected
+    ? "Reconnect to refresh verification"
+    : requiresSignIn
+      ? "Sign in to refresh verification"
+      : undefined;
+  const headerBadge = !composerMode && !accountPreparing && surface === "thread" && !preparation && activeSession
+    ? {
+      session: activeSession,
+      model: activeThreadModel,
+      modelId: activeThreadModelId,
+      webEnabled: webAccess.enabled,
+      mcpServers: agentControl?.mcpServers,
+      selectedMcpTools: agentControl?.selection.mcpTools,
+      disabledReason: badgeBlockedReason,
+      onEnsure: async () => {
+        if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
+        await window.axiomDesktop.agent.ensureSecurity(activeThreadId);
+      },
+      onVerify: async () => {
+        if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
+        await window.axiomDesktop.agent.verifySecurity(activeThreadId);
+      },
+    }
+    : !composerMode && !accountPreparing && !updates.state?.firstLaunch && surface === "welcome" && !preparation && activeThreadModelId
+      ? {
+        session: headerSecurity.sessionFor(activeThreadModelId, `welcome:${activeThreadModelId}`),
+        model: activeThreadModel,
+        modelId: activeThreadModelId,
+        webEnabled: webAccess.enabled,
+        mcpServers: agentControl?.mcpServers,
+        selectedMcpTools: agentControl?.selection.mcpTools,
+        disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
+        onEnsure: () => headerSecurity.ensure(activeThreadModelId),
+        onVerify: () => headerSecurity.verify(activeThreadModelId),
+      }
+      : composerMode && !accountPreparing && !updates.state?.firstLaunch && composer.supportedKinds?.[composerKind] === true
+        ? (() => {
+          const media = COMPOSER_MEDIA_MODELS[composerKind];
+          return {
+            session: headerSecurity.sessionFor(media.id, `composer:${composerKind}`),
+            model: media.model,
+            modelId: media.id,
+            webEnabled: false,
+            mcpServers: undefined,
+            selectedMcpTools: undefined,
+            disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
+            onEnsure: () => headerSecurity.ensure(media.id),
+            onVerify: () => headerSecurity.verify(media.id),
+          };
+        })()
+        : null;
+  const canPrewarm = !updates.state?.firstLaunch && !accountScreenOpen && !accountPreparing && !headerBadge
+    && (surface === "welcome" || surface === "thread")
     && agentState.connected && agentState.account?.state === "valid" && !requiresSignIn;
   useEffect(() => {
     if (!canPrewarm || !selectedModel) return;
@@ -113,36 +253,203 @@ export function App() {
       window.removeEventListener("online", wake);
     };
   }, [canPrewarm, selectedModel, billingAccountId, agentState.runtimeInstanceId, connectionContext.revision]);
-  const preparation = threadPreparation?.accountId === billingAccountId
-    && threadPreparation?.runtimeId === agentState.runtimeInstanceId
-    && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
-  const errorNotice = uiError ? { source: "ui", text: uiError }
-    : webAccess.error ? { source: "web", text: webAccess.error }
-    : agentState.error ? { source: "agent", text: agentState.error }
-    : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
-  const fileDrop = useChatFileDrop(
-    !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
-    attachmentDraft.attachmentScope + surface,
-    (files) => void attachmentDraft.addFiles(files),
-  );
+  // Operator announcements (outages/warnings/news) and free-trial usage nudges (20% / 80%).
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [dismissedNotices, setDismissedNotices] = useState<Set<string>>(() => new Set());
+  const [creditSummaryState, setCreditSummaryState] = useState<{ key: string; summary: CreditBalanceSummary | null } | null>(null);
+  const [planFrom, setPlanFrom] = useState<string>();
+  const noticeOwner = billingAccountId ?? "signed-out";
+  useEffect(() => { setDismissedNotices(readDismissed(noticeOwner)); }, [noticeOwner]);
+  useEffect(() => { setCreditSummaryState(null); setPlanFrom(undefined); }, [billingAccountId]);
+  const dismissNotice = useCallback((key: string) => {
+    setDismissedNotices((previous) => {
+      const next = new Set(previous);
+      next.add(key);
+      writeDismissed(noticeOwner, next);
+      return next;
+    });
+  }, [noticeOwner]);
+  useEffect(() => {
+    const fetchAnnouncements = window.axiomDesktop?.agent.announcements;
+    if (!fetchAnnouncements) return;
+    let alive = true;
+    let lastFetchedAt = 0;
+    const poll = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastFetchedAt < 60_000) return;
+      lastFetchedAt = now;
+      try {
+        const parsed = parseAnnouncements(await fetchAnnouncements());
+        if (alive && parsed !== null) setAnnouncements(parsed);
+      } catch {
+        // Outage/status polling fails silently so offline or degraded networks never break chat.
+      }
+    };
+    void poll(true);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void poll(true);
+    }, 5 * 60_000);
+    const onFocus = () => {
+      if (!document.hidden) void poll(false);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      alive = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
+  const wasStreamingRef = useRef(false);
+  useEffect(() => {
+    const wasStreaming = wasStreamingRef.current;
+    wasStreamingRef.current = isStreaming;
+    if (wasStreaming && !isStreaming && agentState.connected && agentState.account?.state === "valid") {
+      void refreshBilling();
+    }
+  }, [isStreaming, agentState.connected, agentState.account?.state, refreshBilling]);
+  const hasCreditBilling = typeof window !== "undefined" && Boolean(window.axiomDesktop?.agent.creditBilling);
+  const candidateMilestone = !accountPreparing && agentState.account?.state === "valid"
+    ? trialMilestone(agentState.billing, agentState.billing?.trialGrantedMicrousd)
+    : null;
+  const creditCheckKey = billingAccountId && agentState.billing
+    ? `${billingAccountId}:${agentState.billing.revision}`
+    : null;
+  const creditSummaryChecked = !hasCreditBilling || (creditCheckKey !== null && creditSummaryState?.key === creditCheckKey);
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (!api || !billingAccountId || !agentState.connected || !candidateMilestone || !creditCheckKey) return;
+    if (dismissedNotices.has(nudgeKey(candidateMilestone)) || creditSummaryState?.key === creditCheckKey) return;
+    let alive = true;
+    void api({ kind: "summary" }, billingAccountId)
+      .then((response) => {
+        if (!alive) return;
+        const summary = response.result.kind === "summary"
+          ? ((response.result.value as CreditBalanceSummary | null | undefined) ?? null)
+          : null;
+        setCreditSummaryState({ key: creditCheckKey, summary });
+      })
+      .catch((error: unknown) => {
+        if (!alive) return;
+        if (error instanceof Error && /Restart Axiom with the updated native app/.test(error.message)) {
+          setCreditSummaryState({ key: creditCheckKey, summary: null });
+        }
+      });
+    return () => { alive = false; };
+  }, [billingAccountId, agentState.connected, candidateMilestone, creditCheckKey, dismissedNotices, creditSummaryState?.key]);
+  const milestone = creditSummaryChecked && !accountPreparing && agentState.account?.state === "valid"
+    ? trialMilestone(
+        agentState.billing,
+        agentState.billing?.trialGrantedMicrousd,
+        creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null,
+      )
+    : null;
+  const shownNudge = milestone && !dismissedNotices.has(nudgeKey(milestone)) ? milestone : null;
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (shownNudge !== "trial-early" || planFrom || !billingAccountId || !agentState.connected || !api) return;
+    let alive = true;
+    void api({ kind: "plans" }, billingAccountId)
+      .then((response) => {
+        if (!alive || response.result.kind !== "plans") return;
+        const plans = response.result.value.plans ?? [];
+        const cents = Math.min(...plans.map((plan) => plan.amount_cents).filter(Number.isSafeInteger));
+        if (Number.isFinite(cents)) setPlanFrom(formatDollars(cents * 10_000));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [shownNudge, planFrom, billingAccountId, agentState.connected]);
+  const announcement = !accountPreparing ? visibleAnnouncement(announcements, dismissedNotices) : null;
+  const usageNotice = shownNudge ? (
+    <UsageNudge
+      key={shownNudge}
+      milestone={shownNudge}
+      planFrom={planFrom}
+      trialRemaining={agentState.billing ? formatDollars(agentState.billing.trialMicrousd) : undefined}
+      onSeePlans={() => {
+        dismissNotice(nudgeKey(shownNudge));
+        accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAccountScreen("balance");
+      }}
+      onDismiss={() => dismissNotice(nudgeKey(shownNudge))}
+    />
+  ) : null;
+  const [composerLimit, setComposerLimit] = useState<{ nonce: number; limit: FreeTierLimitInfo } | null>(null);
+  const [dismissedLimitKey, setDismissedLimitKey] = useState<string | null>(null);
+  const errorLimit = errorNotice ? parseFreeTierLimitError(errorNotice.text) : null;
+  const timelineLimit = surface === "thread" && activeSession ? timelineFreeTierLimit(activeSession.timeline) : null;
+  const openPlansFromLimit = agentState.account?.state === "valid"
+    ? () => {
+      accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setAccountScreen("balance");
+    }
+    : undefined;
+  const composerBannerEntry = composerMode
+    ? composerLimit
+      ? { key: `composer:${agentAccountScope}:${composerLimit.nonce}`, limit: composerLimit.limit, isUiError: false }
+      : errorLimit && errorNotice
+        ? { key: `error:${agentAccountScope}:${errorNotice.source}:${errorNotice.text}:${errorNotice.source === "agent" ? errorRevision : 0}`, limit: errorLimit, isUiError: errorNotice.source === "ui" }
+        : null
+    : null;
+  const chatLimitEntry = !composerMode
+    ? errorLimit && errorNotice
+      ? { key: `error:${agentAccountScope}:${errorNotice.source}:${errorNotice.text}:${errorNotice.source === "agent" ? errorRevision : 0}`, limit: errorLimit, isUiError: errorNotice.source === "ui" }
+      : timelineLimit
+        ? { key: `timeline:${agentAccountScope}:${activeThreadId}:${timelineLimit.id}`, limit: timelineLimit.limit, isUiError: false }
+        : null
+    : null;
+  const composerLimitNotice = composerBannerEntry && dismissedLimitKey !== composerBannerEntry.key ? (
+    <FreeLimitNotice
+      key={composerBannerEntry.key}
+      limit={composerBannerEntry.limit}
+      variant="banner"
+      onSeePlans={openPlansFromLimit}
+      onDismiss={() => {
+        setDismissedLimitKey(composerBannerEntry.key);
+        if (composerBannerEntry.isUiError) setUiError(null);
+        else setComposerLimit(null);
+      }}
+    />
+  ) : undefined;
+  const chatLimitNotice = chatLimitEntry && dismissedLimitKey !== chatLimitEntry.key ? (
+    <FreeLimitNotice
+      key={chatLimitEntry.key}
+      limit={chatLimitEntry.limit}
+      variant="composer"
+      onSeePlans={openPlansFromLimit}
+      onDismiss={() => {
+        setDismissedLimitKey(chatLimitEntry.key);
+        if (chatLimitEntry.isUiError) setUiError(null);
+      }}
+    />
+  ) : undefined;
+  useEffect(() => {
+    setComposerMounted(false);
+    setComposerMode(false);
+    setComposerLimit(null);
+    setDismissedLimitKey(null);
+  }, [agentAccountScope]);
 
   const showProxy = useCallback(() => {
-    cancelThreadPreparation();
-    setProxyInspecting(false);
-    setSurface("proxy");
-  }, [cancelThreadPreparation]);
+    setAccountScreen("proxy");
+  }, []);
 
   useEffect(() => {
     window.__axiomDemo = {
       setTheme: (theme) => setThemePreference(theme, { persist: false }),
       setSidebar: setSidebarOpen,
       showSettings: (open) => setAccountScreen(open ? "settings" : null),
-      showWelcome,
+      showWelcome: () => {
+        setAccountScreen(null);
+        showWelcome();
+      },
       openModelPicker: () => {
         document.querySelector<HTMLButtonElement>('[data-model-picker-trigger]')?.click();
       },
       showProxy,
       showFolder: () => {
+        setAccountScreen(null);
         for (const folder of folders) {
           if (folder.collapsed) void window.axiomDesktop?.agent.setCollectionCollapsed(folder.id, false);
         }
@@ -150,6 +457,7 @@ export function App() {
         if (first) void loadThread(first.id);
       },
       showThread: (id) => {
+        setAccountScreen(null);
         const target = id && threads.some((thread) => thread.id === id) ? id : threads[0]?.id;
         if (target) void loadThread(target);
       },
@@ -175,11 +483,9 @@ export function App() {
     return () => { delete window.__axiomDemo; };
   }, [folders, loadThread, showProxy, showWelcome, threads]);
 
-  const title = surface === "proxy"
-    ? (proxyInspecting ? copy.attestation : t("sidebar.proxy"))
-    : surface === "welcome" || !activeThread
-      ? t("sidebar.newThread")
-      : activeThread.title;
+  const title = surface === "welcome" || !activeThread
+    ? t("sidebar.newThread")
+    : activeThread.title;
 
   const runCollectionIntent = (intent: Promise<unknown> | undefined) => {
     void intent?.catch((error: unknown) => {
@@ -187,8 +493,17 @@ export function App() {
     });
   };
 
-  const macNotch = isMac && !sidebarOpen && !fullScreen;
+  const macNotch = isMac && !sidebarVisible && !fullScreen;
   const windowControlsCutout = !isMac && !fullScreen;
+  const updateVersion = updates.state?.release?.version ?? null;
+  const showUpdateReadyPopup = !accountScreenOpen
+    && !accountPreparing
+    && Boolean(updateVersion)
+    && (
+      (updates.state?.status === "ready" && dismissedUpdateVersion !== updateVersion)
+      || (updates.state?.status === "waiting" && dismissedUpdateVersion !== updateVersion)
+      || (updates.state?.status === "installing" && dismissedUpdateVersion !== updateVersion)
+    );
 
   if (updates.state?.firstLaunch) return <div className="app-canvas flex h-full overflow-hidden p-2.5 text-[var(--color-text-primary)]">
     <WindowControls />
@@ -219,19 +534,23 @@ export function App() {
         className="relative flex h-full w-[260px] shrink-0 flex-col transition-[margin-left,transform] duration-300 ease-[var(--ease-out-expo)]"
         // −260 keeps the card in the 10px gutter; the extra −10px transform takes
         // the wrapper (and its scrollbar) fully off-canvas without moving layout.
-        style={{ marginLeft: sidebarOpen ? 0 : -SIDEBAR_WIDTH, transform: sidebarOpen ? "none" : "translateX(-10px)" }}
-        inert={!sidebarOpen || accountScreenOpen}
-        aria-hidden={!sidebarOpen || accountScreenOpen}
+        style={{ marginLeft: sidebarVisible ? 0 : -SIDEBAR_WIDTH, transform: sidebarVisible ? "none" : "translateX(-10px)" }}
+        inert={!sidebarVisible || accountScreenOpen}
+        aria-hidden={!sidebarVisible || accountScreenOpen}
       >
         <Sidebar
           folders={folders}
           threads={threads}
           activeThreadId={surface === "thread" ? activeThreadId : null}
-          proxyActive={surface === "proxy"}
+          proxyActive={accountScreen === "proxy"}
           welcomeActive={surface === "welcome"}
+          onOpenComposer={() => switchComposerMode(true)}
           onCollapse={() => setSidebarOpen(false)}
           onNewChat={showWelcome}
-          onOpenProxy={showProxy}
+          onOpenProxy={(trigger) => {
+            accountScreenReturnFocus.current = trigger;
+            setAccountScreen("proxy");
+          }}
           onSelectThread={(id) => void loadThread(id)}
           onCreateFolder={() => runCollectionIntent(
             window.axiomDesktop?.agent.createCollection("Untitled folder"),
@@ -267,7 +586,7 @@ export function App() {
             await window.axiomDesktop?.agent.assignThreadCollection(threadId, folderId);
           })())}
           account={accountView}
-          aboveAccount={accountView.kind === "valid" && sidebarOpen ? <AstreaBanner /> : undefined}
+          aboveAccount={accountView.kind === "valid" && sidebarVisible ? <AstreaBanner /> : undefined}
           onSignIn={openSignIn}
           onLogout={logout}
           connected={agentState.connected}
@@ -307,10 +626,11 @@ export function App() {
               "pr-2",
             ].join(" ")}
           >
-            {!sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
+            {composerMode ? <BackToChatButton onClick={() => switchComposerMode(false)} className="no-drag mr-2" />
+              : !sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} data-sidebar-open className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 text-[13px] font-medium tracking-tight">
-              <OverflowTitle text={title} />
-              {surface === "thread" && activeThread?.folderId ? (() => {
+              {!composerMode ? <OverflowTitle text={title} /> : null}
+              {!composerMode && surface === "thread" && activeThread?.folderId ? (() => {
                 const folder = folders.find((entry) => entry.id === activeThread.folderId);
                 return folder ? (
                   <span className="pointer-events-none inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] font-normal text-[var(--color-text-tertiary)]">
@@ -320,20 +640,48 @@ export function App() {
                 ) : null;
               })() : null}
             </div>
-            <UpdateNotice state={updates.state} onOpen={(trigger) => {
-              accountScreenReturnFocus.current = trigger;
-              setSettingsCategory("updates");
-              setAccountScreen("settings");
-            }} />
+            <div className="no-drag flex shrink-0 items-center gap-2 pr-1">
+              {headerBadge ? (
+                <TeeVerificationBadge
+                  key={JSON.stringify([agentAccountScope, headerBadge.session.sessionId, headerBadge.modelId])}
+                  session={headerBadge.session}
+                  model={headerBadge.model}
+                  modelId={headerBadge.modelId}
+                  webEnabled={headerBadge.webEnabled}
+                  mcpServers={headerBadge.mcpServers}
+                  selectedMcpTools={headerBadge.selectedMcpTools}
+                  disabledReason={headerBadge.disabledReason}
+                  onEnsure={headerBadge.onEnsure}
+                  onVerify={headerBadge.onVerify}
+                />
+              ) : null}
+              <UpdateNotice
+                state={updates.state}
+                onOpen={(trigger) => {
+                  accountScreenReturnFocus.current = trigger;
+                  setSettingsCategory("updates");
+                  setAccountScreen("settings");
+                }}
+                onReadyClick={() => setDismissedUpdateVersion(null)}
+              />
+            </div>
           </header>
 
+          {announcement ? (
+            <AnnouncementBanner
+              key={announcementKey(announcement)}
+              announcement={announcement}
+              onDismiss={() => dismissNotice(announcementKey(announcement))}
+            />
+          ) : null}
+
           {signInState.kind !== "closed" && !agentState.account?.preparationPhase ? (
-            <div className="mx-5 mb-2 mt-12 shrink-0">
+            <div className={`mx-5 mb-2 shrink-0 ${announcement ? "mt-2" : "mt-12"}`}>
               <SignInStatus state={signInState} onCancel={cancelNativeSignIn} onRetry={openSignIn} />
             </div>
           ) : null}
 
-          {errorNotice && !accountPreparing ? (
+          {errorNotice && !errorLimit && !accountPreparing ? (
             <DismissibleNotice key={JSON.stringify([billingAccountId, agentState.runtimeInstanceId, errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0])}
               onDismiss={errorNotice.source === "ui" ? () => setUiError(null) : undefined}
               className={`shadow-glass-pop absolute left-1/2 top-12 z-40 max-w-[80%] -translate-x-1/2 rounded-xl bg-[var(--surface-float)] px-4 py-2 text-[12.5px] ${errorNotice.source === "catalog" ? "text-[var(--color-text-secondary)]" : "text-[var(--color-danger-strong)]"} backdrop-blur`}>
@@ -341,23 +689,65 @@ export function App() {
             </DismissibleNotice>
           ) : null}
 
+          {showUpdateReadyPopup && updates.state ? (
+            <UpdateReadyPopup
+              state={updates.state}
+              error={updates.error}
+              onRestart={() => void updates.install()}
+              onCancel={() => void updates.cancel()}
+              onDismiss={() => {
+                if (updateVersion) setDismissedUpdateVersion(updateVersion);
+              }}
+            />
+          ) : null}
+
           <div className="relative min-h-0 flex-1">
-            {!accountPreparing && surface === "proxy" ? <ProxyView accountId={agentState.connected ? billingAccountId : null} runtimeId={agentState.runtimeInstanceId} onInspecting={setProxyInspecting} /> : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
+            {composerMounted && !accountPreparing ? (
+              <div key={agentAccountScope} className={composerMode ? "contents" : "hidden"} hidden={!composerMode} aria-hidden={!composerMode || undefined}>
+                <ComposerModeView
+                  models={models}
+                  history={composer.history}
+                  historyTotal={composer.historyTotal}
+                  historyLoading={composer.historyLoading}
+                  historyHasMore={composer.historyHasMore}
+                  historyLoadingMore={composer.historyLoadingMore}
+                  onLoadMoreHistory={composer.onLoadMoreHistory}
+                  onEnsureHistoryItem={composer.onEnsureHistoryItem}
+                  onDismissHistoryItem={composer.onDismissHistoryItem}
+                  onLoadHistoryReference={composer.onLoadHistoryReference}
+                  onLoadHistoryMedia={composer.onLoadHistoryMedia}
+                  onCancelPendingItem={composer.onCancelPendingItem}
+                  hostManagesPending
+                  visible={composerMode}
+                  onRewritePrompt={composer.onRewritePrompt}
+                  onGenerate={composer.onGenerate ? async (request, options) => {
+                    const result = await composer.onGenerate!(request, options);
+                    setComposerLimit(null);
+                    return result;
+                  } : undefined}
+                  limitNotice={composerLimitNotice}
+                  onLimitHit={(limit) => setComposerLimit((prev) => ({ nonce: (prev?.nonce ?? 0) + 1, limit }))}
+                  supportedKinds={composer.supportedKinds}
+                  aspectRatios={composer.aspectRatios}
+                  priceLabels={composer.priceLabels}
+                  onKindChange={setComposerKind}
+                />
+              </div>
+            ) : null}
+            {composerMode && !accountPreparing ? null : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
               <ChatView
                 preparation={preparation}
                 attachmentPreviews={conversations.attachmentPreviews}
                 onRevise={!isStreaming && agentState.account?.state === "valid" ? reviseMessage : undefined}
                 onContinue={!isStreaming && activeThreadId && agentState.account?.state === "valid" ? continueReply : undefined}
-                onUpgrade={agentState.account?.state === "valid" ? () => {
-                  // Plans live on the Balance screen; return focus here when it closes.
-                  accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-                  setAccountScreen("balance");
-                } : undefined}
+                usageNotice={chatLimitNotice ?? usageNotice}
+                onUpgrade={openPlansFromLimit}
                 agentControl={agentControl}
                 queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
-                  onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)} />}
+                  onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)}
+                  onResume={() => activeThreadId && messageQueue.resume(activeThreadId)} />}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
                 onWebToggle={webAccess.toggle}
@@ -381,14 +771,6 @@ export function App() {
                 pendingUserMessage={pendingUserMessage}
                 securityScope={agentAccountScope}
                 securityRefreshDisabledReason={!agentState.connected ? "Reconnect to refresh verification" : requiresSignIn ? "Sign in to refresh verification" : undefined}
-                onEnsureSecurity={async () => {
-                  if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
-                  await window.axiomDesktop.agent.ensureSecurity(activeThreadId);
-                }}
-                onVerifySecurity={async () => {
-                  if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
-                  await window.axiomDesktop.agent.verifySecurity(activeThreadId);
-                }}
                 onAcceptOutdatedTee={() => conversations.acceptOutdatedTee(modelId)}
               />
             ) : !accountPreparing && surface === "thread" ? (
@@ -415,6 +797,7 @@ export function App() {
               <WelcomeView
                 savedMessages={<MessageQueue messages={messageQueue.preparations(billingAccountId)} paused canSend={agentState.connected && !draft.trim()}
                   onSendNow={(id) => void reviewPreparation(id)} onRemove={(id) => messageQueue?.remove(id)} />}
+                usageNotice={chatLimitNotice ?? usageNotice}
                 agentControl={agentControl}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
@@ -501,6 +884,13 @@ export function App() {
           billing={agentState.billing}
           onRefreshBilling={refreshBilling}
           onLogin={openSignIn}
+        />
+      ) : null}
+      {accountScreen === "proxy" ? (
+        <ProxyView
+          onClose={closeAccountScreen}
+          accountId={agentState.connected ? billingAccountId : null}
+          runtimeId={agentState.runtimeInstanceId}
         />
       ) : null}
     </div>

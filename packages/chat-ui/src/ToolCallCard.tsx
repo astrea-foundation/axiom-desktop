@@ -2,13 +2,15 @@
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
-import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, viewedImageId } from "./toolPresentation";
+import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
-import { ImageRequestDetails, ViewedImageDetails } from "./ImageToolDetails";
+import { ImageRequestDetails, VideoRequestDetails, ViewedImageDetails } from "./ImageToolDetails";
 import { decodeGeneratedPng } from "./generatedImage";
 import { McpSourceLabel, mcpHost } from "./McpPrivacy";
 import { useChatHost } from "./ChatHost";
+import { useChatLocale } from "./ChatLocale";
+import type { ChatTranslator } from "./messages";
 
 const MAX_DETAIL_CHARS = 16_000;
 const SENSITIVE_KEY = /authorization|api.?key|password|secret|token|cookie/i;
@@ -47,6 +49,7 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
   onRegenerate?:()=>Promise<unknown>;
   regenerationDisabled?:boolean;
 }) {
+  const { t } = useChatLocale();
   const {data, imageUrl, assetId, width, height} = image;
   const host = useChatHost();
   const figure = useRef<HTMLElement>(null);
@@ -74,13 +77,13 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
     setLoaded(null); setLoadError("");
     if (assetId) {
       if (!visible) return;
-      if (!host.loadGeneratedImage) { setLoadError("Image loading is unavailable. Restart Axiom."); return; }
+      if (!host.loadGeneratedImage) { setLoadError(t("tool.imageLoadUnavailable")); return; }
       void host.loadGeneratedImage(assetId).then(source => {
         if (controller.signal.aborted) { host.releaseGeneratedImage?.(assetId); return; }
         acquired = true;
         setLoaded({ identity: assetId, url: source.imageUrl, width: source.width, height: source.height });
       }).catch(() => {
-        if (!controller.signal.aborted) setLoadError("Couldn’t load this image.");
+        if (!controller.signal.aborted) setLoadError(t("tool.imageLoadError"));
       });
     } else if (imageUrl && width && height) {
       // The document's preload owns and revokes this URL on account/runtime
@@ -98,46 +101,63 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
       if (acquired && assetId) host.releaseGeneratedImage?.(assetId);
       if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [data, imageUrl, assetId, width, height, visible, loadAttempt, host.loadGeneratedImage, host.releaseGeneratedImage]);
+  }, [data, imageUrl, assetId, width, height, visible, loadAttempt, host.loadGeneratedImage, host.releaseGeneratedImage, t]);
   const source = (!assetId || visible) && loaded?.identity === (assetId ?? imageUrl ?? data) ? loaded : null;
   return <figure ref={figure} className="my-3 w-full max-w-[32rem]">
-    {source ? <button type="button" aria-label="View generated image" aria-haspopup="dialog" data-preserve-follow
+    {source ? <button type="button" aria-label={t("tool.viewImage")} aria-haspopup="dialog" data-preserve-follow
       onClick={() => setPreview(source.url)}
       className="block w-full cursor-zoom-in overflow-hidden rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2">
-      <img src={source.url} alt="Generated image" width={source.width} height={source.height} decoding="async" loading="lazy" className="h-auto w-full" />
+      <img src={source.url} alt={t("tool.generatedImage")} width={source.width} height={source.height} decoding="async" loading="lazy" className="h-auto w-full" />
     </button> : <div className="flex w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--wash-row)] text-[var(--color-text-tertiary)]"
-      style={{ aspectRatio: `${width ?? 3} / ${height ?? 2}` }} aria-label="Generated image">
+      style={{ aspectRatio: `${width ?? 3} / ${height ?? 2}` }} aria-label={t("tool.generatedImage")}>
       {loadError ? <div role="alert" className="text-center text-[12px]">
-        <p>{loadError}</p><button type="button" className="mt-2 underline" onClick={() => setLoadAttempt(value => value + 1)}>Retry loading image</button>
-      </div> : visible || !assetId ? <span role="status" className="flex items-center gap-2 text-[12px]"><LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />Loading image…</span> : null}
+        <p>{loadError}</p><button type="button" className="mt-2 underline" onClick={() => setLoadAttempt(value => value + 1)}>{t("tool.retryImage")}</button>
+      </div> : visible || !assetId ? <span role="status" className="flex items-center gap-2 text-[12px]"><LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />{t("tool.loadingImage")}</span> : null}
     </div>}
     {onRegenerate ? <div className="mt-2 flex items-center justify-end">
-      <button type="button" aria-label="Regenerate image" disabled={regenerating || regenerationDisabled}
-        title="Generate a new image with the same prompt, references and size"
+      <button type="button" aria-label={t("tool.regenerateImage")} disabled={regenerating || regenerationDisabled}
+        title={t("tool.regenerateImageTitle")}
         onClick={() => {
           if (regenerating || regenerationDisabled) return;
           setRegenerating(true); setRegenerationError("");
-          void onRegenerate().catch(() => setRegenerationError("Couldn’t regenerate this image. Check the result before trying again."))
+          void onRegenerate().catch(() => setRegenerationError(t("tool.regenerateImageFailed")))
             .finally(() => setRegenerating(false));
         }} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-40">
         {regenerating ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <RotateCcw size={13} />}
-        {regenerating ? "Regenerating…" : "Regenerate"}
+        {regenerating ? t("tool.regenerating") : t("message.regenerate")}
       </button>
     </div> : null}
     {regenerationError ? <p role="alert" className="mt-1 text-[12px] text-[var(--color-danger-strong)]">{regenerationError}</p> : null}
     <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
       <span>{image.providerId === "chutes" ? "Chutes" : "AstreaAI"}</span>{source ? <a href={source.url} download={downloadName}
-        onClick={event => { event.currentTarget.download = `${crypto.randomUUID()}.png`; }} className="hover:underline">Save image</a> : null}
+        onClick={event => { event.currentTarget.download = `${crypto.randomUUID()}.png`; }} className="hover:underline">{t("tool.saveImage")}</a> : null}
     </figcaption>
-    {source && preview === source.url ? <ImagePreviewDialog name="Generated image" src={source.url} onClose={() => setPreview(null)} /> : null}
+    {source && preview === source.url ? <ImagePreviewDialog name={t("tool.generatedImage")} src={source.url} onClose={() => setPreview(null)} /> : null}
   </figure>;
 }
 
+type FullscreenDocument = Document & { webkitFullscreenElement?: Element | null };
+type FullscreenVideoElement = HTMLVideoElement & { webkitDisplayingFullscreen?: boolean };
+
+function isVideoFullscreen(container: HTMLElement | null, video: HTMLVideoElement | null): boolean {
+  if (typeof document !== "undefined") {
+    const doc = document as FullscreenDocument;
+    const active = doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+    if (active && ((video && active === video) || (container && container.contains(active)))) {
+      return true;
+    }
+  }
+  return Boolean((video as FullscreenVideoElement | null)?.webkitDisplayingFullscreen);
+}
+
 function GeneratedToolVideo({ video }: { video: ToolVideo }) {
+  const { t } = useChatLocale();
   const { assetId, width, height } = video;
   const host = useChatHost();
   const figure = useRef<HTMLElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [visible, setVisible] = useState(false);
+  const [inFullscreen, setInFullscreen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [downloadName] = useState(() => `${crypto.randomUUID()}.mp4`);
@@ -145,67 +165,106 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
 
   useEffect(() => {
     if (!assetId || !figure.current) return;
-    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const node = figure.current;
+    const syncFullscreen = () => {
+      setInFullscreen(isVideoFullscreen(node, videoRef.current));
+    };
+    const onWebkitBegin = () => setInFullscreen(true);
+    const onWebkitEnd = () => syncFullscreen();
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    node.addEventListener("webkitbeginfullscreen", onWebkitBegin, true);
+    node.addEventListener("webkitendfullscreen", onWebkitEnd, true);
+    syncFullscreen();
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return () => {
+        document.removeEventListener("fullscreenchange", syncFullscreen);
+        document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+        node.removeEventListener("webkitbeginfullscreen", onWebkitBegin, true);
+        node.removeEventListener("webkitendfullscreen", onWebkitEnd, true);
+      };
+    }
     const observer = new IntersectionObserver((entries) => {
       setVisible(entries.some((entry) => entry.isIntersecting));
+      if (isVideoFullscreen(node, videoRef.current)) setInFullscreen(true);
     }, { rootMargin: "160px" });
-    observer.observe(figure.current);
-    return () => observer.disconnect();
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreen);
+      node.removeEventListener("webkitbeginfullscreen", onWebkitBegin, true);
+      node.removeEventListener("webkitendfullscreen", onWebkitEnd, true);
+    };
   }, [assetId]);
+
+  const active = visible || inFullscreen;
 
   useEffect(() => {
     const controller = new AbortController();
     let acquired = false;
     setLoaded(null); setLoadError("");
-    if (assetId && visible) {
-      if (!host.loadGeneratedVideo) { setLoadError("Video loading is unavailable. Restart Axiom."); return; }
+    if (assetId && active) {
+      if (!host.loadGeneratedVideo) { setLoadError(t("tool.videoLoadUnavailable")); return; }
       void host.loadGeneratedVideo(assetId).then((source) => {
         if (controller.signal.aborted) { host.releaseGeneratedVideo?.(assetId); return; }
         acquired = true;
         setLoaded({ identity: assetId, url: source.videoUrl, width: source.width, height: source.height });
       }).catch(() => {
-        if (!controller.signal.aborted) setLoadError("Couldn’t load this video.");
+        if (!controller.signal.aborted) setLoadError(t("tool.videoLoadError"));
       });
     }
     return () => {
       controller.abort();
       if (acquired && assetId) host.releaseGeneratedVideo?.(assetId);
     };
-  }, [assetId, visible, loadAttempt, host.loadGeneratedVideo, host.releaseGeneratedVideo]);
+  }, [assetId, active, loadAttempt, host.loadGeneratedVideo, host.releaseGeneratedVideo, t]);
 
-  const source = assetId && visible && loaded?.identity === assetId ? loaded : null;
+  const source = assetId && active && loaded?.identity === assetId ? loaded : null;
+  const dimsWidth = source?.width ?? width;
+  const dimsHeight = source?.height ?? height;
+  const hasDims = Boolean(dimsWidth && dimsHeight && dimsWidth > 0 && dimsHeight > 0);
+  const videoMaxWidth = hasDims ? `min(32rem, calc(70dvh * ${dimsWidth} / ${dimsHeight}))` : "32rem";
   return (
-    <figure ref={figure} className="my-3 w-full max-w-[32rem]">
-      {source ? (
-        <video
-          src={source.url}
-          controls
-          playsInline
-          width={source.width}
-          height={source.height}
-          className="h-auto w-full overflow-hidden rounded-xl bg-black"
-        />
-      ) : (
-        <div
-          className="flex w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--wash-row)] text-[var(--color-text-tertiary)]"
-          style={{ aspectRatio: `${width ?? 1} / ${height ?? 1}` }}
-          aria-label="Generated video"
-        >
-          {loadError ? (
-            <div role="alert" className="text-center text-[12px]">
-              <p>{loadError}</p>
-              <button type="button" className="mt-2 underline" onClick={() => setLoadAttempt((value) => value + 1)}>
-                Retry loading video
-              </button>
-            </div>
-          ) : visible ? (
-            <span role="status" className="flex items-center gap-2 text-[12px]">
-              <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />
-              Loading video…
-            </span>
-          ) : null}
-        </div>
-      )}
+    <figure ref={figure} className="my-3 w-full" style={{ maxWidth: videoMaxWidth }}>
+      {/* Reserve the player's layout box so entering fullscreen (top layer) does not
+          collapse <figure>, shift scroll position, or trip the IntersectionObserver. */}
+      <div
+        className="w-full overflow-hidden rounded-xl bg-[var(--wash-row)]"
+        style={{ aspectRatio: `${dimsWidth ?? 1} / ${dimsHeight ?? 1}`, maxHeight: "70dvh" }}
+      >
+        {source ? (
+          <video
+            ref={videoRef}
+            src={source.url}
+            controls
+            playsInline
+            width={source.width}
+            height={source.height}
+            className="block h-full w-full bg-black object-contain"
+          />
+        ) : (
+          <div
+            className="flex h-full w-full items-center justify-center text-[var(--color-text-tertiary)]"
+            aria-label={t("tool.generatedVideo")}
+          >
+            {loadError ? (
+              <div role="alert" className="text-center text-[12px]">
+                <p>{loadError}</p>
+                <button type="button" className="mt-2 underline" onClick={() => setLoadAttempt((value) => value + 1)}>
+                  {t("tool.retryVideo")}
+                </button>
+              </div>
+            ) : active ? (
+              <span role="status" className="flex items-center gap-2 text-[12px]">
+                <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" />
+                {t("tool.loadingVideo")}
+              </span>
+            ) : null}
+          </div>
+        )}
+      </div>
       <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
         <span>AstreaAI</span>
         {source ? (
@@ -215,7 +274,7 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
             onClick={(event) => { event.currentTarget.download = `${crypto.randomUUID()}.mp4`; }}
             className="hover:underline"
           >
-            Save MP4
+            {t("tool.saveMp4")}
           </a>
         ) : null}
       </figcaption>
@@ -223,7 +282,7 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
   );
 }
 
-function safeDetail(value: unknown): string {
+function safeDetail(value: unknown, truncatedSuffix: string): string {
   const seen = new WeakSet<object>();
   const serialized = JSON.stringify(
     value,
@@ -237,29 +296,29 @@ function safeDetail(value: unknown): string {
     },
     2,
   ) ?? String(value);
-  return boundedDetail(serialized);
+  return boundedDetail(serialized, truncatedSuffix);
 }
 
-function boundedDetail(value: string): string {
+function boundedDetail(value: string, truncatedSuffix: string): string {
   const text = redactToolText(value);
-  return text.length > MAX_DETAIL_CHARS ? `${text.slice(0, MAX_DETAIL_CHARS)}\n… truncated` : text;
+  return text.length > MAX_DETAIL_CHARS ? `${text.slice(0, MAX_DETAIL_CHARS)}\n${truncatedSuffix}` : text;
 }
 
-function processFailureDetail(tool: ToolActivity): string {
+function processFailureDetail(tool: ToolActivity, t: ChatTranslator): string {
   const output = localProcessOutput(tool);
   const sections: string[] = [];
   if (typeof output === "string") {
     if (output) sections.push(output);
   } else {
     if (typeof output.state === "string") sections.push(output.state);
-    else if (typeof output.exit_code === "number") sections.push(`Exit code ${output.exit_code}`);
-    else if (output.exit_code === null) sections.push("Process ended without an exit code.");
+    else if (typeof output.exit_code === "number") sections.push(t("tool.exitCode", { code: output.exit_code }));
+    else if (output.exit_code === null) sections.push(t("tool.noExitCode"));
     // Background snapshots carry live stdout/stderr even if the process never returned an outcome.
-    if (typeof output.stderr === "string" && output.stderr) sections.push(`Standard error\n${output.stderr}`);
-    if (typeof output.stdout === "string" && output.stdout) sections.push(`Standard output\n${output.stdout}`);
-    if (output.truncated === true) sections.push("Process output was truncated.");
+    if (typeof output.stderr === "string" && output.stderr) sections.push(`${t("tool.stderr")}\n${output.stderr}`);
+    if (typeof output.stdout === "string" && output.stdout) sections.push(`${t("tool.stdout")}\n${output.stdout}`);
+    if (output.truncated === true) sections.push(t("tool.outputTruncated"));
   }
-  return boundedDetail(sections.join("\n\n"));
+  return boundedDetail(sections.join("\n\n"), t("tool.truncated"));
 }
 
 function toolIcon(tool: ToolActivity) {
@@ -274,6 +333,7 @@ function toolIcon(tool: ToolActivity) {
 
 export function ToolCallCard({ tool, threadId, responseActive = false }: { tool: ToolActivity; threadId?: string; responseActive?: boolean }) {
   const host = useChatHost();
+  const { t } = useChatLocale();
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const label = useMemo(() => toolLabel(tool), [tool]);
@@ -281,38 +341,40 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const videoProgress = toolVideoProgress(tool);
   const videoQueued = videoProgress?.stage === "queued";
   const activeProgress = progress ?? videoProgress;
-  const activeProgressKind = videoProgress ? "Video" : "Image";
+  const activeProgressKind = t(videoProgress ? "tool.video" : "tool.image");
   const sources = useMemo(() => toolSearchSources(tool), [tool]);
   const images = isImageGenerationTool(tool) && tool.status === "completed"
     ? tool.content.map(imageBlock).filter((image): image is NonNullable<typeof image> => image !== null) : [];
   const videos = isVideoGenerationTool(tool) && tool.status === "completed"
     ? tool.content.map(videoBlock).filter((video): video is NonNullable<typeof video> => video !== null) : [];
   const remoteHost = mcpHost(tool.mcpSource?.destination);
-  // Image tools get purpose-built details instead of their raw arguments and
-  // tool-result text. A request's prompt stays viewable even if it failed.
+  // Image and video tools get purpose-built details instead of their raw
+  // arguments and tool-result text. A request's prompt stays viewable even if it failed.
   const imageRequest = useMemo(() => imageRequestSummary(tool), [tool]);
+  const videoRequest = useMemo(() => videoRequestSummary(tool), [tool]);
   const viewedImage = toolFailed(tool) ? null : viewedImageId(tool);
-  const imageDetails = imageRequest !== null || viewedImage !== null;
-  const rawDetails = !isImageGenerationTool(tool) && toolName(tool) !== "view_image";
+  const mediaDetails = imageRequest !== null || videoRequest !== null || viewedImage !== null;
+  const rawDetails = !isImageGenerationTool(tool) && !isVideoGenerationTool(tool) && toolName(tool) !== "view_image";
   const failedProcess = toolFailed(tool) && isLocalProcessTool(tool);
-  const hasDetails = imageDetails || (failedProcess && tool.content.length > 0)
+  const hasDetails = mediaDetails || (failedProcess && tool.content.length > 0)
     || (rawDetails && !isFetchTool(tool) && (!toolFailed(tool) || !!remoteHost)
       && (tool.input != null || tool.content.length > 0 || tool.locations.length > 0));
   const details = useMemo(
     () => {
       if (!open || !hasDetails || !rawDetails || sources) return "";
-      if (failedProcess) return processFailureDetail(tool);
-      return safeDetail({ input: tool.input, output: tool.content.map(c=>imageBlock(c) ? {type:"image",mimeType:"image/png"} : c), locations: tool.locations });
+      if (failedProcess) return processFailureDetail(tool, t);
+      return safeDetail({ input: tool.input, output: tool.content.map(c=>imageBlock(c) ? {type:"image",mimeType:"image/png"} : c), locations: tool.locations }, t("tool.truncated"));
     },
-    [tool, open, hasDetails, rawDetails, sources, failedProcess],
+    [tool, open, hasDetails, rawDetails, sources, failedProcess, t],
   );
   const outputSize = images.find((image) => image.width && image.height);
+  const outputVideo = videos.find((video) => video.width && video.height);
   const rowClass = "flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-left leading-5 text-[var(--color-text-secondary)]";
   const row = <>
     <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true">{toolIcon(tool)}</span>
     <span className={videoQueued ? "min-w-0 whitespace-normal" : "min-w-0 truncate"}>{label}</span>
     {tool.mcpSource ? <McpSourceLabel source={tool.mcpSource} /> : null}
-    {sources ? <span className="shrink-0 text-[11px] text-[var(--color-text-tertiary)]">{sources.length} {sources.length === 1 ? "source" : "sources"}</span> : null}
+    {sources ? <span className="shrink-0 text-[11px] text-[var(--color-text-tertiary)]">{sources.length} {t(sources.length === 1 ? "tool.sourceOne" : "tool.sourceMany")}</span> : null}
     {hasDetails ? <ChevronDown aria-hidden="true" size={12} className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform ${open ? "rotate-0" : "-rotate-90"}`} /> : null}
   </>;
 
@@ -324,20 +386,23 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         className={`${rowClass} transition-colors hover:bg-[var(--color-bg-surface-hover)]`}
         aria-expanded={open}
         aria-controls={detailsId}
-        aria-label={`${label}; show details`}
+        aria-label={t("tool.showDetails", { label })}
         title={label}
       >
         {row}
       </button> : <div className={rowClass} title={label}>{row}</div>}
-      {activeProgress?.stage === "finishing" ? <LoadProgressBar label={`${activeProgressKind} generation progress`} valueText={videoProgress ? "Receiving video" : "Receiving image"}
-        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress && !videoQueued ? <div role="progressbar" aria-label={`${activeProgressKind} generation progress`} aria-valuemin={0} aria-valuemax={100}
+      {activeProgress?.stage === "finishing" ? <LoadProgressBar label={t("tool.progress", { kind: activeProgressKind })} valueText={t(videoProgress ? "tool.receivingVideo" : "tool.receivingImage")}
+        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress && !videoQueued ? <div role="progressbar" aria-label={t("tool.progress", { kind: activeProgressKind })} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={activeProgress.percent} className="mx-1.5 mt-1 h-1 max-w-[32rem] overflow-hidden rounded-full bg-[var(--color-border)]">
         <div className="h-full rounded-full bg-[var(--color-text-secondary)] transition-[width] motion-reduce:transition-none" style={{width: `${activeProgress.percent}%`}} />
       </div> : null}
-      {hasDetails && open && imageDetails ? (
+      {hasDetails && open && mediaDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {imageRequest ? <ImageRequestDetails threadId={threadId} request={imageRequest}
             outputSize={outputSize ? { width: outputSize.width!, height: outputSize.height! } : null} />
+            : videoRequest ? <VideoRequestDetails threadId={threadId} request={videoRequest}
+              output={outputVideo ? { width: outputVideo.width!, height: outputVideo.height!,
+                lengthSeconds: videoLengthSeconds(outputVideo.frames, outputVideo.fps) } : null} />
             : viewedImage ? <ViewedImageDetails threadId={threadId} imageId={viewedImage} /> : null}
         </div>
       ) : null}
@@ -345,12 +410,12 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         regenerationDisabled={responseActive}
         onRegenerate={threadId && host.regenerateImage ? () => host.regenerateImage!(threadId, tool.callId) : undefined} />)}
       {videos.map((video, index) => <GeneratedToolVideo key={index} video={video} />)}
-      {hasDetails && open && !imageDetails ? (
+      {hasDetails && open && !mediaDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 max-h-80 overflow-auto border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {remoteHost ? <div className="mb-2 space-y-1 pt-1 text-[12px] leading-5">
-            <p className="break-all"><strong>Destination:</strong> {remoteHost}</p>
-            <p>{tool.status === "completed" ? "Inputs sent to this service." : tool.started === true ? "Request attempted. If interrupted, the service may have received these inputs or completed the action." : tool.started === false ? (tool.status === "pending" ? "Inputs will be sent if this call is approved." : "This call did not start; inputs were not sent by this call.") : "Transmission status is unavailable for this saved call."}</p>
-            <p className="text-[var(--color-text-tertiary)]">Remote tool calls are outside Axiom’s attested environment.</p>
+            <p className="break-all"><strong>{t("tool.destination")}</strong> {remoteHost}</p>
+            <p>{t(tool.status === "completed" ? "tool.remoteSent" : tool.started === true ? "tool.remoteAttempted" : tool.started === false ? (tool.status === "pending" ? "tool.remotePending" : "tool.remoteNotStarted") : "tool.remoteUnknown")}</p>
+            <p className="text-[var(--color-text-tertiary)]">{t("tool.remoteOutside")}</p>
           </div> : null}
           {sources ? (
             sources.length ? <ul className="space-y-3 py-1">
@@ -359,7 +424,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
                 <div className="truncate text-[11px] text-[var(--color-text-tertiary)]">{source.host}</div>
                 {source.snippet ? <p>{source.snippet}</p> : null}
               </li>)}
-            </ul> : <p className="py-1">No results found.</p>
+            </ul> : <p className="py-1">{t("tool.noResults")}</p>
           ) : <pre className="py-1 font-mono text-[11.5px] whitespace-pre-wrap break-words">{details}</pre>}
         </div>
       ) : null}

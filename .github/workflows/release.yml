@@ -14,12 +14,14 @@ env:
   RUST_TEST_THREADS: 2
 jobs:
   live-evaluation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 15
     env:
       AXIOM_LIVE_BASE_URL: https://api.axiom.stream
       AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1017-abliterated
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,16 +40,23 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
+          shared-key: ci-linux-24
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-openssl
         with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
+          os-id: ubuntu-24.04
+          save-cache: false
+      - uses: ./.github/actions/setup-direct-verifier-cache
+        with:
+          os-id: ubuntu-24.04
+          save-cache: false
       - name: Prepare the installed AstreaAI verifier for the live gate
         shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: |
           node scripts/build-direct-bundle.mjs --output .local/direct/bundle
           node --input-type=module <<'JS'
@@ -64,6 +73,7 @@ jobs:
         # Configure the same public pins and standalone verifier as installers.
         env:
           AXIOM_API_KEY: ${{ secrets.AXIOM_RELEASE_EVAL_API_KEY }}
+          RUSTUP_TOOLCHAIN: 1.97.1
         shell: bash
         run: |
           test -n "$AXIOM_API_KEY"
@@ -85,7 +95,8 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
+          shared-key: release-ubuntu-22.04
+          save-if: false
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -93,19 +104,27 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
+      - uses: ./.github/actions/setup-openssl
         with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
+          os-id: ubuntu-22.04
+          save-cache: false
+      - uses: ./.github/actions/setup-direct-verifier-cache
+        with:
+          os-id: ubuntu-22.04
+          save-cache: false
       - run: pnpm install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap libarchive-tools rpm libfuse2
-      - run: cargo build --locked --release -p axiomcli -p axiom-proxy
+      - env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+        run: cargo build --locked --release -p axiomcli -p axiom-proxy
       - name: Build the pinned AstreaAI verifier on the oldest supported Linux distribution
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle
       - name: Build Desktop and standalone installers
         env:
           AXIOM_DIRECT_BUNDLE: .local/direct/bundle
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: |
           test -n "$AXIOM_UPDATE_PUBLIC_KEYS"
           test "$(target/release/axiomcli update --trust-keys)" = "$AXIOM_UPDATE_PUBLIC_KEYS"
@@ -144,23 +163,26 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
+          shared-key: release-${{ matrix.runner }}
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-openssl
         with:
-          python-version: '3.12'
-          architecture: ${{ matrix.arch }}
-      - uses: astral-sh/setup-uv@v6
-      - run: cargo build --locked --release -p axiomcli -p axiom-proxy
+          os-id: ${{ matrix.runner }}
+          save-cache: false
+      - uses: ./.github/actions/setup-direct-verifier-cache
+        with:
+          os-id: ${{ matrix.runner }}
+          save-cache: false
+      - env:
+          RUSTUP_TOOLCHAIN: 1.97.1
+        run: cargo build --locked --release -p axiomcli -p axiom-proxy
       - name: Build the pinned native AstreaAI verifier
+        env:
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: |
-          if [ '${{ matrix.arch }}' = x64 ]; then
-            export OPENSSL_DIR="$(brew --prefix openssl@3)"
-            export OPENSSL_STATIC=1
-            export UV_NO_CACHE=1
-          fi
           node scripts/build-direct-bundle.mjs --output .local/direct/bundle
           mkdir -p target/helper-artifact
           cp -R .local/direct/bundle target/helper-artifact/direct
@@ -226,6 +248,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          RUSTUP_TOOLCHAIN: 1.97.1
         run: |
           set -euo pipefail
           test -n "$AXIOM_UPDATE_PUBLIC_KEYS"
@@ -245,9 +268,20 @@ jobs:
           cp -R target/helper-inputs/macos-helper-x64/direct/darwin-x64 target/direct-inputs/
           node scripts/sign-direct-bundles.mjs --input target/direct-inputs --output target/direct-production --codesign-identity "$axiom_app_identity"
           export AXIOM_DIRECT_BUNDLE="$PWD/target/direct-production"
-          node apps/desktop/scripts/package-desktop.mjs --mac --universal
-          node scripts/package-cli.mjs --mac --universal --input target/release/universal
+          node apps/desktop/scripts/package-desktop.mjs --mac --universal --defer-notarize
+          node scripts/package-cli.mjs --mac --universal --input target/release/universal --defer-notarize
+          shopt -s nullglob
+          notarize_pids=()
           for file in apps/desktop/dist/*.pkg; do
+            xcrun notarytool submit "$file" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait &
+            notarize_pids+=("$!")
+          done
+          test "${#notarize_pids[@]}" -eq 2
+          for pid in "${notarize_pids[@]}"; do
+            wait "$pid"
+          done
+          for file in apps/desktop/dist/*.pkg; do
+            xcrun stapler staple "$file"
             pkgutil --check-signature "$file"
             xcrun stapler validate "$file"
             spctl --assess --type install --verbose=2 "$file"

@@ -163,7 +163,7 @@ fn security_inspector_shows_current_summary_provider_evidence_and_raw_report() {
 
     let summary = render_symbols(120, 42, &state);
     assert!(summary.contains("Security"));
-    assert!(summary.contains("TEE VERIFIED"));
+    assert!(summary.contains("PRIVACY VERIFIED"));
     assert!(summary.contains("Intel TDX"));
     assert!(summary.contains("Expires"));
     assert!(!summary.contains("Axiom approval"));

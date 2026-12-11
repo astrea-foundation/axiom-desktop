@@ -6,6 +6,7 @@ import { creditUsageBreakdown, purchasedUsageBreakdown, showsCreditUsage, type C
 import { usageFreshness } from "@axiom/chat-core/usageSpend";
 import { balanceLabel } from "../src/renderer/src/components/AccountMenu";
 import { desktopCreditUsage } from "../src/renderer/src/creditUsageHost";
+import { chatTranslator } from "@axiom/chat-ui/messages";
 
 type Plan = { limit: string; remaining: string } | null;
 
@@ -40,8 +41,11 @@ test("the Billing row shows dollars alone without a plan and never counts trial 
   // The account-menu regression: 632 trial credits were added to weekly credits and shown as "632 credits · $10.00".
   assert.equal(balanceLabel(billing(credits(null))), "$10.63");
   assert.equal(balanceLabel(billing(credits({ limit: "10000000000", remaining: "4200000000" }))), "4,200 credits · $10.63");
+  assert.equal(balanceLabel(billing(credits({ limit: "10000000000", remaining: "1000000" }))), "1 credit · $10.63");
+  assert.equal(balanceLabel(billing(credits({ limit: "10000000000", remaining: "500000" }))), "Less than 1 credit · $10.63");
   // An exhausted plan still reports weekly credits; trial credit does not fill the gap.
   assert.equal(balanceLabel(billing(credits({ limit: "10000000000", remaining: "0" }))), "0 credits · $10.63");
+  assert.equal(balanceLabel(billing(credits({ limit: "10000000000", remaining: "1000000" })), chatTranslator("ja")), "1 クレジット · $10.63");
 });
 
 test("a weekly allowance exists only for an open plan window", () => {

@@ -70,6 +70,7 @@ export class FactoryResetController {
 
   constructor(private readonly actions: {
     isInstalling(): boolean;
+    isSavingLocalState?: () => boolean;
     prepare(): Promise<() => void>;
     stop(): Promise<void>;
     quit(): void;
@@ -81,6 +82,7 @@ export class FactoryResetController {
     if (confirmation !== FACTORY_RESET_CONFIRMATION) throw new Error("Type RESET to confirm permanent deletion.");
     if (this.pending) throw new Error("Factory reset is already in progress.");
     if (this.actions.isInstalling()) throw new Error("Wait for the update to finish before resetting Axiom.");
+    if (this.actions.isSavingLocalState?.()) throw new Error("Wait for Axiom to finish saving local data before resetting.");
     this.pending = true;
     try {
       const relaunch = await this.actions.prepare();

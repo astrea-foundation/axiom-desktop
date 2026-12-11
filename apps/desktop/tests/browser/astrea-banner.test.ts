@@ -13,7 +13,7 @@ import tailwindcss from "@tailwindcss/vite";
 let browser: Browser, server: ViteDevServer, origin: string;
 const profiles: string[] = [];
 before(async () => {
-  server = await createServer({ configFile: false, root: fileURLToPath(new URL("../../src/renderer", import.meta.url)),
+  server = await createServer({ cacheDir: fileURLToPath(new URL("../../node_modules/.vite-tests/astrea-banner.test", import.meta.url)), configFile: false, root: fileURLToPath(new URL("../../src/renderer", import.meta.url)),
     plugins: [react(), tailwindcss()], server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
   await server.listen();
   origin = server.resolvedUrls!.local[0]!;
@@ -61,7 +61,7 @@ async function open(reducedMotion: "reduce" | "no-preference" = "no-preference",
   await page.goto(origin);
   try {
     if (visible) await page.locator(".astrea-banner").waitFor({ timeout: 8_000 });
-    else await page.getByRole("button", { name: "Account menu", exact: true }).filter({ hasText: "Preview account" }).waitFor({ timeout: 8_000 });
+    else await page.getByRole("button", { name: "Account menu", exact: true }).filter({ hasText: "Settings" }).waitFor({ timeout: 8_000 });
   }
   catch (error) { console.error(errors, await page.locator("body").innerText()); await context.close(); throw error; }
   await page.clock.runFor(400);

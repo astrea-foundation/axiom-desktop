@@ -45,13 +45,28 @@ pub(crate) fn configure_runtime_definition(
             cents % 100
         )
     });
-    let format = if runtime.aspect_ratios().len() > 1 {
-        "5-second video with synchronized audio. Choose 1:1 (768×768), 16:9 (1024×576), or 9:16 (576×1024) to match the user's request. The default is square"
+    let ratios = runtime.aspect_ratios();
+    let format = if ratios.len() > 1 {
+        let choices = ratios
+            .iter()
+            .map(|ratio| {
+                let (w, h) = ratio.dimensions();
+                format!("{} ({w}×{h})", ratio.as_str())
+            })
+            .collect::<Vec<_>>();
+        let joined = match choices.as_slice() {
+            [a, b] => format!("{a} or {b}"),
+            [init @ .., last] => format!("{}, or {last}", init.join(", ")),
+            _ => choices.join(", "),
+        };
+        format!(
+            "5-second video with synchronized audio. Choose {joined} to match the user's request. The default is square"
+        )
     } else {
-        "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)"
+        "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)".into()
     };
     tool.function.description = format!(
-        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>. Optionally pass opening_reference_id to guide the opening frame.{price_note} The video appears automatically in the conversation.",
+        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note} The video appears automatically in the conversation.",
         runtime.max_references,
     );
 }
@@ -145,7 +160,7 @@ impl Tool for VideoGenerationTool {
     }
 
     fn description(&self) -> &'static str {
-        "Create a short video with audio from 1 or 2 conversation-local reference images when the user explicitly requests a video. Choose an available aspect_ratio and supply exact reference_image_ids in order as <Picture 1> and <Picture 2>. Optionally set opening_reference_id to one of those IDs to guide the opening frame."
+        "Create a short video with audio from 1 or 2 conversation-local reference images when the user explicitly requests a video. Choose an available aspect_ratio and supply exact reference_image_ids in order as <Picture 1> and <Picture 2>."
     }
 
     fn parameters(&self) -> Value {
@@ -169,11 +184,6 @@ impl Tool for VideoGenerationTool {
                     "uniqueItems": true,
                     "items": { "type": "string", "pattern": "^img_[0-9a-f]{32}$" },
                     "description": "1 or 2 distinct conversation-local image IDs. First is <Picture 1>, second is <Picture 2>."
-                },
-                "opening_reference_id": {
-                    "type": "string",
-                    "pattern": "^img_[0-9a-f]{32}$",
-                    "description": "Optional image ID (must appear in reference_image_ids) to guide the opening frame."
                 }
             },
             "required": ["prompt", "reference_image_ids"],
@@ -203,8 +213,10 @@ impl Tool for VideoGenerationTool {
             duration_seconds: Option<u32>,
             prompt: String,
             reference_image_ids: Vec<String>,
-            #[serde(default)]
-            opening_reference_id: Option<String>,
+            // Older chats show calls with this field. A model copying one must not
+            // fail, so it is accepted and ignored: every reference stays equal.
+            #[serde(default, rename = "opening_reference_id")]
+            _legacy_opening_reference_id: Option<serde::de::IgnoredAny>,
         }
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             AxiomError::Tool(
@@ -225,9 +237,15 @@ impl Tool for VideoGenerationTool {
             .validate()
             .map_err(|e| AxiomError::Provider(e.into()))?;
         if !runtime.aspect_ratios().contains(&args.aspect_ratio) {
-            return Err(AxiomError::Tool(
-                "This video worker supports only square clips.".into(),
-            ));
+            let supported = runtime
+                .aspect_ratios()
+                .iter()
+                .map(|ratio| ratio.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AxiomError::Tool(format!(
+                "Unsupported video aspect ratio. This worker supports: {supported}."
+            )));
         }
         let duration_seconds = runtime.duration_seconds();
         if args.duration_seconds.is_some() && args.duration_seconds != duration_seconds {
@@ -253,27 +271,6 @@ impl Tool for VideoGenerationTool {
             }
             sources.push(context.images.resolve(id)?);
         }
-        let opening_reference_index = if let Some(opening_id) = args.opening_reference_id.as_deref()
-        {
-            if !valid_image_id(opening_id) {
-                return Err(AxiomError::Tool(
-                    "opening_reference_id must be a valid conversation image ID.".into(),
-                ));
-            }
-            let Some(index) = args
-                .reference_image_ids
-                .iter()
-                .position(|id| id == opening_id)
-            else {
-                return Err(AxiomError::Tool(
-                    "opening_reference_id must match one of the supplied reference_image_ids."
-                        .into(),
-                ));
-            };
-            Some(u32::try_from(index).unwrap_or(0))
-        } else {
-            None
-        };
         for tail in args.prompt.split("<Picture ").skip(1) {
             let Some((label, _)) = tail.split_once('>') else {
                 continue;
@@ -299,7 +296,9 @@ impl Tool for VideoGenerationTool {
             chat_model_id: &context.model_id,
             prompt: &args.prompt,
             references: &references,
-            opening_reference_index,
+            // Every reference is an equal reference image. The worker can pin frame
+            // zero to one of them, but this tool deliberately does not offer that.
+            opening_reference_index: None,
             seed: None,
             allow_long_queue: true,
         };
@@ -385,7 +384,13 @@ pub(crate) mod tests {
             }))
             .unwrap();
         let mut tool = tools.definitions().pop().unwrap();
+        let mut all_seven = axiom_inference::VideoRuntimePolicy::five_second_presets();
+        all_seven.aspect_ratios = axiom_inference::VideoAspectRatio::ALL_FIVE_SECOND.to_vec();
         for (runtime, ratios) in [
+            (
+                all_seven,
+                json!(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]),
+            ),
             (
                 axiom_inference::VideoRuntimePolicy::five_second_presets(),
                 json!(["1:1", "16:9", "9:16"]),
@@ -406,6 +411,18 @@ pub(crate) mod tests {
                 tool.function.parameters["properties"]["aspect_ratio"]["enum"],
                 ratios
             );
+            // Every reference is just a reference image: nothing offers to pin the first frame.
+            assert!(
+                tool.function.parameters["properties"]
+                    .get("opening_reference_id")
+                    .is_none()
+            );
+            assert!(
+                !serde_json::to_string(&tool)
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("opening")
+            );
         }
     }
 
@@ -419,7 +436,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn video_tool_rejects_foreign_duplicate_and_mismatched_opening_references_pre_dispatch() {
+    async fn video_tool_rejects_foreign_and_duplicate_references_pre_dispatch() {
         let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tool = VideoGenerationTool {
             provider: Arc::new(DummyVideoProvider {
@@ -435,6 +452,10 @@ pub(crate) mod tests {
             progress: None,
         };
         let foreign = format!("img_{}", "aa".repeat(16));
+        let own = context
+            .images
+            .add_generated(&crate::image_tool::tests::generated_fixture())
+            .unwrap();
         for args in [
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": []}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign]}),
@@ -447,6 +468,16 @@ pub(crate) mod tests {
             );
         }
         assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
+        // A legacy opening_reference_id copied from an older chat is accepted, so the
+        // call reaches the provider (the agent test shows it is never forwarded).
+        let _ = tool
+            .execute(
+                &context,
+                json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": own}),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(dispatched.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     pub(crate) fn generated_fixture() -> axiom_secure_client::GeneratedVideo {
@@ -541,7 +572,8 @@ pub(crate) mod tests {
                 turn_id: turn_id.clone(),
                 call_id: call_id.clone(),
                 name: "generate_video".into(),
-                arguments: json!({"prompt": "animate <Picture 1>", "reference_image_ids": [format!("img_{}", "bb".repeat(16))]}),
+                // Saved like an older chat: both the call and the clip name an opening reference.
+                arguments: json!({"prompt": "animate <Picture 1>", "reference_image_ids": [format!("img_{}", "bb".repeat(16))], "opening_reference_id": format!("img_{}", "bb".repeat(16))}),
             },
             AppEvent::ToolStarted {
                 call_id: call_id.clone(),
@@ -623,5 +655,14 @@ pub(crate) mod tests {
         assert_eq!(loaded.data, video.data);
         assert_eq!(loaded.frames, 124);
         assert_eq!(loaded.fps, 24);
+        assert_eq!(loaded.opening_reference_id, video.opening_reference_id);
+        assert!(
+            loaded.opening_reference_id.is_some(),
+            "older clips reload unchanged"
+        );
+        assert_eq!(
+            tool_item.metadata["arguments"]["opening_reference_id"],
+            json!(format!("img_{}", "bb".repeat(16)))
+        );
     }
 }

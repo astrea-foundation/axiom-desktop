@@ -21,6 +21,16 @@ import type {
   ApiKeyRevokeResponse,
   CollectionStateResponse,
   CompactResponse,
+  ComposerAssetVariant,
+  ComposerCancelResponse,
+  ComposerCapabilitiesResponse,
+  ComposerGenerateProgressNotification,
+  ComposerGenerateRequest,
+  ComposerGenerateResponse,
+  ComposerRewriteDeltaNotification,
+  ComposerRewriteRequest,
+  ComposerRewriteResponse,
+  DeleteComposerItemResponse,
   DeleteConfirmResponse,
   DeletePreviewResponse,
   DesktopBootstrapResponse,
@@ -30,6 +40,8 @@ import type {
   ConfigureDesktopAgentResponse,
   EventNotification,
   GetThreadTimelineResponse,
+  ListComposerHistoryResponse,
+  ReadComposerAssetResponse,
   ReadImageResponse,
   ReadVideoResponse,
   ResolveImageResponse,
@@ -88,6 +100,7 @@ const EXTENSION_CAPABILITIES = {
     activity: 2,
     commandInvocation: 1,
     sessionContinuation: 1,
+    composer: 1,
   },
 } as const;
 
@@ -183,6 +196,9 @@ export class AxiomAcpClient extends EventEmitter {
   private supportsImageResources = false;
   private supportsImageResolution = false;
   private supportsVideoResources = false;
+  private supportsComposer = false;
+  private readonly composerRewriteListeners = new Map<string, (text: string) => void>();
+  private readonly composerProgressListeners = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
   private supportsCryptoInvoices = false;
   private supportsCreditBilling = false;
   private supportsBillingReportOptions = false;
@@ -276,6 +292,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsImageResources = (meta?.features?.imageResources ?? 0) >= 1;
     this.supportsImageResolution = (meta?.features?.imageResources ?? 0) >= 2;
     this.supportsVideoResources = (meta?.features?.videoResources ?? 0) >= 1;
+    this.supportsComposer = (meta?.features?.composer ?? 0) >= 1;
     this.state.setImageGenerationAvailable(this.supportsImageGeneration);
     this.supportsCryptoInvoices = (meta?.features?.billing ?? 0) >= 5;
     this.supportsCreditBilling = (meta?.features?.billing ?? 0) >= 7;
@@ -377,7 +394,8 @@ export class AxiomAcpClient extends EventEmitter {
     this.assertInitialized();
     if (!this.supportsMcp) throw new ProtocolError("Restart Axiom with the updated native app to use MCP connections.");
     const accountContext = this.state.accountContextToken();
-    const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request);
+    const timeoutMs = request.action.kind === "connect" ? 0 : undefined;
+    const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request, timeoutMs);
     this.assertAccountContext(accountContext);
     this.state.setDesktopMcp(result, request.threadId);
     if (request.action.kind !== "list") {
@@ -603,6 +621,85 @@ export class AxiomAcpClient extends EventEmitter {
       throw new ProtocolError("Saved video identity differs");
     }
     return result;
+  }
+
+  async composerCapabilities(): Promise<ComposerCapabilitiesResponse> {
+    if (!this.supportsComposer) {
+      return { imageGeneration: false, imageAspectRatios: [], videoGeneration: false, videoAspectRatios: [] };
+    }
+    const context = this.state.accountContextToken();
+    const result = await this.process.request<ComposerCapabilitiesResponse>("_axiom/composer/capabilities", {});
+    this.assertAccountContext(context);
+    return result;
+  }
+
+  async listComposerHistory(options?: { limit?: number; cursor?: string }): Promise<ListComposerHistoryResponse> {
+    if (!this.supportsComposer) return { items: [], totalCount: 0 };
+    const context = this.state.accountContextToken();
+    const params: Record<string, unknown> = {};
+    if (options?.limit !== undefined) params.limit = options.limit;
+    if (options?.cursor !== undefined) params.cursor = options.cursor;
+    const result = await this.process.request<ListComposerHistoryResponse>("_axiom/composer/history", params);
+    this.assertAccountContext(context);
+    return result;
+  }
+
+  async readComposerAsset(itemId: string, sha256: string, variant?: ComposerAssetVariant): Promise<ReadComposerAssetResponse> {
+    if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to load saved composer media.");
+    const context = this.state.accountContextToken();
+    const params: { itemId: string; sha256: string; variant?: ComposerAssetVariant } = { itemId, sha256 };
+    if (variant) params.variant = variant;
+    const result = await this.process.request<ReadComposerAssetResponse>("_axiom/composer/readAsset", params);
+    this.assertAccountContext(context);
+    if (result.sha256 !== sha256 || typeof result.data !== "string" || result.data.length > 56_000_000) {
+      throw new ProtocolError("Saved composer asset identity differs");
+    }
+    return result;
+  }
+
+  async deleteComposerItem(itemId: string): Promise<DeleteComposerItemResponse> {
+    if (!this.supportsComposer) return { deleted: false };
+    const context = this.state.accountContextToken();
+    const result = await this.process.request<DeleteComposerItemResponse>("_axiom/composer/delete", { itemId });
+    this.assertAccountContext(context);
+    return result;
+  }
+
+  async rewriteComposerPrompt(
+    request: ComposerRewriteRequest,
+    onDelta?: (text: string) => void,
+  ): Promise<ComposerRewriteResponse> {
+    if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to rewrite prompts in composer mode.");
+    const context = this.state.accountContextToken();
+    if (onDelta) this.composerRewriteListeners.set(request.requestId, onDelta);
+    try {
+      const result = await this.process.request<ComposerRewriteResponse>("_axiom/composer/rewrite", request, 0);
+      this.assertAccountContext(context);
+      return result;
+    } finally {
+      this.composerRewriteListeners.delete(request.requestId);
+    }
+  }
+
+  async generateComposerMedia(
+    request: ComposerGenerateRequest,
+    onProgress?: (progress: ComposerGenerateProgressNotification) => void,
+  ): Promise<ComposerGenerateResponse> {
+    if (!this.supportsComposer) throw new ProtocolError("Restart Axiom to generate media in composer mode.");
+    const context = this.state.accountContextToken();
+    if (onProgress) this.composerProgressListeners.set(request.requestId, onProgress);
+    try {
+      const result = await this.process.request<ComposerGenerateResponse>("_axiom/composer/generate", request, 0);
+      this.assertAccountContext(context);
+      return result;
+    } finally {
+      this.composerProgressListeners.delete(request.requestId);
+    }
+  }
+
+  async cancelComposerRequest(requestId: string): Promise<ComposerCancelResponse> {
+    if (!this.supportsComposer) return { cancelled: false };
+    return this.process.request<ComposerCancelResponse>("_axiom/composer/cancel", { requestId });
   }
 
   async cancel(threadId: string): Promise<void> {
@@ -946,10 +1043,11 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   /** Prepare the selected model while its composer is active. */
-  prewarmSecurity(modelId: string): Promise<VerifySecurityResponse> {
+  prewarmSecurity(modelId: string, options?: { refresh?: boolean }): Promise<VerifySecurityResponse> {
+    const refresh = options?.refresh === true;
     const accountContext = this.state.accountContextToken();
     const cached = this.securityWarmups.get(modelId);
-    const previous = cached?.context === accountContext ? cached : undefined;
+    const previous = !refresh && cached?.context === accountContext ? cached : undefined;
     const now = Date.now();
     // A usable report avoids RPC until its early refresh window.
     // Account/runtime transitions invalidate the context; disconnect clears the map.
@@ -958,17 +1056,25 @@ export class AxiomAcpClient extends EventEmitter {
     if (!snapshot.connected || !modelId || modelId.length > 512 || snapshot.account?.state !== "valid") {
       return Promise.reject(new ProtocolError("Sign in and select a model before verifying"));
     }
-    for (const [threadId, verification] of this.securityVerifications) {
-      if (snapshot.sessions[threadId]?.settings?.model === modelId
-        && this.state.securityContextToken(threadId) === verification.context) return verification.promise;
+    if (!refresh) {
+      for (const [threadId, verification] of this.securityVerifications) {
+        if (snapshot.sessions[threadId]?.settings?.model === modelId
+          && this.state.securityContextToken(threadId) === verification.context) return verification.promise;
+      }
+    } else {
+      this.securityWarmups.delete(modelId);
     }
     const contexts = Object.values(snapshot.sessions)
       .filter((session) => session.settings?.model === modelId && !session.running)
       .map((session) => [session.sessionId, this.state.securityContextToken(session.sessionId)] as const);
-    const entry = { context: accountContext, promise: null! as Promise<VerifySecurityResponse>, pending: true, validUntil: 0, retryAt: 0, failures: previous?.failures ?? 0 };
+    const entry = { context: accountContext, promise: null! as Promise<VerifySecurityResponse>, pending: true, validUntil: 0, retryAt: 0, failures: refresh ? 0 : (previous?.failures ?? 0) };
     entry.promise = Promise.resolve().then(async () => {
       try {
-        const result = await this.process.request<VerifySecurityResponse>("_axiom/security/prewarm", { modelId }, 0);
+        const result = await this.process.request<VerifySecurityResponse>(
+          "_axiom/security/prewarm",
+          refresh ? { modelId, refresh: true } : { modelId },
+          0,
+        );
         this.assertAccountContext(accountContext);
         if (this.securityWarmups.get(modelId) !== entry) throw new ProtocolError("Verification context changed");
         const evidence = publicSecurityEvidence(result, modelId);
@@ -1218,6 +1324,18 @@ export class AxiomAcpClient extends EventEmitter {
       if (result?.fullResync && !accountChanged) this.fullResyncRequired = true;
       if (this.fullResyncRequired) this.runBackground(this.resyncAll());
       else if (result?.threadId) this.runBackground(this.refreshThread(result.threadId));
+    }
+    if (notification.method === "_axiom/composer/rewriteDelta") {
+      const params = notification.params as ComposerRewriteDeltaNotification | undefined;
+      if (params && typeof params.requestId === "string" && typeof params.text === "string") {
+        this.composerRewriteListeners.get(params.requestId)?.(params.text);
+      }
+    }
+    if (notification.method === "_axiom/composer/generateProgress") {
+      const params = notification.params as ComposerGenerateProgressNotification | undefined;
+      if (params && typeof params.requestId === "string" && typeof params.stage === "string") {
+        this.composerProgressListeners.get(params.requestId)?.(params);
+      }
     }
   }
 

@@ -1,6 +1,8 @@
 //! One native update path for Desktop and terminal installations.
 mod apply;
 mod installation;
+#[cfg(target_os = "macos")]
+mod macos;
 mod manifest;
 mod staging;
 

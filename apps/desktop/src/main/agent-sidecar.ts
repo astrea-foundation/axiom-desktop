@@ -3,7 +3,13 @@ import { access, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { resolve } from "node:path";
 import { app, BrowserWindow, shell, type WebContents } from "electron";
-import type { DesktopMcpRequest, LocalPayloadRequest } from "@axiom/axiom-acp-client";
+import type {
+  ComposerAssetVariant,
+  ComposerGenerateRequest,
+  ComposerRewriteRequest,
+  DesktopMcpRequest,
+  LocalPayloadRequest,
+} from "@axiom/axiom-acp-client";
 import {
   AxiomAcpClient,
   DESKTOP_SIDECAR_INHERITED_ENV,
@@ -25,6 +31,7 @@ import { actionableAcpError } from "./agent-errors";
 import { resolveServiceOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
 import { localProfile } from "./local-profile";
 import { AgentStateTransport } from "./agent-state-transport";
+import type { AgentComposerAssetPacket } from "../shared/agent-state";
 
 export const AGENT_STATE_CHANNEL = "agent:state-changed";
 export const AGENT_INTERACTION_CHANNEL = "agent:interaction";
@@ -212,12 +219,7 @@ export class AgentSidecar {
     void client.accountStatus().catch((error: unknown) => {
       if (this.shuttingDown || this.client !== client) return;
       const detail = error instanceof Error ? error.message : String(error);
-      const revision = client.state.snapshot().account?.revision ?? 0;
-      client.state.setAccount({
-        revision,
-        state: "unavailable",
-        detail: `Could not refresh the Axiom account: ${detail}`,
-      });
+      client.state.setAccountUnavailable(`Could not refresh the Axiom account: ${detail}`);
     });
   }
 
@@ -392,12 +394,30 @@ export class AgentSidecar {
     await shell.openExternal(account.toString());
   }
 
+  async fetchAnnouncements(): Promise<unknown> {
+    try {
+      const url = new URL("/api/v1/announcements", this.origins.api);
+      const response = await fetch(url, {
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return null;
+      const body = await response.text();
+      if (body.length > 64 * 1024) return null;
+      return JSON.parse(body) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
   logout() {
     return this.requireClient().logout();
   }
 
-  prewarmSecurity(modelId: string) {
-    return this.requireClient().prewarmSecurity(modelId);
+  prewarmSecurity(modelId: string, refresh = false) {
+    return this.requireClient().prewarmSecurity(modelId, refresh ? { refresh: true } : undefined);
   }
 
   ensureSecurity(sessionId: string) {
@@ -466,6 +486,65 @@ export class AgentSidecar {
 
   resolveElicitation(interactionId: string, outcome: ElicitationOutcome): void {
     this.requireClient().resolveElicitation(interactionId, outcome);
+  }
+
+  composerCapabilities() {
+    return this.requireClient().composerCapabilities();
+  }
+
+  listComposerHistory(options?: { limit?: number; cursor?: string }) {
+    return this.requireClient().listComposerHistory(options);
+  }
+
+  async readComposerAsset(
+    itemId: string,
+    sha256: string,
+    variant?: ComposerAssetVariant,
+  ): Promise<AgentComposerAssetPacket> {
+    const result = await this.requireClient().readComposerAsset(itemId, sha256, variant);
+    const decoded = Buffer.from(result.data, "base64");
+    return {
+      bytes: Uint8Array.from(decoded).buffer,
+      mimeType: result.mimeType,
+      width: result.width,
+      height: result.height,
+      frames: result.frames ?? null,
+      fps: result.fps ?? null,
+      sha256: result.sha256,
+      variant: result.variant ?? null,
+    };
+  }
+
+  deleteComposerItem(itemId: string) {
+    return this.requireClient().deleteComposerItem(itemId);
+  }
+
+  async rewriteComposerPrompt(contents: WebContents, request: ComposerRewriteRequest) {
+    try {
+      return await this.requireClient().rewriteComposerPrompt(request, (text) => {
+        if (!contents.isDestroyed()) {
+          contents.send("agent:composer-rewrite-delta", { requestId: request.requestId, text });
+        }
+      });
+    } catch (error) {
+      throw actionableAcpError(error);
+    }
+  }
+
+  async generateComposerMedia(contents: WebContents, request: ComposerGenerateRequest) {
+    try {
+      return await this.requireClient().generateComposerMedia(request, (progress) => {
+        if (!contents.isDestroyed()) {
+          contents.send("agent:composer-generate-progress", progress);
+        }
+      });
+    } catch (error) {
+      throw actionableAcpError(error);
+    }
+  }
+
+  cancelComposerRequest(requestId: string) {
+    return this.requireClient().cancelComposerRequest(requestId);
   }
 
   private requireClient(): AxiomAcpClient {

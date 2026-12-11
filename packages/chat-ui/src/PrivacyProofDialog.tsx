@@ -1,26 +1,29 @@
 /** @jsxRuntime automatic */
 import { McpPrivacyDetails } from "./McpPrivacy";
 import type { DesktopMcpServer } from "@axiom/chat-core/viewTypes";
-import { Check, ChevronRight, CircleHelp, Copy, FileCode2, Globe2, Minus, RotateCcw, Shield, ShieldCheck, ShieldX, X } from "lucide-react";
+import { Check, ChevronRight, CircleHelp, Copy, FileCode2, Globe2, Minus, RotateCcw, Shield, ShieldCheck, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel } from "@axiom/chat-core/types";
-import { proofGroups, proofLabels, verificationAge, type ProofState } from "./privacyProof";
+import { proofGroups, proofLabel, verificationAge, type ProofState } from "./privacyProof";
+import { useChatLocale } from "./ChatLocale";
+import type { ChatMessageKey } from "./messages";
 
-const explanation: Record<ProofState, string> = {
-  idle: "Verification is paused after 30 minutes without activity. It resumes when you return; model traffic still requires fresh evidence.",
-  verified: "Model messages are encrypted on your device to a key verified through hardware attestation.",
-  outdated: "The provider’s TEE is missing security updates. Generation is paused until you accept this warning or choose another provider.",
-  degraded: "You accepted this provider’s outdated TEE until Axiom restarts. Messages are still encrypted and authenticated, but the environment is missing security updates and may be vulnerable.",
-  verifying: "Checking the model’s confidential-computing evidence on this device.",
-  failed: "Verification failed. Model traffic requires valid evidence before it can be sent.",
-  expired: "This environment report has expired. Axiom checks fresh hardware evidence and the encryption key before sending new model messages.",
-  unavailable: "A current verification report isn’t available. Refresh to inspect the model’s proof.",
-  unverified: "Check the model’s hardware evidence and encryption key before sending model messages.",
-  development: "This development session has no production TEE proof.",
+const explanationKeys: Record<ProofState, ChatMessageKey> = {
+  idle: "privacy.explanation.idle",
+  verified: "privacy.explanation.verified",
+  outdated: "privacy.explanation.outdated",
+  degraded: "privacy.explanation.degraded",
+  verifying: "privacy.explanation.verifying",
+  failed: "privacy.explanation.failed",
+  expired: "privacy.explanation.expired",
+  unavailable: "privacy.explanation.unavailable",
+  unverified: "privacy.explanation.unverified",
+  development: "privacy.explanation.development",
 };
 
 function VerifiedStatus({ gateway = false }: { gateway?: boolean }) {
+  const { t } = useChatLocale();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -45,8 +48,8 @@ function VerifiedStatus({ gateway = false }: { gateway?: boolean }) {
   return <div ref={root} className="relative flex items-center gap-1.5"
     onMouseLeave={(event) => { if (!event.currentTarget.contains(document.activeElement)) setOpen(false); }}
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <p role="status" className="text-[15px] font-medium">{proofLabels.verified}</p>
-    <button type="button" aria-label="What does TEE verified mean?" aria-describedby={open ? id : undefined}
+    <p role="status" className="text-[15px] font-medium">{proofLabel("verified", t)}</p>
+    <button type="button" aria-label={t("privacy.tooltipTitle")} aria-describedby={open ? id : undefined}
       onMouseEnter={() => setOpen(true)} onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)]">
       <CircleHelp size={14} aria-hidden="true" />
@@ -54,8 +57,8 @@ function VerifiedStatus({ gateway = false }: { gateway?: boolean }) {
     <div id={id} role="tooltip" aria-hidden={!open}
       className={`absolute left-0 top-full z-50 w-[340px] max-w-full pt-2 transition-[opacity,transform,visibility] duration-150 motion-reduce:transition-none ${open ? "visible translate-y-0 opacity-100" : "pointer-events-none invisible -translate-y-1 opacity-0"}`}>
       <div className="glass-panel-solid shadow-glass-pop rounded-xl border border-[var(--color-border)] p-3.5 text-[12px] leading-[19px] text-[var(--color-text-secondary)]">
-        <p className="mb-1 font-medium text-[var(--color-text-primary)]">What does TEE verified mean?</p>
-        <p>{gateway ? "A TEE is a protected space on the server. Your browser checks the server’s hardware and Axiom gateway code before encrypting messages to it. The gateway checks the AI provider’s secure environment and encrypts your messages again for that provider." : "A TEE (Trusted Execution Environment) is a protected space on the provider’s servers. Axiom checks security evidence from the server’s hardware before sending your encrypted messages there. This helps keep your messages private while the AI processes them."}</p>
+        <p className="mb-1 font-medium text-[var(--color-text-primary)]">{t("privacy.tooltipTitle")}</p>
+        <p>{t(gateway ? "privacy.tooltipGateway" : "privacy.tooltipDirect")}</p>
       </div>
     </div>
   </div>;
@@ -96,6 +99,8 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
   onRefresh: () => void;
   onClose: () => void;
 }) {
+  const { locale, t } = useChatLocale();
+  const dateLocale = locale === "ja" ? "ja-JP" : undefined;
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -107,7 +112,7 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
   const providerLabel = evidence ? model?.providerId === evidence.providerId ? model.providerLabel : evidence.providerId : model?.providerLabel;
   const gateway = evidence?.attestationProtocol === "axiom-gateway-v2";
   const verified = state === "verified";
-  const groups = evidence ? proofGroups(evidence) : [];
+  const groups = evidence ? proofGroups(evidence, t) : [];
   useLayoutEffect(() => {
     mounted.current = true;
     const opener = document.activeElement as HTMLElement | null;
@@ -156,76 +161,76 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
     className="no-drag glass-panel-solid shadow-glass-pop m-auto max-h-[calc(100dvh-40px)] w-[520px] max-w-[calc(100%_-_40px)] overflow-hidden rounded-[22px] border-0 p-0 text-[var(--color-text-primary)] backdrop:bg-[var(--surface-scrim)] backdrop:backdrop-blur-[4px]">
     <div className="flex max-h-[calc(100dvh-40px)] flex-col motion-safe:animate-fade-in">
       <header className="flex shrink-0 items-center justify-between gap-3 px-6 pb-4 pt-6 sm:px-7 sm:pt-7">
-        <h2 id={`${id}-title`} className="text-[20px] font-medium tracking-tight">Privacy proof</h2>
-        <button ref={closeButton} type="button" aria-label="Close privacy proof" onClick={onClose}
+        <h2 id={`${id}-title`} className="text-[20px] font-medium tracking-tight">{t("privacy.dialogTitle")}</h2>
+        <button ref={closeButton} type="button" aria-label={t("privacy.close")} onClick={onClose}
           className="-mr-1 rounded-lg p-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)]"><X size={16} /></button>
       </header>
       <div className="min-h-0 overflow-y-auto px-6 pb-5 sm:px-7">
-        <h3 className="mb-3 text-[12px] font-medium text-[var(--color-text-secondary)]">Model inference and environment attestation</h3>
+        <h3 className="mb-3 text-[12px] font-medium text-[var(--color-text-secondary)]">{t("privacy.sectionTitle")}</h3>
         <div className="flex items-center gap-3">
-          <div className={`shadow-glass-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-[var(--surface-tile)] ${verified ? "text-[var(--color-success)]" : state === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-text-tertiary)]"}`}>
-            {verified ? <ShieldCheck size={21} aria-hidden="true" /> : state === "failed" ? <ShieldX size={21} aria-hidden="true" /> : <Shield size={21} aria-hidden="true" />}
+          <div className={`shadow-glass-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-[var(--surface-tile)] ${verified ? "text-[var(--color-success)]" : state === "failed" || state === "outdated" || state === "degraded" || state === "expired" ? "text-[var(--color-warning-strong)]" : "text-[var(--color-text-tertiary)]"}`}>
+            {verified ? <ShieldCheck size={21} aria-hidden="true" /> : <Shield size={21} aria-hidden="true" />}
           </div>
           <div className="min-w-0 flex-1">
-            {verified ? <VerifiedStatus gateway={gateway} /> : <p role="status" className="text-[15px] font-medium">{proofLabels[state]}</p>}
+            {verified ? <VerifiedStatus gateway={gateway} /> : <p role="status" className="text-[15px] font-medium">{proofLabel(state, t)}</p>}
             <p className="mt-0.5 flex flex-wrap gap-x-3 text-[12px] text-[var(--color-text-secondary)] [overflow-wrap:anywhere]"><span>{model?.shortLabel ?? modelId}</span>{providerLabel ? <span>{providerLabel}</span> : null}</p>
           </div>
         </div>
-        <p id={`${id}-description`} className="mb-2 mt-4 text-[13px] leading-[21px] text-[var(--color-text-secondary)]">{gateway && state === "verified" ? "Your browser verified the gateway’s hardware and workload. Upstream provider evidence is checked by this gateway for every request." : explanation[state]}</p>
+        <p id={`${id}-description`} className="mb-2 mt-4 text-[13px] leading-[21px] text-[var(--color-text-secondary)]">{gateway && state === "verified" ? t("privacy.gatewayVerifiedBody") : t(explanationKeys[state])}</p>
         {evidence ? <p className="mb-4 text-[11.5px] text-[var(--color-text-tertiary)]">
-          {verified || state === "degraded" ? "Report checked locally" : "Previous report checked"}{" "}
-          <time dateTime={new Date(evidence.verifiedAtUnixSeconds * 1000).toISOString()} title={new Date(evidence.verifiedAtUnixSeconds * 1000).toLocaleString()}>{verificationAge(evidence.verifiedAtUnixSeconds, now)}</time>
+          {t(verified || state === "degraded" ? "privacy.reportCheckedLocal" : "privacy.reportCheckedPrev")}{" "}
+          <time dateTime={new Date(evidence.verifiedAtUnixSeconds * 1000).toISOString()} title={new Date(evidence.verifiedAtUnixSeconds * 1000).toLocaleString(dateLocale)}>{verificationAge(evidence.verifiedAtUnixSeconds, now, t)}</time>
         </p> : null}
         {evidence ? <div className="-mx-3">
-          {groups.map((group) => <Disclosure key={group.title} title={group.title} verified={verified && group.passed}
-            value={group.passed ? verified ? "Verified" : "Passed at check" : "Not established"}>
+          {groups.map((group) => <Disclosure key={group.id} title={group.title} verified={verified && group.passed}
+            value={t(group.passed ? verified ? "privacy.statusVerified" : "privacy.statusPassed" : "privacy.statusNotEstablished")}>
             <p className="mb-2">{group.explanation}</p>
             {group.checks.map((check) => <div key={check.name} className="flex items-start justify-between gap-3 py-1"><span>{check.name}</span><span className="min-w-0 text-right text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{check.detail}</span></div>)}
-            {group.title === "Freshness" ? <p className="mt-2">{evidence.hardExpiresAtUnixSeconds * 1000 <= now ? "Expired" : "Expires"} {new Date(evidence.hardExpiresAtUnixSeconds * 1000).toLocaleString()}</p> : null}
+            {group.id === "freshness" ? <p className="mt-2">{t(evidence.hardExpiresAtUnixSeconds * 1000 <= now ? "privacy.expiredAt" : "privacy.expiresAt", { time: new Date(evidence.hardExpiresAtUnixSeconds * 1000).toLocaleString(dateLocale) })}</p> : null}
           </Disclosure>)}
-        </div> : <p className="mb-3 mt-4 rounded-[11px] bg-[var(--wash-row)] px-3 py-3 text-[12px] text-[var(--color-text-tertiary)]">{state === "verifying" ? "The report will appear when verification finishes." : "No report available for this model."}</p>}
-        {gateway ? <div className="mt-4 rounded-[11px] bg-[var(--wash-row)] p-3 text-[12px]"><strong>Upstream provider</strong><p className="mt-1 text-[var(--color-text-secondary)]">{model?.providerLabel ?? "Provider"} verification is required for each request inside the verified gateway. This gateway report does not attest the selected model directly.</p></div> : null}
+        </div> : <p className="mb-3 mt-4 rounded-[11px] bg-[var(--wash-row)] px-3 py-3 text-[12px] text-[var(--color-text-tertiary)]">{t(state === "verifying" ? "privacy.reportAppearsSoon" : "privacy.noReport")}</p>}
+        {gateway ? <div className="mt-4 rounded-[11px] bg-[var(--wash-row)] p-3 text-[12px]"><strong>{t("privacy.upstreamTitle")}</strong><p className="mt-1 text-[var(--color-text-secondary)]">{t("privacy.upstreamBody", { provider: model?.providerLabel ?? t("privacy.upstreamProvider") })}</p></div> : null}
         {evidence ? <details className="group/technical mt-3 border-t border-[var(--color-border)] pt-3">
           <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg py-1.5 text-[12px] text-[var(--color-text-secondary)] [&::-webkit-details-marker]:hidden">
-            <FileCode2 size={14} aria-hidden="true" /><span className="flex-1">Technical details</span><ChevronRight size={13} className="transition-transform group-open/technical:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
+            <FileCode2 size={14} aria-hidden="true" /><span className="flex-1">{t("privacy.technicalDetails")}</span><ChevronRight size={13} className="transition-transform group-open/technical:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
           </summary>
           <div className="mt-3 space-y-4 text-[12px] leading-[19px]">
             <dl>
-              <Fact label="Model" mono>{evidence.modelId}</Fact>
-              <Fact label="Provider">{evidence.providerId}</Fact>
-              <Fact label="Attestation" mono>{evidence.attestationProtocol}</Fact>
-              <Fact label="Encryption" mono>{evidence.e2eeProtocol} (v{evidence.e2eeEncryptionVersion})</Fact>
-              <Fact label="Trust policy" mono>{evidence.trustPolicyVersion}</Fact>
-              {evidence.attestationGeneration != null ? <Fact label="Generation" mono>{evidence.attestationGeneration}</Fact> : null}
-              <Fact label="Checked">{new Date(evidence.verifiedAtUnixSeconds * 1000).toLocaleString()}</Fact>
-              <Fact label="Expires">{new Date(evidence.hardExpiresAtUnixSeconds * 1000).toLocaleString()}</Fact>
-              <Fact label="Key fingerprint" mono>{evidence.modelKeyFingerprint}</Fact>
-              {evidence.tlsSpkiFingerprint ? <Fact label="TLS fingerprint" mono>{evidence.tlsSpkiFingerprint}</Fact> : null}
+              <Fact label={t("privacy.fact.model")} mono>{evidence.modelId}</Fact>
+              <Fact label={t("privacy.upstreamProvider")}>{evidence.providerId}</Fact>
+              <Fact label={t("privacy.fact.attestation")} mono>{evidence.attestationProtocol}</Fact>
+              <Fact label={t("privacy.fact.encryption")} mono>{evidence.e2eeProtocol} (v{evidence.e2eeEncryptionVersion})</Fact>
+              <Fact label={t("privacy.fact.trustPolicy")} mono>{evidence.trustPolicyVersion}</Fact>
+              {evidence.attestationGeneration != null ? <Fact label={t("privacy.fact.generation")} mono>{evidence.attestationGeneration}</Fact> : null}
+              <Fact label={t("privacy.fact.checked")}>{new Date(evidence.verifiedAtUnixSeconds * 1000).toLocaleString(dateLocale)}</Fact>
+              <Fact label={t("privacy.fact.expires")}>{new Date(evidence.hardExpiresAtUnixSeconds * 1000).toLocaleString(dateLocale)}</Fact>
+              <Fact label={t("privacy.fact.keyFingerprint")} mono>{evidence.modelKeyFingerprint}</Fact>
+              {evidence.tlsSpkiFingerprint ? <Fact label={t("privacy.fact.tlsFingerprint")} mono>{evidence.tlsSpkiFingerprint}</Fact> : null}
             </dl>
-            <section><h3 className="mb-1 font-medium">Local check results</h3>
+            <section><h3 className="mb-1 font-medium">{t("privacy.localCheckResults")}</h3>
               <dl>{evidence.checks.filter(check => check.name !== "Signed receipt").map((check, index) => <Fact key={index} label={check.name}>{check.detail}</Fact>)}</dl>
             </section>
-            {evidence.providerClaims.length ? <section><h3 className="font-medium">Evidence fields</h3>
-              <p className="mb-2 mt-1 text-[11.5px] text-[var(--color-text-tertiary)]">Supplied with the report. The local checks above identify what was verified.</p>
-              <dl>{evidence.providerClaims.map((claim, index) => <Fact key={index} label={claim.name.replaceAll("_", " ")} mono>{claim.value || "None"}</Fact>)}</dl>
+            {evidence.providerClaims.length ? <section><h3 className="font-medium">{t("privacy.evidenceFields")}</h3>
+              <p className="mb-2 mt-1 text-[11.5px] text-[var(--color-text-tertiary)]">{t("privacy.evidenceHelp")}</p>
+              <dl>{evidence.providerClaims.map((claim, index) => <Fact key={index} label={claim.name.replaceAll("_", " ")} mono>{claim.value || t("mcp.none")}</Fact>)}</dl>
             </section> : null}
-            {evidence.workloadManifest ? <details><summary className="cursor-pointer py-1 font-medium">Workload manifest</summary>
-              <pre tabIndex={0} aria-label="Workload manifest" className="mt-2 max-h-[240px] overflow-auto rounded-[10px] bg-[var(--wash-code)] p-3 font-mono text-[11px] leading-[18px]">{evidence.workloadManifest}</pre>
+            {evidence.workloadManifest ? <details><summary className="cursor-pointer py-1 font-medium">{t("privacy.workloadManifest")}</summary>
+              <pre tabIndex={0} aria-label={t("privacy.workloadManifest")} className="mt-2 max-h-[240px] overflow-auto rounded-[10px] bg-[var(--wash-code)] p-3 font-mono text-[11px] leading-[18px]">{evidence.workloadManifest}</pre>
             </details> : null}
           </div>
         </details> : null}
         <McpPrivacyDetails servers={mcpServers} selectedTools={selectedMcpTools} session={session} />
-        {webEnabled ? <p className="mt-4 flex items-start gap-2 text-[12px] leading-[18px] text-[var(--color-text-secondary)]"><Globe2 size={13} className="mt-0.5 shrink-0" aria-hidden="true" />Web search queries are shared with the search service and are not end-to-end encrypted.</p> : null}
+        {webEnabled ? <p className="mt-4 flex items-start gap-2 text-[12px] leading-[18px] text-[var(--color-text-secondary)]"><Globe2 size={13} className="mt-0.5 shrink-0" aria-hidden="true" />{t("privacy.webSearchWarning")}</p> : null}
         {error ? <p role="alert" className="mt-4 rounded-[10px] bg-[var(--color-danger-soft)] px-3 py-2.5 text-[12px] text-[var(--color-danger-strong)]">{error}</p> : null}
-        {state === "failed" && session.security?.detail ? <details className="mt-3 text-[12px]"><summary className="cursor-pointer text-[var(--color-text-secondary)]">Failure details</summary><p className="mt-2 whitespace-pre-wrap text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{session.security.detail}</p></details> : null}
+        {state === "failed" && session.security?.detail ? <details className="mt-3 text-[12px]"><summary className="cursor-pointer text-[var(--color-text-secondary)]">{t("privacy.failureDetails")}</summary><p className="mt-2 whitespace-pre-wrap text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{session.security.detail}</p></details> : null}
       </div>
       <footer className="shrink-0 border-t border-[var(--color-border)] px-6 py-4 sm:px-7">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button type="button" aria-label="Copy verification report" disabled={!evidence} onClick={() => void copyReport()} className="flex items-center gap-2 rounded-lg py-2 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] disabled:opacity-40">{copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}<span role="status">{copied ? "Copied" : "Copy verification report"}</span></button>
-          <button type="button" onClick={onRefresh} disabled={!!disabledReason} title={disabledReason} className="flex items-center gap-2 rounded-[9px] bg-[var(--wash-chip)] px-3.5 py-2 text-[12px] font-medium transition-colors hover:bg-[var(--wash-chip-hover)] disabled:opacity-40"><RotateCcw size={13} aria-hidden="true" className={state === "verifying" ? "animate-spin motion-reduce:animate-none" : ""} />{state === "verifying" ? "Checking…" : "Refresh"}</button>
+          <button type="button" aria-label={t("privacy.copyReport")} disabled={!evidence} onClick={() => void copyReport()} className="flex items-center gap-2 rounded-lg py-2 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] disabled:opacity-40">{copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}<span role="status">{t(copied ? "action.copied" : "privacy.copyReport")}</span></button>
+          <button type="button" onClick={onRefresh} disabled={!!disabledReason} title={disabledReason} className="flex items-center gap-2 rounded-[9px] bg-[var(--wash-chip)] px-3.5 py-2 text-[12px] font-medium transition-colors hover:bg-[var(--wash-chip-hover)] disabled:opacity-40"><RotateCcw size={13} aria-hidden="true" className={state === "verifying" ? "animate-spin motion-reduce:animate-none" : ""} />{t(state === "verifying" ? "privacy.checking" : "privacy.refresh")}</button>
         </div>
         {disabledReason && state !== "verifying" ? <p className="mt-1 text-right text-[11px] text-[var(--color-text-tertiary)]">{disabledReason}</p> : null}
-        {copyError ? <p role="alert" className="mt-2 text-[12px] text-[var(--color-danger-strong)]">Couldn’t copy the report. Try again.</p> : null}
+        {copyError ? <p role="alert" className="mt-2 text-[12px] text-[var(--color-danger-strong)]">{t("privacy.copyFailed")}</p> : null}
       </footer>
     </div>
   </dialog>;

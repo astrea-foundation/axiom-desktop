@@ -2,12 +2,18 @@
 
 ## Installation ownership
 
-Desktop **Settings → Updates → Update and restart**, TUI `/update`, and
-`axiomcli update` use the same native Rust updater. `axiomcli update --check`
-only checks. Desktop presents progress and cancellation; it waits for running
-chats and its proxy to finish, commits drafts, starts an independently verified
-helper, closes its sidecar, and exits. The helper runs the owning installer,
-checks the installed CLI version, and relaunches the requested frontend.
+Desktop **Settings → Updates** automatically downloads and verifies newer signed
+releases in the background when **Automatic updates** is enabled (the default),
+staging the installer and notifying you to restart. Users can dismiss the
+restart notification and click **Restart to update** in the header (or **Settings
+→ Updates → Restart to update**) when ready, or turn automatic downloads off
+and use **Update and restart** manually. TUI `/update` and `axiomcli update` use
+the same native Rust updater. `axiomcli update --check` only checks. Desktop
+presents progress, cancellation, and background-staged readiness; on restart it
+waits for running chats and its proxy to finish, commits drafts, starts an
+independently verified helper, closes its sidecar, and exits. The helper runs
+the owning installer, checks the installed CLI version, and relaunches the
+requested frontend.
 
 The TUI closes its terminal UI before downloading. On Unix it replaces itself
 with the copied helper and then the updated TUI. Windows' installed CMD/PowerShell
@@ -28,6 +34,13 @@ helpers recheck the installed version under the lock and do not reinstall an
 already-applied target. On Windows, an already-exited Desktop parent counts as
 ready; the bounded wait runs without opening a console window and still rejects
 a parent that stays open.
+
+Desktop stores the **Automatic updates** preference per profile in
+`update-settings.json` (`autoUpdate`, defaulting to `true`). When enabled,
+startup and periodic six-hour checks automatically download and verify matching
+updates into `ready` state while keeping the running session open. Re-checks
+reuse an already verified staged job for the same release without redownloading,
+and an offline re-check keeps the prepared update ready to install.
 
 Desktop proceeds with restart only after the native helper acknowledges its
 verified job and the handoff CLI exits successfully. It releases the bridge's

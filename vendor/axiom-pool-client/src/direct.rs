@@ -51,6 +51,12 @@ pub struct DirectConfig {
     pub video_generation: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub video_multi_aspect: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_presets: Vec<axiom_pool_protocol::video::VideoPreset>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reference_webp: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary_exchange: bool,
 }
 
 fn default_chat() -> bool {
@@ -72,6 +78,20 @@ impl DirectConfig {
     /// Verify a publisher-signed direct client config update against this
     /// installed config's pinned offline publisher key, account authority and
     /// policy sequence floor, returning the parsed document and merged config.
+    pub fn effective_video_presets(&self) -> Vec<axiom_pool_protocol::video::VideoPreset> {
+        axiom_pool_protocol::video::VideoPreset::effective(
+            self.video_generation,
+            self.video_multi_aspect,
+            &self.video_presets,
+        )
+    }
+
+    pub fn supports_video_preset(&self, preset: axiom_pool_protocol::video::VideoPreset) -> bool {
+        self.video_generation
+            && (preset == axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1
+                || self.effective_video_presets().contains(&preset))
+    }
+
     pub fn apply_signed_update(
         &self,
         doc: &SignedDocument,
@@ -116,6 +136,9 @@ impl DirectConfig {
         updated.image_generation = parsed.image_generation;
         updated.video_generation = parsed.video_generation;
         updated.video_multi_aspect = parsed.video_multi_aspect;
+        updated.video_presets = parsed.video_presets.clone();
+        updated.reference_webp = parsed.reference_webp;
+        updated.binary_exchange = parsed.binary_exchange;
         updated.account = Some(AccountAuthority {
             origin: installed_account.origin.clone(),
             issuer_key: installed_account.issuer_key.clone(),
@@ -182,6 +205,38 @@ pub enum CapacityUnavailable {
     QueuedVideo,
     Exchange,
 }
+
+/// The verified worker explicitly refused `/v1/exchange` at the HTTP boundary
+/// (for example while quarantined, draining, or unleased). Callers must not
+/// replay automatically and must not misreport this as failed attestation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExchangeRejected {
+    pub status: u16,
+}
+impl std::fmt::Display for ExchangeRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AstreaAI worker refused exchange (HTTP {})", self.status)
+    }
+}
+impl std::error::Error for ExchangeRejected {}
+
+/// The verified worker returned HTTP 403 after the client upload elapsed
+/// past the DPoP proof or grant freshness window. Callers must not replay
+/// automatically and must not claim inference was not started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadExpired {
+    pub elapsed_secs: u64,
+}
+impl std::fmt::Display for UploadExpired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "AstreaAI request upload expired after {}s before acceptance",
+            self.elapsed_secs
+        )
+    }
+}
+impl std::error::Error for UploadExpired {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueueStatus {
@@ -274,6 +329,31 @@ async fn public_challenge(
     }
     unreachable!("bounded public preparation")
 }
+fn check_exchange_response_at(
+    response: reqwest::Response,
+    upload_elapsed: Duration,
+    grant_expires_at: u64,
+    now_secs: u64,
+    binary_exchange: bool,
+) -> Result<reqwest::Response> {
+    if matches!(response.status().as_u16(), 429 | 503) {
+        // Dispatch is ambiguous at the transport boundary. This error
+        // never asserts that inference was not started and never retries.
+        return Err(CapacityUnavailable::Exchange.into());
+    }
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let proof_threshold = Duration::from_secs(if binary_exchange { 115 } else { 55 });
+        if now_secs >= grant_expires_at || upload_elapsed >= proof_threshold {
+            return Err(UploadExpired {
+                elapsed_secs: upload_elapsed.as_secs(),
+            }
+            .into());
+        }
+        return Err(ExchangeRejected { status: 403 }.into());
+    }
+    Ok(response.error_for_status()?)
+}
+
 #[derive(Serialize)]
 struct Lease<'a> {
     protocol: &'a str,
@@ -341,11 +421,49 @@ async fn admit(
     unreachable!("bounded admission attempts return on the final response")
 }
 
+async fn submit_receipt(
+    account: &crate::PoolClient,
+    receipt: &axiom_pool_protocol::SignedDocument,
+    cancel: &CancellationToken,
+) -> bool {
+    let Ok(payload) = serde_json::to_value(receipt) else {
+        return false;
+    };
+    for attempt in 0..3u32 {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            account.metadata("receipts", payload.clone(), cancel),
+        )
+        .await
+        {
+            Ok(Ok(value)) => return value["accepted"] == true,
+            Ok(Err(error)) if error.is::<crate::AuthenticationRejected>() => return false,
+            Ok(Err(_)) | Err(_) => {
+                if attempt < 2 {
+                    tokio::select! {
+                        () = cancel.cancelled() => return false,
+                        () = tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))) => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 impl DirectClient {
     pub fn validate_config(config: &DirectConfig) -> Result<()> {
+        axiom_pool_protocol::video::VideoPreset::validate_configured(
+            config.video_generation,
+            config.video_multi_aspect,
+            &config.video_presets,
+        )?;
         ensure!(
-            !config.video_multi_aspect || config.video_generation,
-            "video presets require video generation"
+            !config.reference_webp || config.image_generation || config.video_generation,
+            "WebP references require image or video generation"
         );
         axiom_pool_protocol::origin(&config.origin, false)?;
         axiom_pool_protocol::hex_bytes(&config.model_manifest, 32)?;
@@ -809,9 +927,8 @@ impl DirectClient {
         let video_operation = operation == Operation::Video;
         if let Input::Video { preset, .. } = &input {
             ensure!(
-                *preset == axiom_pool_protocol::video::VideoPreset::H3Ref2va768V1
-                    || self.config.video_multi_aspect,
-                "five-second video presets unavailable on this worker"
+                self.config.supports_video_preset(*preset),
+                "requested video preset unavailable on this worker"
             );
         }
         let image_operation = operation == Operation::Image;
@@ -1007,6 +1124,7 @@ impl DirectClient {
             binding: exact_binding.clone(),
             input,
         })?);
+        let proof_issued_at = Instant::now();
         let proof = authorization::proof(
             &key,
             &token,
@@ -1031,19 +1149,36 @@ impl DirectClient {
                 },
             "fresh evidence required for the complete bounded request"
         );
-        let (sealed, context) = RequestContext::seal(&expected.encryption_key, &plaintext)?;
-        let wire = sealed.digest()?;
-        let response = client
-            .post(format!("{transport}/v1/exchange"))
-            .json(&sealed)
-            .send()
-            .await?;
-        if matches!(response.status().as_u16(), 429 | 503) {
-            // Dispatch is ambiguous at the transport boundary. This error
-            // never asserts that inference was not started and never retries.
-            return Err(CapacityUnavailable::Exchange.into());
-        }
-        let response = response.error_for_status()?;
+        let (wire, context, response) = if cfg.binary_exchange {
+            let (wire_body, wire, context) =
+                RequestContext::seal_binary(&expected.encryption_key, &plaintext)?;
+            let response = client
+                .post(format!("{transport}/v1/exchange"))
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    axiom_pool_protocol::crypto::BINARY_EXCHANGE_CONTENT_TYPE,
+                )
+                .body(wire_body)
+                .send()
+                .await?;
+            (wire, context, response)
+        } else {
+            let (sealed, context) = RequestContext::seal(&expected.encryption_key, &plaintext)?;
+            let wire = sealed.digest()?;
+            let response = client
+                .post(format!("{transport}/v1/exchange"))
+                .json(&sealed)
+                .send()
+                .await?;
+            (wire, context, response)
+        };
+        let response = check_exchange_response_at(
+            response,
+            proof_issued_at.elapsed(),
+            grant.expires_at,
+            now(),
+            cfg.binary_exchange,
+        )?;
         let nonce = response
             .headers()
             .get("axiom-pool-response-nonce")
@@ -1174,12 +1309,7 @@ impl DirectClient {
         );
         timings.total_ms = elapsed_ms(started);
         let settled = if let Some(account) = &self.account {
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                account.metadata("receipts", serde_json::to_value(&terminal.receipt)?, cancel),
-            )
-            .await
-            .is_ok_and(|r| r.is_ok_and(|v| v["accepted"] == true))
+            submit_receipt(account, &terminal.receipt, cancel).await
         } else {
             true
         };
@@ -1431,6 +1561,117 @@ mod tests {
         server.join().unwrap();
     }
     #[tokio::test]
+    async fn exchange_http_403_classifies_fresh_rejection_vs_upload_expiry_and_backpressure() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (origin, server) =
+            preparation_server("/v1/exchange", &[403, 403, 403, 403, 403, 503, 500]);
+
+        let post = || {
+            let client = &client;
+            let origin = &origin;
+            async move {
+                client
+                    .post(format!("{origin}/v1/exchange"))
+                    .body("{}")
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let err403 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(10),
+            2_000_000_120,
+            2_000_000_010,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err403.downcast_ref::<ExchangeRejected>(),
+            Some(&ExchangeRejected { status: 403 })
+        );
+
+        let err_expired_legacy = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(56),
+            2_000_000_120,
+            2_000_000_056,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_expired_legacy.downcast_ref::<UploadExpired>(),
+            Some(&UploadExpired { elapsed_secs: 56 })
+        );
+
+        let err_binary_at_60 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(60),
+            2_000_000_120,
+            2_000_000_060,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_binary_at_60.downcast_ref::<ExchangeRejected>(),
+            Some(&ExchangeRejected { status: 403 })
+        );
+
+        let err_expired_binary = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(116),
+            2_000_000_120,
+            2_000_000_116,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_expired_binary.downcast_ref::<UploadExpired>(),
+            Some(&UploadExpired { elapsed_secs: 116 })
+        );
+
+        let err_grant_expired = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(5),
+            2_000_000_120,
+            2_000_000_120,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_grant_expired.downcast_ref::<UploadExpired>(),
+            Some(&UploadExpired { elapsed_secs: 5 })
+        );
+
+        let err503 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(5),
+            2_000_000_120,
+            2_000_000_005,
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err503.downcast_ref::<CapacityUnavailable>(),
+            Some(CapacityUnavailable::Exchange)
+        ));
+
+        let err500 = check_exchange_response_at(
+            post().await,
+            Duration::from_secs(5),
+            2_000_000_120,
+            2_000_000_005,
+            false,
+        )
+        .unwrap_err();
+        assert!(err500.downcast_ref::<ExchangeRejected>().is_none());
+        assert!(err500.downcast_ref::<UploadExpired>().is_none());
+        assert!(err500.downcast_ref::<CapacityUnavailable>().is_none());
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn explicit_admission_backpressure_can_recover_before_dispatch() {
         check_admission(&[429, 200], true).await;
     }
@@ -1527,6 +1768,9 @@ mod tests {
             image_generation: true,
             video_generation: true,
             video_multi_aspect: true,
+            video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
+            reference_webp: true,
+            binary_exchange: true,
         };
         let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();
@@ -1535,7 +1779,15 @@ mod tests {
         assert_eq!(updated.connect_ip, None);
         assert_eq!(updated.model_manifest, "98".repeat(32));
         assert!(!updated.chat && !updated.vision && !updated.tools);
-        assert!(updated.image_generation && updated.video_generation && updated.video_multi_aspect);
+        assert!(
+            updated.image_generation
+                && updated.video_generation
+                && updated.video_multi_aspect
+                && updated.video_presets
+                    == axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND
+                && updated.reference_webp
+                && updated.binary_exchange
+        );
         assert_eq!(updated.verifier.binary, base.verifier.binary);
         assert_eq!(updated.verifier.binary_sha256, base.verifier.binary_sha256);
         assert_eq!(updated.verifier.publisher_key, base.verifier.publisher_key);
@@ -1580,5 +1832,93 @@ mod tests {
             base.apply_signed_update(&wrong_issuer_signed, 1, now, false)
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn submit_receipt_retries_transient_errors_and_stops_on_401() {
+        fn receipt_server(
+            responses: &'static [(u16, &'static str)],
+        ) -> (String, std::thread::JoinHandle<()>) {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let task = std::thread::spawn(move || {
+                for &(status, body) in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0);
+                        req.extend_from_slice(&buf[..n]);
+                        if let Some(end) = req.windows(4).position(|v| v == b"\r\n\r\n") {
+                            let headers = std::str::from_utf8(&req[..end]).unwrap();
+                            let len: usize = headers
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length: ")
+                                        .map(|v| v.parse().unwrap())
+                                })
+                                .unwrap();
+                            if req.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            (origin, task)
+        }
+
+        let verifier: crate::attestation::VerifierConfig = serde_json::from_value(json!({
+            "binary": "/unused",
+            "binary_sha256": "22".repeat(32),
+            "publisher_key": "33".repeat(32),
+            "minimum_policy_sequence": 1
+        }))
+        .unwrap();
+        let issuer_key = "11".repeat(32);
+        let receipt = axiom_pool_protocol::SignedDocument {
+            payload: "payload".into(),
+            signature: "sig".into(),
+        };
+
+        // Recovers from 503 + 429 on 3rd attempt.
+        let (origin, server) =
+            receipt_server(&[(503, "{}"), (429, "{}"), (200, r#"{"accepted":true}"#)]);
+        let client = crate::PoolClient::construct(
+            origin,
+            &issuer_key,
+            secrecy::SecretString::from("token".to_owned()),
+            verifier.clone(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(submit_receipt(&client, &receipt, &CancellationToken::new()).await);
+        server.join().unwrap();
+
+        // 401 never retries.
+        let (origin, server) = receipt_server(&[(401, "{}")]);
+        let client = crate::PoolClient::construct(
+            origin,
+            &issuer_key,
+            secrecy::SecretString::from("token".to_owned()),
+            verifier,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(!submit_receipt(&client, &receipt, &CancellationToken::new()).await);
+        server.join().unwrap();
     }
 }

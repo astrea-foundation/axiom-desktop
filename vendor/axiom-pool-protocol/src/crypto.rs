@@ -10,6 +10,37 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 type Kem = X25519HkdfSha256;
 
+pub const BINARY_EXCHANGE_CONTENT_TYPE: &str = "application/octet-stream";
+pub const BINARY_EXCHANGE_OVERHEAD: usize = 32 + 4 + 16;
+
+pub fn wire_digest(enc: &[u8], body: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"axiom-pool-wire-v1\0");
+    hash.update((enc.len() as u32).to_be_bytes());
+    hash.update(enc);
+    hash.update((body.len() as u64).to_be_bytes());
+    hash.update(body);
+    hex::encode(hash.finalize())
+}
+
+/// Structural check on raw binary `/v1/exchange` framing:
+/// `[32-byte enc || u32_be(ciphertext.len()) || ciphertext]`.
+/// Does not perform any cryptographic decryption.
+pub fn validate_binary_frame(raw: &[u8]) -> Result<(&[u8], &[u8])> {
+    ensure!(
+        raw.len() >= 32 + 20 && raw.len() <= 32 + crate::MAX_REQUEST + 20,
+        "invalid binary request length"
+    );
+    let enc = &raw[..32];
+    let body = &raw[32..];
+    let len = u32::from_be_bytes(body[..4].try_into()?) as usize;
+    ensure!(
+        len == body.len() - 4,
+        "incomplete or multiple binary request frames"
+    );
+    Ok((enc, body))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SealedRequest {
@@ -30,13 +61,7 @@ impl SealedRequest {
     }
     pub fn digest(&self) -> Result<String> {
         let (enc, body) = self.bytes()?;
-        let mut hash = Sha256::new();
-        hash.update(b"axiom-pool-wire-v1\0");
-        hash.update((enc.len() as u32).to_be_bytes());
-        hash.update(enc);
-        hash.update((body.len() as u64).to_be_bytes());
-        hash.update(body);
-        Ok(hex::encode(hash.finalize()))
+        Ok(wire_digest(&enc, &body))
     }
 }
 
@@ -70,6 +95,15 @@ impl Identity {
     }
     pub fn open(&self, request: &SealedRequest) -> Result<(Zeroizing<Vec<u8>>, ResponseWriter)> {
         let (enc, body) = request.bytes()?;
+        self.open_parts(&enc, &body)
+    }
+    pub fn open_binary(&self, raw: &[u8]) -> Result<(Zeroizing<Vec<u8>>, ResponseWriter, String)> {
+        let (enc, body) = validate_binary_frame(raw)?;
+        let (plaintext, reply) = self.open_parts(enc, body)?;
+        Ok((plaintext, reply, wire_digest(enc, body)))
+    }
+    fn open_parts(&self, enc: &[u8], body: &[u8]) -> Result<(Zeroizing<Vec<u8>>, ResponseWriter)> {
+        ensure!(enc.len() == 32, "invalid encapsulated key");
         ensure!(
             body.len() >= 20 && body.len() <= crate::MAX_REQUEST + 20,
             "invalid request length"
@@ -79,7 +113,7 @@ impl Identity {
             len == body.len() - 4,
             "incomplete or multiple request frames"
         );
-        let encapsulated = <Kem as hpke::kem::Kem>::EncappedKey::from_bytes(&enc)
+        let encapsulated = <Kem as hpke::kem::Kem>::EncappedKey::from_bytes(enc)
             .map_err(|_| anyhow::anyhow!("invalid encapsulated key"))?;
         let mut receiver = hpke::setup_receiver::<AesGcm256, HkdfSha256, Kem>(
             &hpke::OpModeR::Base,
@@ -101,7 +135,7 @@ impl Identity {
         Ok((
             plaintext,
             ResponseWriter {
-                material: ehbp::derive_response_keys(secret.as_ref(), &enc, &nonce)?,
+                material: ehbp::derive_response_keys(secret.as_ref(), enc, &nonce)?,
                 nonce,
                 sequence: 0,
                 bytes: 0,
@@ -121,6 +155,24 @@ impl RequestContext {
     }
     pub fn seal(recipient: &str, plaintext: &[u8]) -> Result<(SealedRequest, Self)> {
         use base64::{Engine, engine::general_purpose::STANDARD};
+        let (enc, wire, context) = Self::seal_parts(recipient, plaintext)?;
+        Ok((
+            SealedRequest {
+                encapsulated_key: hex::encode(&enc),
+                body: STANDARD.encode(wire),
+            },
+            context,
+        ))
+    }
+    pub fn seal_binary(recipient: &str, plaintext: &[u8]) -> Result<(Vec<u8>, String, Self)> {
+        let (enc, wire, context) = Self::seal_parts(recipient, plaintext)?;
+        let digest = wire_digest(&enc, &wire);
+        let mut raw = Vec::with_capacity(enc.len() + wire.len());
+        raw.extend_from_slice(&enc);
+        raw.extend_from_slice(&wire);
+        Ok((raw, digest, context))
+    }
+    fn seal_parts(recipient: &str, plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>, Self)> {
         ensure!(
             plaintext.len() <= crate::MAX_REQUEST,
             "request exceeds limit"
@@ -143,18 +195,13 @@ impl RequestContext {
             .export(ehbp::EXPORT_LABEL, secret.as_mut())
             .map_err(|_| anyhow::anyhow!("export failed"))?;
         let enc = enc.to_bytes().to_vec();
+        ensure!(enc.len() == 32, "unexpected encapsulated key length");
         let wire = [
             (ciphertext.len() as u32).to_be_bytes().as_slice(),
             ciphertext.as_slice(),
         ]
         .concat();
-        Ok((
-            SealedRequest {
-                encapsulated_key: hex::encode(&enc),
-                body: STANDARD.encode(wire),
-            },
-            Self { secret, enc },
-        ))
+        Ok((enc.clone(), wire, Self { secret, enc }))
     }
     pub fn response(self, nonce: &str) -> Result<ResponseReader> {
         let material = ehbp::derive_response_keys(
@@ -273,5 +320,52 @@ impl ResponseReader {
             "truncated encrypted response"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn binary_exchange_round_trips_with_identical_wire_digest_and_response_keys() {
+        let identity = Identity::from_bytes(&[42u8; 32]).unwrap();
+        let plaintext = b"{\"hello\":\"binary world\"}";
+        let (raw, binary_digest, ctx) =
+            RequestContext::seal_binary(&identity.public_key, plaintext).unwrap();
+
+        let (opened_plaintext, mut writer, opened_digest) = identity.open_binary(&raw).unwrap();
+        assert_eq!(opened_plaintext.as_slice(), plaintext);
+        assert_eq!(opened_digest, binary_digest);
+
+        let equiv_json = SealedRequest {
+            encapsulated_key: hex::encode(&raw[..32]),
+            body: STANDARD.encode(&raw[32..]),
+        };
+        assert_eq!(equiv_json.digest().unwrap(), binary_digest);
+        assert_eq!(identity.open(&equiv_json).unwrap().0.as_slice(), plaintext);
+
+        let reply_frame = writer.frame(b"response ok").unwrap();
+        let mut reader = ctx.response(&hex::encode(writer.nonce)).unwrap();
+        let opened = reader.push(&reply_frame).unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].plaintext.as_slice(), b"response ok");
+        reader.finish().unwrap();
+    }
+
+    #[test]
+    fn binary_frame_validation_rejects_truncation_trailing_bytes_and_undersized_frames() {
+        let identity = Identity::from_bytes(&[42u8; 32]).unwrap();
+        let (raw, _, _) = RequestContext::seal_binary(&identity.public_key, b"abc").unwrap();
+        assert!(validate_binary_frame(&raw).is_ok());
+        assert!(validate_binary_frame(&[]).is_err());
+        assert!(validate_binary_frame(&raw[..31]).is_err());
+        assert!(validate_binary_frame(&raw[..raw.len() - 1]).is_err());
+        let mut with_trailing = raw.clone();
+        with_trailing.push(0);
+        assert!(validate_binary_frame(&with_trailing).is_err());
+        assert!(identity.open_binary(&with_trailing).is_err());
+        assert!(validate_binary_frame(&[0u8; 51]).is_err());
     }
 }

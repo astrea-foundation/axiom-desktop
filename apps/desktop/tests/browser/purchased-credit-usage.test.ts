@@ -24,7 +24,7 @@ test("purchased-dollar usage stays separate and selected across period changes a
     createRoot(document.getElementById('root')).render(React.createElement(ChatHostProvider,{host},
       React.createElement(UsagePanel,{accountId:'money-test',connected:true,onLogin:()=>{}})));
   `;
-  const server = await createServer({configFile: false, root, logLevel: "error", plugins: [react(), tailwind(), {
+  const server = await createServer({cacheDir: fileURLToPath(new URL("../../node_modules/.vite-tests/purchased-credit-usage.test", import.meta.url)), configFile: false, root, logLevel: "error", plugins: [react(), tailwind(), {
     name: "purchased-usage-test",
     resolveId(id) { if (id === "/purchased-usage-test.js") return "\0purchased-usage-test"; },
     load(id) { if (id === "\0purchased-usage-test") return code; },

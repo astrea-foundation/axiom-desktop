@@ -74,7 +74,7 @@ export type PromptAttachment =
       file: FileContent;
       kind: "file";
     };
-export type VideoAspectRatio = "1:1" | "16:9" | "9:16";
+export type VideoAspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3";
 export type TimelineItemKind = "user_message" | "assistant_message" | "reasoning" | "tool_call" | "plan" | "notice";
 export type TimelineItemStatus = "pending" | "in_progress" | "completed" | "cancelled" | "failed" | "interrupted";
 export type AccountState = "starting" | "signed_out" | "valid" | "expired" | "unavailable";
@@ -263,6 +263,8 @@ export type CreditBillingResult =
 export type CryptoInvoiceAction = "cancel" | "check" | "refresh";
 export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
+export type ComposerMediaKind = "image" | "video";
+export type ComposerAssetVariant = "full" | "thumbnail";
 export type ActivityEvent =
   | {
       turnId?: string | null;
@@ -437,6 +439,22 @@ export interface ProtocolSchema {
   compactResponse: CompactResponse;
   steerTurnRequest: SteerTurnRequest;
   steerTurnResponse: SteerTurnResponse;
+  composerCapabilitiesRequest: ComposerCapabilitiesRequest;
+  composerCapabilitiesResponse: ComposerCapabilitiesResponse;
+  listComposerHistoryRequest: ListComposerHistoryRequest;
+  listComposerHistoryResponse: ListComposerHistoryResponse;
+  readComposerAssetRequest: ReadComposerAssetRequest;
+  readComposerAssetResponse: ReadComposerAssetResponse;
+  deleteComposerItemRequest: DeleteComposerItemRequest;
+  deleteComposerItemResponse: DeleteComposerItemResponse;
+  composerRewriteRequest: ComposerRewriteRequest;
+  composerRewriteResponse: ComposerRewriteResponse;
+  composerRewriteDeltaNotification: ComposerRewriteDeltaNotification;
+  composerGenerateRequest: ComposerGenerateRequest;
+  composerGenerateResponse: ComposerGenerateResponse;
+  composerGenerateProgressNotification: ComposerGenerateProgressNotification;
+  composerCancelRequest: ComposerCancelRequest;
+  composerCancelResponse: ComposerCancelResponse;
   eventNotification: EventNotification;
   error: ExtensionError;
   metadata: {
@@ -628,6 +646,10 @@ export interface FeatureVersions {
    * Retry/Continue without submitting a visible user message.
    */
   sessionContinuation?: number;
+  /**
+   * Standalone composer mode for image/video generation and prompt rewriting.
+   */
+  composer?: number;
   [k: string]: unknown;
 }
 export interface DesktopBootstrapRequest {
@@ -1189,6 +1211,7 @@ export interface BillingStatus {
   availableMicrousd: number;
   ledgerSequence: number;
   trialMicrousd: number;
+  trialGrantedMicrousd?: number | null;
   paidMicrousd: number;
   paymentReviewRequired?: boolean;
   currency: string;
@@ -1582,6 +1605,7 @@ export interface ApiKeyRevokeResponse {
  */
 export interface PrewarmSecurityRequest {
   modelId: string;
+  refresh?: boolean;
   [k: string]: unknown;
 }
 export interface VerifySecurityRequest {
@@ -1652,6 +1676,114 @@ export interface SteerTurnRequest {
 export interface SteerTurnResponse {
   turnId: string;
   clientItemId: string;
+  [k: string]: unknown;
+}
+export interface ComposerCapabilitiesRequest {}
+export interface ComposerCapabilitiesResponse {
+  imageGeneration: boolean;
+  imageAspectRatios?: string[];
+  imagePriceMicrousd?: number | null;
+  videoGeneration: boolean;
+  videoAspectRatios?: string[];
+  videoDurationSeconds?: number | null;
+  videoPriceMicrousd?: number | null;
+  [k: string]: unknown;
+}
+export interface ListComposerHistoryRequest {
+  limit?: number | null;
+  cursor?: string | null;
+}
+export interface ListComposerHistoryResponse {
+  items: ComposerHistoryItem[];
+  nextCursor?: string | null;
+  totalCount?: number | null;
+  [k: string]: unknown;
+}
+export interface ComposerHistoryItem {
+  id: string;
+  kind: ComposerMediaKind;
+  prompt: string;
+  aspectRatio: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number | null;
+  fps?: number | null;
+  sha256: string;
+  createdAt: number;
+  [k: string]: unknown;
+}
+export interface ReadComposerAssetRequest {
+  itemId: string;
+  sha256: string;
+  variant?: ComposerAssetVariant | null;
+}
+export interface ReadComposerAssetResponse {
+  data: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  frames?: number | null;
+  fps?: number | null;
+  sha256: string;
+  variant?: ComposerAssetVariant | null;
+  [k: string]: unknown;
+}
+export interface DeleteComposerItemRequest {
+  itemId: string;
+}
+export interface DeleteComposerItemResponse {
+  deleted: boolean;
+  [k: string]: unknown;
+}
+export interface ComposerRewriteRequest {
+  requestId: string;
+  kind: ComposerMediaKind;
+  prompt: string;
+  modelId: string;
+  aspectRatio: string;
+  referenceCount: number;
+  references?: ComposerReferenceImage[];
+}
+export interface ComposerReferenceImage {
+  name: string;
+  mimeType: string;
+  data: string;
+}
+export interface ComposerRewriteResponse {
+  text: string;
+  [k: string]: unknown;
+}
+export interface ComposerRewriteDeltaNotification {
+  requestId: string;
+  text: string;
+  [k: string]: unknown;
+}
+export interface ComposerGenerateRequest {
+  requestId: string;
+  kind: ComposerMediaKind;
+  prompt: string;
+  aspectRatio: string;
+  references?: ComposerReferenceImage[];
+  modelId?: string | null;
+}
+export interface ComposerGenerateResponse {
+  item: ComposerHistoryItem;
+  [k: string]: unknown;
+}
+export interface ComposerGenerateProgressNotification {
+  requestId: string;
+  stage: string;
+  percent: number;
+  queuePosition?: number | null;
+  queueEstimatedWaitSeconds?: number | null;
+  [k: string]: unknown;
+}
+export interface ComposerCancelRequest {
+  requestId: string;
+}
+export interface ComposerCancelResponse {
+  cancelled: boolean;
   [k: string]: unknown;
 }
 export interface EventNotification {

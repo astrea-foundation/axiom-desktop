@@ -17,7 +17,8 @@ export function matchesUpdateTarget(file: ReleaseDownload, identity: UpdateIdent
 }
 export type UpdateState = UpdateIdentity & {
   revision: number;
-  status: 'disabled' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'waiting' | 'installing' | 'error';
+  status: 'disabled' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'waiting' | 'installing' | 'error';
+  autoUpdate: boolean;
   release: Release | null;
   checkedAt: number | null;
   error: string | null;
@@ -30,6 +31,7 @@ export type UpdatesApi = {
   check: () => Promise<UpdateState>;
   install: () => Promise<UpdateState>;
   cancel: () => Promise<UpdateState>;
+  setAutoUpdate: (enabled: boolean) => Promise<UpdateState>;
   ready?: () => Promise<UpdateState>;
   continue?: () => Promise<UpdateState>;
   onStateChange: (callback: (state: UpdateState) => void) => () => void;

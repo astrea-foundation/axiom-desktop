@@ -130,6 +130,28 @@ pub trait SecureProvider: sealed::Provider + Send + Sync {
             "video generation unavailable for this provider",
         ))
     }
+
+    async fn verify_image_security(
+        &self,
+        _policy: &TrustPolicy,
+        _refresh: bool,
+        _cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        Err(SecureClientError::capability(
+            "image generation unavailable for this provider",
+        ))
+    }
+
+    async fn verify_video_security(
+        &self,
+        _policy: &TrustPolicy,
+        _refresh: bool,
+        _cancel: CancellationToken,
+    ) -> Result<SecurityEvidence> {
+        Err(SecureClientError::capability(
+            "video generation unavailable for this provider",
+        ))
+    }
 }
 
 #[derive(Default)]

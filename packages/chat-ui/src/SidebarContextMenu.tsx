@@ -2,6 +2,7 @@
 import { Pencil, Trash2 } from "lucide-react";
 import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { useChatLocale } from "./ChatLocale";
 import { TOUCH_SHEET_QUERY, useMediaQuery } from "./useMediaQuery";
 
 export interface SidebarMenuTarget {
@@ -42,6 +43,7 @@ export function SidebarContextMenu({ target, onClose, onRename, onDelete }: {
   onRename: () => void;
   onDelete: () => void;
 }) {
+  const { t } = useChatLocale();
   const ref = useRef<HTMLDivElement>(null);
   // Phones get a bottom sheet. It ignores scroll and resize, which iOS fires as its toolbars move.
   const sheet = useMediaQuery(TOUCH_SHEET_QUERY);
@@ -99,7 +101,7 @@ export function SidebarContextMenu({ target, onClose, onRename, onDelete }: {
       items[index]?.focus();
     }
   };
-  const label = `${target.kind === "thread" ? "Thread" : "Folder"} actions`;
+  const label = t(target.kind === "thread" ? "sidebar.threadActions" : "sidebar.folderActions");
 
   if (sheet) return createPortal(
     <div className="sheet-root">
@@ -108,13 +110,13 @@ export function SidebarContextMenu({ target, onClose, onRename, onDelete }: {
         onContextMenu={(event) => event.preventDefault()}>
         <div className="px-4 pb-1 pt-2 text-[12px] font-medium text-[var(--color-text-tertiary)]">{label}</div>
         <button type="button" role="menuitem" onClick={() => { dismiss(true); onRename(); }} className="action-sheet-item text-[var(--color-text-primary)]">
-          <Pencil size={17} aria-hidden="true" />Rename
+          <Pencil size={17} aria-hidden="true" />{t("sidebar.rename")}
         </button>
         <button type="button" role="menuitem" onClick={() => { dismiss(true); onDelete(); }} className="action-sheet-item text-[var(--color-danger-strong)]">
-          <Trash2 size={17} aria-hidden="true" />Delete
+          <Trash2 size={17} aria-hidden="true" />{t("sidebar.delete")}
         </button>
         <button type="button" role="menuitem" onClick={() => dismiss(true)} className="action-sheet-item action-sheet-cancel text-[var(--color-text-secondary)]">
-          Cancel
+          {t("action.cancel")}
         </button>
       </div>
     </div>, document.body,
@@ -132,11 +134,11 @@ export function SidebarContextMenu({ target, onClose, onRename, onDelete }: {
     >
       <button type="button" role="menuitem" onClick={() => { dismiss(true); onRename(); }}
         className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-[var(--color-text-primary)] hover:bg-[var(--wash-hover)] focus:bg-[var(--wash-hover)] focus:outline-none">
-        <Pencil size={13} />Rename
+        <Pencil size={13} />{t("sidebar.rename")}
       </button>
       <button type="button" role="menuitem" onClick={() => { dismiss(true); onDelete(); }}
         className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-[var(--color-danger-strong)] hover:bg-[var(--color-danger-soft)] focus:bg-[var(--color-danger-soft)] focus:outline-none">
-        <Trash2 size={13} />Delete
+        <Trash2 size={13} />{t("sidebar.delete")}
       </button>
     </div>, document.body,
   );

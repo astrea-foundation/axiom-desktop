@@ -324,7 +324,11 @@ impl SecureAxiomProvider {
                 {
                     Ok(token) => token.expose_for_authorization().to_owned(),
                     Err(error) => {
-                        self.clear_account_sessions();
+                        if crate::auth::is_authoritative_auth_loss(&error)
+                            || !manager.has_credential()
+                        {
+                            self.clear_account_sessions();
+                        }
                         return Err(error);
                     }
                 }
@@ -404,6 +408,41 @@ impl SecureAxiomProvider {
         .map_err(map_secure_error)?;
         Ok((client, model, session))
     }
+
+    async fn verify_model_evidence(
+        &self,
+        model_id: &str,
+        cancellation: CancellationToken,
+        purpose: VerificationPurpose,
+    ) -> Result<ProviderSecurityVerification> {
+        let refresh = matches!(purpose, VerificationPurpose::Refresh);
+        let evidence = if model_id == axiom_secure_client::ASTREAAI_IMAGE_MODEL {
+            self.client(&cancellation)
+                .await?
+                .verify_image_security(refresh, cancellation)
+                .await
+                .map_err(map_secure_error)?
+        } else if model_id == axiom_secure_client::ASTREAAI_VIDEO_MODEL {
+            self.client(&cancellation)
+                .await?
+                .verify_video_security(refresh, cancellation)
+                .await
+                .map_err(map_secure_error)?
+        } else {
+            let (_, _, session) = self
+                .establish_verified(model_id, None, cancellation, purpose)
+                .await?;
+            session.evidence().clone()
+        };
+        Ok(ProviderSecurityVerification {
+            state: if evidence.state == axiom_secure_client::SecurityState::Degraded {
+                ProviderSecurityState::Degraded
+            } else {
+                ProviderSecurityState::Verified
+            },
+            evidence: Some(evidence),
+        })
+    }
 }
 
 impl std::fmt::Debug for SecureAxiomProvider {
@@ -449,25 +488,7 @@ impl InferenceProvider for SecureAxiomProvider {
         if let Some(shared) = &self.config.shared_direct_config {
             shared.capabilities()
         } else if let Some(direct) = &self.config.direct {
-            let video_price = direct.account.as_ref().and_then(|a| a.video_price.as_ref());
-            axiom_inference::DirectMediaCapabilities {
-                chat: direct.chat,
-                image_generation: direct.image_generation,
-                video_generation: direct.video_generation,
-                video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
-                    direct.video_generation,
-                    direct.video_multi_aspect,
-                )
-                .to_vec(),
-                video_price_microusd: direct
-                    .video_generation
-                    .then(|| video_price.map(|p| p.request_microusd))
-                    .flatten(),
-                video_price_version: direct
-                    .video_generation
-                    .then(|| video_price.map(|p| p.version.clone()))
-                    .flatten(),
-            }
+            axiom_secure_client::direct_capabilities_of(direct)
         } else {
             axiom_inference::DirectMediaCapabilities::default()
         }
@@ -597,17 +618,8 @@ impl InferenceProvider for SecureAxiomProvider {
         model: &str,
         cancellation: CancellationToken,
     ) -> Result<ProviderSecurityVerification> {
-        let (_, _, session) = self
-            .establish_verified(model, None, cancellation, VerificationPurpose::Refresh)
-            .await?;
-        Ok(ProviderSecurityVerification {
-            state: if session.evidence().state == axiom_secure_client::SecurityState::Degraded {
-                ProviderSecurityState::Degraded
-            } else {
-                ProviderSecurityState::Verified
-            },
-            evidence: Some(session.evidence().clone()),
-        })
+        self.verify_model_evidence(model, cancellation, VerificationPurpose::Refresh)
+            .await
     }
 
     async fn prewarm_security(
@@ -615,17 +627,8 @@ impl InferenceProvider for SecureAxiomProvider {
         model: &str,
         cancellation: CancellationToken,
     ) -> Result<ProviderSecurityVerification> {
-        let (_, _, session) = self
-            .establish_verified(model, None, cancellation, VerificationPurpose::Prewarm)
-            .await?;
-        Ok(ProviderSecurityVerification {
-            state: if session.evidence().state == axiom_secure_client::SecurityState::Degraded {
-                ProviderSecurityState::Degraded
-            } else {
-                ProviderSecurityState::Verified
-            },
-            evidence: Some(session.evidence().clone()),
-        })
+        self.verify_model_evidence(model, cancellation, VerificationPurpose::Prewarm)
+            .await
     }
 
     async fn stream(
@@ -1009,37 +1012,86 @@ fn trial_capacity_message<Tz: chrono::TimeZone>(
 where
     Tz::Offset: std::fmt::Display,
 {
-    let Some(at) = retry_at.and_then(|at| chrono::DateTime::from_timestamp(at, 0)) else {
-        return "Free trials are currently at capacity. Please try again later.".to_owned();
-    };
-    let at = at.with_timezone(&now.timezone());
+    match format_retry_when(retry_at, now) {
+        Some(when) => format!("Free trials are currently at capacity. Check back {when}."),
+        None => "Free trials are currently at capacity. Please try again later.".to_owned(),
+    }
+}
+
+fn format_retry_when<Tz: chrono::TimeZone>(
+    retry_at: Option<i64>,
+    now: &chrono::DateTime<Tz>,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = retry_at
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))?
+        .with_timezone(&now.timezone());
     let time = at.format("%-I:%M %p");
     if at.date_naive() == now.date_naive() {
-        format!("Free trials are currently at capacity. Check back at {time}.")
+        Some(format!("at {time}"))
     } else if now.date_naive().succ_opt() == Some(at.date_naive()) {
-        format!("Free trials are currently at capacity. Check back at {time} tomorrow.")
+        Some(format!("at {time} tomorrow"))
     } else {
-        format!(
-            "Free trials are currently at capacity. Check back on {} at {time}.",
-            at.format("%b %-d")
-        )
+        Some(format!("on {} at {time}", at.format("%b %-d")))
+    }
+}
+
+fn free_tier_limit_message<Tz: chrono::TimeZone>(
+    code: axiom_secure_client::SecureErrorCode,
+    safe_detail: &str,
+    retry_at: Option<i64>,
+    now: &chrono::DateTime<Tz>,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use axiom_secure_client::SecureErrorCode;
+    match code {
+        SecureErrorCode::FreeDailyImageLimit => match format_retry_when(retry_at, now) {
+            Some(when) => format!(
+                "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back {when}."
+            ),
+            None => safe_detail.to_owned(),
+        },
+        SecureErrorCode::FreeDailyVideoLimit => match format_retry_when(retry_at, now) {
+            Some(when) => format!(
+                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue, or check back {when}."
+            ),
+            None => safe_detail.to_owned(),
+        },
+        _ => safe_detail.to_owned(),
     }
 }
 
 #[allow(clippy::needless_pass_by_value)]
 fn map_secure_error(error: axiom_secure_client::SecureClientError) -> AxiomError {
-    if error.code() == axiom_secure_client::SecureErrorCode::TrialCapacity {
-        return AxiomError::TrialCapacity(trial_capacity_message(
+    use axiom_secure_client::SecureErrorCode;
+    match error.code() {
+        SecureErrorCode::TrialCapacity => AxiomError::TrialCapacity(trial_capacity_message(
             error.retry_at(),
             &chrono::Local::now(),
-        ));
-    }
-    match error.kind() {
-        ProviderFailureKind::Cancelled => AxiomError::Cancelled,
-        kind => AxiomError::SecureProvider {
-            kind,
-            code: error.code().as_str(),
-            message: error.safe_detail(),
+        )),
+        code @ (SecureErrorCode::FreeDailyImageLimit
+        | SecureErrorCode::FreeDailyVideoLimit
+        | SecureErrorCode::FreeConcurrentChatLimit
+        | SecureErrorCode::FreeConcurrentImageLimit
+        | SecureErrorCode::FreeConcurrentVideoLimit) => {
+            AxiomError::FreeTierLimit(free_tier_limit_message(
+                code,
+                error.safe_detail(),
+                error.retry_at(),
+                &chrono::Local::now(),
+            ))
+        }
+        _ => match error.kind() {
+            ProviderFailureKind::Cancelled => AxiomError::Cancelled,
+            kind => AxiomError::SecureProvider {
+                kind,
+                code: error.code().as_str(),
+                message: error.safe_detail(),
+            },
         },
     }
 }
@@ -1641,6 +1693,33 @@ mod tests {
                 .to_string(),
             "Free trials are currently at capacity."
         );
+        assert_eq!(
+            super::free_tier_limit_message(
+                axiom_secure_client::SecureErrorCode::FreeDailyImageLimit,
+                "fallback",
+                Some(retry),
+                &new_york.with_ymd_and_hms(2026, 11, 20, 11, 0, 0).unwrap(),
+            ),
+            "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM."
+        );
+        assert_eq!(
+            super::free_tier_limit_message(
+                axiom_secure_client::SecureErrorCode::FreeDailyVideoLimit,
+                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue.",
+                None,
+                &tokyo.with_ymd_and_hms(2026, 11, 20, 23, 45, 0).unwrap(),
+            ),
+            "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue."
+        );
+        assert_eq!(
+            super::free_tier_limit_message(
+                axiom_secure_client::SecureErrorCode::FreeConcurrentVideoLimit,
+                "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan.",
+                None,
+                &tokyo.with_ymd_and_hms(2026, 11, 20, 23, 45, 0).unwrap(),
+            ),
+            "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan."
+        );
     }
 
     use super::*;
@@ -2072,6 +2151,49 @@ mod tests {
         let replacement = provider.client(&cancellation).await.unwrap();
         assert!(provider.client_cache.lock().unwrap().is_some());
         drop(replacement);
+    }
+
+    #[tokio::test]
+    async fn transient_refresh_failure_preserves_cached_secure_client() {
+        let harness = crate::auth::AuthManager::test_signed_in().await;
+        let provider = SecureAxiomProvider::with_auth(
+            "https://api.axiom.stream",
+            harness.auth.clone(),
+            Duration::from_secs(30),
+        )
+        .expect("secure provider");
+        let cancellation = CancellationToken::new();
+        let initial = provider
+            .client(&cancellation)
+            .await
+            .expect("initial client");
+        let weak = Arc::downgrade(&initial);
+        drop(initial);
+
+        harness.clear_cached_access_token();
+        harness.set_refresh_failure(1);
+        let transient_err = provider
+            .client(&cancellation)
+            .await
+            .expect_err("transient failure errors cleanly");
+        assert!(!crate::auth::is_authoritative_auth_loss(&transient_err));
+        assert!(harness.auth.has_credential());
+        assert!(
+            weak.upgrade().is_some(),
+            "transient refresh failure must preserve cached SecureClient"
+        );
+
+        harness.set_refresh_failure(4);
+        let auth_err = provider
+            .client(&cancellation)
+            .await
+            .expect_err("unauthorized refresh fails");
+        assert!(crate::auth::is_authoritative_auth_loss(&auth_err));
+        assert!(!harness.auth.has_credential());
+        assert!(
+            weak.upgrade().is_none(),
+            "authoritative auth loss must clear cached SecureClient"
+        );
     }
 
     #[tokio::test]

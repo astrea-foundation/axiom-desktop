@@ -616,7 +616,7 @@ fn legacy(path: &Path, version: i64) -> Legacy {
             connection.execute("INSERT INTO model_history(thread_id,version,turn_id,occurred_at,origin,payload) VALUES(?1,1,?2,?3,'test',?4)",params![id.to_string(),turn.to_string(),time,event.to_string()]).unwrap();
         }
     }
-    connection.execute_batch("DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; PRAGMA user_version=6;").unwrap();
+    connection.execute_batch("DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; PRAGMA user_version=6;").unwrap();
     if version == 2 {
         connection.execute_batch("DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;").unwrap();
     }

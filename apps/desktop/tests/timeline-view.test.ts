@@ -36,7 +36,7 @@ test("pending response followed by status notices renders exactly one Generating
   const badge = renderToStaticMarkup(createElement(TeeVerificationBadge, {
     session: session([]), modelId: "test-model", webEnabled: false, onVerify: () => {},
   }));
-  assert.match(badge, /Verifying TEE/);
+  assert.match(badge, /Verifying privacy/);
 });
 
 test("fallback appears once before the assistant placeholder arrives", () => {
@@ -341,4 +341,48 @@ test("a full free-trial window offers an upgrade alongside the local retry time"
   assert.match(web, /Please try again later\./);
   assert.doesNotMatch(web, /Upgrade plan/);
   assert.equal(upgrades, 0);
+});
+
+test("TimelineView renders new messages when session.timeline is mutated in place", () => {
+  const sharedTimeline: ClientTimelineItem[] = [];
+  const firstSession = session(sharedTimeline);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(TimelineView, { session: firstSession })), /Hello live reply/);
+  sharedTimeline.push(
+    { id: "u1", turnId: "t1", kind: "user", text: "Hello live user", status: "completed" },
+    { id: "a1", turnId: "t1", kind: "assistant", text: "Hello live reply", status: "completed" },
+  );
+  const nextSession = { ...firstSession, running: false, threadRevision: 2 };
+  const html = renderToStaticMarkup(createElement(TimelineView, { session: nextSession }));
+  assert.match(html, /Hello live user/);
+  assert.match(html, /Hello live reply/);
+});
+
+test("completed final reply never flashes Generating while the turn is finalizing", () => {
+  const finalizing = session([
+    user,
+    { id: "thought", turnId: "turn-1", kind: "reasoning", text: "Quick thought", status: "completed", reasoningDurationMs: 1000 },
+    { ...pending, id: "final", text: "The word hello.", status: "completed", terminalVerified: true, finishReason: "stop" },
+  ]);
+  finalizing.activeTurnId = "turn-1";
+  finalizing.running = true;
+  const html = renderToStaticMarkup(createElement(TimelineView, { session: finalizing }));
+  assert.match(html, /The word hello\./);
+  assert.doesNotMatch(html, /Generating/);
+
+  // Output-limit continuations and new turns still show Generating.
+  const lengthTruncated = session([
+    user,
+    { ...pending, id: "part-1", text: "Cut off...", status: "completed", finishReason: "length" },
+  ]);
+  lengthTruncated.activeTurnId = "turn-1";
+  lengthTruncated.running = true;
+  assert.equal(renderToStaticMarkup(createElement(TimelineView, { session: lengthTruncated })).match(/Generating/g)?.length, 1);
+
+  const nextTurnStarting = session([
+    user,
+    { ...pending, id: "prev-final", text: "Earlier reply", status: "completed", finishReason: "stop" },
+  ]);
+  nextTurnStarting.activeTurnId = "turn-2";
+  nextTurnStarting.running = true;
+  assert.equal(renderToStaticMarkup(createElement(TimelineView, { session: nextTurnStarting })).match(/Generating/g)?.length, 1);
 });

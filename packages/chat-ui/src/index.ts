@@ -1,4 +1,4 @@
-export { ChatMarkdown } from "./ChatMarkdown";
+export { ChatMarkdown, preloadMarkdownPlugins, hasMathSyntax, hasCodeFence } from "./ChatMarkdown";
 export { rehypeCodeHighlight } from "./codeHighlight";
 export { remarkCurrencyMath } from "./currencyMath";
 export { GreetingHeadline } from "./GreetingHeadline";
@@ -15,6 +15,7 @@ export type { ModelTag, ModelTagTone, ProviderModel, ReasoningEffort } from "./t
 
 export * from "./ChatComposer";
 export * from "./WelcomeView";
+export * from "./ComposerModeView";
 export * from "./ChatPreparationScreen";
 export * from "./LoadProgressBar";
 export * from "./ChatView";
@@ -31,6 +32,9 @@ export * from "./Attachments";
 export * from "./ImagePreviewDialog";
 export * from "./DismissibleNotice";
 export * from "./OutdatedTeeNotice";
+export * from "./UsageNudge";
+export * from "./FreeLimitNotice";
+export * from "./AnnouncementBanner";
 export * from "./ToolCallCard";
 export * from "./InteractionCard";
 export * from "./SidebarContextMenu";
@@ -48,5 +52,6 @@ export * from "./VaultScreen";
 
 export * from "./AccountScreen";
 export * from "./SettingsLayout";
+export * from "./SettingsRow";
 export * from "./ChatLocale";
 export { chatTranslator, isChatLocale, preferredChatLocale, type ChatLocale } from "./messages";

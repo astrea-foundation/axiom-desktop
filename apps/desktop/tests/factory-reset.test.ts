@@ -84,3 +84,19 @@ test("an unavailable development launcher refuses reset before stopping the app 
   // Installed/preview builds keep their native restart even if dev metadata is inherited.
   assert.doesNotThrow(() => factoryResetRelaunch({ ...options, development: false, developmentRestart: "bad json" }));
 });
+
+test("factory reset distinguishes saving local data from installing updates", async () => {
+  let installing = false;
+  let saving = true;
+  const controller = new FactoryResetController({
+    isInstalling: () => installing,
+    isSavingLocalState: () => saving,
+    prepare: async () => () => {},
+    stop: async () => {},
+    quit: () => {},
+  });
+  await assert.rejects(controller.reset("RESET"), /saving local data/);
+  saving = false;
+  installing = true;
+  await assert.rejects(controller.reset("RESET"), /update/);
+});

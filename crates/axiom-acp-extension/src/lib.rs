@@ -12,6 +12,8 @@ pub use axiom_inference::RequestUsage;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+mod composer;
+pub use composer::*;
 mod credit_billing;
 pub use credit_billing::*;
 
@@ -103,6 +105,8 @@ pub struct FeatureVersions {
     pub command_invocation: u16,
     /// Retry/Continue without submitting a visible user message.
     pub session_continuation: u16,
+    /// Standalone composer mode for image/video generation and prompt rewriting.
+    pub composer: u16,
 }
 
 impl FeatureVersions {
@@ -135,6 +139,7 @@ impl FeatureVersions {
             activity: 2,
             command_invocation: 1,
             session_continuation: 1,
+            composer: 1,
         }
     }
 }
@@ -858,6 +863,8 @@ pub struct BillingStatus {
     pub available_microusd: i64,
     pub ledger_sequence: u64,
     pub trial_microusd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_granted_microusd: Option<u64>,
     pub paid_microusd: i64,
     #[serde(default)]
     pub payment_review_required: bool,
@@ -1707,6 +1714,8 @@ pub struct VerifySecurityRequest {
 #[serde(rename_all = "camelCase")]
 pub struct PrewarmSecurityRequest {
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refresh: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
@@ -1842,6 +1851,22 @@ pub struct ProtocolSchema {
     pub compact_response: CompactResponse,
     pub steer_turn_request: SteerTurnRequest,
     pub steer_turn_response: SteerTurnResponse,
+    pub composer_capabilities_request: ComposerCapabilitiesRequest,
+    pub composer_capabilities_response: ComposerCapabilitiesResponse,
+    pub list_composer_history_request: ListComposerHistoryRequest,
+    pub list_composer_history_response: ListComposerHistoryResponse,
+    pub read_composer_asset_request: ReadComposerAssetRequest,
+    pub read_composer_asset_response: ReadComposerAssetResponse,
+    pub delete_composer_item_request: DeleteComposerItemRequest,
+    pub delete_composer_item_response: DeleteComposerItemResponse,
+    pub composer_rewrite_request: ComposerRewriteRequest,
+    pub composer_rewrite_response: ComposerRewriteResponse,
+    pub composer_rewrite_delta_notification: ComposerRewriteDeltaNotification,
+    pub composer_generate_request: ComposerGenerateRequest,
+    pub composer_generate_response: ComposerGenerateResponse,
+    pub composer_generate_progress_notification: ComposerGenerateProgressNotification,
+    pub composer_cancel_request: ComposerCancelRequest,
+    pub composer_cancel_response: ComposerCancelResponse,
     pub event_notification: EventNotification,
     pub error: ExtensionError,
     pub metadata: BTreeMap<String, serde_json::Value>,

@@ -92,6 +92,53 @@ function providerModel(model: ListModelsResponse["models"][number]): ProviderMod
   };
 }
 
+export interface CatalogFailureResolution {
+  loadedScope: string;
+  models: ProviderModel[];
+  unavailableModels: ProviderModel[];
+  error: string | null;
+}
+
+export function resolveCatalogRefreshFailure(
+  current: { loadedScope: string; models: ProviderModel[]; unavailableModels: ProviderModel[] },
+  scope: string,
+  detail: string,
+): CatalogFailureResolution {
+  if (current.loadedScope === scope && current.models.length > 0) {
+    return {
+      loadedScope: scope,
+      models: current.models,
+      unavailableModels: current.unavailableModels,
+      error: null,
+    };
+  }
+  return {
+    loadedScope: "",
+    models: [],
+    unavailableModels: [],
+    error: `Could not load models. Check your connection or refresh your account in Settings. ${detail}`,
+  };
+}
+
+export function subscribeCatalogRefreshTriggers(
+  target: Pick<Window, "addEventListener" | "removeEventListener">,
+  isHidden: () => boolean,
+  onRefresh: () => void,
+  intervalMs = 45_000,
+): () => void {
+  const refresh = () => {
+    if (!isHidden()) onRefresh();
+  };
+  const timer = globalThis.setInterval(refresh, intervalMs);
+  target.addEventListener("focus", refresh);
+  target.addEventListener("online", refresh);
+  return () => {
+    globalThis.clearInterval(timer);
+    target.removeEventListener("focus", refresh);
+    target.removeEventListener("online", refresh);
+  };
+}
+
 export function useModelCatalog(agentState: ClientState, navigation: ReturnType<typeof useConversationNavigation>, setUiError: (error: string | null) => void) {
   const { surface, activeThreadId, activeThreadIdRef } = navigation;
   const [models, setModels] = useState<ProviderModel[]>([]);
@@ -103,6 +150,11 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
   const [desktopReady, setDesktopReady] = useState(false);
   const settingsGeneration = useRef(0);
   const catalogScope = useRef("");
+  const catalogLoadedScope = useRef("");
+  const loadedCatalog = useRef<{ models: ProviderModel[]; unavailableModels: ProviderModel[] }>({
+    models: [],
+    unavailableModels: [],
+  });
   const preferredModelId = useRef("");
   const preferredReasoningEffort = useRef<ReasoningEffort>("provider_default");
   const selectedModel = models.find((model) => model.id === modelId) ?? (modelId ? undefined : models[0]);
@@ -156,6 +208,9 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
   useEffect(() => {
     const api = window.axiomDesktop?.agent;
     if (!api || !agentState.connected || !desktopReady || agentState.account?.state !== "valid") {
+      catalogScope.current = "";
+      catalogLoadedScope.current = "";
+      loadedCatalog.current = { models: [], unavailableModels: [] };
       setModels([]);
       setUnavailableModels([]);
       setModelCatalogError(null);
@@ -163,7 +218,12 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     }
     let cancelled = false;
     const scope = `${agentState.runtimeInstanceId}:${agentState.account.account?.id}`;
-    if (catalogScope.current !== scope) { setModels([]); setUnavailableModels([]); }
+    if (catalogScope.current !== scope) {
+      catalogLoadedScope.current = "";
+      loadedCatalog.current = { models: [], unavailableModels: [] };
+      setModels([]);
+      setUnavailableModels([]);
+    }
     catalogScope.current = scope;
     setModelCatalogError(null);
     void api.listModels().then((response) => {
@@ -175,8 +235,11 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
       // preferred; a new thread uses the best available provider for that model.
       const rememberedModel = preferredModelId.current || available[0]!.id;
       const nextModel = preferredOffering(available, rememberedModel, { known: unavailable })?.id ?? rememberedModel;
+      catalogLoadedScope.current = scope;
+      loadedCatalog.current = { models: available, unavailableModels: unavailable };
       setModels(available);
       setUnavailableModels(unavailable);
+      setModelCatalogError(null);
       if (!activeThreadIdRef.current) {
         const thinking = reconcileReasoningEffort(preferredReasoningEffort.current, available.find((model) => model.id === nextModel)?.supportedReasoningEfforts ?? []);
         setModelId(nextModel);
@@ -186,10 +249,21 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
       }
     }).catch((error: unknown) => {
       if (cancelled) return;
-      setModels([]);
-      setUnavailableModels([]);
       const detail = desktopErrorMessage(error, "AxiomCLI could not load the model catalog.");
-      setModelCatalogError(`Could not load models. Check your connection or refresh your account in Settings. ${detail}`);
+      const next = resolveCatalogRefreshFailure(
+        {
+          loadedScope: catalogLoadedScope.current,
+          models: loadedCatalog.current.models,
+          unavailableModels: loadedCatalog.current.unavailableModels,
+        },
+        scope,
+        detail,
+      );
+      catalogLoadedScope.current = next.loadedScope;
+      loadedCatalog.current = { models: next.models, unavailableModels: next.unavailableModels };
+      setModels(next.models);
+      setUnavailableModels(next.unavailableModels);
+      setModelCatalogError(next.error);
     });
     return () => { cancelled = true; };
   }, [
@@ -203,10 +277,11 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
 
   useEffect(() => {
     if (!agentState.connected || agentState.account?.state !== "valid") return;
-    const refresh = () => { if (!document.hidden) setModelCatalogRefresh((value) => value + 1); };
-    const timer = window.setInterval(refresh, 45_000);
-    window.addEventListener("focus", refresh);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+    return subscribeCatalogRefreshTriggers(
+      window,
+      () => document.hidden,
+      () => setModelCatalogRefresh((value) => value + 1),
+    );
   }, [agentState.connected, agentState.account?.state]);
 
   useEffect(() => {
@@ -271,7 +346,14 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
             ? copy.modelsLoading
             : copy.signInForModels;
   const refreshModels = useCallback(() => setModelCatalogRefresh((version) => version + 1), []);
-  const clearModels = useCallback(() => { setModels([]); setUnavailableModels([]); setModelCatalogError(null); }, []);
+  const clearModels = useCallback(() => {
+    catalogScope.current = "";
+    catalogLoadedScope.current = "";
+    loadedCatalog.current = { models: [], unavailableModels: [] };
+    setModels([]);
+    setUnavailableModels([]);
+    setModelCatalogError(null);
+  }, []);
   const rememberSelection = useCallback((model: string, thinking: ReasoningEffort) => {
     preferredModelId.current = model;
     preferredReasoningEffort.current = thinking;

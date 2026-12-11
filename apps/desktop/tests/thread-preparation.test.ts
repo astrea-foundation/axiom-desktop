@@ -12,5 +12,5 @@ test("a preparing thread shows the real user bubble and an accessible sending st
   assert.match(html, /Prepare my workspace/);
   assert.match(html, /role="status"/);
   assert.match(html, /Sending…/);
-  assert.doesNotMatch(html, /Generating|Loading thread|Edit message|TEE verified/);
+  assert.doesNotMatch(html, /Generating|Loading thread|Edit message|Privacy verified|TEE verified/);
 });

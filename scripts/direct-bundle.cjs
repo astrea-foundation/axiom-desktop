@@ -133,4 +133,51 @@ async function signMacBundles(source,output,identity,teamId) {
   }
 }
 
-module.exports={inventory,inspectBundle,copyBundles,verifyBundles,signMacBundles,digest};
+async function signWindowsBundles(source,output,signScript) {
+  if (process.platform !== 'win32' || !signScript) throw new Error('Native Windows signing script required');
+  const present = [];
+  for (const target of ['win32-x64','win32-arm64']) {
+    try { if ((await fs.stat(path.join(source,target,'bundle.json'))).isFile()) present.push(target); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  if (!present.includes('win32-x64')) throw new Error('Missing win32-x64 AstreaAI verifier bundle');
+  const script = path.resolve(signScript);
+  for (const target of present) {
+    const input = path.join(source,target), destination = path.join(output,target);
+    const {manifest,config} = await inspectBundle(input,target);
+    await fs.mkdir(path.dirname(destination),{recursive:true});
+    await fs.cp(input,destination,{recursive:true,verbatimSymlinks:true,errorOnExist:true,force:false});
+    const toSign = manifest.files
+      .filter(file => !file.symlink && /\.(exe|dll|pyd)$/i.test(file.path))
+      .map(file => path.join(destination,file.path));
+    if (toSign.length === 1) {
+      run('pwsh',['-NoProfile','-NonInteractive','-File',script,'-FilePath',toSign[0]],{stdio:'inherit'});
+    } else if (toSign.length > 1) {
+      const os = require('node:os');
+      const listDir = await fs.mkdtemp(path.join(os.tmpdir(),'axiom-direct-win-sign-'));
+      const listFile = path.join(listDir,'files.txt');
+      try {
+        await fs.writeFile(listFile, `${toSign.join('\n')}\n`, 'utf8');
+        run('pwsh',['-NoProfile','-NonInteractive','-File',script,'-FileListPath',listFile],{stdio:'inherit'});
+      } finally { await fs.rm(listDir,{recursive:true,force:true}); }
+    }
+    config.verifier.binary_sha256 = digest(await fs.readFile(path.join(destination,config.verifier.binary)));
+    await fs.writeFile(path.join(destination,'native.json'),JSON.stringify(config,null,2)+'\n');
+    if (target === `win32-${process.arch}`) {
+      const executable = path.join(destination,config.verifier.binary);
+      const clean = Object.fromEntries(['SystemRoot','WINDIR','USERPROFILE','LOCALAPPDATA','TEMP','TMP'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+      clean.PATH = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+      const selfTest = spawnSync(executable,['--self-test'],{env:clean,encoding:'utf8'});
+      if (selfTest.error || selfTest.status !== 0) throw new Error('Signed Windows AstreaAI self test failed');
+      const check = JSON.parse(selfTest.stdout);
+      if (check.passed !== true || check.native !== true) throw new Error('Signed Windows AstreaAI self test failed');
+      const invalid = spawnSync(executable,[],{env:clean,input:'{}',encoding:'utf8'});
+      if (invalid.status === 0 || invalid.stdout || invalid.stderr.trim() !== 'direct workload attestation rejected') throw new Error('Signed Windows verifier rejection protocol failed');
+    }
+    manifest.files = await inventory(destination);
+    await fs.writeFile(path.join(destination,'bundle.json'),JSON.stringify(manifest,null,2)+'\n');
+    await inspectBundle(destination,target,{signed:true});
+  }
+}
+
+module.exports={inventory,inspectBundle,copyBundles,verifyBundles,signMacBundles,signWindowsBundles,digest};

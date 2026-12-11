@@ -33,6 +33,8 @@ pub struct BillingStatus {
     pub available_microusd: i64,
     pub ledger_sequence: u64,
     pub trial_microusd: u64,
+    #[serde(default)]
+    pub trial_granted_microusd: Option<u64>,
     pub paid_microusd: i64,
     pub payment_review_required: bool,
     pub currency: String,
@@ -165,6 +167,7 @@ impl BillingClient {
         let response = send_with_cancellation(
             self.client
                 .get(self.endpoint("/api/v1/billing/status"))
+                .query(&[("include_trial_grant", "true")])
                 .bearer_auth(lease.expose_for_authorization()),
             cancellation,
             "billing status",
@@ -939,6 +942,9 @@ fn validate_billing_status(status: &BillingStatus) -> Result<()> {
         return Err(AxiomError::Protocol("Invalid trial capacity status".into()));
     }
     if status.trial_microusd > MAX_ACP_SAFE_INTEGER
+        || status
+            .trial_granted_microusd
+            .is_some_and(|granted| granted > MAX_ACP_SAFE_INTEGER)
         || status.paid_microusd.unsigned_abs() > MAX_ACP_SAFE_INTEGER
         || status.trial_microusd > status.posted_microusd.max(0).unsigned_abs()
         || i128::from(status.trial_microusd) + i128::from(status.paid_microusd)
@@ -1899,6 +1905,7 @@ mod tests {
             available_microusd: 20_000_000,
             ledger_sequence: 4,
             trial_microusd: 1_000_000,
+            trial_granted_microusd: None,
             paid_microusd: 24_000_000,
             payment_review_required: false,
             currency: "microUSD".into(),
@@ -1927,6 +1934,7 @@ mod tests {
             available_microusd: 25_000_000,
             ledger_sequence: 4,
             trial_microusd: 1_000_000,
+            trial_granted_microusd: None,
             paid_microusd: 24_000_000,
             payment_review_required: false,
             currency: "microUSD".into(),
@@ -2000,6 +2008,26 @@ mod tests {
             ..inconsistent
         };
         assert!(validate_billing_status(&too_large).is_err());
+
+        let with_grant: BillingStatus = serde_json::from_str(
+            r#"{
+            "posted_microusd":650000,"available_microusd":650000,
+            "trial_microusd":650000,"trial_granted_microusd":1000000,
+            "paid_microusd":0,"ledger_sequence":2,
+            "currency":"microUSD","payment_review_required":false,
+            "payment_account":null,"zec_usd_quote":null
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(with_grant.trial_granted_microusd, Some(1_000_000));
+        assert!(validate_billing_status(&with_grant).is_ok());
+        assert!(
+            validate_billing_status(&BillingStatus {
+                trial_granted_microusd: Some(MAX_ACP_SAFE_INTEGER + 1),
+                ..with_grant
+            })
+            .is_err()
+        );
     }
 
     #[test]

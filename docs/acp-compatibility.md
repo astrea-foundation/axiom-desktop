@@ -247,7 +247,7 @@ of the conversation usable and offer an explicit retry.
 history alone, exactly as on restore, and returns the uploaded, generated or
 edited original with its origin and name. IDs never resolve across threads or
 accounts. Desktop uses it to show the image a `view_image` call inspected and the
-reference images of an image request, and only when a person expands that row.
+reference images of an image or video request, and only when a person expands that row.
 
 `activity@2` adds `tool_call_drafting` with the active `turnId` once per provider
 response, when the model starts writing a tool call. It carries no tool name or

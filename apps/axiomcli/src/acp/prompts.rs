@@ -709,7 +709,7 @@ async fn prompt_with_invocation(
  evidence: None,
                     status: extension_security_status(verification.status),
                 })?;
-                send_text(&connection, &session_id, "Outdated TEE accepted for this provider until restart. All other verification checks remain required.".into())?;
+                send_text(&connection, &session_id, "Outdated privacy environment accepted for this provider until restart. All other verification checks remain required.".into())?;
                 Ok(protocol::StopReason::EndTurn)
             }
             SlashCommand::Security => {

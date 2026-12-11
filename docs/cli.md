@@ -218,9 +218,14 @@ axiomcli --system-prompt-file ./AGENT.md acp
 
 The global option accepts a UTF-8 file up to 256 KiB and replaces the process's
 behavioral prompt. Trusted runtime context and the untrusted-input rule are
-still appended. The file is not persisted in session journals. Resuming uses
-the prompt supplied to that launch; Desktop's product prompt cannot be replaced
+still appended. The file is not persisted in session journals. Resuming uses the
+prompt supplied to that launch; Desktop's product prompt cannot be replaced
 through this option.
+
+Independently of this option, `AGENTS.md` files from the working directory and
+its repository ancestors are appended as bounded, untrusted workspace
+instructions. See
+[Workspace instructions](configuration.md#workspace-instructions).
 
 ## Generation recovery
 

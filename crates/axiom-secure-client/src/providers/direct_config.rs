@@ -251,17 +251,20 @@ impl SharedDirectConfig {
 }
 
 #[must_use]
-pub(crate) fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
+pub fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
+    let image_price = cfg.account.as_ref().map(|a| &a.image_price).filter(|p| {
+        p.currency == "USD" && p.image_microusd_per_megapixel_step == 0 && p.request_microusd > 0
+    });
     let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
     DirectMediaCapabilities {
         chat: cfg.chat,
         image_generation: cfg.image_generation,
+        image_price_microusd: cfg
+            .image_generation
+            .then(|| image_price.map(|p| p.request_microusd))
+            .flatten(),
         video_generation: cfg.video_generation,
-        video_aspect_ratios: axiom_inference::VideoAspectRatio::available(
-            cfg.video_generation,
-            cfg.video_multi_aspect,
-        )
-        .to_vec(),
+        video_aspect_ratios: super::direct::video_aspect_ratios_for_config(cfg),
         video_price_microusd: cfg
             .video_generation
             .then(|| video_price.map(|p| p.request_microusd))
@@ -541,7 +544,14 @@ mod tests {
         config
     }
 
-    fn signed_media_doc(key: &SigningKey, sequence: u64, origin: &str, expires_at: u64) -> String {
+    fn signed_media_doc_with(
+        key: &SigningKey,
+        sequence: u64,
+        origin: &str,
+        expires_at: u64,
+        reference_webp: bool,
+        binary_exchange: bool,
+    ) -> String {
         let now = now_unix();
         let doc = DirectClientConfigDocument {
             schema: DIRECT_CONFIG_DOMAIN.into(),
@@ -580,9 +590,16 @@ mod tests {
             image_generation: true,
             video_generation: true,
             video_multi_aspect: true,
+            video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
+            reference_webp,
+            binary_exchange,
         };
         let signed = sign(&doc, key, DIRECT_CONFIG_DOMAIN).unwrap();
         serde_json::to_string(&signed).unwrap()
+    }
+
+    fn signed_media_doc(key: &SigningKey, sequence: u64, origin: &str, expires_at: u64) -> String {
+        signed_media_doc_with(key, sequence, origin, expires_at, false, false)
     }
 
     async fn mock_api(
@@ -610,6 +627,12 @@ mod tests {
                     }
                     let req = String::from_utf8_lossy(&buf);
                     let (status, body) = if req.starts_with("GET /api/v1/pool/direct-config ") {
+                        let lower = req.to_ascii_lowercase();
+                        assert!(
+                            lower.contains("axiom-video-presets: 3")
+                                && lower.contains("axiom-direct-config-version: 3"),
+                            "expected v3 video preset and v3 direct config headers, got: {req}"
+                        );
                         direct_response
                             .lock()
                             .unwrap()
@@ -681,12 +704,12 @@ mod tests {
         assert!(!caps.chat && caps.image_generation && caps.video_generation);
         assert_eq!(
             caps.video_aspect_ratios,
-            axiom_inference::VideoAspectRatio::available(true, true)
+            axiom_inference::VideoAspectRatio::ALL_FIVE_SECOND
         );
         assert_eq!(caps.video_price_microusd, Some(250_000));
         let video_policy = client.video_planning_policy().unwrap();
         assert_eq!(video_policy.frames, 120);
-        assert_eq!(video_policy.aspect_ratios().len(), 3);
+        assert_eq!(video_policy.aspect_ratios().len(), 7);
         assert_eq!(video_policy.price_microusd, Some(250_000));
 
         // 3. Restarting a client recovers persisted sequence=1 without network contact.
@@ -734,6 +757,28 @@ mod tests {
             .unwrap();
         assert_eq!(active.origin, "https://media.axiom.stream:8443");
         assert_eq!(shared.sequence(), 1);
+        assert!(!active.reference_webp && !active.binary_exchange);
+
+        // 6. Publisher-signed v3 config enables reference_webp and binary_exchange.
+        let v3_doc = signed_media_doc_with(
+            &publisher_key,
+            2,
+            "https://media.axiom.stream:8443",
+            now_unix() + 86_400,
+            true,
+            true,
+        );
+        *direct_response.lock().unwrap() = Some(("200 OK".into(), v3_doc));
+        let active_v3 = shared
+            .refresh(
+                &config,
+                &ApiCredential::new("test"),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shared.sequence(), 2);
+        assert!(active_v3.reference_webp && active_v3.binary_exchange);
 
         server.abort();
     }

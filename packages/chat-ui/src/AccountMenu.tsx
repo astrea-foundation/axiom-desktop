@@ -1,14 +1,13 @@
 /** @jsxRuntime automatic */
 import { chatTranslator, type ChatTranslator } from "./messages";
 import { useChatLocale } from "./ChatLocale";
-import { ChevronUp, LoaderCircle, LogIn, LogOut, Settings, WalletCards } from "lucide-react";
+import { ChevronUp, LoaderCircle, LogIn, LogOut, Settings, Shield, WalletCards } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { BillingStatus } from "@axiom/chat-core/viewTypes";
 import type { AccountPresentation } from "@axiom/chat-core/account";
-import { creditAmount, hasWeeklyAllowance } from "@axiom/chat-core/creditBalances";
+import { creditBalanceParts, hasWeeklyAllowance } from "@axiom/chat-core/creditBalances";
 import { usdFromMicrousd } from "./currency";
-import { accountAvatar } from "./accountAvatar";
 
 export interface AccountMenuProps {
   account: AccountPresentation;
@@ -20,6 +19,7 @@ export interface AccountMenuProps {
   onLogout: () => void;
   onOpenSettings: (trigger: HTMLElement) => void;
   onOpenBalance: (trigger: HTMLElement) => void;
+  onOpenProxy?: (trigger: HTMLElement) => void;
 }
 
 /**
@@ -28,13 +28,13 @@ export interface AccountMenuProps {
  */
 export function balanceLabel(billing: BillingStatus, t: ChatTranslator = chatTranslator("en")): string {
   const dollars = usdFromMicrousd(billing.availableMicrousd, 2);
-  return billing.credits && hasWeeklyAllowance(billing.credits)
-    ? t("account.creditBalance", { credits: creditAmount(billing.credits.allowance.remaining_units), dollars }) : dollars;
+  if (!billing.credits || !hasWeeklyAllowance(billing.credits)) return dollars;
+  const { formatted, singular } = creditBalanceParts(billing.credits.allowance.remaining_units);
+  return t(singular ? "account.creditBalanceOne" : "account.creditBalance", { credits: formatted, dollars });
 }
 
-export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance }: AccountMenuProps) {
+export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance, onOpenProxy }: AccountMenuProps) {
   const { t } = useChatLocale();
-  const avatar = accountAvatar(account.kind === "valid" ? account.title : null);
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState<"loading" | "ready" | "failed">("ready");
   const trigger = useRef<HTMLButtonElement>(null);
@@ -93,13 +93,13 @@ export function AccountMenu({ account, accountId, billing, connected, onRefreshB
       onClick={() => setOpen((value) => !value)}
       onKeyDown={(event) => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setOpen(true); } }}
       className={`flex w-full min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-[var(--wash-hover)] ${open ? "bg-[var(--wash-hover)]" : ""}`}>
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${account.kind === "starting" ? "bg-[var(--wash-chip)] text-[var(--color-text-secondary)]" : "bg-[var(--color-cherry)] text-on-accent"}`}
-        style={account.kind === "valid" ? {background: avatar.background, color: avatar.color} : undefined} aria-hidden="true">
-        {account.kind === "valid" ? avatar.initials : account.kind === "starting" ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" /> : <LogIn size={13} strokeWidth={2.3} />}
+      {/* A signed-in row says Settings, not the account's name: the sidebar stays anonymous on a shared screen. */}
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${account.kind === "valid" ? "text-[var(--color-text-secondary)]" : account.kind === "starting" ? "bg-[var(--wash-chip)] text-[var(--color-text-secondary)]" : "bg-[var(--color-cherry)] text-on-accent"}`} aria-hidden="true">
+        {account.kind === "valid" ? <Settings size={16} /> : account.kind === "starting" ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" /> : <LogIn size={13} strokeWidth={2.3} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col items-start leading-tight">
-        <span className="max-w-full truncate text-[12.5px] text-[var(--color-text-primary)]">{account.title}</span>
-        {account.detail ? <span className="max-w-full truncate text-[11px] text-[var(--color-text-tertiary)]">{account.detail}</span> : null}
+        <span className="max-w-full truncate text-[12.5px] text-[var(--color-text-primary)]">{account.kind === "valid" ? t("settings.title") : account.title}</span>
+        {account.kind !== "valid" && account.detail ? <span className="max-w-full truncate text-[11px] text-[var(--color-text-tertiary)]">{account.detail}</span> : null}
       </span>
       <ChevronUp size={13} aria-hidden="true" className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
     </button>
@@ -120,6 +120,11 @@ export function AccountMenu({ account, accountId, billing, connected, onRefreshB
       <button type="button" role="menuitem" aria-disabled={account.kind === "starting" || undefined} className={`${itemClass} aria-disabled:opacity-50`} onClick={() => { if (account.kind === "starting") return; restore(); onOpenBalance(trigger.current!); }}>
         <WalletCards size={15} className="shrink-0" aria-hidden="true" /><span>{t("account.billing")}</span><span className="ml-auto text-[12px] tabular-nums text-[var(--color-text-tertiary)]">{balance}</span>
       </button>
+      {onOpenProxy ? (
+        <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onOpenProxy(trigger.current!); }}>
+          <Shield size={15} className="shrink-0" aria-hidden="true" /><span>{t("sidebar.proxy")}</span>
+        </button>
+      ) : null}
       {account.kind === "valid" ? <>
         <div className="mx-2 my-1 h-px bg-[var(--color-border)]" />
         <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onLogout(); }}><LogOut size={15} aria-hidden="true" />{t("account.logOut")}</button>

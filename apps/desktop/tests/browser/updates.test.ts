@@ -21,23 +21,53 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.close(); });
 
-async function open(theme = 'light', overrides: Partial<UpdateState> = {}) {
+async function open(theme = 'light', overrides: Partial<UpdateState> = {}, options: { connected?: boolean } = {}) {
   const page = await browser.newPage({viewport:{width:1120,height:800},bypassCSP:true});
   page.setDefaultTimeout(8000);
+  page.setDefaultNavigationTimeout(30000);
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.addInitScript({content:'window.__name = (fn) => fn;'});
-  await page.addInitScript(({theme, initial}) => {
+  await page.addInitScript(({theme, initial, connected}) => {
     localStorage.setItem('axiom.theme',theme);
     let state = initial;
     const listeners = new Set<(state: UpdateState) => void>();
     let installs = 0, cancellations = 0;
     let checks = 0;
+    const autoUpdateCalls: boolean[] = [];
     let finish: ((state: UpdateState) => void) | null = null;
     const update = (patch: Partial<UpdateState>) => { state = {...state,...patch,revision:state.revision + 1}; listeners.forEach(listener => listener(structuredClone(state))); };
+    const agent = connected ? {
+      getState: async () => ({
+        connected: true, runtimeInstanceId: 'rt-1', lastSequence: 1, sessions: {}, activeSessionId: null,
+        catalog: [], collections: { revision: 1, collections: [] }, preferences: null,
+        account: { state: 'valid', account: { id: 'acc-1', displayName: 'Alex', verifiedEmail: 'alex@axiom.stream', linkedMethods: ['passkey'] } },
+        billing: null, diagnostic: '', error: null,
+      }),
+      onState: () => () => {},
+      desktopBootstrap: async () => ({ newThreadSettings: { model: 'auto', thinkingLevel: 'medium' } }),
+      listModels: async () => ({
+        models: [{
+          id: 'near:gpt-oss-120b', label: 'GPT-OSS 120B', shortLabel: 'GPT-OSS 120B',
+          providerId: 'near', providerLabel: 'NEAR', upstreamModel: 'gpt-oss-120b',
+          thinkingLevels: ['low', 'medium', 'high'],
+          inputPriceMicrousdPerMillionTokens: null, outputPriceMicrousdPerMillionTokens: null,
+          contextWindowTokens: 128000, supportsImages: true, fileMimeTypes: ['text/plain'],
+          autoCompactThresholdTokens: null, tags: [],
+        }],
+        unavailableModels: [],
+      }),
+      prewarmSecurity: async () => ({ status: { state: 'unverified' }, evidence: null }),
+      localPayload: async () => ({ value: null, omittedMedia: 0 }),
+      accountStatus: async () => ({}),
+    } : {
+      getState: async () => ({ connected:false, runtimeInstanceId:null, sessions:{},activeSessionId:null,
+        catalog:[],collections:{revision:0,collections:[]},preferences:null,account:null,billing:null,diagnostic:'',error:null }),
+      onState:() => () => {},
+    };
     Object.assign(window, {
       __updatesTest: {
-        update, installs: () => installs, cancellations: () => cancellations, checks: () => checks,
+        update, installs: () => installs, cancellations: () => cancellations, checks: () => checks, autoUpdateCalls: () => [...autoUpdateCalls],
         finish: (failed = false) => {
           update(failed ? {status:'error',error:'Couldn’t download and verify the update. Try again.',download:null}
             : {status:'waiting',download:{...state.download!,received:state.download!.total}});
@@ -46,14 +76,17 @@ async function open(theme = 'light', overrides: Partial<UpdateState> = {}) {
       },
       axiomDesktop: {
         platform:'linux', setTheme:() => {},
+        systemLanguages: ['en-US'],
+        astreaBanner: { claim: async () => false },
+        onBeforeLocalStateChange: () => () => {},
         isFullScreen:async () => false,onFullScreenChange:() => () => {},
         isMaximized:async () => false,onMaximizedChange:() => () => {},
         isFocused:async () => true,onActiveChange:() => () => {},
-        agent: {
-          getState: async () => ({ connected:false, runtimeInstanceId:null, sessions:{},activeSessionId:null,
-            catalog:[],collections:{revision:0,collections:[]},preferences:null,account:null,billing:null,diagnostic:'',error:null }),
-          onState:() => () => {},
+        proxy: {
+          getState: async () => ({ status: 'stopped', port: null, url: null, error: null, accountId: null, runtimeId: null }),
+          onState: () => () => {},
         },
+        agent,
         updates: {
           getState:async () => structuredClone(state),
           onStateChange:(listener: (state: UpdateState) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -61,19 +94,34 @@ async function open(theme = 'light', overrides: Partial<UpdateState> = {}) {
           onBeforeRestart:() => () => {},
           ready:async () => structuredClone(state),
           continue:async () => { update({firstLaunch:false,status:'idle',download:null,error:null}); finish?.(structuredClone(state)); finish=null; return structuredClone(state); },
+          setAutoUpdate:async (enabled: boolean) => {
+            autoUpdateCalls.push(enabled);
+            update({autoUpdate:enabled});
+            return structuredClone(state);
+          },
           install:() => {
             installs++;
+            if (state.status === 'ready') {
+              update({status:'waiting',error:null,download:null});
+              return new Promise<UpdateState>(resolve => { finish = resolve; });
+            }
             const file = state.release!.downloads.find(file => file.platform === state.platform && file.arch === state.arch && file.format === state.format)!;
             update({status:'downloading',error:null,download:{name:file.name,received:0,total:file.bytes}});
             return new Promise<UpdateState>(resolve => { finish = resolve; });
           },
-          cancel:async () => { cancellations++; update({status:'available',download:null}); finish?.(structuredClone(state)); finish=null; return structuredClone(state); },
+          cancel:async () => {
+            cancellations++;
+            const nextStatus = state.status === 'waiting' && state.autoUpdate ? 'ready' : 'available';
+            update({status:nextStatus,download:null});
+            finish?.(structuredClone(state)); finish=null;
+            return structuredClone(state);
+          },
         },
       },
     });
-  }, {theme, initial:{revision:1,status:'available',currentVersion:'0.1.0',platform:'linux',arch:'x64',format:'AppImage',packaged:true,release,checkedAt:Date.now(),error:null,download:null,...overrides} as UpdateState});
+  }, {theme, initial:{revision:1,status:'available',autoUpdate:false,currentVersion:'0.1.0',platform:'linux',arch:'x64',format:'AppImage',packaged:true,release,checkedAt:Date.now(),error:null,download:null,...overrides} as UpdateState, connected: Boolean(options.connected)});
   await page.goto(origin);
-  try { await (overrides.firstLaunch ? page.getByRole('region',{name:'First launch update'}) : page.getByRole('button',{name:/View updates$/})).waitFor(); }
+  try { await (overrides.firstLaunch ? page.getByRole('region',{name:'First launch update'}) : page.getByRole('button',{name:/(?:View updates|Restart to update)$/})).waitFor(); }
   catch (error) { console.error(errors,await page.locator('body').innerText()); await page.close(); throw error; }
   return {page,errors};
 }
@@ -140,3 +188,62 @@ test('fresh Windows startup shows progress, retry and continue before sign-in', 
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }
 });
+
+for (const theme of ['light', 'dark']) {
+  test(`auto-update ready popup, dismiss/reopen flow, top-right Restart to update pill, and Settings toggle (${theme})`, async () => {
+    const { page, errors } = await open(theme, { status: 'ready', autoUpdate: true }, { connected: true });
+    try {
+      const pill = page.getByRole('button', { name: 'Restart to update', exact: true });
+      await pill.waitFor();
+      const popup = page.locator('[data-update-ready-popup]');
+      await popup.waitFor();
+      await popup.getByText('Axiom updated to 0.2.0', { exact: true }).waitFor();
+      await popup.getByText('Restart Axiom to use the new version.', { exact: true }).waitFor();
+      await popup.getByRole('button', { name: 'Restart now', exact: true }).waitFor();
+      await popup.getByRole('button', { name: 'Later', exact: true }).waitFor();
+      await popup.getByRole('button', { name: 'Close update notification', exact: true }).waitFor();
+      await capture(page, `${theme}-ready-popup`);
+
+      // Dismissing with the close button hides the popup while keeping the top-right Restart to update pill.
+      await popup.getByRole('button', { name: 'Close update notification', exact: true }).click();
+      await popup.waitFor({ state: 'detached' });
+      assert.equal(await pill.isVisible(), true);
+      await capture(page, `${theme}-ready-dismissed`);
+
+      // Clicking the top-right Restart to update pill brings back the popup; Later also dismisses it.
+      await pill.click();
+      await popup.waitFor();
+      await popup.getByRole('button', { name: 'Later', exact: true }).click();
+      await popup.waitFor({ state: 'detached' });
+
+      // Clicking Restart now starts install/waiting, and Cancel returns cleanly to ready.
+      await pill.click();
+      await popup.getByRole('button', { name: 'Restart now', exact: true }).click();
+      assert.equal(await page.evaluate(() => (window as any).__updatesTest.installs()), 1);
+      await popup.getByText('Waiting to restart', { exact: true }).waitFor();
+      await popup.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await popup.getByText('Axiom updated to 0.2.0', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => (window as any).__updatesTest.cancellations()), 1);
+
+      // Open Settings -> Updates to inspect the ready state and Automatic updates switch.
+      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
+      await settings(page).waitFor();
+      await settings(page).getByRole('tab', { name: 'Updates', exact: true }).click();
+      await settings(page).getByText('Axiom updated to 0.2.0', { exact: true }).waitFor();
+      await settings(page).getByRole('button', { name: 'Restart to update', exact: true }).waitFor();
+      const autoSwitch = settings(page).getByRole('switch', { name: 'Automatic updates', exact: true });
+      assert.equal(await autoSwitch.getAttribute('aria-checked'), 'true');
+      await capture(page, `${theme}-settings-updates-ready`);
+
+      await autoSwitch.click();
+      assert.equal(await autoSwitch.getAttribute('aria-checked'), 'false');
+      await autoSwitch.click();
+      assert.equal(await autoSwitch.getAttribute('aria-checked'), 'true');
+      assert.deepEqual(await page.evaluate(() => (window as any).__updatesTest.autoUpdateCalls()), [false, true]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+}

@@ -99,13 +99,20 @@ Each login slot still contains the `axc1_` envelope with its rotating refresh
 token and independently random 32-byte recovery attempt. Windows/Linux retain
 individual credential-store items. Legacy bare tokens upgrade under the same
 process-shared lock before a request is dispatched.
-Transport timeouts, 5xx and malformed responses retain the same durable attempt;
-a different CLI/Desktop process reloads it under that lock. The API may return
-the exact original rotation for two minutes while all session/token bounds are
-valid and the successor remains unused. Retries never extend expiration or
-create another family branch. A different attempt, late retry or successor reuse
-retains family revocation; HTTP 401 clears the matching local credential.
-Successful rotation replaces the entry with the successor and a fresh attempt.
+Auth HTTP calls cap their own connect/request timeouts independently of the
+longer inference timeout. Transport timeouts, 5xx, malformed responses, and
+transient credential-store write errors during rotation retain the same durable
+`axc1_` attempt without revoking the server session; slow credential-store writes
+wait for the store just like reads, and ACP shutdown drains any in-flight
+rotation before exiting. A different CLI/Desktop process reloads the attempt
+under the shared lock. The API may recover the exact unused replacement for up
+to seven days while all session/token bounds are valid and the original access
+token was not revoked (reissuing only a fresh short-lived access token if the
+original one expired naturally). Retries never extend refresh/session expiration
+or create another family branch. A different attempt, late retry or successor
+reuse retains family revocation; HTTP 401 on refresh (or on session validation
+after a fresh refresh) clears the matching local credential. Successful rotation
+replaces the entry with the successor and a fresh attempt.
 Install compatible platform migration/API support before shipping this native
 client; an old API rejects the new request field and the native client keeps its
 entry for a later compatible retry. This envelope is opaque to older native

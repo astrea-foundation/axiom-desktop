@@ -9,6 +9,7 @@ pub mod app;
 pub mod audit;
 pub mod auth;
 pub mod billing;
+pub mod composer;
 pub mod config;
 pub mod desktop_mcp;
 pub mod error;
@@ -36,6 +37,7 @@ pub mod updates;
 pub mod video_tool;
 pub mod web;
 pub mod workspace;
+pub mod workspace_instructions;
 
 mod tool_display;
 

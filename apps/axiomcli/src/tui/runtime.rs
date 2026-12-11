@@ -1963,7 +1963,7 @@ pub async fn run(
                                             Ok(SlashCommand::AcceptOutdatedTee) => {
                                                 if auth.has_credential() {
                                                     start_security_check(&mut state, &runner, &ui_tx, &mut security_cancellation, &mut security_generation, SecurityCheck::AcceptOutdated);
-                                                    state.status = "Checking TEE with your outdated-provider consent…".into();
+                                                    state.status = "Checking privacy with your outdated-provider consent…".into();
                                                     state.status_tone = StatusTone::Waiting;
                                                 } else { state.open_login(Some("Sign in before accepting a provider warning.".into())); }
                                             }
@@ -2351,7 +2351,7 @@ pub async fn run(
                                 state.security_evidence = evidence;
                                 state.apply(&AppEvent::SecurityStatusChanged { state: security });
                                 if security == crate::app::SecurityStatus::Degraded {
-                                    state.status = "TEE security updates needed · Accepted for this provider until restart".into();
+                                    state.status = "Privacy security updates needed · Accepted for this provider until restart".into();
                                     state.status_tone = StatusTone::Waiting;
                                 } else if manually_refreshed {
                                     state.status = "Attestation refreshed".into();
@@ -2373,7 +2373,7 @@ pub async fn run(
                             Err(AxiomError::SecureProvider { code: "PROVIDER_TDX_OUT_OF_DATE", .. }) => {
                                 state.security_evidence = None;
                                 state.apply(&AppEvent::SecurityStatusChanged { state: crate::app::SecurityStatus::Outdated });
-                                state.status = "TEE security updates needed · To accept this provider until restart: /security accept-outdated".into();
+                                state.status = "Privacy security updates needed · To accept this provider until restart: /security accept-outdated".into();
                                 state.status_tone = StatusTone::Waiting;
                             }
                             Err(error) => {

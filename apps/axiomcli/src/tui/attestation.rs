@@ -33,9 +33,9 @@ impl ReportStatus {
             Self::Idle => "IDLE",
             Self::Unverified => "NOT VERIFIED",
             Self::Verifying => "VERIFYING",
-            Self::Verified => "TEE VERIFIED",
-            Self::Degraded => "TEE UPDATES NEEDED",
-            Self::Outdated => "TEE UPDATES REQUIRED",
+            Self::Verified => "PRIVACY VERIFIED",
+            Self::Degraded => "PRIVACY UPDATES NEEDED",
+            Self::Outdated => "PRIVACY UPDATES REQUIRED",
             Self::Failed => "SECURITY FAILED",
             Self::Expired => "PROOF EXPIRED",
             Self::Unavailable => "PROOF UNAVAILABLE",
@@ -52,8 +52,8 @@ pub(super) fn report_status(
     match security {
         "VERIFYING" => return ReportStatus::Verifying,
         "SECURITY FAILED" => return ReportStatus::Failed,
-        "TEE OUTDATED" => return ReportStatus::Outdated,
-        "SECURE" | "TEE WARNING" => {}
+        "PRIVACY OUTDATED" => return ReportStatus::Outdated,
+        "SECURE" | "PRIVACY WARNING" => {}
         _ => return ReportStatus::Unverified,
     }
     let Some(evidence) = evidence.filter(|evidence| evidence.model_id == model) else {

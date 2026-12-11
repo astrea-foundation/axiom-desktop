@@ -21,6 +21,7 @@ mod asset_tests;
 mod assets;
 mod codec;
 mod collections;
+mod composer;
 mod connection;
 mod events;
 mod execution;
@@ -46,6 +47,8 @@ pub use records::{
     ThreadRevision, ThreadSnapshot, ThreadSummary, TimelineItem, TimelineItemKind,
     TimelineItemStatus, TurnRecord, TurnStatus,
 };
+#[cfg(test)]
+pub(crate) use schema::SCHEMA_VERSION;
 pub(crate) use schema::needs_maintenance;
 
 const MAX_TIMELINE_PAGE: usize = 1_000;

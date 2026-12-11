@@ -2,6 +2,7 @@ import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
 import {LocalStateLifecycle} from './local-state-lifecycle';
 import { validatePrompt } from "@axiom/axiom-acp-client";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,6 +20,7 @@ import { InterfaceSizeController } from "./interface-size";
 import { installMacCli } from "./install-cli";
 import { APP_ID, APP_NAME, setLinuxDesktopIdentity } from "../../scripts/desktop-identity.mjs";
 import { UpdateService } from "./update-service";
+import { readAutoUpdate, writeAutoUpdate } from "./update-settings";
 import { updateIdentity } from "./update-identity";
 import { nativeUpdates } from "./native-updates";
 import { claimFirstLaunchUpdate } from "./first-launch-update";
@@ -74,7 +76,8 @@ const localLifecycle = new LocalStateLifecycle<BrowserWindow>({
   },
 });
 const factoryReset = new FactoryResetController({
-  isInstalling: () => updates?.snapshot().status === "installing" || shutdownStarted || localLifecycle.busy,
+  isInstalling: () => updates?.snapshot().status === "installing" || shutdownStarted,
+  isSavingLocalState: () => localLifecycle.busy,
   prepare: async () => {
     const executable = await resolveSidecar();
     await checkFactoryResetSupport(executable);
@@ -88,7 +91,10 @@ const factoryReset = new FactoryResetController({
     });
     return () => app.relaunch(relaunch);
   },
-  stop: async () => { await Promise.all([updates?.dispose(), proxy.dispose(), sidecar.stop()]); },
+  stop: async () => {
+    await localLifecycle.cancelPending();
+    await Promise.all([updates?.dispose(), proxy.dispose(), sidecar.stop()]);
+  },
   quit: () => { shutdownStarted = true; app.quit(); },
 });
 // Dev-only: preview another platform's chrome (AXIOM_DESKTOP_PLATFORM_PREVIEW=win32).
@@ -186,6 +192,82 @@ function installAgentIpc(): void {
     sidecar.rendererImage(event.sender, boundedString(context, "image context", 128), boundedString(id, "image resource", 128)));
   agentHandle("agent:video-read", (event, context: unknown, id: unknown) =>
     sidecar.rendererVideo(event.sender, boundedString(context, "video context", 128), boundedString(id, "video resource", 128)));
+  agentHandle("agent:composer-capabilities", () => sidecar.composerCapabilities());
+  agentHandle("agent:composer-history", (_event, value?: unknown) => {
+    if (value === undefined) return sidecar.listComposerHistory();
+    if (!value || typeof value !== "object") throw new Error("Invalid composer history request");
+    const raw = value as Record<string, unknown>;
+    const options: { limit?: number; cursor?: string } = {};
+    if (raw.limit !== undefined) {
+      if (typeof raw.limit !== "number" || !Number.isInteger(raw.limit) || raw.limit < 1 || raw.limit > 100) {
+        throw new Error("Invalid composer history limit");
+      }
+      options.limit = raw.limit;
+    }
+    if (raw.cursor !== undefined) {
+      options.cursor = boundedString(raw.cursor, "composer history cursor", 256);
+    }
+    return sidecar.listComposerHistory(options);
+  });
+  agentHandle("agent:composer-read-asset", (_event, itemId: unknown, sha256: unknown, variant?: unknown) => {
+    const id = boundedString(itemId, "composer item ID", 128);
+    const digest = boundedString(sha256, "composer asset digest", 64);
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid composer asset digest");
+    if (variant !== undefined && variant !== "full" && variant !== "thumbnail") {
+      throw new Error("Invalid composer asset variant");
+    }
+    return sidecar.readComposerAsset(id, digest, variant);
+  });
+  agentHandle("agent:composer-delete", (_event, itemId: unknown) =>
+    sidecar.deleteComposerItem(boundedString(itemId, "composer item ID", 128)));
+  const parseComposerReferences = (raw: unknown) => {
+    if (!Array.isArray(raw) || raw.length > 5) throw new Error("Invalid reference images");
+    return raw.map((entry) => {
+      if (!entry || typeof entry !== "object") throw new Error("Invalid reference image");
+      const ref = entry as Record<string, unknown>;
+      const mimeType = boundedString(ref.mimeType, "reference MIME type", 32);
+      if (mimeType !== "image/png" && mimeType !== "image/jpeg") throw new Error("Use PNG or JPEG images.");
+      return {
+        name: boundedString(ref.name, "reference name", 256),
+        mimeType,
+        data: boundedString(ref.data, "reference bytes", 28_000_000),
+      };
+    });
+  };
+  agentHandle("agent:composer-rewrite", (event, value: unknown) => {
+    if (!value || typeof value !== "object") throw new Error("Invalid composer rewrite request");
+    const request = value as Record<string, unknown>;
+    if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
+    if (typeof request.referenceCount !== "number" || !Number.isInteger(request.referenceCount) || request.referenceCount < 0 || request.referenceCount > 5) {
+      throw new Error("Invalid reference count");
+    }
+    const references = request.references === undefined ? [] : parseComposerReferences(request.references);
+    return sidecar.rewriteComposerPrompt(event.sender, {
+      requestId: boundedString(request.requestId, "request ID", 128),
+      kind: request.kind,
+      prompt: boundedString(request.prompt, "prompt", 8192),
+      modelId: boundedString(request.modelId, "model ID", 256),
+      aspectRatio: boundedString(request.aspectRatio, "aspect ratio", 16),
+      referenceCount: request.referenceCount,
+      ...(references.length ? { references } : {}),
+    });
+  });
+  agentHandle("agent:composer-generate", (event, value: unknown) => {
+    if (!value || typeof value !== "object") throw new Error("Invalid composer generation request");
+    const request = value as Record<string, unknown>;
+    if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
+    const references = parseComposerReferences(request.references);
+    return sidecar.generateComposerMedia(event.sender, {
+      requestId: boundedString(request.requestId, "request ID", 128),
+      kind: request.kind,
+      prompt: boundedString(request.prompt, "prompt", 8192),
+      aspectRatio: boundedString(request.aspectRatio, "aspect ratio", 16),
+      references,
+      ...(request.modelId !== undefined ? { modelId: boundedString(request.modelId, "model ID", 256) } : {}),
+    });
+  });
+  agentHandle("agent:composer-cancel", (_event, requestId: unknown) =>
+    sidecar.cancelComposerRequest(boundedString(requestId, "request ID", 128)));
   agentHandle("agent:usage-summary", async (_event, accountId: unknown, period: unknown = "all_time", timezone: unknown = "UTC") => {
     const id = boundedString(accountId, "account ID", 128);
     if (period !== "week" && period !== "month" && period !== "all_time") throw new Error("Invalid usage period");
@@ -412,7 +494,7 @@ function installAgentIpc(): void {
   agentHandle("agent:native-login-complete", (_event, loginId: unknown) => {
     const id = boundedString(loginId, "login ID", 128);
     let cancelled = false;
-    return localLifecycle.account(async () => {
+    return localLifecycle.trackCancellable(async () => {
       await proxy.stop();
       if (cancelled) throw new Error("Account change cancelled while closing Axiom.");
       return sidecar.nativeLoginComplete(id);
@@ -424,9 +506,10 @@ function installAgentIpc(): void {
   agentHandle("agent:account-open", (_event, section: unknown) =>
     sidecar.openAccountPortal(section === "subscriptions" ? section : undefined),
   );
+  agentHandle("agent:announcements", () => sidecar.fetchAnnouncements());
   agentHandle("agent:logout", () => localLifecycle.account(async () => { await proxy.stop(); return sidecar.logout(); }));
-  agentHandle("agent:security-prewarm", (_event, modelId: unknown) =>
-    sidecar.prewarmSecurity(boundedString(modelId, "model ID", 512)),
+  agentHandle("agent:security-prewarm", (_event, modelId: unknown, refresh?: unknown) =>
+    sidecar.prewarmSecurity(boundedString(modelId, "model ID", 512), refresh === true),
   );
   agentHandle("agent:security-ensure", (_event, sessionId: unknown) =>
     sidecar.ensureSecurity(boundedString(sessionId, "session ID", 128)),
@@ -721,10 +804,13 @@ if (primaryInstance) void app.whenReady().then(async () => {
     enabled: app.isPackaged && process.platform === 'win32' && metadata.axiomUpdateChannel === 'stable',
     resources: process.resourcesPath, userData: app.getPath('userData'), executable: app.getPath('exe'),
   });
+  const autoUpdate = readAutoUpdate(app.getPath('userData'));
   updates = new UpdateService(updateIdentity({ version: app.getVersion(), platform: process.platform,
     arch: process.arch, packaged: app.isPackaged && metadata.axiomUpdateChannel === 'stable', packageFormat: metadata.axiomUpdateFormat, appImage: process.env.APPIMAGE }), {
     run: nativeUpdates(resolveSidecar),
     parentPid: process.pid,
+    jobExists: existsSync,
+    saveAutoUpdate: (enabled) => writeAutoUpdate(app.getPath('userData'), enabled),
     prepareRestart: prepareUpdateRestart,
     canRestart: () => !localLifecycle.busy && !factoryReset.isPending() && !Object.values(sidecar.state().sessions).some(session => session.running)
       && !['running', 'starting', 'stopping'].includes(proxy.snapshot().status),
@@ -737,13 +823,14 @@ if (primaryInstance) void app.whenReady().then(async () => {
     emit: (state) => {
       for (const window of BrowserWindow.getAllWindows()) window.webContents.send("updates:state-changed", state);
     },
-  }, firstLaunch);
+  }, firstLaunch, autoUpdate);
   agentHandle("updates:state", () => updates!.snapshot());
   agentHandle("updates:ready", () => updates!.ready());
   agentHandle("updates:continue", () => updates!.continue());
   agentHandle("updates:check", () => updates!.check());
   agentHandle("updates:install", () => updates!.install());
   agentHandle("updates:cancel", () => updates!.cancel());
+  agentHandle("updates:set-auto-update", (_event, enabled: unknown) => updates!.setAutoUpdate(enabled));
   installAgentIpc();
   ipcMain.on("window:minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
