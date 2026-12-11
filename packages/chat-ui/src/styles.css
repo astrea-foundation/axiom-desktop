@@ -1895,6 +1895,18 @@ input {
 .cm-history-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .cm-history-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--color-text-primary); }
 .cm-history-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--wash-chip); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+.cm-history-clear {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--color-text-tertiary);
+  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background-color 150ms, color 150ms, opacity 150ms;
+}
+.cm-history-clear:hover:not(:disabled), .cm-history-clear:focus-visible:not(:disabled) {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-strong);
+}
+.cm-history-clear:focus-visible { outline: 2px solid var(--link-accent); outline-offset: 2px; }
+.cm-history-clear:disabled { opacity: 0.6; cursor: default; }
 /* Newest first, left to right; each tile keeps its own aspect ratio. */
 .cm-history-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); align-items: start; gap: 12px; }
 .cm-tile {

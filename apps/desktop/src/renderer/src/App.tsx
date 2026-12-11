@@ -714,6 +714,7 @@ export function App() {
                   onLoadMoreHistory={composer.onLoadMoreHistory}
                   onEnsureHistoryItem={composer.onEnsureHistoryItem}
                   onDismissHistoryItem={composer.onDismissHistoryItem}
+                  onClearHistory={composer.onClearHistory}
                   onLoadHistoryReference={composer.onLoadHistoryReference}
                   onLoadHistoryMedia={composer.onLoadHistoryMedia}
                   onCancelPendingItem={composer.onCancelPendingItem}
