@@ -261,6 +261,13 @@ impl McpOperation {
                 (servers, None, lock_guard, registry)
             }
             Action::Test { name } => {
+                enum TestOutcome {
+                    Tools(Vec<DesktopMcpTool>),
+                    Error {
+                        status: &'static str,
+                        message: String,
+                    },
+                }
                 let saved = snapshot
                     .servers
                     .iter()
@@ -276,30 +283,65 @@ impl McpOperation {
                 })
                 .await?;
                 let configs = [config];
+                let test_cancellation = CancellationToken::new();
                 let result = tokio::select! {
-                    () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
-                    () = work_cancellation.cancelled() => return Err(AxiomError::Cancelled),
-                    result = tokio::time::timeout(std::time::Duration::from_secs(30), crate::mcp::connect_tools(&configs, 64 * 1024)) => result,
-                };
-                let tested_tools = if let Ok(Ok(tools)) = result {
-                    let mut mapped: Vec<DesktopMcpTool> = tools
-                        .iter()
-                        .map(|t| DesktopMcpTool {
-                            name: t.name().into(),
-                            description: crate::mcp::redact_environment_text(
-                                t.description(),
-                                &configs[0].env,
-                            ),
-                            schema_hash: crate::desktop_mcp::schema_hash(&t.parameters()),
-                        })
-                        .collect();
-                    mapped.sort_by(|a, b| a.name.cmp(&b.name));
-                    for tool in tools {
-                        tool.shutdown().await;
+                    () = cancellation.cancelled() => {
+                        test_cancellation.cancel();
+                        return Err(AxiomError::Cancelled);
                     }
-                    Ok(mapped)
-                } else {
-                    Err(())
+                    () = work_cancellation.cancelled() => {
+                        test_cancellation.cancel();
+                        return Err(AxiomError::Cancelled);
+                    }
+                    result = tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        crate::mcp::connect_tools_cancellable(&configs, 64 * 1024, &test_cancellation),
+                    ) => result,
+                };
+                let outcome = match result {
+                    Ok(Ok(tools)) => {
+                        let mut mapped: Vec<DesktopMcpTool> = tools
+                            .iter()
+                            .map(|t| DesktopMcpTool {
+                                name: t.name().into(),
+                                description: crate::mcp::redact_environment_text(
+                                    t.description(),
+                                    &configs[0].env,
+                                ),
+                                schema_hash: crate::desktop_mcp::schema_hash(&t.parameters()),
+                            })
+                            .collect();
+                        mapped.sort_by(|a, b| a.name.cmp(&b.name));
+                        for tool in tools {
+                            tool.shutdown().await;
+                        }
+                        TestOutcome::Tools(mapped)
+                    }
+                    Ok(Err(AxiomError::Cancelled)) => return Err(AxiomError::Cancelled),
+                    Ok(Err(error)) => {
+                        if saved.remote.is_some() {
+                            let (status, message) =
+                                crate::mcp::classify_desktop_test_error(&configs[0], &error);
+                            TestOutcome::Error { status, message }
+                        } else {
+                            // Process errors can echo credentials; keep local errors generic.
+                            TestOutcome::Error {
+                                status: "error",
+                                message: "Could not initialize this local server within 30 seconds. Check its command, arguments, dependencies and credentials.".into(),
+                            }
+                        }
+                    }
+                    Err(_elapsed) => {
+                        test_cancellation.cancel();
+                        TestOutcome::Error {
+                            status: "error",
+                            message: if saved.remote.is_some() {
+                                "Timed out connecting to this remote service after 30 seconds. Check its URL, availability and sign-in.".into()
+                            } else {
+                                "Could not initialize this local server within 30 seconds. Check its command, arguments, dependencies and credentials.".into()
+                            },
+                        }
+                    }
                 };
                 let lock_guard = lock.lock().await;
                 let registry = sessions.lock().await;
@@ -324,20 +366,17 @@ impl McpOperation {
                         "MCP connection changed during test; refresh before saving".into(),
                     ));
                 };
-                if let Ok(tools) = tested_tools {
-                    server.tools = tools;
-                    server.status = "tested".into();
-                    server.error = None;
-                } else {
-                    // Process/server errors can echo credentials. Keep the public
-                    // failure useful without forwarding untrusted stderr or values.
-                    server.tools.clear();
-                    server.status = "error".into();
-                    server.error = Some(if server.remote.is_some() {
-                        "Could not initialize this remote service within 30 seconds. Check its URL, availability and sign-in."
-                    } else {
-                        "Could not initialize this local server within 30 seconds. Check its command, arguments, dependencies and credentials."
-                    }.into());
+                match outcome {
+                    TestOutcome::Tools(tools) => {
+                        server.tools = tools;
+                        server.status = "tested".into();
+                        server.error = None;
+                    }
+                    TestOutcome::Error { status, message } => {
+                        server.tools.clear();
+                        server.status = status.into();
+                        server.error = Some(message);
+                    }
                 }
                 (servers, None, lock_guard, registry)
             }

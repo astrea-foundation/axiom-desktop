@@ -81,7 +81,19 @@ test("remote connection form discloses destination before connecting and never d
     const renamed=page.getByRole("region",{name:"Customer support connection"});
     await renamed.getByText("Ready with 1 tool",{exact:true}).waitFor();
     assert.equal((await page.evaluate(()=>(window as any).__remoteMcpTest.snapshot())).servers.find((server:any)=>server.displayName==="Customer support").name,"support_tools");
-    await renamed.getByRole("button",{name:"Disconnect",exact:true}).click();await renamed.getByText("Needs sign-in or API token",{exact:true}).waitFor();
+    await renamed.getByRole("button",{name:"Disconnect",exact:true}).click();await renamed.getByText("Needs API token",{exact:true}).waitFor();
+    await renamed.getByRole("button",{name:"Add API token",exact:true}).click();
+    assert.equal(await page.getByLabel("API token",{exact:true}).evaluate(el=>document.activeElement===el),true,"Add API token opens Edit focused on the token field");
+    await page.getByRole("button",{name:"Cancel",exact:true}).click();
+
+    await renamed.getByRole("button",{name:"Remove",exact:true}).click();
+    await page.getByText("Remove?",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Cancel",exact:true}).click();
+    await renamed.waitFor();
+    assert.equal((await page.evaluate(()=>(window as any).__remoteMcpTest.calls().filter((c:any)=>c.action.kind==="delete").length)),0,"canceling inline removal must not delete");
+    await renamed.getByRole("button",{name:"Remove",exact:true}).click();
+    await page.getByRole("button",{name:"Confirm removal",exact:true}).click();
+    await renamed.waitFor({state:"detached"});
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
@@ -94,6 +106,152 @@ test("failed remote calls preserve inputs and distinguish attempts from calls th
     // setTool schedules a React update. Observe the committed state before reading the card.
     await card.getByText("This call did not start", { exact: false }).waitFor();
     assert.match(await card.innerText(),/This call did not start; inputs were not sent by this call/);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+test("remote form validates URLs, tokens, and OAuth metadata before saving and supports clearing saved tokens",async()=>{
+  const {page,errors}=await open();try{
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setView("settings"));
+    await page.getByRole("button",{name:"Add connection",exact:true}).click();
+    await page.getByRole("textbox",{name:/^Name/}).fill("Bad remote");
+    await page.getByRole("textbox",{name:"Service URL",exact:true}).fill("http://example.com/mcp");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    const alert=page.getByRole("alert");
+    await alert.waitFor();
+    assert.match(await alert.innerText(),/HTTPS MCP URL/);
+
+    await page.getByRole("textbox",{name:"Service URL",exact:true}).fill("https://example.com/mcp?token=abc");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    assert.match(await alert.innerText(),/query strings/);
+
+    await page.getByRole("textbox",{name:"Service URL",exact:true}).fill("https://api.example.com/mcp");
+    await page.locator("summary").filter({hasText:"Advanced sign-in settings"}).click();
+    await page.getByLabel("Client metadata document URL (optional)").fill("https://app.example.com/");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    assert.match(await alert.innerText(),/document path/);
+    await page.getByLabel("Client metadata document URL (optional)").fill("");
+
+    await page.getByRole("combobox",{name:"Authentication",exact:true}).selectOption("bearer");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    assert.match(await alert.innerText(),/Enter an API token/);
+
+    const saveCalls=await page.evaluate(()=>(window as any).__remoteMcpTest.calls().filter((c:any)=>c.action.kind==="save").length);
+    assert.equal(saveCalls,0,"invalid drafts must never emit save RPCs");
+
+    await page.getByLabel("API token",{exact:true}).fill("valid-token-value");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    const card=page.getByRole("region",{name:"Bad remote connection"});
+    await card.getByText("Ready with 1 tool",{exact:true}).waitFor();
+
+    await card.getByRole("button",{name:"Edit",exact:true}).click();
+    await page.getByLabel("API token",{exact:true}).fill("temporary-typed-value");
+    await page.getByLabel("API token",{exact:true}).fill("");
+    assert.equal(await page.getByText("Saved token will be cleared.").count(),0,"typing then backspacing must not mark saved token for clearing");
+
+    await page.getByRole("button",{name:"Clear saved token",exact:true}).click();
+    await page.getByText("Saved token will be cleared.",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Keep saved token",exact:true}).click();
+    assert.equal(await page.getByText("Saved token will be cleared.").count(),0,"Keep saved token cancels clearing");
+
+    await page.getByRole("button",{name:"Clear saved token",exact:true}).click();
+    await page.getByText("Saved token will be cleared.",{exact:true}).waitFor();
+    const callsBeforeClear=await page.evaluate(()=>(window as any).__remoteMcpTest.calls().length);
+    await page.getByRole("button",{name:"Save changes",exact:true}).click();
+    await card.getByText("Needs API token",{exact:true}).waitFor();
+    const callsAfterClear=await page.evaluate((n:number)=>(window as any).__remoteMcpTest.calls().slice(n), callsBeforeClear);
+    assert.equal(callsAfterClear.some((c:any)=>c.action.kind==="test"),false,"clearing a bearer token must not invoke test without credentials");
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+test("settings cards recover from unreachable/unauthorized errors, cancel pending OAuth, and surface status in Agent settings",async()=>{
+  const {page,errors}=await open();try{
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setView("settings"));
+    const card=page.getByRole("region",{name:"Project tracker connection"});
+
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setBehavior({
+      testFailure:{status:"error",error:"MCP server `project_tracker`: could not connect to the remote service; check its URL and network availability"}
+    }));
+    await card.getByRole("button",{name:"Test connection",exact:true}).click();
+    await card.getByText("Connection failed",{exact:true}).waitFor();
+    assert.match(await card.innerText(),/could not connect to the remote service/);
+
+    await card.getByRole("button",{name:"Test connection",exact:true}).click();
+    await card.getByText("Ready with 1 tool",{exact:true}).waitFor();
+
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setBehavior({
+      testFailure:{status:"needs_auth",error:"MCP server `project_tracker`: rejected the OAuth sign-in (HTTP 401); reconnect in Settings"}
+    }));
+    await card.getByRole("button",{name:"Test connection",exact:true}).click();
+    await card.getByText("Needs sign-in",{exact:true}).waitFor();
+    assert.match(await card.innerText(),/HTTP 401/);
+
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setBehavior({connectMode:"slow"}));
+    await card.getByRole("button",{name:"Reconnect",exact:true}).click();
+    await page.getByText("Finish signing in to Project tracker in your browser",{exact:false}).waitFor();
+    await page.getByRole("button",{name:"Cancel sign-in",exact:true}).click();
+    await page.getByRole("alert").waitFor();
+
+    await card.getByRole("button",{name:"Reconnect",exact:true}).click();
+    await card.getByText("Ready with 1 tool",{exact:true}).waitFor();
+
+    await page.evaluate(()=>{
+      (window as any).__remoteMcpTest.setServers([
+        {name:"broken_remote",displayName:"Broken remote",command:"",args:[],remote:{url:"https://broken.example.com/mcp",auth:"bearer"},enabled:true,environmentKeys:[],credentialId:null,tools:[],status:"needs_auth",error:"MCP server `broken_remote`: rejected the API token (HTTP 401); update the API token in Settings"},
+        {name:"down_remote",displayName:"Down remote",command:"",args:[],remote:{url:"https://down.example.com/mcp",auth:"none"},enabled:true,environmentKeys:[],credentialId:null,tools:[],status:"error",error:"MCP server `down_remote`: remote service returned HTTP 503"},
+      ]);
+      (window as any).__remoteMcpTest.setView("chat");
+    });
+    await page.getByRole("button",{name:"Agent",exact:true}).click();
+    const dialog=page.getByRole("dialog",{name:"Agent settings"});
+    await dialog.getByText("Add an API token for this service in Settings.",{exact:true}).waitFor();
+    await dialog.getByText(/HTTP 401/).waitFor();
+    await dialog.getByText(/HTTP 503/).waitFor();
+    await capture(page,"light-agent-errors");
+    await dialog.getByRole("button",{name:"Open MCP settings",exact:true}).first().click();
+    await dialog.waitFor({state:"hidden"});
+    await page.getByRole("region",{name:"Broken remote connection"}).waitFor();
+    await capture(page,"light-settings-cards");
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+for(const theme of ["light","dark"])test(`settings cards render mixed states cleanly (${theme})`,async()=>{
+  const {page,errors}=await open(theme);try{
+    await page.evaluate(()=>{
+      (window as any).__remoteMcpTest.setServers([
+        {name:"project_tracker",displayName:"Project tracker",command:"",args:[],remote:{url:"https://mcp.example.com/mcp",auth:"oauth"},enabled:true,environmentKeys:[],credentialId:"grant-1",status:"tested",tools:[{name:"mcp__project_tracker__search",description:"Search issues.",schemaHash:"s1"}]},
+        {name:"billing_api",displayName:"Billing API",command:"",args:[],remote:{url:"https://billing.example.com/v1/mcp",auth:"bearer"},enabled:true,environmentKeys:[],credentialId:null,tools:[],status:"needs_auth",error:"MCP server `billing_api`: save an API token to connect"},
+        {name:"local_files",displayName:"Local files",command:"npx",args:["-y","files-mcp"],enabled:false,environmentKeys:["ROOT_DIR"],tools:[],status:"error",error:"MCP server `local_files`: process exited during initialize"},
+      ]);
+      (window as any).__remoteMcpTest.setView("settings");
+    });
+    await page.getByRole("region",{name:"Project tracker connection"}).waitFor();
+    await page.getByRole("button",{name:"Add API token",exact:true}).waitFor();
+    await capture(page,`${theme}-settings-overview`);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+test("import configuration validates remote entries and respects native remote support",async()=>{
+  const {page,errors}=await open();try{
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setView("settings"));
+    await page.getByRole("button",{name:"Import configuration",exact:true}).click();
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setRemoteSupported(false));
+    await page.getByRole("button",{name:"Refresh MCP connections",exact:true}).click();
+    await page.getByLabel("MCP configuration JSON",{exact:true}).fill('{"mcpServers":{"Imported Remote":{"url":"https://imported.example.com/mcp"}}}');
+    await page.getByRole("button",{name:"Import connections",exact:true}).click();
+    assert.match(await page.getByRole("alert").innerText(),/updated native app/);
+
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setRemoteSupported(true));
+    await page.getByRole("button",{name:"Refresh MCP connections",exact:true}).click();
+    await page.getByRole("button",{name:"Import connections",exact:true}).click();
+    const card=page.getByRole("region",{name:"Imported Remote connection"});
+    await card.getByText("Not tested",{exact:true}).waitFor();
+    assert.equal(await card.getByRole("checkbox",{name:"Enabled"}).isChecked(),false);
+    await card.getByRole("button",{name:"Test connection",exact:true}).click();
+    await card.getByText("Ready with 1 tool",{exact:true}).waitFor();
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });

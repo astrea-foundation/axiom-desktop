@@ -123,13 +123,23 @@ command = "documentation-mcp"
 args = []
 read_only_tools = ["lookup"]
 tool_timeout_secs = 300 # per-call absolute deadline; 1–86400 seconds
+
+[[mcp_servers]]
+name = "remote_docs"
+bearer_token_env = "REMOTE_DOCS_TOKEN" # required when auth = "bearer"; keep tokens out of TOML
+read_only_tools = ["search"]
+tool_timeout_secs = 300
+
+[mcp_servers.remote]
+url = "https://mcp.example.com/mcp" # HTTPS, or loopback HTTP for local development
+auth = "bearer"                      # none | bearer (CLI does not launch browser OAuth)
 ```
 
 Set `model` to an ID discovered by `axiomcli models` or use the model picker.
 Model availability, prices, context capacity and reasoning capabilities come
 from the authenticated catalog and are validated by the registered provider.
-MCP names are unique; local connections require nonempty commands. `read_only_tools` is
-an explicit trust decision about a user-configured executable; a server's own
+MCP names and sanitized namespaces are unique; local connections require nonempty commands, while remote CLI connections omit `command`/`args`, use HTTPS (or loopback HTTP), and support `auth = "none"` or `auth = "bearer"` with `bearer_token_env` (browser OAuth connections are managed in Axiom Desktop Settings). `axiomcli doctor` reports configured MCP server destinations, auth modes, and whether `bearer_token_env` variables are set without exposing values or making MCP network requests. `read_only_tools` is
+an explicit trust decision about a user-configured server; a server's own
 annotation cannot grant that classification. MCP initialization/discovery retain a
 30-second deadline. Tool calls default to five minutes and use the server's
 `tool_timeout_secs`, including any progress notifications; progress does not reset

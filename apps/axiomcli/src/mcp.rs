@@ -14,10 +14,13 @@ use std::{
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use axiom_acp_extension::McpAuthentication;
 use rmcp::{
     RoleClient, ServiceExt as _,
     model::{CallToolRequestParams, JsonObject, Tool as RemoteTool},
-    service::RunningService,
+    service::{
+        ClientInitializeError, RunningService, ServiceError, serve_client_with_lifecycle_and_ct,
+    },
     transport::TokioChildProcess,
 };
 use serde_json::Value;
@@ -34,7 +37,8 @@ use crate::{
 
 type McpService = RunningService<RoleClient, ()>;
 type OAuthManager = tokio::sync::Mutex<rmcp::transport::auth::AuthorizationManager>;
-type OAuthManagers = std::sync::Mutex<BTreeMap<String, std::sync::Weak<OAuthManager>>>;
+type OAuthManagerSlot = Arc<tokio::sync::Mutex<std::sync::Weak<OAuthManager>>>;
+type OAuthManagers = std::sync::Mutex<BTreeMap<String, OAuthManagerSlot>>;
 static OAUTH_MANAGERS: std::sync::OnceLock<OAuthManagers> = std::sync::OnceLock::new();
 
 #[derive(Clone)]
@@ -62,7 +66,7 @@ impl rmcp::transport::auth::CredentialStore for SharedOAuthStore {
                     "could not inspect refreshed MCP credentials".into(),
                 )
             })?;
-            if token.get("scope").is_none()
+            if token.get("scope").is_none_or(Value::is_null)
                 && let Some(previous) = self.0.load().await?
                 && previous.client_id == value.client_id
                 && previous.issuer == value.issuer
@@ -77,13 +81,67 @@ impl rmcp::transport::auth::CredentialStore for SharedOAuthStore {
     }
 }
 
-async fn connect_remote(config: &McpServerConfig) -> Result<ConnectedMcp> {
-    use axiom_acp_extension::McpAuthentication;
+fn oauth_manager_slot(identity: &str) -> OAuthManagerSlot {
+    let mut managers = OAUTH_MANAGERS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    managers.retain(|_, slot| slot.try_lock().map_or(true, |weak| weak.strong_count() > 0));
+    managers
+        .entry(identity.to_owned())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(std::sync::Weak::new())))
+        .clone()
+}
+
+async fn init_oauth_manager(
+    server_name: &str,
+    remote: &axiom_acp_extension::McpRemoteConnection,
+    credentials: &Arc<dyn rmcp::transport::auth::CredentialStore>,
+) -> Result<OAuthManager> {
+    let (mut manager, _) = crate::desktop_mcp::remote::auth_manager_with_challenge(remote).await?;
+    manager.set_credential_store(SharedOAuthStore(credentials.clone()));
+    match manager.initialize_from_store().await {
+        Ok(true) => Ok(tokio::sync::Mutex::new(manager)),
+        Ok(false) => Err(bounded_mcp_error(
+            server_name,
+            "MCP sign-in expired or changed; reconnect in Settings",
+        )),
+        Err(error) => Err(classify_auth_error(server_name, &error)),
+    }
+}
+
+async fn shared_oauth_manager(
+    config: &McpServerConfig,
+    remote: &axiom_acp_extension::McpRemoteConnection,
+) -> Result<Arc<OAuthManager>> {
+    let credentials = config
+        .oauth_credentials
+        .as_ref()
+        .ok_or_else(|| bounded_mcp_error(&config.name, "sign in to this service in Settings"))?;
+    let Some(identity) = &config.oauth_identity else {
+        return Ok(Arc::new(
+            init_oauth_manager(&config.name, remote, credentials).await?,
+        ));
+    };
+    let slot = oauth_manager_slot(identity);
+    let mut guard = slot.lock().await;
+    if let Some(shared) = guard.upgrade() {
+        return Ok(shared);
+    }
+    let shared = Arc::new(init_oauth_manager(&config.name, remote, credentials).await?);
+    *guard = Arc::downgrade(&shared);
+    Ok(shared)
+}
+
+async fn connect_remote(
+    config: &McpServerConfig,
+    cancellation: &CancellationToken,
+) -> Result<ConnectedMcp> {
     use rmcp::{
-        ClientLifecycleMode, ClientServiceExt,
+        ClientLifecycleMode,
         model::ProtocolVersion,
         transport::{
-            StreamableHttpClientTransport, auth::AuthClient,
+            StreamableHttpClientTransport,
             streamable_http_client::StreamableHttpClientTransportConfig,
         },
     };
@@ -98,39 +156,11 @@ async fn connect_remote(config: &McpServerConfig) -> Result<ConnectedMcp> {
     };
     let http = http::BoundedHttpClient(crate::desktop_mcp::remote::http_client()?);
     let service = if remote.auth == McpAuthentication::Oauth {
-        let credentials = config.oauth_credentials.as_ref().ok_or_else(|| {
-            bounded_mcp_error(&config.name, "sign in to this service in Settings")
-        })?;
-        let mut manager = crate::desktop_mcp::remote::auth_manager(remote).await?;
-        manager.set_credential_store(SharedOAuthStore(credentials.clone()));
-        if !manager.initialize_from_store().await.map_err(|_| {
-            bounded_mcp_error(
-                &config.name,
-                "MCP sign-in expired or changed; reconnect in Settings",
-            )
-        })? {
-            return Err(bounded_mcp_error(
-                &config.name,
-                "sign in to this service in Settings",
-            ));
-        }
-        let mut client = AuthClient::new(http, manager);
-        // Refresh tokens can rotate. All simultaneous turns for one saved grant
-        // share the SDK's mutex so they cannot race refresh or lose a new token.
-        if let Some(identity) = &config.oauth_identity {
-            let mut managers = OAUTH_MANAGERS
-                .get_or_init(Default::default)
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            managers.retain(|_, manager| manager.strong_count() > 0);
-            if let Some(shared) = managers.get(identity).and_then(std::sync::Weak::upgrade) {
-                client.auth_manager = shared;
-            } else {
-                managers.insert(identity.clone(), Arc::downgrade(&client.auth_manager));
-            }
-        }
+        let manager = shared_oauth_manager(config, remote).await?;
+        let client = http::SafeOAuthHttpClient::new(http, manager);
         let transport = StreamableHttpClientTransport::with_client(client, transport_config);
-        ().serve_with_lifecycle(transport, lifecycle).await
+        serve_client_with_lifecycle_and_ct((), transport, lifecycle, cancellation.child_token())
+            .await
     } else {
         if remote.auth == McpAuthentication::Bearer {
             let token = config
@@ -140,18 +170,488 @@ async fn connect_remote(config: &McpServerConfig) -> Result<ConnectedMcp> {
             transport_config = transport_config.auth_header(token);
         }
         let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-        ().serve_with_lifecycle(transport, lifecycle).await
+        serve_client_with_lifecycle_and_ct((), transport, lifecycle, cancellation.child_token())
+            .await
     }
-    .map_err(|_| {
-        bounded_mcp_error(
-            &config.name,
-            "cannot initialize the remote service; check its URL and sign-in in Settings",
-        )
+    .map_err(|error| {
+        let mapped = classify_initialize_error(&config.name, remote.auth, &error);
+        match mapped {
+            AxiomError::Protocol(msg) => {
+                AxiomError::Protocol(redact_environment_text(&msg, &config.env))
+            }
+            AxiomError::Config(msg) => {
+                AxiomError::Config(redact_environment_text(&msg, &config.env))
+            }
+            other => other,
+        }
     })?;
     Ok(ConnectedMcp {
         service,
         process_group: None,
     })
+}
+
+fn classify_auth_error(server_name: &str, error: &rmcp::transport::auth::AuthError) -> AxiomError {
+    use rmcp::transport::auth::AuthError;
+    match error {
+        AuthError::AuthorizationRequired | AuthError::TokenRefreshRejected(_) => bounded_mcp_error(
+            server_name,
+            "MCP sign-in expired or was revoked; reconnect in Settings",
+        ),
+        AuthError::InsufficientScope { required_scope, .. } => {
+            if required_scope.is_empty() {
+                bounded_mcp_error(
+                    server_name,
+                    "rejected access due to insufficient permissions (HTTP 403); reconnect in Settings",
+                )
+            } else {
+                bounded_mcp_error(
+                    server_name,
+                    format!(
+                        "rejected access due to insufficient permissions (HTTP 403, scope `{}`); reconnect in Settings",
+                        clean_and_truncate(required_scope, 128)
+                    ),
+                )
+            }
+        }
+        AuthError::TokenRefreshFailed(_) => bounded_mcp_error(
+            server_name,
+            "could not refresh MCP sign-in with the authorization server; check availability and retry",
+        ),
+        AuthError::CredentialStoreError(_) => AxiomError::Storage(
+            "MCP system credentials are unavailable or locked; unlock them or reconnect in Settings"
+                .into(),
+        ),
+        AuthError::AuthorizationServerMismatch { .. }
+        | AuthError::AuthorizationServerMissingIssuer { .. } => bounded_mcp_error(
+            server_name,
+            "MCP sign-in expired or changed; reconnect in Settings",
+        ),
+        AuthError::DiscoveryRequestFailed { .. } | AuthError::HttpError(_) => bounded_mcp_error(
+            server_name,
+            "could not reach the MCP authorization server; check availability and retry",
+        ),
+        AuthError::ProtectedResourceMetadataInvalid { .. }
+        | AuthError::AuthorizationServersUnavailable { .. }
+        | AuthError::MetadataError(_)
+        | AuthError::NoAuthorizationSupport => bounded_mcp_error(
+            server_name,
+            "could not validate the MCP service's OAuth metadata",
+        ),
+        _ => bounded_mcp_error(
+            server_name,
+            "MCP sign-in could not be validated; reconnect in Settings",
+        ),
+    }
+}
+
+fn auth_required_message(auth: McpAuthentication) -> &'static str {
+    match auth {
+        McpAuthentication::None => {
+            "requires authentication (HTTP 401); choose API token or browser sign-in in Settings"
+        }
+        McpAuthentication::Bearer => {
+            "rejected the API token (HTTP 401); update the API token in Settings"
+        }
+        McpAuthentication::Oauth => "rejected the OAuth sign-in (HTTP 401); reconnect in Settings",
+    }
+}
+
+fn insufficient_scope_message(auth: McpAuthentication, scope: Option<&str>) -> String {
+    match auth {
+        McpAuthentication::Oauth => match scope.filter(|s| !s.is_empty()) {
+            Some(scope) => format!(
+                "rejected access due to insufficient permissions (HTTP 403, scope `{}`); reconnect in Settings",
+                clean_and_truncate(scope, 128)
+            ),
+            None => {
+                "rejected access due to insufficient permissions (HTTP 403); reconnect in Settings"
+                    .into()
+            }
+        },
+        McpAuthentication::Bearer => {
+            "denied access (HTTP 403); check that the API token has the required permissions".into()
+        }
+        McpAuthentication::None => {
+            "requires authorization (HTTP 403); configure authentication in Settings".into()
+        }
+    }
+}
+
+fn classify_reqwest_error(server_name: &str, error: &reqwest::Error) -> AxiomError {
+    if error.is_timeout() {
+        bounded_mcp_error(
+            server_name,
+            "request to the remote service timed out; check service availability",
+        )
+    } else if error.is_connect() {
+        bounded_mcp_error(
+            server_name,
+            "could not connect to the remote service; check its URL and network availability",
+        )
+    } else if error.is_redirect() {
+        bounded_mcp_error(
+            server_name,
+            "redirect responses are not followed for remote MCP services",
+        )
+    } else {
+        bounded_mcp_error(
+            server_name,
+            "could not communicate with the remote service; check its URL and TLS configuration",
+        )
+    }
+}
+
+fn classify_streamable_http_error(
+    server_name: &str,
+    auth: McpAuthentication,
+    error: &rmcp::transport::streamable_http_client::StreamableHttpError<reqwest::Error>,
+) -> AxiomError {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    match error {
+        StreamableHttpError::AuthRequired(_) => {
+            bounded_mcp_error(server_name, auth_required_message(auth))
+        }
+        StreamableHttpError::InsufficientScope(scope) => bounded_mcp_error(
+            server_name,
+            insufficient_scope_message(auth, scope.required_scope.as_deref()),
+        ),
+        StreamableHttpError::Auth(auth_error) => classify_auth_error(server_name, auth_error),
+        StreamableHttpError::SessionExpired => bounded_mcp_error(
+            server_name,
+            "remote MCP session expired (HTTP 404); reconnect to start a new session",
+        ),
+        StreamableHttpError::HttpStatus(status) => {
+            if status.status == 429 {
+                bounded_mcp_error(
+                    server_name,
+                    "remote service returned HTTP 429 (rate limited); retry shortly",
+                )
+            } else {
+                bounded_mcp_error(
+                    server_name,
+                    format!(
+                        "remote service returned HTTP {}; check service availability",
+                        status.status
+                    ),
+                )
+            }
+        }
+        StreamableHttpError::ResponseBodyTooLarge { max_size } => bounded_mcp_error(
+            server_name,
+            format!("remote MCP response exceeded the {max_size}-byte limit"),
+        ),
+        StreamableHttpError::UnexpectedContentType(_) => bounded_mcp_error(
+            server_name,
+            "unexpected HTTP response content type; verify that this URL is a Streamable HTTP MCP endpoint",
+        ),
+        StreamableHttpError::ServerDoesNotSupportSse => bounded_mcp_error(
+            server_name,
+            "remote service does not support SSE streams on this endpoint",
+        ),
+        StreamableHttpError::UnexpectedServerResponse(detail) => {
+            let detail = detail.as_ref();
+            if detail.contains("redirect") {
+                bounded_mcp_error(
+                    server_name,
+                    "redirect responses are not followed for remote MCP services; configure the final endpoint URL",
+                )
+            } else if detail.contains("403") {
+                bounded_mcp_error(server_name, insufficient_scope_message(auth, None))
+            } else if detail.contains("HTTP ") {
+                bounded_mcp_error(
+                    server_name,
+                    format!(
+                        "remote service rejected the request ({}); verify the endpoint URL and protocol",
+                        clean_and_truncate(detail, 128)
+                    ),
+                )
+            } else {
+                bounded_mcp_error(
+                    server_name,
+                    "unexpected response from the remote MCP service; verify that the URL is a Streamable HTTP endpoint",
+                )
+            }
+        }
+        StreamableHttpError::Deserialize(_) => bounded_mcp_error(
+            server_name,
+            "remote service returned malformed JSON-RPC data",
+        ),
+        StreamableHttpError::Sse(_) => bounded_mcp_error(
+            server_name,
+            "remote service sent an invalid or oversized SSE event",
+        ),
+        StreamableHttpError::Client(reqwest_error) => {
+            classify_reqwest_error(server_name, reqwest_error)
+        }
+        StreamableHttpError::Io(io_error) => bounded_mcp_error(server_name, io_error),
+        StreamableHttpError::MissingSessionIdInResponse => bounded_mcp_error(
+            server_name,
+            "remote service did not return a required MCP session ID",
+        ),
+        StreamableHttpError::TransportChannelClosed => bounded_mcp_error(
+            server_name,
+            "remote MCP connection closed before a response arrived",
+        ),
+        StreamableHttpError::ReinitializationFailed(err) => bounded_mcp_error(
+            server_name,
+            format!(
+                "remote session re-initialization failed: {}",
+                clean_and_truncate(&err.message, 256)
+            ),
+        ),
+        StreamableHttpError::SessionRecoveryTimeout => {
+            bounded_mcp_error(server_name, "remote session recovery timed out")
+        }
+        StreamableHttpError::ControlRequestTimeout => {
+            bounded_mcp_error(server_name, "remote cancellation request timed out")
+        }
+        _ => bounded_mcp_error(server_name, error),
+    }
+}
+
+fn find_error_source<'a, T: std::error::Error + 'static>(
+    root: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a T> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(root);
+    while let Some(err) = current {
+        if let Some(typed) = err.downcast_ref::<T>() {
+            return Some(typed);
+        }
+        current = err.source();
+    }
+    None
+}
+
+fn classify_dynamic_transport_error(
+    server_name: &str,
+    auth: McpAuthentication,
+    error: &rmcp::transport::DynamicTransportError,
+) -> AxiomError {
+    use rmcp::transport::auth::AuthError;
+    use rmcp::transport::streamable_http_client::{
+        AuthRequiredError, HttpStatusError, InsufficientScopeError, StreamableHttpError,
+    };
+    let root: &(dyn std::error::Error + 'static) = error.error.as_ref();
+    if let Some(http_err) = find_error_source::<StreamableHttpError<reqwest::Error>>(root) {
+        return classify_streamable_http_error(server_name, auth, http_err);
+    }
+    if find_error_source::<AuthRequiredError>(root).is_some() {
+        return bounded_mcp_error(server_name, auth_required_message(auth));
+    }
+    if let Some(scope) = find_error_source::<InsufficientScopeError>(root) {
+        return bounded_mcp_error(
+            server_name,
+            insufficient_scope_message(auth, scope.required_scope.as_deref()),
+        );
+    }
+    if let Some(auth_err) = find_error_source::<AuthError>(root) {
+        return classify_auth_error(server_name, auth_err);
+    }
+    if let Some(status) = find_error_source::<HttpStatusError>(root) {
+        return bounded_mcp_error(
+            server_name,
+            if status.status == 429 {
+                "remote service returned HTTP 429 (rate limited); retry shortly".to_owned()
+            } else {
+                format!(
+                    "remote service returned HTTP {}; check service availability",
+                    status.status
+                )
+            },
+        );
+    }
+    if let Some(reqwest_err) = find_error_source::<reqwest::Error>(root) {
+        return classify_reqwest_error(server_name, reqwest_err);
+    }
+    bounded_mcp_error(
+        server_name,
+        "cannot initialize the remote service; check its URL and availability",
+    )
+}
+
+fn classify_initialize_error(
+    server_name: &str,
+    auth: McpAuthentication,
+    error: &ClientInitializeError,
+) -> AxiomError {
+    match error {
+        ClientInitializeError::Cancelled => AxiomError::Cancelled,
+        ClientInitializeError::TransportError { error, .. } => {
+            classify_dynamic_transport_error(server_name, auth, error)
+        }
+        ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+            if discover.is_authorization_required() {
+                classify_initialize_error(server_name, auth, discover)
+            } else {
+                classify_initialize_error(server_name, auth, fallback)
+            }
+        }
+        ClientInitializeError::NoCompatibleProtocolVersion { .. } => bounded_mcp_error(
+            server_name,
+            "remote service did not advertise a compatible MCP protocol version",
+        ),
+        ClientInitializeError::JsonRpcError(data) => bounded_mcp_error(
+            server_name,
+            format!(
+                "remote service rejected MCP initialization: {}",
+                clean_and_truncate(&data.message, 256)
+            ),
+        ),
+        ClientInitializeError::ConnectionClosed(_) => bounded_mcp_error(
+            server_name,
+            "remote connection closed before MCP initialization completed",
+        ),
+        _ => bounded_mcp_error(
+            server_name,
+            "cannot initialize the remote service; check its URL and sign-in in Settings",
+        ),
+    }
+}
+
+enum CallFailure {
+    Cancelled,
+    Timeout(AxiomError),
+    SessionExpired,
+    TransportClosed(AxiomError),
+    Other(AxiomError),
+}
+
+impl CallFailure {
+    fn into_axiom_error(self) -> AxiomError {
+        match self {
+            Self::Cancelled => AxiomError::Cancelled,
+            Self::Timeout(err) | Self::TransportClosed(err) | Self::Other(err) => err,
+            Self::SessionExpired => {
+                AxiomError::Protocol("remote MCP session expired (HTTP 404)".into())
+            }
+        }
+    }
+}
+
+fn classify_service_error(
+    server_name: &str,
+    remote_auth: Option<McpAuthentication>,
+    error: &ServiceError,
+) -> CallFailure {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    match error {
+        ServiceError::Cancelled { .. } => CallFailure::Cancelled,
+        ServiceError::Timeout { timeout } => {
+            CallFailure::Timeout(tool_timeout_error(server_name, *timeout))
+        }
+        ServiceError::TransportClosed => {
+            CallFailure::TransportClosed(bounded_mcp_error(server_name, "tool connection closed"))
+        }
+        ServiceError::TransportSend(dynamic) => {
+            if let Some(http_err) =
+                find_error_source::<StreamableHttpError<reqwest::Error>>(dynamic.error.as_ref())
+            {
+                if matches!(http_err, StreamableHttpError::SessionExpired) {
+                    return CallFailure::SessionExpired;
+                }
+                if matches!(http_err, StreamableHttpError::TransportChannelClosed) {
+                    return CallFailure::TransportClosed(classify_streamable_http_error(
+                        server_name,
+                        remote_auth.unwrap_or(McpAuthentication::None),
+                        http_err,
+                    ));
+                }
+                if let Some(auth) = remote_auth {
+                    return CallFailure::Other(classify_streamable_http_error(
+                        server_name,
+                        auth,
+                        http_err,
+                    ));
+                }
+            }
+            if let Some(auth) = remote_auth {
+                CallFailure::Other(classify_dynamic_transport_error(server_name, auth, dynamic))
+            } else {
+                CallFailure::Other(bounded_mcp_error(server_name, error))
+            }
+        }
+        ServiceError::McpError(data) => CallFailure::Other(bounded_mcp_error(
+            server_name,
+            clean_and_truncate(&data.message, 512),
+        )),
+        ServiceError::UnexpectedResponse => {
+            CallFailure::Other(bounded_mcp_error(server_name, "unsupported tool response"))
+        }
+        _ => CallFailure::Other(bounded_mcp_error(server_name, error)),
+    }
+}
+
+fn is_auth_failure_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("(http 401)")
+        || lower.contains("(http 403")
+        || lower.contains("insufficient permissions")
+        || lower.contains("sign in to this service")
+        || lower.contains("sign in to this mcp service")
+        || lower.contains("sign-in expired")
+        || lower.contains("api token is missing")
+        || lower.contains("save an api token")
+}
+
+pub(crate) fn classify_desktop_test_error(
+    config: &McpServerConfig,
+    error: &AxiomError,
+) -> (&'static str, String) {
+    let redacted = redact_text(&redact_environment_text(&error.to_string(), &config.env));
+    let status = if is_auth_failure_text(&redacted) {
+        "needs_auth"
+    } else {
+        "error"
+    };
+    let detail = match error {
+        AxiomError::Storage(_) => {
+            "System credential store is unavailable or locked. Unlock it or reconnect in Settings."
+                .to_owned()
+        }
+        AxiomError::Config(msg) => clean_and_truncate(
+            &redact_environment_text(msg, &config.env),
+            MAX_DESCRIPTION_BYTES,
+        ),
+        AxiomError::Protocol(_) | AxiomError::Tool(_) => clean_and_truncate(&redacted, 512),
+        _ => "Could not initialize this remote service. Check its URL, availability and sign-in."
+            .to_owned(),
+    };
+    (status, detail)
+}
+
+pub(crate) fn describe_turn_connect_error(
+    servers: &[McpServerConfig],
+    error: &AxiomError,
+    timed_out: bool,
+) -> String {
+    let any_remote = servers.iter().any(|server| server.remote.is_some());
+    let any_local = servers.iter().any(|server| server.remote.is_none());
+    if timed_out {
+        return match (any_remote, any_local) {
+            (true, false) => "Remote MCP server initialization timed out. Check service availability and sign-in in Settings.".into(),
+            (true, true) => "MCP server initialization timed out. Test the connections in Settings.".into(),
+            (false, _) => "Local MCP server initialization timed out. Test the connections in Settings.".into(),
+        };
+    }
+    if any_remote {
+        let mut message = error.to_string();
+        for server in servers {
+            message = redact_environment_text(&message, &server.env);
+        }
+        message = redact_text(&message);
+        if matches!(
+            error,
+            AxiomError::Storage(_) | AxiomError::Config(_) | AxiomError::Protocol(_)
+        ) {
+            return format!(
+                "{} Test or reconnect in Settings before retrying.",
+                clean_and_truncate(&message, 512)
+            );
+        }
+        return "Could not initialize the selected remote MCP servers. Test or reconnect them in Settings before retrying.".into();
+    }
+    "Could not initialize the selected local MCP servers. Test the connections in Settings before retrying.".into()
 }
 
 struct ConnectedMcp {
@@ -229,19 +729,27 @@ impl McpConnection {
         Ok((state.service.clone(), state.generation))
     }
 
+    async fn invalidate_if_current(&self, failed: &Arc<McpService>) {
+        let current = self.current().await;
+        if Arc::ptr_eq(&current.0, failed) {
+            current.0.cancellation_token().cancel();
+        }
+    }
+
     async fn healthy_service(
         &self,
         expected_name: &str,
         expected_schema: &Value,
+        cancellation: &CancellationToken,
     ) -> Result<(Arc<McpService>, u64)> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire) || cancellation.is_cancelled() {
             return Err(AxiomError::Cancelled);
         }
         let current = self.current().await;
         if !connection_closed(&current.0) {
             return self.verified_current(expected_name, expected_schema).await;
         }
-        self.reconnect_if_current(&current.0, expected_name, expected_schema)
+        self.reconnect_if_current(&current.0, expected_name, expected_schema, cancellation)
             .await
     }
 
@@ -250,9 +758,14 @@ impl McpConnection {
         failed: &Arc<McpService>,
         expected_name: &str,
         expected_schema: &Value,
+        cancellation: &CancellationToken,
     ) -> Result<(Arc<McpService>, u64)> {
-        let _guard = self.reconnect.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
+        let _guard = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+            guard = self.reconnect.lock() => guard,
+        };
+        if self.shutting_down.load(Ordering::Acquire) || cancellation.is_cancelled() {
             return Err(AxiomError::Cancelled);
         }
         let current = self.current().await;
@@ -260,16 +773,33 @@ impl McpConnection {
             return self.verified_current(expected_name, expected_schema).await;
         }
 
-        let connected = connect(&self.config, &self.process_groups).await?;
+        let connected = connect(&self.config, &self.process_groups, cancellation).await?;
         let service = Arc::new(connected.service);
-        let descriptors = discover_tools(&service, &self.config.name).await?;
-        verify_reconnected_tool(
+        let descriptors = match discover_tools(
+            &service,
+            &self.config.name,
+            self.config.remote.as_ref().map(|r| r.auth),
+            cancellation,
+        )
+        .await
+        {
+            Ok(descriptors) => descriptors,
+            Err(error) => {
+                service.cancellation_token().cancel();
+                return Err(error);
+            }
+        };
+        if let Err(error) = verify_reconnected_tool(
             &descriptors,
             &self.config.name,
             expected_name,
             expected_schema,
-        )?;
-        if self.shutting_down.load(Ordering::Acquire) {
+        ) {
+            service.cancellation_token().cancel();
+            return Err(error);
+        }
+        if self.shutting_down.load(Ordering::Acquire) || cancellation.is_cancelled() {
+            service.cancellation_token().cancel();
             return Err(AxiomError::Cancelled);
         }
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
@@ -304,49 +834,86 @@ pub async fn connect_tools(
     configs: &[McpServerConfig],
     max_output_bytes: usize,
 ) -> Result<Vec<Arc<dyn Tool>>> {
-    let mut adapters: Vec<Arc<dyn Tool>> = Vec::new();
-    let mut public_names = HashSet::new();
-    for config in configs {
-        validate_server_config(config)?;
-        let process_groups = crate::process_env::ProcessGroupRegistry::default();
-        let connected = connect(config, &process_groups).await?;
-        let descriptors = discover_tools(&connected.service, &config.name).await?;
-        let connection = Arc::new(McpConnection::new(
-            config.clone(),
-            connected,
-            process_groups,
-            descriptors.clone(),
-        ));
-        let mut secrets = config.env.clone();
-        collect_oauth_secrets(config, &mut secrets).await?;
+    connect_tools_cancellable(configs, max_output_bytes, &CancellationToken::new()).await
+}
 
-        for descriptor in descriptors.into_values() {
-            let public_name = format!(
-                "mcp__{}__{}",
-                sanitize_name(&config.name),
-                sanitize_name(&descriptor.remote_name)
-            );
-            if !public_names.insert(public_name.clone()) {
-                return Err(AxiomError::Protocol(format!(
-                    "duplicate MCP tool namespace `{public_name}`"
-                )));
+pub(crate) async fn connect_tools_cancellable(
+    configs: &[McpServerConfig],
+    max_output_bytes: usize,
+    cancellation: &CancellationToken,
+) -> Result<Vec<Arc<dyn Tool>>> {
+    let mut adapters: Vec<Arc<dyn Tool>> = Vec::new();
+    let mut connections: Vec<Arc<McpConnection>> = Vec::new();
+    let mut public_names = HashSet::new();
+    let outcome: Result<()> = async {
+        for config in configs {
+            if cancellation.is_cancelled() {
+                return Err(AxiomError::Cancelled);
             }
-            let trusted_read_only = config
-                .read_only_tools
-                .iter()
-                .any(|name| name == &descriptor.remote_name);
-            adapters.push(Arc::new(McpTool {
-                public_name,
-                remote_name: descriptor.remote_name,
-                server_name: config.name.clone(),
-                description: redact_environment_text(&descriptor.description, &secrets),
-                schema: descriptor.schema,
-                trusted_read_only,
-                connection: connection.clone(),
-                max_output_bytes: max_output_bytes.max(MIN_OUTPUT_BYTES),
-                tool_timeout: Duration::from_secs(config.tool_timeout_secs),
-            }));
+            validate_server_config(config)?;
+            let process_groups = crate::process_env::ProcessGroupRegistry::default();
+            let connected = connect(config, &process_groups, cancellation).await?;
+            let descriptors = match discover_tools(
+                &connected.service,
+                &config.name,
+                config.remote.as_ref().map(|r| r.auth),
+                cancellation,
+            )
+            .await
+            {
+                Ok(descriptors) => descriptors,
+                Err(error) => {
+                    connected.service.cancellation_token().cancel();
+                    drop(connected.process_group);
+                    return Err(error);
+                }
+            };
+            let connection = Arc::new(McpConnection::new(
+                config.clone(),
+                connected,
+                process_groups,
+                descriptors.clone(),
+            ));
+            connections.push(connection.clone());
+            let mut secrets = config.env.clone();
+            collect_oauth_secrets(config, &mut secrets).await?;
+
+            for descriptor in descriptors.into_values() {
+                let public_name = format!(
+                    "mcp__{}__{}",
+                    sanitize_name(&config.name),
+                    sanitize_name(&descriptor.remote_name)
+                );
+                if !public_names.insert(public_name.clone()) {
+                    return Err(AxiomError::Protocol(format!(
+                        "duplicate MCP tool namespace `{public_name}`"
+                    )));
+                }
+                let trusted_read_only = config
+                    .read_only_tools
+                    .iter()
+                    .any(|name| name == &descriptor.remote_name);
+                adapters.push(Arc::new(McpTool {
+                    public_name,
+                    remote_name: descriptor.remote_name,
+                    server_name: config.name.clone(),
+                    description: redact_environment_text(&descriptor.description, &secrets),
+                    schema: descriptor.schema,
+                    trusted_read_only,
+                    connection: connection.clone(),
+                    max_output_bytes: max_output_bytes.max(MIN_OUTPUT_BYTES),
+                    tool_timeout: Duration::from_secs(config.tool_timeout_secs),
+                }));
+            }
         }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = outcome {
+        for connection in connections {
+            connection.shutdown().await;
+        }
+        return Err(error);
     }
     Ok(adapters)
 }
@@ -354,11 +921,19 @@ pub async fn connect_tools(
 async fn connect(
     config: &McpServerConfig,
     process_groups: &crate::process_env::ProcessGroupRegistry,
+    cancellation: &CancellationToken,
 ) -> Result<ConnectedMcp> {
+    if cancellation.is_cancelled() {
+        return Err(AxiomError::Cancelled);
+    }
     if config.remote.is_some() {
-        return tokio::time::timeout(MCP_REQUEST_TIMEOUT, connect_remote(config))
-            .await
-            .map_err(|_| bounded_mcp_error(&config.name, "remote initialization timed out"))?;
+        return tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(AxiomError::Cancelled),
+            result = tokio::time::timeout(MCP_REQUEST_TIMEOUT, connect_remote(config, cancellation)) => {
+                result.map_err(|_| bounded_mcp_error(&config.name, "remote initialization timed out"))?
+            }
+        };
     }
     let mut command = configured_command(config)?;
     crate::process_env::apply_sanitized_environment(&mut command);
@@ -380,10 +955,16 @@ async fn connect(
     // initialization timeout, reconnect replacement, and ACP EOF therefore
     // all terminate the MCP server's complete process group.
     let process_group = process_groups.register(transport.id());
-    let service = tokio::time::timeout(MCP_REQUEST_TIMEOUT, ().serve(transport))
-        .await
-        .map_err(|_| bounded_mcp_error(&config.name, "initialization timed out"))?
-        .map_err(|error| bounded_mcp_error(&config.name, error))?;
+    let service = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+        result = tokio::time::timeout(
+            MCP_REQUEST_TIMEOUT,
+            ().serve_with_ct(transport, cancellation.child_token()),
+        ) => result
+            .map_err(|_| bounded_mcp_error(&config.name, "initialization timed out"))?
+            .map_err(|error| bounded_mcp_error(&config.name, error))?,
+    };
     Ok(ConnectedMcp {
         service,
         process_group: Some(process_group),
@@ -498,39 +1079,45 @@ fn cmd_literal(value: &str) -> Result<String> {
 async fn discover_tools(
     service: &McpService,
     server_name: &str,
+    remote_auth: Option<McpAuthentication>,
+    cancellation: &CancellationToken,
 ) -> Result<BTreeMap<String, ToolDescriptor>> {
-    let tools = tokio::time::timeout(MCP_REQUEST_TIMEOUT, async {
-        let mut tools = Vec::new();
-        let mut cursor = None;
-        let mut seen = HashSet::new();
-        loop {
-            let page = service
-                .list_tools(Some(
-                    rmcp::model::PaginatedRequestParams::default().with_cursor(cursor),
-                ))
-                .await
-                .map_err(|error| bounded_mcp_error(server_name, error))?;
-            if tools.len() + page.tools.len() > 512 {
-                return Err(bounded_mcp_error(
-                    server_name,
-                    "discovery exceeds 512 tools",
-                ));
+    let tools = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+        result = tokio::time::timeout(MCP_REQUEST_TIMEOUT, async {
+            let mut tools = Vec::new();
+            let mut cursor = None;
+            let mut seen = HashSet::new();
+            loop {
+                let page = service
+                    .list_tools(Some(
+                        rmcp::model::PaginatedRequestParams::default().with_cursor(cursor),
+                    ))
+                    .await
+                    .map_err(|error| {
+                        classify_service_error(server_name, remote_auth, &error).into_axiom_error()
+                    })?;
+                if tools.len() + page.tools.len() > 512 {
+                    return Err(bounded_mcp_error(
+                        server_name,
+                        "discovery exceeds 512 tools",
+                    ));
+                }
+                tools.extend(page.tools);
+                let Some(next) = page.next_cursor else {
+                    return Ok(tools);
+                };
+                if next.len() > 4096 || seen.len() >= 512 || !seen.insert(next.clone()) {
+                    return Err(bounded_mcp_error(
+                        server_name,
+                        "invalid or excessive tool discovery pagination",
+                    ));
+                }
+                cursor = Some(next);
             }
-            tools.extend(page.tools);
-            let Some(next) = page.next_cursor else {
-                return Ok(tools);
-            };
-            if next.len() > 4096 || seen.len() >= 512 || !seen.insert(next.clone()) {
-                return Err(bounded_mcp_error(
-                    server_name,
-                    "invalid or excessive tool discovery pagination",
-                ));
-            }
-            cursor = Some(next);
-        }
-    })
-    .await
-    .map_err(|_| bounded_mcp_error(server_name, "tool discovery timed out"))??;
+        }) => result.map_err(|_| bounded_mcp_error(server_name, "tool discovery timed out"))??,
+    };
     let mut descriptors = BTreeMap::new();
     for tool in tools {
         let descriptor = normalize_descriptor(server_name, tool)?;
@@ -626,7 +1213,8 @@ fn validate_server_config(config: &McpServerConfig) -> Result<()> {
     Ok(())
 }
 
-fn sanitize_name(input: &str) -> String {
+#[must_use]
+pub fn sanitize_name(input: &str) -> String {
     input
         .chars()
         .map(|character| {
@@ -724,91 +1312,118 @@ impl Tool for McpTool {
         }
         let mut secrets = self.connection.config.env.clone();
         collect_oauth_secrets(&self.connection.config, &mut secrets).await?;
+        let remote_auth = self.connection.config.remote.as_ref().map(|r| r.auth);
         let outcome = async {
-        let arguments: JsonObject = arguments
-            .as_object()
-            .cloned()
-            .ok_or_else(|| AxiomError::Tool("MCP arguments must be an object".into()))?;
-        let (mut service, mut generation) = self
-            .connection
-            .healthy_service(&self.remote_name, &self.schema)
-            .await?;
-        let request = || {
-            CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments.clone())
-        };
+            let arguments: JsonObject = arguments
+                .as_object()
+                .cloned()
+                .ok_or_else(|| AxiomError::Tool("MCP arguments must be an object".into()))?;
+            // The configured deadline belongs to the logical call. A reconnect,
+            // schema check or safe retry must fit inside the original budget.
+            let deadline = tokio::time::Instant::now() + self.tool_timeout;
+            let timed_out = |_| tool_timeout_error(&self.server_name, self.tool_timeout);
+            let (mut service, mut generation) = tokio::time::timeout_at(
+                deadline,
+                self.connection.healthy_service(&self.remote_name, &self.schema, &cancellation),
+            ).await.map_err(timed_out)??;
+            let request = || {
+                CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments.clone())
+            };
 
-        let first = call_with_limits(
-            &service,
-            request(),
-            &cancellation,
-            &self.server_name,
-            self.tool_timeout,
-        )
-        .await;
-        let result = match first {
-            Ok(result) => result,
-            Err(_error) if cancellation.is_cancelled() => return Err(AxiomError::Cancelled),
-            // Deadline expiry has an unknown outcome even if the connection
-            // also closed. It is never eligible for the read-only reconnect retry.
-            Err(error @ AxiomError::Tool(_)) => return Err(error),
-            Err(_error) if connection_closed(&service) && self.trusted_read_only => {
-                (service, generation) = self
-                    .connection
-                    .reconnect_if_current(&service, &self.remote_name, &self.schema)
-                    .await?;
-                call_with_limits(
-                    &service,
-                    request(),
-                    &cancellation,
-                    &self.server_name,
-                    self.tool_timeout,
-                )
-                .await
-                .map_err(|retry_error| {
-                    bounded_mcp_error(
+            let first = call_with_limits(
+                &service,
+                request(),
+                &cancellation,
+                &self.server_name,
+                remote_auth,
+                self.tool_timeout,
+                deadline,
+            ).await;
+            let result = match first {
+                Ok(result) => result,
+                Err(CallFailure::Cancelled) => return Err(AxiomError::Cancelled),
+                Err(_) if cancellation.is_cancelled() => return Err(AxiomError::Cancelled),
+                // Expiry of the call deadline leaves an unknown outcome. Never
+                // retry it, even if the connection also closed.
+                Err(CallFailure::Timeout(error)) => return Err(error),
+                Err(error) if matches!(error, CallFailure::SessionExpired) || connection_closed(&service) => {
+                    let expired = matches!(error, CallFailure::SessionExpired);
+                    if expired {
+                        self.connection.invalidate_if_current(&service).await;
+                    }
+                    if !self.trusted_read_only {
+                        let cause = if expired {
+                            "remote session expired (HTTP 404)".to_owned()
+                        } else {
+                            format!("connection closed: {}", error.into_axiom_error())
+                        };
+                        return Err(bounded_mcp_error(
+                            &self.server_name,
+                            format!(
+                                "{cause} during side-effecting tool `{}`; outcome is unknown and the call was not retried; the next call will start a new session",
+                                self.remote_name
+                            ),
+                        ));
+                    }
+                    (service, generation) = tokio::time::timeout_at(
+                        deadline,
+                        self.connection.reconnect_if_current(
+                            &service,
+                            &self.remote_name,
+                            &self.schema,
+                            &cancellation,
+                        ),
+                    ).await.map_err(timed_out)??;
+                    let retry = call_with_limits(
+                        &service,
+                        request(),
+                        &cancellation,
                         &self.server_name,
-                        format!("read-only retry failed after reconnect: {retry_error}"),
-                    )
-                })?
-            }
-            Err(error) if connection_closed(&service) => {
-                return Err(bounded_mcp_error(
-                    &self.server_name,
-                    format!(
-                        "connection closed during side-effecting tool `{}`; outcome is unknown and the call was not retried: {error}",
-                        self.remote_name
-                    ),
-                ));
-            }
-            Err(error) => return Err(error),
-        };
+                        remote_auth,
+                        self.tool_timeout,
+                        deadline,
+                    ).await;
+                    if matches!(retry, Err(CallFailure::SessionExpired)) {
+                        self.connection.invalidate_if_current(&service).await;
+                    }
+                    retry.map_err(|retry_error| match retry_error {
+                        CallFailure::Cancelled => AxiomError::Cancelled,
+                        other => bounded_mcp_error(
+                            &self.server_name,
+                            format!("read-only retry failed after reconnect: {}", other.into_axiom_error()),
+                        ),
+                    })?
+                }
+                Err(error) => return Err(error.into_axiom_error()),
+            };
 
-        let success = result.is_error != Some(true);
-        let envelope = serde_json::json!({
-            "server": self.server_name,
-            "tool": self.remote_name,
-            "connection_generation": generation,
-            "content_trust": "untrusted MCP result",
-            "result": result,
-        });
-        // OAuth tokens are secrets injected for this server, like its environment.
-        let mut secrets = self.connection.config.env.clone();
-        collect_oauth_secrets(&self.connection.config, &mut secrets).await?;
-        let serialized = serialize_result_content(&envelope, &secrets)?;
-        let (content, truncated) = truncate(&serialized, self.max_output_bytes);
-        Ok(ToolResult {
-            images: Vec::new(),
-            content,
-            success,
-            truncated,
-            changed_paths: Vec::new(),
-            diff: None,
-            file_diffs: Vec::new(),
-            background: None,
-            events: Vec::new(),
-            questions: None,
-        })
-        }.await;
+            let success = result.is_error != Some(true);
+            let envelope = serde_json::json!({
+                "server": self.server_name,
+                "tool": self.remote_name,
+                "connection_generation": generation,
+                "content_trust": "untrusted MCP result",
+                "result": result,
+            });
+            // Extend the pre-call secret map so both pre-refresh and refreshed
+            // OAuth tokens are redacted from the response.
+            collect_oauth_secrets(&self.connection.config, &mut secrets).await?;
+            let serialized = serialize_result_content(&envelope, &secrets)?;
+            let (content, truncated) = truncate(&serialized, self.max_output_bytes);
+            Ok(ToolResult {
+                images: Vec::new(),
+                content,
+                success,
+                truncated,
+                changed_paths: Vec::new(),
+                diff: None,
+                file_diffs: Vec::new(),
+                background: None,
+                events: Vec::new(),
+                questions: None,
+            })
+        }
+        .await;
         if matches!(outcome, Err(AxiomError::Cancelled)) {
             return outcome;
         }
@@ -883,30 +1498,54 @@ pub(crate) fn redact_environment_text(text: &str, env: &BTreeMap<String, String>
     text
 }
 
+fn tool_timeout_error(server_name: &str, timeout: Duration) -> AxiomError {
+    AxiomError::Tool(format!(
+        "MCP server `{server_name}`: tool call timed out after {} seconds; increase this server's tool_timeout_secs for longer operations",
+        timeout.as_secs()
+    ))
+}
+
 async fn call_with_limits(
     service: &McpService,
     request: CallToolRequestParams,
     cancellation: &CancellationToken,
     server_name: &str,
+    remote_auth: Option<McpAuthentication>,
     timeout: Duration,
-) -> Result<rmcp::model::CallToolResult> {
+    deadline: tokio::time::Instant,
+) -> std::result::Result<rmcp::model::CallToolResult, CallFailure> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(CallFailure::Timeout(tool_timeout_error(
+            server_name,
+            timeout,
+        )));
+    }
     let mut handle = tokio::select! {
         biased;
-        () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
-        result = service.peer().send_cancellable_request(
-            rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(request)),
-            rmcp::service::PeerRequestOptions::no_options(),
-        ) => result.map_err(|error| bounded_mcp_error(server_name, error))?,
+        () = cancellation.cancelled() => return Err(CallFailure::Cancelled),
+        result = tokio::time::timeout_at(
+            deadline,
+            service.peer().send_cancellable_request(
+                rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(request)),
+                rmcp::service::PeerRequestOptions::no_options(),
+            ),
+        ) => match result {
+            Ok(Ok(handle)) => handle,
+            Ok(Err(error)) => return Err(classify_service_error(server_name, remote_auth, &error)),
+            Err(_) => {
+                return Err(CallFailure::Timeout(tool_timeout_error(server_name, timeout)));
+            }
+        },
     };
     let result = tokio::select! {
         biased;
-        () = cancellation.cancelled() => Err(AxiomError::Cancelled),
-        result = tokio::time::timeout(timeout, &mut handle.rx) => match result {
+        () = cancellation.cancelled() => Err(CallFailure::Cancelled),
+        result = tokio::time::timeout_at(deadline, &mut handle.rx) => match result {
             Ok(Ok(Ok(rmcp::model::ServerResult::CallToolResult(result)))) => return Ok(result),
-            Ok(Ok(Ok(_))) => return Err(bounded_mcp_error(server_name, "unsupported tool response")),
-            Ok(Ok(Err(error))) => return Err(bounded_mcp_error(server_name, error)),
-            Ok(Err(_)) => return Err(bounded_mcp_error(server_name, "tool connection closed")),
-            Err(_) => Err(AxiomError::Tool(format!("MCP server `{server_name}`: tool call timed out after {} seconds; increase this server's tool_timeout_secs for longer operations", timeout.as_secs()))),
+            Ok(Ok(Ok(_))) => return Err(CallFailure::Other(bounded_mcp_error(server_name, "unsupported tool response"))),
+            Ok(Ok(Err(error))) => return Err(classify_service_error(server_name, remote_auth, &error)),
+            Ok(Err(_)) => return Err(CallFailure::TransportClosed(bounded_mcp_error(server_name, "tool connection closed"))),
+            Err(_) => Err(CallFailure::Timeout(tool_timeout_error(server_name, timeout))),
         },
     };
     // Notify the server instead of merely abandoning the local future. A

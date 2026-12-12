@@ -227,6 +227,7 @@ fn config(mode: &str, state: Option<&Path>, read_only: bool) -> McpServerConfig 
         remote: None,
         oauth_credentials: None,
         oauth_identity: None,
+        bearer_token_env: None,
         env: std::collections::BTreeMap::default(),
         name: "Blossom Fixture".into(),
         command: "env".into(),

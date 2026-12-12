@@ -5612,6 +5612,29 @@ test("MCP selection under Agent applies only to that thread with Agent off", asy
   } finally { await page.close(); }
 });
 
+test("MCP settings shortcut saves the thread selection and returns focus to Agent", async () => {
+  const { page, errors } = await openApp();
+  try {
+    await page.evaluate(() => (window as any).__deletionTest.enableMcp());
+    await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+    const agent = page.getByRole("button", { name: "Agent", exact: true });
+    await agent.click();
+    const dialog = page.getByRole("dialog", { name: "Agent settings" });
+    await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).check();
+    await dialog.getByRole("button", { name: "Manage connections" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const settings = page.getByRole("region", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Add connection" }).waitFor();
+    assert.deepEqual(await page.evaluate(async () =>
+      (await (window as any).axiomDesktop.agent.desktopMcp({ threadId: "old-thread", action: { kind: "list" } })).selectedTools,
+    ), ["mcp__fixture__echo"]);
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.hasAttribute("data-agent-toggle"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("MCP settings add and test a local server without displaying saved secrets", async () => {
   const { page, errors } = await openApp();
   try {

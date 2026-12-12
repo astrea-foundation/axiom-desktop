@@ -365,7 +365,14 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
     () => {
       if (!open || !hasDetails || !rawDetails || sources) return "";
       if (failedProcess) return processFailureDetail(tool, t);
-      return safeDetail({ input: tool.input, output: tool.content.map(c=>imageBlock(c) ? {type:"image",mimeType:"image/png"} : c), locations: tool.locations }, t("tool.truncated"));
+      return safeDetail(
+        {
+          input: tool.input,
+          output: tool.content.map(c => imageBlock(c) ? { type: "image", mimeType: "image/png" } : c),
+          ...(tool.locations.length ? { locations: tool.locations } : {}),
+        },
+        t("tool.truncated"),
+      );
     },
     [tool, open, hasDetails, rawDetails, sources, failedProcess, t],
   );

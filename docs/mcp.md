@@ -19,9 +19,7 @@ destination before connecting, with this notice:
 > attest how this service processes or stores that data.
 
 Choose **Sign in with browser**, **API token**, or **No authentication**.
-Browser sign-in opens the service's OAuth authorization page and completes in
-the native client through a loopback callback, with PKCE, state and issuer
-validation. It expires after three minutes and can be cancelled in Settings.
+Browser sign-in discovers OAuth metadata (including RFC 9728 `WWW-Authenticate` `resource_metadata` challenges and scopes), opens the service's OAuth authorization page, and completes in the native client through a loopback callback with PKCE, state, and issuer validation. Discovered OAuth endpoints must satisfy HTTPS and address-safety rules (with loopback HTTP permitted only when connecting to a loopback MCP endpoint). It expires after three minutes and can be cancelled in Settings.
 Advanced sign-in settings accept an existing public client ID or an HTTPS
 Client ID Metadata Document URL. Otherwise Axiom uses dynamic registration
 when the service supports it. A service without compatible client registration
@@ -78,8 +76,11 @@ Review the destinations and commands, enable trusted connections and test them.
 **Test connection** establishes MCP and discovers tools without invoking a tool.
 A successful card shows **Ready** and the tool count; this describes readiness,
 not attestation or an always-open network connection. Failures appear on the
-connection card. Testing and turn initialization have a 30-second overall
-deadline; credential-store waits are bounded to five seconds.
+connection card and distinguish authentication issues (`401`/`403`, missing or
+revoked sign-in) from unreachable endpoints, disallowed redirects, HTTP `429`/5xx
+failures, unsupported transports, and 30-second initialization timeouts without
+exposing saved tokens or raw server bodies. Testing and turn initialization have a
+30-second overall deadline; credential-store waits are bounded to five seconds.
 
 An account supports up to 32 connections, 512 discovered tools and 4 MiB of
 configuration; a conversation can select up to 256 tools. New credentials use
@@ -120,10 +121,15 @@ service received or completed an action.
 Connections start for discovery, sign-in or a turn using selected tools. Local
 server processes belong to the turn and are closed with their descendants on
 completion, errors, Stop or sidecar shutdown. Remote requests are cancelled
-through the SDK's protocol-specific lifecycle. Deadlines default to five minutes.
-A timed-out or ambiguously interrupted side-effecting call is never replayed;
-HTTP session-expiration recovery and HTTP POST retries are disabled. Server
-annotations do not establish read-only authority.
+through the SDK's protocol-specific lifecycle. A tool call has a single deadline
+(default five minutes) covering connection recovery, schema checks and retries.
+The HTTP client disables automatic retries. An explicit OAuth challenge (HTTP
+401) can trigger one refresh and one request with a new access token. A timeout
+or ambiguous interruption never triggers a replay of a side-effecting call.
+An expired session (HTTP 404) is retired. A side-effecting call reports an
+unknown outcome and the next call starts a fresh session. A tool explicitly
+configured as read-only may reconnect, verify its schema and retry once.
+Server annotations do not establish read-only authority.
 
 Changes require idle native work; conversation settings also require an empty
 message queue. Queued messages capture an account-wide MCP revision. Changed

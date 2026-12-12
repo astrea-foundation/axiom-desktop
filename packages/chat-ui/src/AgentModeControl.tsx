@@ -14,6 +14,7 @@ export interface AgentControlOptions {
   mcpServers?: DesktopMcpServer[];
   mcpError?: string;
   disabledReason?: string;
+  onManageMcp?: () => void;
   onApply(selection: AgentSelection): Promise<void>;
   onChooseDirectory(current?: string): Promise<string | null>;
 }

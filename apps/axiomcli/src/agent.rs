@@ -3266,21 +3266,50 @@ impl TurnRunner for AgentEngine {
         cancellation: CancellationToken,
     ) -> Result<()> {
         let extra = if let Some(mcp) = &context.mcp {
-            let discovered = tokio::select! {
+            let discovered = match tokio::select! {
                 () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
-                result = tokio::time::timeout(Duration::from_secs(30), crate::mcp::connect_tools(&mcp.servers, self.limits.max_tool_output_bytes)) => result.map_err(|_| AxiomError::Tool("Local MCP server initialization timed out. Test the connections in Settings.".into()))?.map_err(|_| AxiomError::Tool("Could not initialize the selected local MCP servers. Test the connections in Settings before retrying.".into()))?,
+                result = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    crate::mcp::connect_tools_cancellable(
+                        &mcp.servers,
+                        self.limits.max_tool_output_bytes,
+                        &cancellation,
+                    ),
+                ) => result,
+            } {
+                Ok(Ok(tools)) => tools,
+                Ok(Err(AxiomError::Cancelled)) => return Err(AxiomError::Cancelled),
+                Ok(Err(error)) => {
+                    return Err(AxiomError::Tool(crate::mcp::describe_turn_connect_error(
+                        &mcp.servers,
+                        &error,
+                        false,
+                    )));
+                }
+                Err(_elapsed) => {
+                    return Err(AxiomError::Tool(crate::mcp::describe_turn_connect_error(
+                        &mcp.servers,
+                        &AxiomError::Cancelled,
+                        true,
+                    )));
+                }
             };
-            let selected: Vec<_> = discovered
-                .into_iter()
-                .filter(|tool| mcp.tools.contains(tool.name()))
-                .collect();
+            let mut selected = Vec::new();
+            let mut unselected = Vec::new();
+            for tool in discovered {
+                if mcp.tools.contains(tool.name()) {
+                    selected.push(tool);
+                } else {
+                    unselected.push(tool);
+                }
+            }
             if selected.len() != mcp.tools.len()
                 || selected.iter().any(|tool| {
                     mcp.schemas.get(tool.name())
                         != Some(&crate::desktop_mcp::schema_hash(&tool.parameters()))
                 })
             {
-                for tool in selected {
+                for tool in selected.into_iter().chain(unselected) {
                     tool.shutdown().await;
                 }
                 return Err(AxiomError::Tool("MCP tool discovery changed. Test the connection and review this thread's selection.".into()));

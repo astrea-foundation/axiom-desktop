@@ -123,6 +123,12 @@ export function App() {
   const catalog = useModelCatalog(agentState, navigation, setUiError);
   const { models, unavailableModels, modelId, effectiveReasoningEffort, modelCatalogError, modelStatusLabel, updateSettings } = catalog;
   const closeAccountScreen = useCallback(() => setAccountScreen(null), []);
+  const openMcpSettings = useCallback(() => {
+    // The Agent dialog has closed and returned focus to its trigger.
+    accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSettingsCategory("mcp");
+    setAccountScreen("settings");
+  }, []);
   useEffect(() => {
     if (accountScreenOpen) return;
     const opener = accountScreenReturnFocus.current;
@@ -140,6 +146,9 @@ export function App() {
     threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming,
     ensureThreadLoaded, loadThread, showWelcome, reviseMessage, continueReply, submitDraft, stopStream, deleteThread, deleteAllThreads,
     messageQueue, threadLoads } = conversations;
+  const agentControlWithMcp = typeof window.axiomDesktop?.agent.desktopMcp === "function"
+    ? { ...agentControl, onManageMcp: openMcpSettings }
+    : agentControl;
   const selectedModel = modelId || models[0]?.id;
   const preparation = threadPreparation?.accountId === billingAccountId
     && threadPreparation?.runtimeId === agentState.runtimeInstanceId
@@ -743,7 +752,7 @@ export function App() {
                 onContinue={!isStreaming && activeThreadId && agentState.account?.state === "valid" ? continueReply : undefined}
                 usageNotice={chatLimitNotice ?? usageNotice}
                 onUpgrade={openPlansFromLimit}
-                agentControl={agentControl}
+                agentControl={agentControlWithMcp}
                 queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
@@ -799,7 +808,7 @@ export function App() {
                 savedMessages={<MessageQueue messages={messageQueue.preparations(billingAccountId)} paused canSend={agentState.connected && !draft.trim()}
                   onSendNow={(id) => void reviewPreparation(id)} onRemove={(id) => messageQueue?.remove(id)} />}
                 usageNotice={chatLimitNotice ?? usageNotice}
-                agentControl={agentControl}
+                agentControl={agentControlWithMcp}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
                 onWebToggle={webAccess.toggle}
