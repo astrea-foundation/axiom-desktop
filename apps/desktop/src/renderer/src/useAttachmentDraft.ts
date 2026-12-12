@@ -1,6 +1,6 @@
-import { AttachmentDraftWrites } from "./attachmentDraftWrites";
+import { AttachmentDraftConflict, AttachmentDraftWrites } from "./attachmentDraftWrites";
 import { registerUpdateFlush, updateRestartPending } from "./updateFlush";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_ATTACHMENTS, validatePrompt, type PromptAttachment } from "@axiom/axiom-acp-client/attachments";
 import { readAttachment } from "./attachments";
 import { localPayloads } from "./localPayloads";
@@ -14,7 +14,9 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
   const context = JSON.stringify([scope, connectionRevision]);
   const current = useRef({ account, connectionRevision, context, report });
   current.current = { account, connectionRevision, context, report };
-  const drafts = useRef(new Map<string, PromptAttachment[]>());
+  // A reconnect can select a different native store for the same account.
+  // Only unsaved edits survive the connection change, in the write queue.
+  const drafts = useMemo(() => new Map<string, PromptAttachment[]>(), [connectionRevision]);
   const reads = useRef(new Map<string, Promise<void>>());
   const processing = useRef(new Map<string, Promise<void>>());
   const queued = useRef(new Map<string, number>());
@@ -38,33 +40,43 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
   }), []);
 
   const load = useCallback((): Promise<void> => {
-    if (drafts.current.has(scope)) return Promise.resolve();
+    if (drafts.has(scope)) return Promise.resolve();
     const existing = reads.current.get(context);
     if (existing) return existing;
-    const read = localPayloads.get(account, id).then(payload => {
+    const read = writes.current!.retry(account, id).then(() => {
+      if (!currentOwner()) return;
+      return localPayloads.get(account, id);
+    }).then(payload => {
       if (!currentOwner()) return;
       const attachments = payload?.attachments ?? [];
       validatePrompt("", attachments, true);
-      drafts.current.set(scope, attachments);
+      drafts.set(scope, attachments);
+      changed(value => value + 1);
+    }).catch(error => {
+      if (!(error instanceof AttachmentDraftConflict)) throw error;
+      if (!currentOwner()) return;
+      drafts.set(scope, error.attachments);
+      warn(error.message);
       changed(value => value + 1);
     }).finally(() => { reads.current.delete(context); });
     reads.current.set(context, read);
     return read;
-  }, [account, context, currentOwner, id, scope]);
+  }, [account, context, currentOwner, drafts, id, scope, warn]);
 
   useEffect(() => {
-    void writes.current!.retry(account, id).catch(() => warn(saveError));
     void load().catch(() => warn(loadError));
-  }, [account, id, load, warn]);
+  }, [load, warn]);
 
   const replace = (attachments: PromptAttachment[]) => {
-    drafts.current.set(scope, attachments);
+    const previous = drafts.get(scope);
+    drafts.set(scope, attachments);
     versions.current.set(scope, (versions.current.get(scope) ?? 0) + 1);
     changed(value => value + 1);
-    void writes.current!.write(account, id, attachments).catch(() => warn(saveError));
+    void writes.current!.write(account, id, attachments, previous).catch(error =>
+      warn(error instanceof AttachmentDraftConflict ? error.message : saveError));
   };
   const setAttachments = (attachments: PromptAttachment[]) => {
-    if (updateRestartPending() || !currentOwner() || !drafts.current.has(scope)) return;
+    if (updateRestartPending() || !currentOwner() || !drafts.has(scope)) return;
     replace(attachments);
   };
   const addFiles = async (files: File[]) => {
@@ -79,7 +91,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
       try { await load(); }
       catch { throw new Error(loadError); }
       if (!currentOwner()) return;
-      const saved = drafts.current.get(scope);
+      const saved = drafts.get(scope);
       if (!saved) return;
       if (saved.length + files.length > MAX_ATTACHMENTS) { warn("Attach at most 10 files per message."); return; }
       const added: PromptAttachment[] = [];
@@ -87,7 +99,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
         added.push(await readAttachment(file));
         if (!currentOwner()) return;
       }
-      const next = [...(drafts.current.get(scope) ?? saved), ...added];
+      const next = [...(drafts.get(scope) ?? saved), ...added];
       validatePrompt("", next);
       replace(next);
     };
@@ -108,18 +120,18 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
   };
   const setAttachmentsDurable = async (attachments: PromptAttachment[]) => {
     if (updateRestartPending() || current.current.context !== context ||
-      processing.current.has(scope) || !drafts.current.has(scope)) return false;
+      processing.current.has(scope) || !drafts.has(scope)) return false;
     const version = versions.current.get(scope) ?? 0;
-    await writes.current!.write(account, id, attachments);
+    await writes.current!.write(account, id, attachments, drafts.get(scope));
     if (current.current.context !== context || (versions.current.get(scope) ?? 0) !== version) return false;
-    drafts.current.set(scope, attachments);
+    drafts.set(scope, attachments);
     versions.current.set(scope, version + 1);
     changed(value => value + 1);
     return true;
   };
   const clearAttachments = (expected: PromptAttachment[]) => {
-    if (drafts.current.get(scope) === expected) setAttachments([]);
+    if (drafts.get(scope) === expected) setAttachments([]);
   };
-  return { clearAttachments, setAttachmentsDurable, attachments: drafts.current.get(scope) ?? [], setAttachments, addFiles,
-    attachmentsBusy: processing.current.has(scope) || !drafts.current.has(scope), attachmentScope: scope };
+  return { clearAttachments, setAttachmentsDurable, attachments: drafts.get(scope) ?? [], setAttachments, addFiles,
+    attachmentsBusy: processing.current.has(scope) || !drafts.has(scope), attachmentScope: scope };
 }

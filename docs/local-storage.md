@@ -208,7 +208,12 @@ and appends it to any earlier saved text. Clearing a loaded field still clears
 the draft. Clipboard, picker and dropped files wait for saved attachments and
 use the combined count and size limits. Sending waits for both reads. If a read
 fails, keep the window open and edit the draft or paste the file again to retry.
-Reconnecting also retries loading. An unread draft cannot be replaced by a save.
+Reconnecting reloads the current encrypted attachment list. Any unsaved
+additions or removals are applied to that list, preserving the order of saved
+files and avoiding duplicate pastes after an interrupted acknowledgement.
+If the combined list exceeds the count or size limit, remove files from the
+composer before saving or closing. The encrypted copy stays intact until
+the selection fits. An unread draft cannot be replaced by a save.
 
 When a signed-in account has an empty composer, its newly adopted signed-out
 draft stays hidden until the encrypted write succeeds. Edits during this write

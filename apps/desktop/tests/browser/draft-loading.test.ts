@@ -220,3 +220,49 @@ test("a switch during transfer never offers the signed-out text to another accou
   await ready(page);
   assert.equal(await field(page).inputValue(), "CLAIMED BY ALICE");
 });
+
+test("a paste after reconnect uses the current native attachment list", async t => {
+  const page = await open(t, "files");
+  await page.evaluate(() => window.draftProbe.release());
+  await ready(page);
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.files), ["saved.txt"]);
+  await page.evaluate(() => window.draftProbe.reconnect());
+  await ready(page);
+  await paste(page, "pasted.txt");
+  await page.evaluate(() => window.draftProbe.flush());
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.stored().files), ["newer.txt", "pasted.txt"]);
+});
+
+test("a failed paste and a changed native draft are both retained on reconnect", async t => {
+  const page = await open(t, "files");
+  await page.evaluate(() => { window.draftProbe.release(); window.draftProbe.failWrite = true; });
+  await ready(page);
+  await paste(page, "unsaved.txt");
+  await page.waitForFunction(() => window.draftProbe.errors.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.stored().files), ["saved.txt"]);
+  await page.evaluate(() => { window.draftProbe.failWrite = false; window.draftProbe.reconnect(); });
+  await ready(page);
+  await page.evaluate(() => window.draftProbe.flush());
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.files), ["newer.txt", "unsaved.txt"]);
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.stored().files), ["newer.txt", "unsaved.txt"]);
+});
+
+test("conflicting drafts above the limit stay editable until the user chooses which files to keep", async t => {
+  const page = await open(t, "reconnect-full");
+  await page.evaluate(() => { window.draftProbe.release(); window.draftProbe.failWrite = true; });
+  await ready(page);
+  await paste(page, "unsaved.txt");
+  await page.waitForFunction(() => window.draftProbe.errors.length > 0);
+  await page.evaluate(() => { window.draftProbe.failWrite = false; window.draftProbe.reconnect(); });
+  await page.waitForFunction(() => window.draftProbe.errors.length > 1);
+  await assert.rejects(page.evaluate(() => window.draftProbe.flush()), /at most 10/);
+  assert.equal(await page.evaluate(() => window.draftProbe.stored().files.length), 10);
+  assert.equal(await page.evaluate(() => window.draftProbe.files.length), 11);
+  await page.locator("[data-attachment-card] button").first().click();
+  await page.evaluate(() => window.draftProbe.flush());
+  const expected = [...Array.from({ length: 9 }, (_, i) => (i + 1) + ".txt"), "unsaved.txt"];
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.stored().files), expected);
+  await page.evaluate(() => window.draftProbe.remount());
+  await ready(page);
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.files), expected);
+});

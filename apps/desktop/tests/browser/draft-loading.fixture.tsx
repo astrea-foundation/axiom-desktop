@@ -17,8 +17,8 @@ const rows = new Map<string, { text: string; attachments: { name: string }[] }>(
 ]);
 
 const probe = {
-  blocked: false, fail: false, loseAck: false, ready: false, writes: 0, files: [] as string[], errors: [] as string[],
-  release: () => {}, change: (_owner: string | null, _thread: string | null) => {}, remount: () => {},
+  blocked: false, fail: false, failWrite: false, loseAck: false, ready: false, writes: 0, files: [] as string[], errors: [] as string[],
+  reconnect: () => {}, release: () => {}, change: (_owner: string | null, _thread: string | null) => {}, remount: () => {},
   async flush() {
     try { await flushLocalState("close"); }
     finally { releaseLocalStateFlush(); }
@@ -52,6 +52,7 @@ const agent: NativeLocalApi = {
         await gate;
         if (probe.fail) throw new Error("fixture write failed");
       }
+      if (probe.failWrite) throw new Error("fixture write failed");
       rows.set(key, structuredClone(action.value.payload));
       probe.writes++;
       if (probe.loseAck) throw new Error("fixture acknowledgement lost");
@@ -72,7 +73,8 @@ function Composer({ owner, thread, revision }: { owner: string | null; thread: s
   return <ChatComposer value={draft} onChange={set} models={[model]} selectedModelId="test" modelStatusLabel=""
     onModelChange={() => {}} onSubmit={() => {}} accountReady reasoningEffort="provider_default"
     onReasoningEffortChange={() => {}} attachments={{ items: files.attachments, busy: !probe.ready,
-      onAddFiles: incoming => void files.addFiles(incoming), onRemove: () => {} }} />;
+      onAddFiles: incoming => void files.addFiles(incoming),
+      onRemove: index => files.setAttachments(files.attachments.filter((_, i) => i !== index)) }} />;
 }
 
 function App() {
@@ -85,6 +87,13 @@ function App() {
     if (owner !== next) setRevision(value => value + 1);
     setOwner(next);
     setThread(thread);
+  };
+  probe.reconnect = () => {
+    const attachments = mode === "reconnect-full"
+      ? Array.from({ length: 10 }, (_, i) => saved(i + ".txt")) : [saved("newer.txt")];
+    rows.set("alice/draft-attachments:new", { text: "", attachments });
+    probe.ready = false;
+    setRevision(value => value + 1);
   };
   probe.remount = () => { probe.ready = false; setMount(value => value + 1); };
   return <Composer key={mount} owner={owner} thread={thread} revision={revision} />;
