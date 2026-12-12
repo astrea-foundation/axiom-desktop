@@ -933,12 +933,16 @@ impl SecureAxiomProvider {
             Ok(assistant)
         };
         tokio::pin!(operation);
+        let mut incoming_open = true;
         let mut result = loop {
             tokio::select! {
                 result = &mut operation => break result,
-                event = incoming.recv() => if let Some(event) = event {
-                    update_request_accounting(&mut accounting, &event)?;
-                    output.send(event).await.map_err(|_| AxiomError::Cancelled)?;
+                event = incoming.recv(), if incoming_open => match event {
+                    Some(event) => {
+                        update_request_accounting(&mut accounting, &event)?;
+                        output.send(event).await.map_err(|_| AxiomError::Cancelled)?;
+                    }
+                    None => incoming_open = false,
                 }
             }
         };
@@ -1098,7 +1102,10 @@ where
     }
 }
 
-fn free_tier_limit_message(code: axiom_secure_client::SecureErrorCode, safe_detail: &str) -> String {
+fn free_tier_limit_message(
+    code: axiom_secure_client::SecureErrorCode,
+    safe_detail: &str,
+) -> String {
     use axiom_secure_client::SecureErrorCode;
     match code {
         SecureErrorCode::FreeLifetimeImageLimit => {

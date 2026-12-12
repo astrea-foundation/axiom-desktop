@@ -360,16 +360,11 @@ async fn main() -> anyhow::Result<()> {
                 .activate_fixture("local-test-account")
                 .context("failed to initialize isolated test account storage")?;
         }
-    } else if !matches!(
-        &cli.command,
-        Some(Command::Acp {
-            frontend: FrontendKind::DesktopChat,
-            ..
-        })
-    ) && let ValidationStatus::Valid(account) = auth.validate().await
+    } else if !matches!(&cli.command, Some(Command::Acp { .. }))
+        && let ValidationStatus::Valid(account) = auth.validate().await
     {
-        // Desktop opens the store from account_status after ACP is connected,
-        // so the renderer can display migration progress on restored sessions.
+        // ACP handlers activate the store lazily on demand so `initialize`
+        // responds immediately (CLI lazy activation; Desktop via account_status).
         account_store_router
             .activate(&account.account.id)
             .context("failed to open account-scoped local state")?;
@@ -858,18 +853,28 @@ async fn run_headless(
     let session_id = runtime.session_id();
     let turn_id = runtime.turn_id();
     let durable_store = store.is_active().then_some(store.clone());
-    let model = durable_store
+    let preferred_model = durable_store
         .as_ref()
         .map(SessionStore::last_used_model)
         .transpose()?
-        .flatten()
-        .unwrap_or_else(|| configured_model.clone());
-    let thinking = durable_store
+        .flatten();
+    let preferred_thinking = durable_store
         .as_ref()
         .map(SessionStore::last_used_thinking)
         .transpose()?
         .flatten()
         .unwrap_or(axiomcli::app::ThinkingLevel::Medium);
+    let model_details = runner
+        .available_model_details(CancellationToken::new())
+        .await?;
+    let settings = axiomcli::agent::reconcile_new_session_settings(
+        model_details,
+        preferred_model.as_deref(),
+        &configured_model,
+        preferred_thinking,
+    )?;
+    let model = settings.model.clone();
+    let thinking = settings.thinking;
     let created = runtime
         .dispatch(AppCommand::CreateSession {
             session_id: session_id.clone(),
@@ -882,29 +887,17 @@ async fn run_headless(
         store.append_all(&created)?;
     }
     runner.restore_session(&session_id, &created).await?;
-    if model != configured_model {
-        runner.set_model(&session_id, model.clone()).await?;
-    }
-    if thinking != axiomcli::app::ThinkingLevel::Medium {
-        runner.set_thinking_level(&session_id, thinking).await?;
-    }
-    let selected_model = runtime
-        .dispatch(AppCommand::ChangeModel {
+    runner.set_model_settings(&session_id, &settings).await?;
+    let selected_settings = runtime
+        .dispatch(AppCommand::ChangeModelSettings {
             session_id: session_id.clone(),
             model: model.clone(),
+            thinking,
+            reset_security: false,
         })
         .await?;
     if let Some(store) = &durable_store {
-        store.append_all(&selected_model)?;
-    }
-    let selected_thinking = runtime
-        .dispatch(AppCommand::ChangeThinkingLevel {
-            session_id: session_id.clone(),
-            level: thinking,
-        })
-        .await?;
-    if let Some(store) = &durable_store {
-        store.append_all(&selected_thinking)?;
+        store.append_all(&selected_settings)?;
     }
     let submitted = runtime
         .dispatch(AppCommand::SubmitPrompt {
@@ -944,6 +937,7 @@ async fn run_headless(
     let cancellation = CancellationToken::new();
     let run = runner.run(context, prompt, events_tx, cancellation.clone());
     tokio::pin!(run);
+    let mut events_open = true;
     let result = loop {
         tokio::select! {
             result = &mut run => {
@@ -952,16 +946,18 @@ async fn run_headless(
                 }
                 break result;
             }
-            event = events_rx.recv() => {
-                if let Some(event) = event {
-                    record_headless_event(
-                        &runtime,
-                        durable_store.as_ref(),
-                        &session_id,
-                        event,
-                    )
-                    .await?;
-                }
+            event = events_rx.recv(), if events_open => {
+                let Some(event) = event else {
+                    events_open = false;
+                    continue;
+                };
+                record_headless_event(
+                    &runtime,
+                    durable_store.as_ref(),
+                    &session_id,
+                    event,
+                )
+                .await?;
             }
             _ = tokio::signal::ctrl_c() => {
                 cancellation.cancel();
@@ -1010,7 +1006,11 @@ async fn record_headless_event(
 
 fn print_headless_event(event: AppEvent) {
     match event {
-        AppEvent::TextDelta { text, .. } => print!("{text}"),
+        AppEvent::TextDelta { text, .. } => {
+            use std::io::Write as _;
+            print!("{text}");
+            let _ = std::io::stdout().flush();
+        }
         AppEvent::ReasoningDelta { text, .. } => eprint!("{text}"),
         AppEvent::ToolStarted { name, .. } => eprintln!("\n[tool] {name}"),
         AppEvent::ToolOutput { content, .. } => eprintln!("{content}"),

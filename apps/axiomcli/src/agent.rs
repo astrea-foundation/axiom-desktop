@@ -1516,6 +1516,23 @@ impl AgentEngine {
             .insert(session_id.clone());
     }
 
+    async fn persist_interrupted_history(
+        &self,
+        session_id: &SessionId,
+        model: &axiom_inference::ModelInfo,
+        messages: Vec<ChatMessage>,
+    ) {
+        let mut repaired = repair_tool_history(messages);
+        repaired.push(interrupted_turn_context());
+        let retained_tokens = model_context_tokens(model, &repaired);
+        self.histories
+            .lock()
+            .await
+            .insert(session_id.clone(), repaired);
+        self.update_estimated_context_tokens(session_id, retained_tokens)
+            .await;
+    }
+
     async fn publish_reported_usage(
         &self,
         model: &axiom_inference::ModelInfo,
@@ -2029,11 +2046,15 @@ impl AgentEngine {
         let mut usage = None;
         let mut drafting_reported = false;
         let mut finish_reason = None;
+        let mut provider_open = true;
         let result = loop {
             tokio::select! {
                 result = &mut future => break result,
-                event = provider_rx.recv() => {
-                    let Some(event) = event else { continue };
+                event = provider_rx.recv(), if provider_open => {
+                    let Some(event) = event else {
+                        provider_open = false;
+                        continue;
+                    };
                     response_verified |= matches!(event, ProviderEvent::ResponseVerified);
                     capture_provider_usage(&event, &mut usage);
                     if let ProviderEvent::Finished(reason) = &event { finish_reason = Some(reason.clone()); }
@@ -2830,6 +2851,9 @@ impl TurnRunner for AgentEngine {
                 }
                 AppEvent::TurnCompleted { turn_id } => {
                     active_turns.remove(&turn_id.to_string());
+                    if active_turns.is_empty() {
+                        active_tools.clear();
+                    }
                 }
                 AppEvent::TurnCancelled { turn_id }
                 | AppEvent::ErrorRaised {
@@ -2837,6 +2861,9 @@ impl TurnRunner for AgentEngine {
                     ..
                 } => {
                     active_turns.remove(&turn_id.to_string());
+                    if active_turns.is_empty() {
+                        active_tools.clear();
+                    }
                     messages.push(interrupted_turn_context());
                 }
                 AppEvent::ToolStarted { call_id, .. } => {
@@ -2863,7 +2890,14 @@ impl TurnRunner for AgentEngine {
                 AppEvent::WorkspaceChanged { paths } => {
                     changed_paths.extend(paths.iter().cloned());
                 }
-                AppEvent::ModelChanged { model } => active_model.clone_from(model),
+                AppEvent::ModelChanged { model } => {
+                    active_model.clone_from(model);
+                    if last_used_model.as_deref() == Some("auto")
+                        && !model.eq_ignore_ascii_case("auto")
+                    {
+                        last_used_model = Some(model.clone());
+                    }
+                }
                 AppEvent::ThinkingLevelChanged { level } => settings.thinking = *level,
                 AppEvent::ModelHistoryCheckpoint {
                     version,
@@ -3629,6 +3663,8 @@ impl TurnRunner for AgentEngine {
         let mut continued_output = false;
 
         let mut step = 0_usize;
+        let mut history_persisted = false;
+        let turn_result: Result<()> = async {
         loop {
             if let Some(max_steps) = self.limits.max_steps
                 && step >= max_steps
@@ -3776,14 +3812,6 @@ impl TurnRunner for AgentEngine {
                 Ok(Err(error)) | Err(error) => {
                     // Provisional text is retained in the local timeline only.
                     // A later Retry/Continue must not treat it as model history.
-                    messages.push(interrupted_turn_context());
-                    let retained_tokens = model_context_tokens(&model, &messages);
-                    self.histories
-                        .lock()
-                        .await
-                        .insert(context.session_id.clone(), messages);
-                    self.update_estimated_context_tokens(&context.session_id, retained_tokens)
-                        .await;
                     return Err(error);
                 }
             };
@@ -3927,10 +3955,11 @@ impl TurnRunner for AgentEngine {
                     })
                     .await
                     .map_err(|_| AxiomError::Cancelled)?;
+                history_persisted = true;
                 self.histories
                     .lock()
                     .await
-                    .insert(context.session_id.clone(), messages);
+                    .insert(context.session_id.clone(), std::mem::take(&mut messages));
                 if all_responses_verified {
                     events
                         .send(AppEvent::ResponseVerified {
@@ -4051,10 +4080,11 @@ impl TurnRunner for AgentEngine {
                             model_context_tokens(&model, &messages),
                         )
                         .await;
+                        history_persisted = true;
                         self.histories
                             .lock()
                             .await
-                            .insert(context.session_id.clone(), messages);
+                            .insert(context.session_id.clone(), std::mem::take(&mut messages));
                         return Err(AxiomError::Cancelled);
                     }
                     events
@@ -4135,10 +4165,11 @@ impl TurnRunner for AgentEngine {
                         model_context_tokens(&model, &messages),
                     )
                     .await;
+                    history_persisted = true;
                     self.histories
                         .lock()
                         .await
-                        .insert(context.session_id.clone(), messages);
+                        .insert(context.session_id.clone(), std::mem::take(&mut messages));
                     return Err(AxiomError::Cancelled);
                 }
                 let mut tool_result = match result {
@@ -4353,6 +4384,16 @@ impl TurnRunner for AgentEngine {
                     .await;
             }
         }
+        }
+        .await;
+        if let Err(error) = turn_result {
+            if !history_persisted {
+                self.persist_interrupted_history(&context.session_id, &model, messages)
+                    .await;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     async fn set_model(&self, session_id: &SessionId, model: String) -> Result<()> {

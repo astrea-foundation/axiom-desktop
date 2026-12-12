@@ -27,9 +27,13 @@ Native sign-in uses the browser and OS credential store. `/login`, `/account`
 and `/logout` manage it; `AXIOM_API_KEY` is a separate standalone automation
 override. See [configuration](configuration.md) and [privacy](privacy.md).
 
-`exec` cannot answer human approval or question prompts. Choose an appropriate
+`exec` reconciles stored or `auto` model and thinking preferences against the
+discovered catalog before persisting settings and running a turn, and cannot
+answer human approval or question prompts. Choose an appropriate
 trusted tool profile; requests requiring unavailable human authority fail closed.
-`acp` reserves stdout for JSON-RPC and writes diagnostics to stderr. The
+`acp` reserves stdout for JSON-RPC and writes diagnostics to stderr; startup
+answers `initialize` immediately and activates account storage lazily on session
+creation/load. The
 [ACP guide](acp-compatibility.md) owns its capabilities and extension contract.
 
 ## Updates

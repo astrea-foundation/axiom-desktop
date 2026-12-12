@@ -1540,3 +1540,91 @@ test("rewriteComposerPrompt and generateComposerMedia disable request timeout", 
     { method: "_axiom/composer/generate", timeoutMs: 0 },
   ]);
 });
+
+test("incoming $/cancel_request clears pending interaction, flushes state, and rejects with -32800", async (t) => {
+  const { client } = await fixture();
+  t.after(() => client.close());
+  const rejections: Array<{ code: number; message: string }> = [];
+  let flushedAfterCancel = false;
+
+  client.process.emit("request", {
+    request: {
+      jsonrpc: "2.0",
+      id: 42,
+      method: "session/request_permission",
+      params: { sessionId: "session-1", options: [] },
+    },
+    respond: () => {
+      assert.fail("respond must not be called for cancelled request");
+    },
+    reject: (code: number, message: string) => {
+      rejections.push({ code, message });
+    },
+  });
+  const interactions = () => client.state.snapshot().sessions["session-1"]?.interactions ?? [];
+  assert.equal(interactions().length, 1);
+  const interactionId = interactions()[0]!.id;
+
+  client.state.once("change", () => {
+    flushedAfterCancel = interactions().length === 0;
+  });
+  client.process.emit("notification", {
+    jsonrpc: "2.0",
+    method: "$/cancel_request",
+    params: { requestId: 42 },
+  });
+
+  assert.equal(flushedAfterCancel, true);
+  assert.equal(interactions().length, 0);
+  assert.deepEqual(rejections, [{ code: -32800, message: "Request cancelled" }]);
+  assert.throws(
+    () => client.resolvePermission(interactionId, { outcome: "selected", optionId: "allow_once" }),
+    /permission request is stale or has the wrong kind/,
+  );
+});
+
+test("cancel resolves prompt waiting on stalled verifySecurity immediately and allows reuse", async (t) => {
+  const { client, workspace } = await fixture();
+  t.after(() => client.close());
+  const created = await client.newSession(workspace);
+  await client.verifySecurity(created.sessionId);
+
+  const originalRequest = client.process.request.bind(client.process);
+  let promptCalls = 0;
+  let refreshCalls = 0;
+  let settleVerification!: (error: Error) => void;
+  client.process.request = <T>(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> => {
+    if (method === "_axiom/security/verify") {
+      return new Promise<T>((_resolve, reject) => { settleVerification = reject; });
+    }
+    if (method === "session/prompt") promptCalls++;
+    if (method === "_axiom/thread/timeline") refreshCalls++;
+    return originalRequest<T>(method, params, timeoutMs, signal);
+  };
+
+  const verification = assert.rejects(client.verifySecurity(created.sessionId), /stopped/);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const pending = client.prompt(created.sessionId, "cancel while preflight stalled", "preflight-cancel-immediate");
+  assert.equal(client.state.snapshot().sessions[created.sessionId]?.running, true);
+  // The first prompt owns the running state before the native request even starts.
+  const duplicate = assert.rejects(
+    client.prompt(created.sessionId, "overlapping send", "duplicate-preflight"),
+    /Wait for the current response/,
+  );
+  await Promise.all([client.cancel(created.sessionId), duplicate]);
+
+  // Must resolve immediately without waiting for _axiom/security/verify to settle.
+  const result = await pending;
+  assert.equal(result.stopReason, "cancelled");
+  assert.equal(promptCalls, 0);
+  assert.equal(refreshCalls, 0);
+  assert.equal(client.state.snapshot().sessions[created.sessionId]?.running, false);
+
+  settleVerification(new Error("verification stopped"));
+  await verification;
+
+  client.process.request = originalRequest;
+  const reused = await client.prompt(created.sessionId, "follow-up prompt", "preflight-reuse");
+  assert.equal(reused.stopReason, "end_turn");
+});

@@ -107,7 +107,12 @@ pub fn model_for_resume(events: &[EventEnvelope], fallback: &str) -> String {
     let mut last_used = None;
     for envelope in events {
         match &envelope.event {
-            AppEvent::ModelChanged { model } => active.clone_from(model),
+            AppEvent::ModelChanged { model } => {
+                active.clone_from(model);
+                if last_used.as_deref() == Some("auto") && !model.eq_ignore_ascii_case("auto") {
+                    last_used = Some(model.clone());
+                }
+            }
             AppEvent::PromptAccepted { .. } => last_used = Some(active.clone()),
             _ => {}
         }

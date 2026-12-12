@@ -79,7 +79,7 @@ mod threads;
 mod videos;
 
 use server::ServerContext;
-pub use server::serve_stdio;
+pub use server::{serve_stdio, serve_streams};
 
 #[derive(Default)]
 struct PersistenceFailpoint {
@@ -274,31 +274,18 @@ fn tool_kind(name: &str) -> protocol::ToolKind {
     }
 }
 
-fn send_model_config_update(
-    connection: &ConnectionTo<Client>,
-    session_id: &protocol::SessionId,
-    current: &str,
-    models: &[String],
-) -> agent_client_protocol::Result<()> {
-    connection.send_notification(protocol::SessionNotification::new(
-        session_id.clone(),
-        protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(vec![
-            model_config_option(current, models),
-        ])),
-    ))
-}
-
 fn send_config_update(
     connection: &ConnectionTo<Client>,
     session_id: &protocol::SessionId,
     model: &str,
     models: &[String],
     thinking: crate::app::ThinkingLevel,
+    supported_thinking: Option<&[crate::app::ThinkingLevel]>,
 ) -> agent_client_protocol::Result<()> {
     connection.send_notification(protocol::SessionNotification::new(
         session_id.clone(),
         protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(
-            session_config_options(model, models, thinking, None),
+            session_config_options(model, models, thinking, supported_thinking),
         )),
     ))
 }
@@ -1052,6 +1039,7 @@ struct AcpSession {
     model: String,
     thinking: crate::app::ThinkingLevel,
     models: Vec<String>,
+    supported_thinking: Option<Vec<crate::app::ThinkingLevel>>,
     has_prompt: bool,
     security: crate::app::SecurityStatus,
 }
@@ -1150,12 +1138,14 @@ fn apply_session_model_settings(
     model: &str,
     thinking: crate::app::ThinkingLevel,
     models: &[String],
+    supported_thinking: Option<&[crate::app::ThinkingLevel]>,
     reset_security: bool,
 ) {
     model.clone_into(&mut session.model);
     session.thinking = thinking;
     session.models.clear();
     session.models.extend_from_slice(models);
+    session.supported_thinking = supported_thinking.map(ToOwned::to_owned);
     if reset_security {
         session.security = crate::app::SecurityStatus::Unverified;
     }
@@ -1667,46 +1657,67 @@ async fn set_session_security_if_work(
     true
 }
 
-async fn fail_active_prompt(
-    sessions: &Sessions,
-    runtime: &Runtime,
-    store: Option<&SessionStore>,
-    internal_id: &SessionId,
-    work: &SessionWork,
-    message: &str,
-) {
-    work.cancellation.cancel();
+struct FailedPromptTarget<'a> {
+    runtime: &'a Runtime,
+    store: Option<&'a SessionStore>,
+    connection: &'a ConnectionTo<Client>,
+    extension_state: &'a ExtensionState,
+    session_id: &'a protocol::SessionId,
+    internal_id: &'a SessionId,
+    work: &'a SessionWork,
+}
+
+async fn terminalize_failed_prompt(target: &FailedPromptTarget<'_>, message: &str) {
+    target.work.cancellation.cancel();
     let (SessionWorkKind::Prompt(turn_id)
     | SessionWorkKind::ImageGeneration(turn_id)
-    | SessionWorkKind::VideoGeneration(turn_id)) = &work.kind
+    | SessionWorkKind::VideoGeneration(turn_id)) = &target.work.kind
     else {
-        tracing::warn!(%internal_id, "non-prompt work passed to prompt finalizer");
-        release_session_work(sessions, internal_id, work).await;
+        tracing::warn!(internal_id = %target.internal_id, "non-prompt work passed to prompt finalizer");
         return;
     };
-    match runtime
+    match target
+        .runtime
         .dispatch(AppCommand::FailTurn {
-            session_id: internal_id.clone(),
+            session_id: target.internal_id.clone(),
             turn_id: turn_id.clone(),
             message: message.to_owned(),
         })
         .await
     {
         Ok(events) => {
-            if let Some(store) = store
+            if let Some(store) = target.store
                 && let Err(error) = store.append_all(&events)
             {
-                tracing::warn!(%error, %internal_id, "could not persist failed ACP turn");
+                tracing::warn!(%error, internal_id = %target.internal_id, "could not persist failed ACP turn");
+            }
+            for envelope in events {
+                if let Some(activity) = extension_activity(&envelope.event)
+                    && let Err(error) = send_extension_activity_correlated(
+                        target.connection,
+                        target.extension_state,
+                        Some(target.session_id),
+                        Some(envelope.correlation_id.to_string()),
+                        activity,
+                    )
+                {
+                    tracing::debug!(
+                        %error,
+                        internal_id = %target.internal_id,
+                        "could not publish failed turn activity"
+                    );
+                }
             }
         }
         Err(error) => {
-            tracing::warn!(%error, %internal_id, "could not terminalize failed ACP turn");
+            tracing::warn!(%error, internal_id = %target.internal_id, "could not terminalize failed ACP turn");
         }
     }
-    let mut registry = sessions.lock().await;
-    if work_matches(&registry, internal_id, work) {
-        registry.active_work.remove(internal_id);
-    }
+}
+
+async fn fail_active_prompt(sessions: &Sessions, target: &FailedPromptTarget<'_>, message: &str) {
+    terminalize_failed_prompt(target, message).await;
+    release_session_work(sessions, target.internal_id, target.work).await;
 }
 
 struct PendingDelete {
@@ -2125,12 +2136,21 @@ fn prompt_input(
     Ok((text, attachments))
 }
 
+#[derive(Clone, Copy)]
+struct SessionConfigSnapshot<'a> {
+    model: &'a str,
+    models: &'a [String],
+    thinking: crate::app::ThinkingLevel,
+    supported_thinking: Option<&'a [crate::app::ThinkingLevel]>,
+}
+
 struct EventDelivery<'a> {
     cwd: Option<&'a Path>,
     extension_state: Option<&'a ExtensionState>,
     correlation_id: Option<String>,
     revision: Option<&'a crate::session::ThreadRevision>,
     client_item_id: Option<&'a str>,
+    config: Option<SessionConfigSnapshot<'a>>,
 }
 
 fn send_event(
@@ -2145,6 +2165,7 @@ fn send_event(
         correlation_id,
         revision,
         client_item_id,
+        config,
     } = delivery;
     if let Some(extension_state) = extension_state
         && let Some(activity) = extension_activity(&event)
@@ -2254,29 +2275,58 @@ fn send_event(
             None,
             None,
         ),
-        AppEvent::ModelChanged { model } => send_session_update(
-            connection,
-            session_id,
-            protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(vec![
-                model_config_option(&model, std::slice::from_ref(&model)),
-            ])),
-            revision,
-            None,
-            None,
-        ),
-        AppEvent::ThinkingLevelChanged {
-            level: crate::app::ThinkingLevel::ProviderDefault,
-        } => Ok(()),
-        AppEvent::ThinkingLevelChanged { level } => send_session_update(
-            connection,
-            session_id,
-            protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(vec![
-                thinking_config_option(level),
-            ])),
-            revision,
-            None,
-            None,
-        ),
+        AppEvent::ModelChanged { model } => {
+            let options = if let Some(cfg) = config {
+                let mut models_buf;
+                let models = if cfg.models.iter().any(|candidate| candidate == &model) {
+                    cfg.models
+                } else {
+                    models_buf = cfg.models.to_vec();
+                    models_buf.push(model.clone());
+                    &models_buf
+                };
+                session_config_options(&model, models, cfg.thinking, cfg.supported_thinking)
+            } else {
+                vec![model_config_option(&model, std::slice::from_ref(&model))]
+            };
+            send_session_update(
+                connection,
+                session_id,
+                protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(
+                    options,
+                )),
+                revision,
+                None,
+                None,
+            )
+        }
+        AppEvent::ThinkingLevelChanged { level } => {
+            if let Some(cfg) = config {
+                send_session_update(
+                    connection,
+                    session_id,
+                    protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(
+                        session_config_options(cfg.model, cfg.models, level, cfg.supported_thinking),
+                    )),
+                    revision,
+                    None,
+                    None,
+                )
+            } else if level == crate::app::ThinkingLevel::ProviderDefault {
+                Ok(())
+            } else {
+                send_session_update(
+                    connection,
+                    session_id,
+                    protocol::SessionUpdate::ConfigOptionUpdate(protocol::ConfigOptionUpdate::new(
+                        vec![thinking_config_option(level)],
+                    )),
+                    revision,
+                    None,
+                    None,
+                )
+            }
+        }
         AppEvent::ProviderStatusChanged { connected, detail } => {
             let message_id = format!("provider:{}", revision.map_or(0, |value| value.revision));
             let chunk = protocol::ContentChunk::new(protocol::ContentBlock::Text(
@@ -2620,6 +2670,14 @@ fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
             ..
         } => agent_client_protocol::Error::new(-32010, message),
         crate::AxiomError::Cancelled => agent_client_protocol::Error::request_cancelled(),
+        crate::AxiomError::InvalidTransition(message)
+            if message.starts_with("authentication required;") =>
+        {
+            agent_client_protocol::Error::new(
+                -32001,
+                "Sign in to your Axiom account or refresh your credentials before continuing.",
+            )
+        }
         crate::AxiomError::SecureProvider {
             kind:
                 axiom_inference::ProviderFailureKind::LocalAuthentication
@@ -2627,7 +2685,7 @@ fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
             ..
         } => agent_client_protocol::Error::new(
             -32001,
-            "Refresh your Axiom account or sign in again before verifying this connection.",
+            "Refresh your Axiom account or sign in again before continuing.",
         ),
         error => agent_client_protocol::util::internal_error(error),
     }
@@ -3158,6 +3216,7 @@ mod tests {
             model: "near/model-a".into(),
             thinking: crate::app::ThinkingLevel::High,
             models: vec!["near/model-a".into(), "tinfoil/model-b".into()],
+            supported_thinking: None,
             has_prompt: false,
             security: crate::app::SecurityStatus::Verified,
         };
@@ -3167,6 +3226,7 @@ mod tests {
             "tinfoil/model-b",
             crate::app::ThinkingLevel::Medium,
             &["near/model-a".into(), "tinfoil/model-b".into()],
+            None,
             true,
         );
         assert_eq!(session.security, crate::app::SecurityStatus::Unverified);
@@ -3177,6 +3237,7 @@ mod tests {
             "tinfoil/model-b",
             crate::app::ThinkingLevel::Medium,
             &["near/model-a".into(), "tinfoil/model-b".into()],
+            None,
             false,
         );
         assert_eq!(session.security, crate::app::SecurityStatus::Verified);
@@ -3232,3 +3293,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "acp/engine_tests.rs"]
+mod engine_tests;

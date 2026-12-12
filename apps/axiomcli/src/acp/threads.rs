@@ -101,7 +101,7 @@ pub(super) async fn get_thread_timeline(
     context: &ServerContext,
     request: GetThreadTimelineRequest,
     responder: Responder<GetThreadTimelineResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     let ctx_account_work = context.account_work.clone();
     let ctx_extension_state = context.extension_state.clone();
@@ -111,13 +111,9 @@ pub(super) async fn get_thread_timeline(
     if !extension_enabled(&ctx_extension_state, ExtensionFeature::Timeline) {
         return responder.respond_with_error(extension_not_negotiated());
     }
-    let Some(store) = &ctx_store else {
+    let Some(store) = ctx_store else {
         return responder.respond_with_internal_error("durable thread storage is unavailable");
     };
-    let account_store = respond_or_return!(
-        responder,
-        ctx_account_work.register_store(store).map_err(agent_error)
-    );
     let thread_id = respond_or_return!(
         responder,
         SessionId::from_str(&request.thread_id)
@@ -130,93 +126,176 @@ pub(super) async fn get_thread_timeline(
             .clamp(1, extension::MAX_TIMELINE_PAGE_SIZE),
     )
     .unwrap_or(250);
-    let read_page = |store: &SessionStore| {
-        if extension_enabled(&ctx_extension_state, ExtensionFeature::ImageResources) {
-            store.thread_page_with_image_resources(
-                &thread_id,
-                request.after_sequence,
-                request.after_request_id.as_deref(),
-                limit,
-            )
-        } else {
-            store.thread_page(
-                &thread_id,
-                request.after_sequence,
-                request.after_request_id.as_deref(),
-                limit,
-            )
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
-    };
-    let mut snapshot = respond_or_return!(
-        responder,
-        account_store.read(read_page).map_err(agent_error)
-    );
-    let ids = if request.after_sequence.is_none() && request.after_request_id.is_none() {
-        respond_or_return!(
-            responder,
-            account_store
-                .read(|store| store.pending_accounting_ids(&thread_id))
-                .map_err(agent_error)
-        )
-    } else {
-        Vec::new()
-    };
-    if !ids.is_empty()
-        && let Ok(Ok(records)) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            ctx_runner.recover_accounting(&ids, CancellationToken::new()),
-        )
-        .await
-    {
-        let _ = account_store.read(|store| store.reconcile_request_usage(&thread_id, &records));
-        snapshot = respond_or_return!(
-            responder,
-            account_store.read(read_page).map_err(agent_error)
-        );
-    }
-    account_store.publish(|| {
-        let mut response = GetThreadTimelineResponse {
-            desktop_agent: if ctx_frontend == FrontendKind::DesktopChat {
-                Some(
-                    account_store
-                        .read(|store| store.desktop_agent_settings(&thread_id))
-                        .map_err(agent_error)?,
-                )
+        let account_store = Arc::new(match ctx_account_work.register_store(&store) {
+            Ok(account) => account,
+            Err(error) => return responder.respond_with_error(agent_error(error)),
+        });
+        let include_image_resources =
+            extension_enabled(&ctx_extension_state, ExtensionFeature::ImageResources);
+        let after_sequence = request.after_sequence;
+        let after_request_id = request.after_request_id;
+        let initial_account = Arc::clone(&account_store);
+        let initial_thread_id = thread_id.clone();
+        let initial_after_request_id = after_request_id.clone();
+        let initial_read = tokio::task::spawn_blocking(move || {
+            let snapshot = initial_account.read(|store| {
+                if include_image_resources {
+                    store.thread_page_with_image_resources(
+                        &initial_thread_id,
+                        after_sequence,
+                        initial_after_request_id.as_deref(),
+                        limit,
+                    )
+                } else {
+                    store.thread_page(
+                        &initial_thread_id,
+                        after_sequence,
+                        initial_after_request_id.as_deref(),
+                        limit,
+                    )
+                }
+            })?;
+            let ids = if after_sequence.is_none() && initial_after_request_id.is_none() {
+                initial_account.read(|store| store.pending_accounting_ids(&initial_thread_id))?
             } else {
-                None
-            },
-            active_turn_id: snapshot
-                .turns
-                .iter()
-                .find(|turn| turn.status == crate::session::TurnStatus::Running)
-                .map(|turn| turn.id.clone()),
-            thread: extension_thread_summary(snapshot.thread),
-            context_usage: snapshot.context_usage,
-            request_usage: snapshot.request_usage,
-            items: snapshot
-                .items
-                .into_iter()
-                .map(extension_timeline_item)
-                .collect(),
-            next_cursor: snapshot.next_cursor,
-            next_request_usage_cursor: snapshot.next_request_usage_cursor,
-        };
-        // Wire-only tool titles can add bytes. Reserve space for the RPC envelope
-        // and shorten the page if needed, preserving the last returned cursor.
-        while serde_json::to_vec(&response)
-            .map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
-            .len()
-            > 63 * 1024 * 1024
-        {
-            if response.items.len() <= 1 {
-                return responder
-                    .respond_with_internal_error("timeline item exceeds local frame limit");
+                Vec::new()
+            };
+            Ok::<_, crate::AxiomError>((snapshot, ids))
+        });
+        let (mut snapshot, ids) = respond_or_return!(
+            responder,
+            await_request_future(&request_cancellation, initial_read)
+                .await
+                .and_then(|joined| {
+                    joined
+                        .map_err(|error| {
+                            agent_client_protocol::util::internal_error(error.to_string())
+                        })
+                        .and_then(|res| res.map_err(agent_error))
+                })
+        );
+        if !ids.is_empty() {
+            let recovery_cancel = CancellationToken::new();
+            let recovered = tokio::select! {
+                biased;
+                () = request_cancellation.cancelled() => {
+                    recovery_cancel.cancel();
+                    return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
+                }
+                result = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    ctx_runner.recover_accounting(&ids, recovery_cancel.clone()),
+                ) => {
+                    if let Ok(Ok(records)) = result {
+                        Some(records)
+                    } else {
+                        recovery_cancel.cancel();
+                        None
+                    }
+                }
+            };
+            if let Some(records) = recovered {
+                let reconcile_account = Arc::clone(&account_store);
+                let reconcile_thread_id = thread_id.clone();
+                let reconcile_after_request_id = after_request_id.clone();
+                let reconciled = tokio::task::spawn_blocking(move || {
+                    let _ = reconcile_account
+                        .read(|store| store.reconcile_request_usage(&reconcile_thread_id, &records));
+                    reconcile_account.read(|store| {
+                        if include_image_resources {
+                            store.thread_page_with_image_resources(
+                                &reconcile_thread_id,
+                                after_sequence,
+                                reconcile_after_request_id.as_deref(),
+                                limit,
+                            )
+                        } else {
+                            store.thread_page(
+                                &reconcile_thread_id,
+                                after_sequence,
+                                reconcile_after_request_id.as_deref(),
+                                limit,
+                            )
+                        }
+                    })
+                });
+                snapshot = respond_or_return!(
+                    responder,
+                    await_request_future(&request_cancellation, reconciled)
+                        .await
+                        .and_then(|joined| {
+                            joined
+                                .map_err(|error| {
+                                    agent_client_protocol::util::internal_error(error.to_string())
+                                })
+                                .and_then(|res| res.map_err(agent_error))
+                        })
+                );
             }
-            response.items.pop();
-            response.next_cursor = response.items.last().map(|item| item.sequence);
         }
-        responder.respond(response)
-    })
+        let desktop_agent = if ctx_frontend == FrontendKind::DesktopChat {
+            let agent_account = Arc::clone(&account_store);
+            let agent_thread_id = thread_id.clone();
+            let agent_read = tokio::task::spawn_blocking(move || {
+                agent_account.read(|store| store.desktop_agent_settings(&agent_thread_id))
+            });
+            Some(respond_or_return!(
+                responder,
+                await_request_future(&request_cancellation, agent_read)
+                    .await
+                    .and_then(|joined| {
+                        joined
+                            .map_err(|error| {
+                                agent_client_protocol::util::internal_error(error.to_string())
+                            })
+                            .and_then(|res| res.map_err(agent_error))
+                    })
+            ))
+        } else {
+            None
+        };
+        account_store.publish(|| {
+            let mut response = GetThreadTimelineResponse {
+                desktop_agent,
+                active_turn_id: snapshot
+                    .turns
+                    .iter()
+                    .find(|turn| turn.status == crate::session::TurnStatus::Running)
+                    .map(|turn| turn.id.clone()),
+                thread: extension_thread_summary(snapshot.thread),
+                context_usage: snapshot.context_usage,
+                request_usage: snapshot.request_usage,
+                items: snapshot
+                    .items
+                    .into_iter()
+                    .map(extension_timeline_item)
+                    .collect(),
+                next_cursor: snapshot.next_cursor,
+                next_request_usage_cursor: snapshot.next_request_usage_cursor,
+            };
+            // Wire-only tool titles can add bytes. Reserve space for the RPC envelope
+            // and shorten the page if needed, preserving the last returned cursor.
+            while serde_json::to_vec(&response)
+                .map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+                .len()
+                > 63 * 1024 * 1024
+            {
+                if response.items.len() <= 1 {
+                    return responder
+                        .respond_with_internal_error("timeline item exceeds local frame limit");
+                }
+                response.items.pop();
+                response.next_cursor = response.items.last().map(|item| item.sequence);
+            }
+            responder.respond(response)
+        })
+    })?;
+    Ok(())
 }
 
 pub(super) async fn delete_preview(

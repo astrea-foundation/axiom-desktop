@@ -2406,6 +2406,7 @@ pub async fn run(
                         state.interaction = None;
                         cancellation = None;
                         active_turn = None;
+                        let turn_failed = result.is_err();
                         let command = match result {
                             Ok(()) => AppCommand::FinishTurn { session_id: session_id.clone(), turn_id },
                             Err(AxiomError::Cancelled) => AppCommand::CancelTurn { session_id: session_id.clone(), turn_id },
@@ -2417,6 +2418,22 @@ pub async fn run(
                         }
                         for event in completed {
                             state.apply(&event.event);
+                        }
+                        if turn_failed
+                            && let Some(store) = store.as_ref().filter(|store| store.is_active())
+                        {
+                            let history = store.load(&session_id)?;
+                            runner.restore_session(&session_id, &history).await?;
+                            runner
+                                .restore_model_settings(
+                                    &session_id,
+                                    &ModelSettings {
+                                        model: state.model.clone(),
+                                        thinking: state.thinking,
+                                        supports_reasoning: false,
+                                    },
+                                )
+                                .await?;
                         }
                     }
                     UiMessage::CompactionDone(result, _context_operation) => {
