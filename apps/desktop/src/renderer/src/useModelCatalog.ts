@@ -31,8 +31,11 @@ function withoutProviderSuffix(value: string, providerId: string, providerLabel:
   return original;
 }
 
-function providerModels(response: ListModelsResponse): ProviderModel[] {
-  return response.models.map(providerModel).sort(compareModelPreference);
+export function readModelCatalog(response: ListModelsResponse) {
+  const available = response.models.map(providerModel).sort(compareModelPreference);
+  const unavailable = unavailableProviderModels(response, available);
+  if (!available.length && !unavailable.length) throw new Error("this account has no available models");
+  return { available, unavailable };
 }
 
 /** Display-only entries for providers that are temporarily down; a malformed one is dropped. */
@@ -104,7 +107,7 @@ export function resolveCatalogRefreshFailure(
   scope: string,
   detail: string,
 ): CatalogFailureResolution {
-  if (current.loadedScope === scope && current.models.length > 0) {
+  if (current.loadedScope === scope && (current.models.length > 0 || current.unavailableModels.length > 0)) {
     return {
       loadedScope: scope,
       models: current.models,
@@ -228,19 +231,18 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     setModelCatalogError(null);
     void api.listModels().then((response) => {
       if (cancelled) return;
-      const available = providerModels(response);
-      if (available.length === 0) throw new Error("this account has no available models");
-      const unavailable = unavailableProviderModels(response, available);
-      // The remembered model may name a provider that is now down or no longer
-      // preferred; a new thread uses the best available provider for that model.
-      const rememberedModel = preferredModelId.current || available[0]!.id;
-      const nextModel = preferredOffering(available, rememberedModel, { known: unavailable })?.id ?? rememberedModel;
+      const { available, unavailable } = readModelCatalog(response);
       catalogLoadedScope.current = scope;
       loadedCatalog.current = { models: available, unavailableModels: unavailable };
       setModels(available);
       setUnavailableModels(unavailable);
       setModelCatalogError(null);
+      // A valid outage snapshot clears selectable models without replacing
+      // the user's preference. The picker can still explain the outage.
+      if (!available.length) return;
       if (!activeThreadIdRef.current) {
+        const rememberedModel = preferredModelId.current || available[0]!.id;
+        const nextModel = preferredOffering(available, rememberedModel, { known: unavailable })?.id ?? rememberedModel;
         const thinking = reconcileReasoningEffort(preferredReasoningEffort.current, available.find((model) => model.id === nextModel)?.supportedReasoningEfforts ?? []);
         setModelId(nextModel);
         setReasoningEffort(thinking);
@@ -336,7 +338,7 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     ? copy.modelStarting
     : !agentState.account || agentState.account.state === "starting"
       ? copy.modelPreparing
-    : modelCatalogError
+    : modelCatalogError || (!models.length && unavailableModels.length > 0)
       ? copy.modelsUnavailable
       : agentState.account?.state === "expired"
         ? t("action.signInAgain")

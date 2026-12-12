@@ -5,107 +5,165 @@ import { localPayloads } from "./localPayloads";
 const key = (account: string | null, thread: string | null) =>
   `axiom.draft.v1:${encodeURIComponent(account ?? "anonymous")}:${encodeURIComponent(thread ?? "new")}`;
 
-/** Text is immediately available in memory; durable writes go only to native
- * encrypted storage. Anonymous composers never touch browser persistence. */
+interface Draft {
+  account: string;
+  id: string;
+  // Before the first successful read this contains only what the user saw and typed.
+  text: string;
+  loaded: boolean;
+  revision: number;
+  version: number;
+  // Claimed by this account, but not visible until encrypted storage confirms it.
+  adoption?: { text: string; attempted?: string };
+  pending?: { text: string };
+  timer?: ReturnType<typeof setTimeout>;
+  read?: { revision: number; result: Promise<void> };
+}
+
+async function commit(draft: Draft) {
+  clearTimeout(draft.timer);
+  const pending = draft.pending;
+  if (!pending) return;
+  if (!draft.loaded) throw new Error("Saved text has not loaded. Keep Axiom open and retry.");
+  await localPayloads.put(draft.account, draft.id, { text: pending.text, attachments: [] });
+  if (draft.pending === pending) draft.pending = undefined;
+}
+
+/** Anonymous drafts stay in memory. A close or account transition waits for
+ * the original encrypted value before committing any early keystrokes. */
 export function useAccountDraft(accountId: string | null, threadId: string | null = null,
   report: (error: string | null) => void = () => {}, connectionRevision = 0) {
-  const drafts = useRef(new Map<string, string>());
-  const versions = useRef(new Map<string, number>());
-  const pending = useRef(new Map<string, { account: string; text: string; timer: ReturnType<typeof setTimeout> }>());
-  const current = useRef({ accountId, connectionRevision });
-  current.current = { accountId, connectionRevision };
+  const drafts = useRef(new Map<string, Draft>());
+  const current = useRef({ accountId, connectionRevision, report });
+  current.current = { accountId, connectionRevision, report };
   const [, changed] = useState(0);
-  const scope = key(accountId, threadId);
-  const currentOwner = () => current.current.accountId === accountId && current.current.connectionRevision === connectionRevision;
-  const failed = () => { if (currentOwner()) report("Your draft is kept in this window, but could not be saved. Keep Axiom open and retry."); };
-  const save = useCallback((id: string, account: string, text: string) => localPayloads.put(account, id, { text, attachments: [] }), []);
+  const draftFor = useCallback((thread: string | null) => {
+    const id = key(accountId, thread);
+    let draft = drafts.current.get(id);
+    // A fresh connection can point to a different native runtime. Re-read
+    // clean copies. Dirty edits stay associated with their original owner.
+    if (!draft || (draft.revision !== connectionRevision && !draft.pending)) {
+      draft = { id, account: accountId ?? "anonymous", text: "", loaded: false, version: 0, revision: connectionRevision };
+      drafts.current.set(id, draft);
+    }
+    draft.revision = connectionRevision;
+    return draft;
+  }, [accountId, connectionRevision]);
+  const active = draftFor(threadId);
+  const currentOwner = useCallback(() => current.current.accountId === accountId
+    && current.current.connectionRevision === connectionRevision, [accountId, connectionRevision]);
+  const failed = useCallback(() => {
+    if (currentOwner()) current.current.report("Your draft is kept in this window. Edit to retry loading or saving it, or reconnect before closing.");
+  }, [currentOwner]);
+
+  const load = useCallback((draft: Draft): Promise<void> => {
+    if (draft.loaded) return Promise.resolve();
+    if (draft.read?.revision === connectionRevision) return draft.read.result;
+    const read = async () => {
+      const saved = await localPayloads.get(draft.account, draft.id);
+      if (!currentOwner()) throw new Error("Draft owner changed during load.");
+      const anonymous = drafts.current.get(key(null, null));
+      if (accountId && draft.id === key(accountId, null) && !saved?.text && !draft.adoption && anonymous?.text) {
+        // Claim this in-memory value for one owner before yielding. A runtime
+        // change or lost write acknowledgement must not offer it to a second
+        // account. The pending marker keeps it retryable and blocks close.
+        draft.adoption = { text: anonymous.text };
+        draft.pending ??= { text: draft.text };
+        clearTimeout(anonymous.timer);
+        anonymous.pending = undefined;
+        anonymous.text = "";
+        anonymous.version++;
+        await localPayloads.remove("anonymous", anonymous.id);
+      }
+      let prefix = saved?.text ?? "";
+      if (draft.adoption) {
+        if (!currentOwner()) throw new Error("Draft owner changed during sign-in.");
+        // A lost acknowledgement can leave the attempted text already saved.
+        // Preserve a distinct draft from a reconnected runtime as well.
+        if (prefix !== draft.adoption.attempted && prefix !== draft.adoption.text) {
+          prefix = prefix ? prefix + "\n\n" + draft.adoption.text : draft.adoption.text;
+          draft.adoption.attempted = prefix;
+          await localPayloads.put(draft.account, draft.id, { text: prefix, attachments: [] });
+          if (!currentOwner()) throw new Error("Draft owner changed during sign-in.");
+        }
+        // Only the prefix was saved. Edits during the write still need a flush.
+        if (!draft.text) draft.pending = undefined;
+      }
+      // Merge exactly once. An empty early edit leaves the unseen prefix intact.
+      draft.text = prefix + draft.text;
+      draft.adoption = undefined;
+      draft.loaded = true;
+      if (draft.pending) draft.pending = { text: draft.text };
+      changed(value => value + 1);
+    };
+    const result = read().finally(() => {
+      if (draft.read?.result === result) draft.read = undefined;
+    });
+    draft.read = { revision: connectionRevision, result };
+    return result;
+  }, [accountId, connectionRevision, currentOwner]);
+
+  const flush = useCallback(async (draft: Draft) => {
+    clearTimeout(draft.timer);
+    if (!draft.loaded) await load(draft);
+    if (!currentOwner()) throw new Error("The draft owner changed. Retry saving in the original account.");
+    await commit(draft);
+  }, [currentOwner, load]);
 
   useEffect(() => registerUpdateFlush(async reason => {
-    // An account transition saves its current owner before native closes that
-    // context. Older dirty owners remain available to retry when signed back in.
-    const writes = [...pending.current.entries()].filter(([, value]) => reason !== "account" || value.account === (current.current.accountId ?? "anonymous"));
-    await Promise.all(writes.map(async ([id, value]) => {
-      clearTimeout(value.timer);
-      await save(id, value.account, value.text);
-      if (pending.current.get(id) === value) pending.current.delete(id);
+    const account = accountId ?? "anonymous";
+    await Promise.all([...drafts.current.values()].map(async draft => {
+      if (accountId && draft.id === key(accountId, null) && drafts.current.get(key(null, null))?.text) {
+        await load(draft);
+      }
+      if (!draft.pending) return;
+      if (draft.account === account) await flush(draft);
+      else if (reason !== "account") await commit(draft);
     }));
     await localPayloads.flush();
-  }), [save]);
+  }), [accountId, flush, load]);
 
   useEffect(() => {
-    let active = true;
-    const version = versions.current.get(scope) ?? 0;
-    void localPayloads.get(accountId ?? "anonymous", scope).then(async saved => {
-      if (!active || !currentOwner() || (versions.current.get(scope) ?? 0) !== version) return;
-      let text = saved?.text ?? "";
-      const unsaved = pending.current.get(scope);
-      if (unsaved) {
-        text = unsaved.text;
-        await save(scope, accountId ?? "anonymous", text);
-        if (!active || !currentOwner() || (versions.current.get(scope) ?? 0) !== version) return;
-        clearTimeout(unsaved.timer);
-        if (pending.current.get(scope) === unsaved) pending.current.delete(scope);
-      }
-      const anonymous = key(null, null);
-      // Adopt only an in-memory anonymous composer, after checking the owner's
-      // encrypted draft. A failed commit leaves the anonymous draft intact.
-      if (accountId && threadId === null && !text && drafts.current.get(anonymous)) {
-        text = drafts.current.get(anonymous)!;
-        await save(scope, accountId, text);
-        if (!active || !currentOwner() || (versions.current.get(scope) ?? 0) !== version) return;
-        const anonymousSave = pending.current.get(anonymous);
-        if (anonymousSave) clearTimeout(anonymousSave.timer);
-        pending.current.delete(anonymous);
-        versions.current.set(anonymous, (versions.current.get(anonymous) ?? 0) + 1);
-        drafts.current.set(anonymous, "");
-        await localPayloads.remove("anonymous", anonymous);
-      }
-      if (!active || !currentOwner() || (versions.current.get(scope) ?? 0) !== version) return;
-      drafts.current.set(scope, text); changed(value => value + 1);
-    }).catch(() => { if (active) failed(); });
-    return () => { active = false; };
-  }, [accountId, threadId, connectionRevision, scope, save]);
+    // Retry pending edits after reconnect, including threads no longer selected.
+    for (const draft of drafts.current.values()) {
+      if (draft.account !== active.account) continue;
+      if (draft.pending) void flush(draft).catch(failed);
+      else if (draft === active) void load(draft).catch(failed);
+    }
+  }, [active, failed, flush, load]);
 
   const writeDraft = useCallback((thread: string | null, next: SetStateAction<string>) => {
     if (updateRestartPending() || !currentOwner()) return false;
-    const id = key(accountId, thread);
-    const previous = drafts.current.get(id) ?? "";
-    const text = typeof next === "function" ? next(previous) : next;
-    drafts.current.set(id, text);
-    versions.current.set(id, (versions.current.get(id) ?? 0) + 1);
-    const old = pending.current.get(id);
-    if (old) clearTimeout(old.timer);
-    const entry = { account: accountId ?? "anonymous", text, timer: undefined as unknown as ReturnType<typeof setTimeout> };
-    entry.timer = setTimeout(() => {
-      if (!currentOwner()) return;
-      void save(id, entry.account, text).then(() => {
-        if (pending.current.get(id) === entry) pending.current.delete(id);
-      }).catch(failed);
-    }, text ? 250 : 0);
-    pending.current.set(id, entry);
+    const draft = draftFor(thread);
+    draft.text = typeof next === "function" ? next(draft.text) : next;
+    draft.version++;
+    draft.pending = { text: draft.text };
+    clearTimeout(draft.timer);
+    draft.timer = setTimeout(() => {
+      if (currentOwner()) void flush(draft).catch(failed);
+    }, draft.text ? 250 : 0);
     changed(value => value + 1);
     return true;
-  }, [accountId, connectionRevision, save]);
+  }, [currentOwner, draftFor, failed, flush]);
+
   const setDraft = useCallback((next: SetStateAction<string>) => writeDraft(threadId, next), [threadId, writeDraft]);
   const writeDraftDurable = useCallback(async (thread: string | null, next: SetStateAction<string>) => {
     if (updateRestartPending() || !currentOwner()) return false;
-    const id = key(accountId, thread);
-    const previous = drafts.current.get(id) ?? "";
-    const text = typeof next === "function" ? next(previous) : next;
-    const version = versions.current.get(id) ?? 0;
-    const old = pending.current.get(id);
-    if (old) clearTimeout(old.timer);
-    // A close/account flush racing this durable replacement must capture the
-    // replacement, not an older debounced value that could overwrite it later.
-    const entry = { account: accountId ?? "anonymous", text, timer: undefined as unknown as ReturnType<typeof setTimeout> };
-    pending.current.set(id, entry);
-    await save(id, accountId ?? "anonymous", text);
-    if (updateRestartPending() || !currentOwner() || (versions.current.get(id) ?? 0) !== version) return false;
-    if (pending.current.get(id) === entry) pending.current.delete(id);
-    drafts.current.set(id, text);
-    versions.current.set(id, version + 1);
+    const draft = draftFor(thread);
+    const version = draft.version;
+    if (!draft.loaded) {
+      await load(draft);
+      if (!currentOwner() || updateRestartPending() || draft.version !== version) return false;
+      if (draft.text && typeof next !== "function") return false;
+    }
+    const text = typeof next === "function" ? next(draft.text) : next;
+    draft.pending = { text };
+    await commit(draft);
+    if (updateRestartPending() || !currentOwner() || draft.version !== version) return false;
+    draft.text = text;
+    draft.version++;
     changed(value => value + 1);
     return true;
-  }, [accountId, connectionRevision, save]);
-  return [drafts.current.get(scope) ?? "", setDraft, writeDraft, writeDraftDurable] as const;
+  }, [currentOwner, draftFor, load]);
+  return [active.text, setDraft, writeDraft, writeDraftDurable, active.loaded] as const;
 }

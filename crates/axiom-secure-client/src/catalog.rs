@@ -354,7 +354,9 @@ fn validate_catalog(
             unavailable.push(model);
         }
     }
-    if output.is_empty() {
+    // A validated outage snapshot must replace stale selectable models.
+    // Keep display-only entries separate even when no remote model is live.
+    if output.is_empty() && unavailable.is_empty() {
         return Err(SecureClientError::capability(
             "model catalog contains no providers supported by this client",
         ));
@@ -626,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_entries_are_listed_apart_and_never_satisfy_the_catalog() {
+    fn unavailable_entries_are_retained_but_never_selectable() {
         let config = config();
         let providers = ProviderRegistry::production(
             config.clone(),
@@ -665,8 +667,9 @@ mod tests {
         let catalog = validate_catalog(vec![legacy], &config, &providers).unwrap();
         assert_eq!(catalog.models.len(), 1);
         assert!(catalog.unavailable.is_empty());
-        // Only unavailable offerings is still an unusable catalog.
-        assert!(validate_catalog(vec![wire(down)], &config, &providers).is_err());
+        let outage = validate_catalog(vec![wire(down)], &config, &providers).unwrap();
+        assert!(outage.models.is_empty());
+        assert_eq!(outage.unavailable[0].id, "down");
     }
 
     #[test]
