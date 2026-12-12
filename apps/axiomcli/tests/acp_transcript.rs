@@ -126,6 +126,29 @@ impl AcpProcess {
         )
     }
 
+    fn spawn_cli_real(
+        state_path: &Path,
+        state: Option<TempDir>,
+        extra_env: &[(&str, &str)],
+    ) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_axiomcli"));
+        command
+            .arg("acp")
+            .env_remove("AXIOMCLI_TEST_RUNNER")
+            .env_remove("AXIOM_API_KEY")
+            .env("HOME", state_path)
+            .env("XDG_CONFIG_HOME", state_path.join("config"))
+            .env("XDG_DATA_HOME", state_path.join("data"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        Self::from_command(command, state)
+    }
+
     fn spawn_with_args(
         runner: &str,
         state_path: &Path,
@@ -162,6 +185,10 @@ impl AcpProcess {
                 .env("AXIOM_BASE_URL", base_url)
                 .env("AXIOM_API_KEY", "axm_0123456789abcdef");
         }
+        Self::from_command(command, state)
+    }
+
+    fn from_command(mut command: Command, state: Option<TempDir>) -> Self {
         let mut child = command.spawn().expect("spawn ACP");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();
@@ -2662,5 +2689,254 @@ async fn desktop_commands_work_after_agent_configuration_without_bypassing_promp
     let rejected_prompt = acp.response(7).await;
     assert!(rejected_prompt.get("error").is_some(), "{rejected_prompt}");
     assert!(rejected_prompt.get("result").is_none(), "{rejected_prompt}");
+    acp.close().await;
+}
+
+#[tokio::test]
+async fn cli_acp_stalled_auth_answers_initialize_immediately_and_cancels_session_new() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind blackhole listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let _hold = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            sockets.push(socket);
+        }
+    });
+    let state = tempfile::tempdir().expect("isolated CLI state");
+    let state_path = state.path().to_path_buf();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let base_url = format!("https://{addr}");
+    let mut acp = AcpProcess::spawn_cli_real(
+        &state_path,
+        Some(state),
+        &[
+            ("AXIOM_BASE_URL", &base_url),
+            ("AXIOM_API_KEY", "axm_0123456789abcdef"),
+        ],
+    );
+
+    tokio::time::timeout(Duration::from_secs(2), acp.initialize())
+        .await
+        .expect("CLI initialize must not wait on network auth");
+
+    acp.send(&json!({
+        "jsonrpc":"2.0","id":2,"method":"session/new",
+        "params":{"cwd":workspace.path(),"mcpServers":[]}
+    }))
+    .await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    acp.send(&json!({
+        "jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":2}
+    }))
+    .await;
+    let cancelled = acp.response(2).await;
+    assert_eq!(cancelled["error"]["code"], -32800, "{cancelled}");
+    acp.close().await;
+}
+
+#[tokio::test]
+async fn cli_acp_signed_out_initialize_returns_auth_required_on_session_new() {
+    let state = tempfile::tempdir().expect("isolated CLI state");
+    let state_path = state.path().to_path_buf();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut acp = AcpProcess::spawn_cli_real(&state_path, Some(state), &[]);
+
+    acp.initialize().await;
+
+    acp.send(&json!({
+        "jsonrpc":"2.0","id":2,"method":"session/new",
+        "params":{"cwd":workspace.path(),"mcpServers":[]}
+    }))
+    .await;
+    let response = acp.response(2).await;
+    assert_eq!(response["error"]["code"], -32001, "{response}");
+    acp.close().await;
+}
+
+#[tokio::test]
+async fn active_turn_changed_clears_on_end_and_cancelled_turns() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut acp = AcpProcess::spawn("echo");
+    acp.initialize_with_capabilities(json!({
+        "_meta":{"axiom":{"protocolVersion":"0.2","features":{"activity":2}}}
+    }))
+    .await;
+    let session = acp.new_session(2, workspace.path()).await;
+    acp.send(&json!({
+        "jsonrpc":"2.0","id":3,"method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":"hello"}]}
+    }))
+    .await;
+    let mut cleared = false;
+    loop {
+        let value = acp.read().await;
+        if value["method"] == "_axiom/event"
+            && value["params"]["event"]["kind"] == "active_turn_changed"
+            && value["params"]["event"]["turnId"].is_null()
+        {
+            cleared = true;
+        }
+        if value.get("id").and_then(Value::as_i64) == Some(3) {
+            assert_eq!(value["result"]["stopReason"], "end_turn", "{value}");
+            break;
+        }
+    }
+    assert!(cleared, "expected active_turn_changed {{ turnId: null }} after end_turn");
+    acp.close().await;
+
+    let mut blocking = AcpProcess::spawn("blocking");
+    blocking
+        .initialize_with_capabilities(json!({
+            "_meta":{"axiom":{"protocolVersion":"0.2","features":{"activity":2}}}
+        }))
+        .await;
+    let session = blocking.new_session(2, workspace.path()).await;
+    blocking
+        .send(&json!({
+            "jsonrpc":"2.0","id":3,"method":"session/prompt",
+            "params":{"sessionId":session,"prompt":[{"type":"text","text":"wait"}]}
+        }))
+        .await;
+    loop {
+        let value = blocking.read().await;
+        if value["method"] == "_axiom/event"
+            && value["params"]["event"]["kind"] == "active_turn_changed"
+            && value["params"]["event"]["turnId"].is_string()
+        {
+            break;
+        }
+    }
+    blocking
+        .send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}))
+        .await;
+    let mut cancel_cleared = false;
+    loop {
+        let value = blocking.read().await;
+        if value["method"] == "_axiom/event"
+            && value["params"]["event"]["kind"] == "active_turn_changed"
+            && value["params"]["event"]["turnId"].is_null()
+        {
+            cancel_cleared = true;
+        }
+        if value.get("id").and_then(Value::as_i64) == Some(3) {
+            assert_eq!(value["result"]["stopReason"], "cancelled", "{value}");
+            break;
+        }
+    }
+    assert!(
+        cancel_cleared,
+        "expected active_turn_changed {{ turnId: null }} after cancel"
+    );
+    blocking.close().await;
+}
+
+#[tokio::test]
+async fn approval_cancel_emits_cancel_request_and_reuses_session() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut acp = AcpProcess::spawn("approval");
+    acp.initialize().await;
+    let session = acp.new_session(2, workspace.path()).await;
+
+    acp.send(&json!({
+        "jsonrpc":"2.0","id":3,"method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":"first approval"}]}
+    }))
+    .await;
+    let permission_id = loop {
+        let value = acp.read().await;
+        if value["method"] == "session/request_permission" {
+            break value["id"].clone();
+        }
+    };
+    acp.send(&json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}))
+        .await;
+    let mut saw_cancel_request = false;
+    loop {
+        let value = acp.read().await;
+        if value["method"] == "$/cancel_request" && value["params"]["requestId"] == permission_id {
+            saw_cancel_request = true;
+        }
+        if value.get("id").and_then(Value::as_i64) == Some(3) {
+            assert_eq!(value["result"]["stopReason"], "cancelled", "{value}");
+            break;
+        }
+    }
+    assert!(saw_cancel_request, "expected $/cancel_request for permission {permission_id}");
+
+    acp.send(&json!({
+        "jsonrpc":"2.0","id":4,"method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":"second approval"}]}
+    }))
+    .await;
+    let mut saw_result = false;
+    loop {
+        let value = acp.read().await;
+        if value["method"] == "session/request_permission" {
+            acp.send(&json!({
+                "jsonrpc":"2.0","id":value["id"],
+                "result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}
+            }))
+            .await;
+        }
+        if value["method"] == "session/update" {
+            saw_result |= value.to_string().contains("Approval response: allow_once");
+        }
+        if value.get("id").and_then(Value::as_i64) == Some(4) {
+            assert_eq!(value["result"]["stopReason"], "end_turn", "{value}");
+            break;
+        }
+    }
+    assert!(saw_result);
+    acp.close().await;
+}
+
+#[tokio::test]
+async fn slash_model_and_thinking_emit_full_config_options() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut acp = AcpProcess::spawn("echo");
+    acp.initialize_with_capabilities(json!({
+        "_meta":{"axiom":{"protocolVersion":"0.2","features":{"commandInvocation":1}}}
+    }))
+    .await;
+    let session = acp.new_session(2, workspace.path()).await;
+
+    for (id, command, expected_thinking) in [
+        (3, "/model", "medium"),
+        (4, "/thinking high", "high"),
+    ] {
+        acp.send(&json!({
+            "jsonrpc":"2.0","id":id,"method":"_axiom/session/command",
+            "params":{"sessionId":session,"command":command}
+        }))
+        .await;
+        let mut config_update = None;
+        loop {
+            let value = acp.read().await;
+            if value["method"] == "session/update"
+                && value["params"]["update"]["sessionUpdate"] == "config_option_update"
+            {
+                config_update = Some(value.clone());
+            }
+            if value.get("id").and_then(Value::as_i64) == Some(id) {
+                assert_eq!(value["result"]["stopReason"], "end_turn", "{value}");
+                break;
+            }
+        }
+        let update = config_update.expect("config_option_update for slash command");
+        let options = update["params"]["update"]["configOptions"]
+            .as_array()
+            .expect("configOptions");
+        assert!(
+            options.iter().any(|opt| opt["id"] == "model"),
+            "missing model option in {update}"
+        );
+        let thinking = options
+            .iter()
+            .find(|opt| opt["id"] == "thinking")
+            .unwrap_or_else(|| panic!("missing thinking option in {update}"));
+        assert_eq!(thinking["currentValue"], expected_thinking, "{update}");
+    }
     acp.close().await;
 }

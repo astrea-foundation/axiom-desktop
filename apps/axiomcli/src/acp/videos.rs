@@ -10,7 +10,7 @@ pub(super) async fn read(
     context: &ServerContext,
     request: extension::ReadVideoRequest,
     responder: Responder<extension::ReadVideoResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if !extension_enabled(&context.extension_state, ExtensionFeature::VideoResources) {
         return responder.respond_with_error(extension_not_negotiated());
@@ -35,26 +35,37 @@ pub(super) async fn read(
     let Ok(thread_id) = request.thread_id.parse::<crate::app::SessionId>() else {
         return responder.respond_with_internal_error("invalid thread ID");
     };
-    let result = tokio::task::spawn_blocking(move || {
-        let video = account
-            .read(|store| store.generated_video(&thread_id, &request.call_id, &request.sha256));
-        match video {
-            Ok(video) => account.publish(|| {
-                responder.respond(extension::ReadVideoResponse {
-                    data: video.data,
-                    mime_type: video.mime_type,
-                    width: video.width,
-                    height: video.height,
-                    frames: video.frames,
-                    fps: video.fps,
-                    sha256: video.sha256,
-                })
-            }),
-            Err(error) => responder.respond_with_error(agent_error(error)),
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
-    })
-    .await;
-    result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+        let result = tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            let video = account
+                .read(|store| store.generated_video(&thread_id, &request.call_id, &request.sha256));
+            match video {
+                Ok(video) => account.publish(|| {
+                    responder.respond(extension::ReadVideoResponse {
+                        data: video.data,
+                        mime_type: video.mime_type,
+                        width: video.width,
+                        height: video.height,
+                        frames: video.frames,
+                        fps: video.fps,
+                        sha256: video.sha256,
+                    })
+                }),
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await;
+        result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+    })?;
+    Ok(())
 }
 
 fn recipe(
@@ -149,7 +160,7 @@ where
     let external_id = protocol::SessionId::new(thread_id);
     let turn_id = TurnId::new();
     let work = SessionWork::new(SessionWorkKind::VideoGeneration(turn_id.clone()));
-    let (internal_id, cwd, profile) = {
+    let (internal_id, cwd, profile, session_model, session_thinking) = {
         let mut registry = context.sessions.lock().await;
         if registry.account_switching {
             return responder.respond_with_internal_error("The account is changing.");
@@ -163,7 +174,13 @@ where
                 "Wait for the current response or stop it before generating a video.",
             );
         }
-        let values = (id.clone(), session.cwd.clone(), session.profile);
+        let values = (
+            id.clone(),
+            session.cwd.clone(),
+            session.profile,
+            session.model.clone(),
+            session.thinking,
+        );
         registry.active_work.insert(id, work.clone());
         values
     };
@@ -202,6 +219,17 @@ where
             )
             .await?
             .map_err(agent_error)?;
+            runner
+                .restore_model_settings(
+                    &internal_id,
+                    &crate::agent::ModelSettings {
+                        model: session_model.clone(),
+                        thinking: session_thinking,
+                        supports_reasoning: false,
+                    },
+                )
+                .await
+                .map_err(agent_error)?;
             account.ensure_current().map_err(agent_error)?;
             let beginning = runtime
                 .dispatch(AppCommand::StartVideoGeneration {
@@ -234,16 +262,20 @@ where
                 work.cancellation.clone(),
             );
             tokio::pin!(run);
+            let mut events_open = true;
             let operation = loop {
                 tokio::select! {
                     biased;
                     result = &mut run => break result,
-                    event = events_rx.recv() => {
-                        let Some(event) = event else { continue };
+                    event = events_rx.recv(), if events_open => {
+                        let Some(event) = event else {
+                            events_open = false;
+                            continue;
+                        };
                         let envelope = runtime.emit_for_turn(internal_id.clone(), &turn_id, event.clone()).await.map_err(agent_error)?;
                         let revision = account.store.append(&envelope).map_err(agent_error)?;
                         account.publish(|| send_event(&connection_task, &external_id, event, EventDelivery {
-                            cwd: Some(&cwd), extension_state: Some(&extension), correlation_id: Some(envelope.correlation_id.to_string()), revision: Some(&revision), client_item_id: None,
+                            cwd: Some(&cwd), extension_state: Some(&extension), correlation_id: Some(envelope.correlation_id.to_string()), revision: Some(&revision), client_item_id: None, config: None,
                         }))?;
                     }
                     () = request_cancellation.cancelled() => { work.cancellation.cancel(); break Err(crate::AxiomError::Cancelled); }
@@ -267,6 +299,7 @@ where
                             correlation_id: Some(envelope.correlation_id.to_string()),
                             revision: Some(&revision),
                             client_item_id: None,
+                            config: None,
                         },
                     )
                 })?;
@@ -306,6 +339,18 @@ where
             match account.store.load(&internal_id) {
                 Ok(history) => {
                     if let Err(error) = runner.restore_session(&internal_id, &history).await {
+                        result = Err(agent_error(error));
+                    } else if let Err(error) = runner
+                        .restore_model_settings(
+                            &internal_id,
+                            &crate::agent::ModelSettings {
+                                model: session_model,
+                                thinking: session_thinking,
+                                supports_reasoning: false,
+                            },
+                        )
+                        .await
+                    {
                         result = Err(agent_error(error));
                     }
                 }

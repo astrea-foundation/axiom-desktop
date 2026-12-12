@@ -312,7 +312,14 @@ async fn prompt_with_invocation(
     let account_guard = match ctx_account_work.register(work.cancellation.clone()) {
         Ok(guard) => Some(guard),
         Err(error) => {
-            release_session_work(&ctx_sessions, &internal_id, &work).await;
+            rollback_pre_submit(
+                &ctx_sessions,
+                &session_id,
+                &internal_id,
+                &work,
+                rollback_has_prompt,
+            )
+            .await;
             return responder.respond_with_error(agent_error(error));
         }
     };
@@ -347,14 +354,18 @@ async fn prompt_with_invocation(
                 Ok(protocol::StopReason::EndTurn)
             }
             SlashCommand::Model => {
-                let models = await_session_future(
+                let details = await_session_future(
                     &request_cancellation,
                     &work,
-                    ctx_runner.available_models(work.cancellation.clone()),
+                    ctx_runner.available_model_details(work.cancellation.clone()),
                 )
                 .await?
                 .map_err(agent_error)?;
-                let current = {
+                let models = details
+                    .iter()
+                    .map(|model| model.id.clone())
+                    .collect::<Vec<_>>();
+                let (current, thinking, supported) = {
                     let mut registry = ctx_sessions.lock().await;
                     if !work_matches(&registry, &internal_id, &work) {
                         return Err(agent_client_protocol::Error::request_cancelled());
@@ -364,14 +375,25 @@ async fn prompt_with_invocation(
                             "unknown ACP session",
                         )
                     })?;
+                    let supported = details
+                        .iter()
+                        .find(|model| model.id == session.model)
+                        .map(supported_thinking_levels);
                     session.models.clone_from(&models);
-                    session.model.clone()
+                    session.supported_thinking.clone_from(&supported);
+                    (
+                        session.model.clone(),
+                        session.thinking,
+                        session.supported_thinking.clone(),
+                    )
                 };
-                send_model_config_update(
+                send_config_update(
                     &connection,
                     &session_id,
                     &current,
                     &models,
+                    thinking,
+                    supported.as_deref(),
                 )?;
                 send_text(
                     &connection,
@@ -403,6 +425,7 @@ async fn prompt_with_invocation(
                     ctx_runner.available_model_details(work.cancellation.clone())).await?.map_err(agent_error)?;
                 let model = details.iter().find(|model| model.id == session_model)
                     .ok_or_else(|| agent_client_protocol::util::internal_error("current model is not in the provider catalog"))?;
+                let supported = supported_thinking_levels(model);
                 let level = reconcile_model_settings(model, level).thinking;
                 let _profile_settings_guard = await_session_future(
                     &request_cancellation,
@@ -450,6 +473,7 @@ async fn prompt_with_invocation(
                         )
                     })?;
                     session.thinking = level;
+                    session.supported_thinking = Some(supported.clone());
                     Some((session.model.clone(), session.models.clone()))
                 };
                 let stored_preferences = if let Some(store) = &ctx_store {
@@ -511,6 +535,7 @@ async fn prompt_with_invocation(
                         &model,
                         &models,
                         level,
+                        Some(&supported),
                     )?;
                     if let Some(preferences) = stored_preferences {
                         send_extension_activity(
@@ -947,11 +972,15 @@ async fn prompt_with_invocation(
                             work.cancellation.clone(),
                         );
                         tokio::pin!(compact);
+                        let mut events_open = true;
                         let result = loop {
                             tokio::select! {
                                 result = &mut compact => break result,
-                                event = events_rx.recv() => {
-                                    let Some(event) = event else { continue };
+                                event = events_rx.recv(), if events_open => {
+                                    let Some(event) = event else {
+                                        events_open = false;
+                                        continue;
+                                    };
                                     let envelope = task_runtime
                                         .emit(internal_id.clone(), event.clone())
                                         .await
@@ -970,6 +999,7 @@ async fn prompt_with_invocation(
                                             correlation_id: Some(envelope.correlation_id.to_string()),
                                             revision: revision.as_ref(),
                                             client_item_id: None,
+                                            config: None,
                                         },
                                     )?;
                                 }
@@ -1001,6 +1031,7 @@ async fn prompt_with_invocation(
                                     correlation_id: Some(envelope.correlation_id.to_string()),
                                     revision: revision.as_ref(),
                                     client_item_id: None,
+                                    config: None,
                                 },
                             )?;
                         }
@@ -1061,42 +1092,108 @@ async fn prompt_with_invocation(
         })();
         match prepared {
             Ok(history) => Some(history),
+            Err(crate::AxiomError::Cancelled) => {
+                rollback_pre_submit(
+                    &ctx_sessions,
+                    &session_id,
+                    &internal_id,
+                    &work,
+                    rollback_has_prompt,
+                )
+                .await;
+                return responder.respond(protocol::PromptResponse::new(
+                    protocol::StopReason::Cancelled,
+                ));
+            }
             Err(error) => {
-                release_session_work(&ctx_sessions, &internal_id, &work).await;
+                rollback_pre_submit(
+                    &ctx_sessions,
+                    &session_id,
+                    &internal_id,
+                    &work,
+                    rollback_has_prompt,
+                )
+                .await;
                 return responder.respond_with_error(agent_error(error));
             }
         }
     } else { None };
 
-    let preflight: crate::Result<()> = async {
+    let preflight: agent_client_protocol::Result<()> = async {
+        if work.cancellation.is_cancelled() || request_cancellation.is_cancelled() {
+            return Err(agent_error(crate::AxiomError::Cancelled));
+        }
         axiom_inference::validate_prompt(&prompt, &attachments)
-            .map_err(|error| crate::AxiomError::Protocol(error.to_string()))?;
+            .map_err(|error| agent_error(crate::AxiomError::Protocol(error.to_string())))?;
         let file_types = attachments.iter().filter_map(|attachment| match attachment {
             axiom_inference::PromptAttachment::File { file, .. } => Some(file.mime_type.clone()), _ => None,
         }).collect::<Vec<_>>();
-        if !file_types.is_empty() {
-            let models = ctx_runner.available_model_details(work.cancellation.child_token()).await?;
-            if !models.iter().any(|model| model.id == session_model && file_types.iter().all(|mime| model.file_mime_types.contains(mime))) {
-                return Err(crate::AxiomError::Provider("This model does not support these file uploads. Choose a model with the required upload support.".into()));
+        let has_images = attachments
+            .iter()
+            .any(|attachment| matches!(attachment, axiom_inference::PromptAttachment::Image { .. }));
+        if !file_types.is_empty() || has_images {
+            let models = await_session_future(
+                &request_cancellation,
+                &work,
+                ctx_runner.available_model_details(work.cancellation.child_token()),
+            )
+            .await?
+            .map_err(agent_error)?;
+            if !file_types.is_empty()
+                && !models.iter().any(|model| {
+                    model.id == session_model
+                        && file_types
+                            .iter()
+                            .all(|mime| model.file_mime_types.contains(mime))
+                })
+            {
+                return Err(agent_error(crate::AxiomError::Provider(
+                    "This model does not support these file uploads. Choose a model with the required upload support.".into(),
+                )));
             }
-        }
-        if attachments.iter().any(|attachment| matches!(attachment, axiom_inference::PromptAttachment::Image { .. })) {
-            let models = ctx_runner.available_model_details(work.cancellation.child_token()).await?;
-            if !models.iter().any(|model| model.id == session_model && model.supports_images) {
-                return Err(crate::AxiomError::Provider("Choose a vision-capable model to upload or edit an image.".into()));
+            if has_images
+                && !models
+                    .iter()
+                    .any(|model| model.id == session_model && model.supports_images)
+            {
+                return Err(agent_error(crate::AxiomError::Provider(
+                    "Choose a vision-capable model to upload or edit an image.".into(),
+                )));
             }
         }
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(error) = preflight {
-        if should_generate_title {
-            let mut registry = ctx_sessions.lock().await;
-            if work_matches(&registry, &internal_id, &work) && let Some(session) = registry.get_mut(&session_id) {
-                session.has_prompt = false;
-            }
+        let cancelled =
+            work.cancellation.is_cancelled() || request_cancellation.is_cancelled();
+        rollback_pre_submit(
+            &ctx_sessions,
+            &session_id,
+            &internal_id,
+            &work,
+            rollback_has_prompt,
+        )
+        .await;
+        if cancelled {
+            return responder.respond(protocol::PromptResponse::new(
+                protocol::StopReason::Cancelled,
+            ));
         }
-        release_session_work(&ctx_sessions, &internal_id, &work).await;
-        return responder.respond_with_error(agent_error(error));
+        return responder.respond_with_error(error);
+    }
+    if work.cancellation.is_cancelled() || request_cancellation.is_cancelled() {
+        rollback_pre_submit(
+            &ctx_sessions,
+            &session_id,
+            &internal_id,
+            &work,
+            rollback_has_prompt,
+        )
+        .await;
+        return responder.respond(protocol::PromptResponse::new(
+            protocol::StopReason::Cancelled,
+        ));
     }
 
     let submitted = match ctx_runtime
@@ -1115,15 +1212,14 @@ async fn prompt_with_invocation(
     {
         Ok(submitted) => submitted,
         Err(error) => {
-            if should_generate_title {
-                let mut registry = ctx_sessions.lock().await;
-                if work_matches(&registry, &internal_id, &work)
-                    && let Some(session) = registry.get_mut(&session_id)
-                {
-                    session.has_prompt = false;
-                }
-            }
-            release_session_work(&ctx_sessions, &internal_id, &work).await;
+            rollback_pre_submit(
+                &ctx_sessions,
+                &session_id,
+                &internal_id,
+                &work,
+                rollback_has_prompt,
+            )
+            .await;
             return responder.respond_with_error(agent_error(error));
         }
     };
@@ -1138,6 +1234,17 @@ async fn prompt_with_invocation(
                 .map_err(agent_error)?;
             if let Some(history) = &revision_history {
                 ctx_runner.restore_session(&internal_id, history).await.map_err(agent_error)?;
+                ctx_runner
+                    .restore_model_settings(
+                        &internal_id,
+                        &crate::agent::ModelSettings {
+                            model: session_model.clone(),
+                            thinking: session_thinking,
+                            supports_reasoning: false,
+                        },
+                    )
+                    .await
+                    .map_err(agent_error)?;
             }
             let preferences = extension_preferences(
                 store
@@ -1165,6 +1272,7 @@ async fn prompt_with_invocation(
                     correlation_id: Some(envelope.correlation_id.to_string()),
                     revision: submitted_revision.as_ref(),
                     client_item_id: client_item_id.as_deref(),
+                    config: None,
                 },
             )?;
         }
@@ -1176,10 +1284,15 @@ async fn prompt_with_invocation(
         Err(error) => {
             fail_active_prompt(
                 &ctx_sessions,
-                &ctx_runtime,
-                ctx_store.as_ref(),
-                &internal_id,
-                &work,
+                &FailedPromptTarget {
+                    runtime: &ctx_runtime,
+                    store: ctx_store.as_ref(),
+                    connection: &connection,
+                    extension_state: &ctx_extension_state,
+                    session_id: &session_id,
+                    internal_id: &internal_id,
+                    work: &work,
+                },
                 &error.to_string(),
             )
             .await;
@@ -1259,69 +1372,74 @@ async fn prompt_with_invocation(
                 && !extension_enabled(&task_extension, ExtensionFeature::RemoteMcp) {
                 return Err(agent_error(crate::AxiomError::Config("restart the updated Desktop app before using remote MCP connections".into())));
             }
-            let run = task_runner.run(
-                crate::agent::TurnContext {
-                    mcp,
-                    session_id: internal_id.clone(),
-                    turn_id: turn_id.clone(),
-                    cwd,
-                    permission_profile: session_profile,
-                    web_enabled,
-                    image_tools_available,
-                    attachments,
-                    steering: work.steering.clone(),
-                    approval: Some(Arc::new(AcpApproval {
-                        connection: task_connection.clone(),
-                        session_id: session_id.clone(),
-                    })),
-                    questions: Some(Arc::new(AcpQuestions {
-                        connection: task_connection.clone(),
-                        session_id: session_id.clone(),
-                        supported: task_elicitation,
-                    })),
-                },
-                prompt,
-                events_tx,
-                work.cancellation.clone(),
-            );
-            tokio::pin!(run);
-
-            let result = loop {
-                tokio::select! {
-                    result = &mut run => break result,
-                    event = events_rx.recv() => {
-                        let Some(event) = event else { continue };
-                        let envelope = task_runtime
-                            .emit_for_turn(internal_id.clone(), &turn_id, event.clone())
-                            .await
-                            .map_err(agent_error)?;
-                        let revision = match &task_store {
-                            Some(store) => Some(store.append(&envelope).map_err(agent_error)?),
-                            None => None,
-                        };
-                        if let AppEvent::ThinkingLevelChanged { level } = &event
-                            && let Some(session) = task_sessions.lock().await.sessions.get_mut(&session_id) { session.thinking = *level; }
-                        if let AppEvent::SteeringApplied { client_item_id, .. } = &event
-                            && let Some(inbox) = &work.steering { inbox.acknowledge(client_item_id); }
-                        send_event(
-                            &task_connection,
-                            &session_id,
-                            event,
-                            EventDelivery {
-                                cwd: Some(&display_cwd),
-                                extension_state: Some(&task_extension),
-                                correlation_id: Some(envelope.correlation_id.to_string()),
-                                revision: revision.as_ref(),
-                                client_item_id: None,
-                            },
-                        )?;
-                    }
-                    () = request_cancellation.cancelled() => {
-                        work.cancellation.cancel();
-                        break Err(crate::AxiomError::Cancelled);
-                    }
-                    () = work.cancellation.cancelled() => {
-                        break Err(crate::AxiomError::Cancelled);
+            let mut open_tools = Vec::new();
+            let mut delivery = PromptEventContext {
+                sessions: &task_sessions,
+                runtime: &task_runtime,
+                runner: &task_runner,
+                connection: &task_connection,
+                store: task_store.as_ref(),
+                extension_state: &task_extension,
+                session_id: &session_id,
+                internal_id: &internal_id,
+                turn_id: &turn_id,
+                work: &work,
+                cwd: &display_cwd,
+                open_tools: &mut open_tools,
+            };
+            let result = {
+                let run = task_runner.run(
+                    crate::agent::TurnContext {
+                        mcp,
+                        session_id: internal_id.clone(),
+                        turn_id: turn_id.clone(),
+                        cwd,
+                        permission_profile: session_profile,
+                        web_enabled,
+                        image_tools_available,
+                        attachments,
+                        steering: work.steering.clone(),
+                        approval: Some(Arc::new(AcpApproval {
+                            connection: task_connection.clone(),
+                            session_id: session_id.clone(),
+                        })),
+                        questions: Some(Arc::new(AcpQuestions {
+                            connection: task_connection.clone(),
+                            session_id: session_id.clone(),
+                            supported: task_elicitation,
+                        })),
+                    },
+                    prompt,
+                    events_tx,
+                    work.cancellation.clone(),
+                );
+                tokio::pin!(run);
+                let mut events_open = true;
+                let mut cancelling = false;
+                let cancel_grace = tokio::time::sleep(tokio::time::Duration::from_secs(2));
+                tokio::pin!(cancel_grace);
+                loop {
+                    tokio::select! {
+                        result = &mut run => break result,
+                        event = events_rx.recv(), if events_open => {
+                            let Some(event) = event else {
+                                events_open = false;
+                                continue;
+                            };
+                            deliver_turn_event(&mut delivery, event).await?;
+                        }
+                        () = request_cancellation.cancelled(), if !cancelling => {
+                            cancelling = true;
+                            work.cancellation.cancel();
+                            cancel_grace.as_mut().reset(tokio::time::Instant::now() + tokio::time::Duration::from_secs(2));
+                        }
+                        () = work.cancellation.cancelled(), if !cancelling => {
+                            cancelling = true;
+                            cancel_grace.as_mut().reset(tokio::time::Instant::now() + tokio::time::Duration::from_secs(2));
+                        }
+                        () = &mut cancel_grace, if cancelling => {
+                            break Err(crate::AxiomError::Cancelled);
+                        }
                     }
                 }
             };
@@ -1331,30 +1449,19 @@ async fn prompt_with_invocation(
                 title_cancellation.cancel();
             }
             while let Ok(event) = events_rx.try_recv() {
-                let envelope = task_runtime
-                    .emit_for_turn(internal_id.clone(), &turn_id, event.clone())
-                    .await
-                    .map_err(agent_error)?;
-                let revision = match &task_store {
-                    Some(store) => Some(store.append(&envelope).map_err(agent_error)?),
-                    None => None,
-                };
-                if let AppEvent::ThinkingLevelChanged { level } = &event
-                    && let Some(session) = task_sessions.lock().await.sessions.get_mut(&session_id) { session.thinking = *level; }
-                if let AppEvent::SteeringApplied { client_item_id, .. } = &event
-                    && let Some(inbox) = &work.steering { inbox.acknowledge(client_item_id); }
-                send_event(
-                    &task_connection,
-                    &session_id,
-                    event,
-                    EventDelivery {
-                        cwd: Some(&display_cwd),
-                        extension_state: Some(&task_extension),
-                        correlation_id: Some(envelope.correlation_id.to_string()),
-                        revision: revision.as_ref(),
-                        client_item_id: None,
-                    },
-                )?;
+                deliver_turn_event(&mut delivery, event).await?;
+            }
+            if result.is_err() {
+                for call_id in open_tools.drain(..) {
+                    send_tool_update(
+                        &task_connection,
+                        &session_id,
+                        call_id,
+                        protocol::ToolCallUpdateFields::new()
+                            .status(protocol::ToolCallStatus::Failed),
+                        None,
+                    )?;
+                }
             }
 
             let (command, stop_reason, terminal_error) = match result {
@@ -1395,6 +1502,17 @@ async fn prompt_with_invocation(
             if let Some(store) = &task_store {
                 store.append_all(&completed).map_err(agent_error)?;
             }
+            for envelope in &completed {
+                if let Some(activity) = extension_activity(&envelope.event) {
+                    send_extension_activity_correlated(
+                        &task_connection,
+                        &task_extension,
+                        Some(&session_id),
+                        Some(envelope.correlation_id.to_string()),
+                        activity,
+                    )?;
+                }
+            }
             // The failed journal turn and its JSON-RPC request must agree.
             // An uncorrelated text notice followed by EndTurn can be discarded
             // by an embedding client's message ownership filter and appear as
@@ -1407,7 +1525,26 @@ async fn prompt_with_invocation(
         }
         .await;
 
-        if (restore_after_turn || task_result.is_err() || matches!(task_result, Ok(protocol::StopReason::Cancelled)))
+        if let Err(error) = &task_result
+            && !terminalized
+        {
+            terminalize_failed_prompt(
+                &FailedPromptTarget {
+                    runtime: &task_runtime,
+                    store: task_store.as_ref(),
+                    connection: &task_connection,
+                    extension_state: &task_extension,
+                    session_id: &session_id,
+                    internal_id: &internal_id,
+                    work: &work,
+                },
+                &error.to_string(),
+            )
+            .await;
+        }
+        if (restore_after_turn
+            || task_result.is_err()
+            || matches!(task_result, Ok(protocol::StopReason::Cancelled)))
             && let Some(store) = &task_store
         {
             // Stop or an error can drop the runner before its history commit.
@@ -1416,26 +1553,29 @@ async fn prompt_with_invocation(
             // saved the accepted prompt or its interrupted response.
             task_result = async {
                 let history = store.load(&internal_id).map_err(agent_error)?;
-                task_runner.restore_session(&internal_id, &history).await.map_err(agent_error)?;
+                task_runner
+                    .restore_session(&internal_id, &history)
+                    .await
+                    .map_err(agent_error)?;
+                let selection = {
+                    let registry = task_sessions.lock().await;
+                    registry.get(&session_id).map(|session| crate::agent::ModelSettings {
+                        model: session.model.clone(),
+                        thinking: session.thinking,
+                        supports_reasoning: false,
+                    })
+                };
+                if let Some(selection) = selection {
+                    task_runner
+                        .restore_model_settings(&internal_id, &selection)
+                        .await
+                        .map_err(agent_error)?;
+                }
                 task_result
-            }.await;
-        }
-
-        if let Err(error) = &task_result
-            && !terminalized
-        {
-            fail_active_prompt(
-                &task_sessions,
-                &task_runtime,
-                task_store.as_ref(),
-                &internal_id,
-                &work,
-                &error.to_string(),
-            )
+            }
             .await;
-        } else {
-            release_session_work(&task_sessions, &internal_id, &work).await;
         }
+        release_session_work(&task_sessions, &internal_id, &work).await;
         if matches!(task_result, Ok(protocol::StopReason::EndTurn)) && let Some(finished) = reply_finished {
             let _ = finished.send(());
         }
@@ -1498,6 +1638,7 @@ pub(super) async fn steer_turn(
             .map_err(agent_error)
     );
     let cancellation = work.cancellation.clone();
+    let request_cancellation = responder.cancellation();
     drop(registry);
     connection.spawn(async move {
         tokio::select! {
@@ -1506,10 +1647,167 @@ pub(super) async fn steer_turn(
                 Ok(()) => responder.respond(extension::SteerTurnResponse { turn_id: request.expected_turn_id, client_item_id: request.client_item_id }),
                 Err(_) => responder.respond_with_internal_error("steering was not applied; message remains queued"),
             },
+            () = request_cancellation.cancelled() => responder.respond_with_error(agent_client_protocol::Error::request_cancelled()),
             () = cancellation.cancelled() => responder.respond_with_internal_error("turn stopped before steering was confirmed; check the saved transcript before retrying"),
         }
     })?;
     Ok(())
+}
+
+async fn rollback_pre_submit(
+    sessions: &Sessions,
+    session_id: &protocol::SessionId,
+    internal_id: &SessionId,
+    work: &SessionWork,
+    rollback_has_prompt: bool,
+) {
+    if rollback_has_prompt {
+        let mut registry = sessions.lock().await;
+        if work_matches(&registry, internal_id, work)
+            && let Some(session) = registry.get_mut(session_id)
+        {
+            session.has_prompt = false;
+        }
+    }
+    release_session_work(sessions, internal_id, work).await;
+}
+
+struct PromptEventContext<'a> {
+    sessions: &'a Sessions,
+    runtime: &'a Runtime,
+    runner: &'a Arc<dyn TurnRunner>,
+    connection: &'a ConnectionTo<Client>,
+    store: Option<&'a SessionStore>,
+    extension_state: &'a ExtensionState,
+    session_id: &'a protocol::SessionId,
+    internal_id: &'a SessionId,
+    turn_id: &'a TurnId,
+    work: &'a SessionWork,
+    cwd: &'a Path,
+    open_tools: &'a mut Vec<String>,
+}
+
+struct OwnedSessionConfigSnapshot {
+    model: String,
+    models: Vec<String>,
+    thinking: crate::app::ThinkingLevel,
+    supported_thinking: Option<Vec<crate::app::ThinkingLevel>>,
+}
+
+async fn deliver_turn_event(
+    ctx: &mut PromptEventContext<'_>,
+    event: AppEvent,
+) -> agent_client_protocol::Result<()> {
+    let envelope = ctx
+        .runtime
+        .emit_for_turn(ctx.internal_id.clone(), ctx.turn_id, event.clone())
+        .await
+        .map_err(agent_error)?;
+    let revision = match ctx.store {
+        Some(store) => Some(store.append(&envelope).map_err(agent_error)?),
+        None => None,
+    };
+    match &event {
+        AppEvent::ToolProposed { call_id, .. } => {
+            if !ctx.open_tools.iter().any(|existing| existing == call_id) {
+                ctx.open_tools.push(call_id.clone());
+            }
+        }
+        AppEvent::ToolCompleted { call_id, .. } => {
+            ctx.open_tools.retain(|existing| existing != call_id);
+        }
+        AppEvent::SteeringApplied { client_item_id, .. } => {
+            if let Some(inbox) = &ctx.work.steering {
+                inbox.acknowledge(client_item_id);
+            }
+        }
+        _ => {}
+    }
+
+    let config_snapshot: Option<OwnedSessionConfigSnapshot> = match &event {
+        AppEvent::ModelChanged { model } => {
+            let resolved_models = match ctx
+                .runner
+                .available_model_details(ctx.work.cancellation.child_token())
+                .await
+            {
+                Ok(details) => {
+                    let supported = details
+                        .iter()
+                        .find(|candidate| &candidate.id == model)
+                        .map(supported_thinking_levels);
+                    let ids = details
+                        .into_iter()
+                        .map(|candidate| candidate.id)
+                        .collect::<Vec<_>>();
+                    Some((ids, supported))
+                }
+                Err(_) => None,
+            };
+            let mut registry = ctx.sessions.lock().await;
+            if work_matches(&registry, ctx.internal_id, ctx.work)
+                && let Some(session) = registry.sessions.get_mut(ctx.session_id)
+            {
+                session.model.clone_from(model);
+                if let Some((ids, supported)) = resolved_models {
+                    if !ids.is_empty() {
+                        session.models = ids;
+                    }
+                    if let Some(supported) = supported {
+                        session.supported_thinking = Some(supported);
+                    }
+                }
+                Some(OwnedSessionConfigSnapshot {
+                    model: session.model.clone(),
+                    models: session.models.clone(),
+                    thinking: session.thinking,
+                    supported_thinking: session.supported_thinking.clone(),
+                })
+            } else {
+                None
+            }
+        }
+        AppEvent::ThinkingLevelChanged { level } => {
+            let mut registry = ctx.sessions.lock().await;
+            if work_matches(&registry, ctx.internal_id, ctx.work)
+                && let Some(session) = registry.sessions.get_mut(ctx.session_id)
+            {
+                session.thinking = *level;
+                Some(OwnedSessionConfigSnapshot {
+                    model: session.model.clone(),
+                    models: session.models.clone(),
+                    thinking: session.thinking,
+                    supported_thinking: session.supported_thinking.clone(),
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    let config_ref = config_snapshot
+        .as_ref()
+        .map(|snapshot| SessionConfigSnapshot {
+            model: &snapshot.model,
+            models: &snapshot.models,
+            thinking: snapshot.thinking,
+            supported_thinking: snapshot.supported_thinking.as_deref(),
+        });
+
+    send_event(
+        ctx.connection,
+        ctx.session_id,
+        event,
+        EventDelivery {
+            cwd: Some(ctx.cwd),
+            extension_state: Some(ctx.extension_state),
+            correlation_id: Some(envelope.correlation_id.to_string()),
+            revision: revision.as_ref(),
+            client_item_id: None,
+            config: config_ref,
+        },
+    )
 }
 
 pub(super) async fn cancel(

@@ -110,7 +110,9 @@ pub(super) fn new_session(
     responder: Responder<protocol::NewSessionResponse>,
     connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
+    let ctx_account_transition = context.account_transition.clone();
     let ctx_account_work = context.account_work.clone();
+    let ctx_auth = context.auth.clone();
     let ctx_config = context.config.clone();
     let ctx_default_model = context.default_model.clone();
     let ctx_default_thinking = context.default_thinking;
@@ -120,20 +122,40 @@ pub(super) fn new_session(
     let ctx_runtime = context.runtime.clone();
     let ctx_sessions = context.sessions.clone();
     let ctx_store = context.store.clone();
-    let account_cancellation = CancellationToken::new();
-    let account_guard = respond_or_return!(
-        responder,
-        ctx_account_work
-            .register(account_cancellation.clone())
-            .map_err(agent_error)
-    );
+    let request_cancellation = responder.cancellation();
     let task_connection = connection.clone();
     connection.spawn(async move {
-        let _account_guard = account_guard;
         let connection = task_connection;
         if !request.cwd.is_absolute() {
             return responder.respond_with_internal_error("ACP session cwd must be absolute");
         }
+        if ctx_frontend != FrontendKind::DesktopChat
+            && let Some(store) = ctx_store.as_ref()
+            && !store.is_active()
+        {
+            respond_or_return!(
+                responder,
+                ensure_cli_account_store_active(
+                    &ctx_account_transition,
+                    &ctx_sessions,
+                    &ctx_account_work,
+                    &ctx_auth,
+                    ctx_runner.as_ref(),
+                    &connection,
+                    &ctx_extension_state,
+                    store,
+                    &request_cancellation,
+                )
+                .await
+            );
+        }
+        let account_cancellation = CancellationToken::new();
+        let _account_guard = respond_or_return!(
+            responder,
+            ctx_account_work
+                .register(account_cancellation.clone())
+                .map_err(agent_error)
+        );
         let mut cwd = respond_or_return!(
             responder,
             request.cwd.canonicalize().map_err(|error| {
@@ -192,7 +214,6 @@ pub(super) fn new_session(
             .map_or(ctx_default_thinking, |preferences| {
                 preferences.thinking_level
             });
-        let request_cancellation = responder.cancellation();
         let discovery_cancellation = account_cancellation.clone();
         let discovery = ctx_runner.available_model_details(discovery_cancellation.clone());
         tokio::pin!(discovery);
@@ -317,6 +338,7 @@ pub(super) fn new_session(
                 model: session_model.clone(),
                 thinking: session_thinking,
                 models: models.clone(),
+                supported_thinking: Some(supported_thinking.clone()),
                 has_prompt: false,
                 security: crate::app::SecurityStatus::Unverified,
             },
@@ -350,7 +372,9 @@ pub(super) async fn load_session(
     responder: Responder<protocol::LoadSessionResponse>,
     connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
+    let ctx_account_transition = context.account_transition.clone();
     let ctx_account_work = context.account_work.clone();
+    let ctx_auth = context.auth.clone();
     let ctx_default_model = context.default_model.clone();
     let ctx_default_thinking = context.default_thinking;
     let ctx_extension_state = context.extension_state.clone();
@@ -380,38 +404,52 @@ pub(super) async fn load_session(
         SessionId::from_str(request.session_id.0.as_ref())
             .map_err(|_| { agent_client_protocol::util::internal_error("invalid session ID") })
     );
-    let work = SessionWork::new(SessionWorkKind::Loading);
-    {
-        let mut registry = ctx_sessions.lock().await;
-        if registry
-            .values()
-            .any(|session| session.internal_id == internal_id)
-        {
-            return responder.respond_with_internal_error("ACP session is already loaded");
-        }
-        if registry.active_work.contains_key(&internal_id) {
-            return responder
-                .respond_with_internal_error("ACP session is already loading or being deleted");
-        }
-        registry
-            .active_work
-            .insert(internal_id.clone(), work.clone());
-    }
     let request_cancellation = responder.cancellation();
     let task_connection = connection.clone();
-    let rollback_sessions = ctx_sessions.clone();
-    let rollback_internal_id = internal_id.clone();
-    let rollback_work = work.clone();
-    let account_guard = match ctx_account_work.register(work.cancellation.clone()) {
-        Ok(guard) => guard,
-        Err(error) => {
-            release_session_work(&ctx_sessions, &internal_id, &work).await;
-            return responder.respond_with_error(agent_error(error));
-        }
-    };
-    let spawn_result = connection.spawn(async move {
-        let _account_guard = account_guard;
+    connection.spawn(async move {
         let connection = task_connection;
+        if ctx_frontend != FrontendKind::DesktopChat && !store.is_active() {
+            respond_or_return!(
+                responder,
+                ensure_cli_account_store_active(
+                    &ctx_account_transition,
+                    &ctx_sessions,
+                    &ctx_account_work,
+                    &ctx_auth,
+                    ctx_runner.as_ref(),
+                    &connection,
+                    &ctx_extension_state,
+                    &store,
+                    &request_cancellation,
+                )
+                .await
+            );
+        }
+        let work = SessionWork::new(SessionWorkKind::Loading);
+        {
+            let mut registry = ctx_sessions.lock().await;
+            if registry
+                .values()
+                .any(|session| session.internal_id == internal_id)
+            {
+                return responder.respond_with_internal_error("ACP session is already loaded");
+            }
+            if registry.active_work.contains_key(&internal_id) {
+                return responder
+                    .respond_with_internal_error("ACP session is already loading or being deleted");
+            }
+            registry
+                .active_work
+                .insert(internal_id.clone(), work.clone());
+        }
+        let account_guard = match ctx_account_work.register(work.cancellation.clone()) {
+            Ok(guard) => guard,
+            Err(error) => {
+                release_session_work(&ctx_sessions, &internal_id, &work).await;
+                return responder.respond_with_error(agent_error(error));
+            }
+        };
+        let _account_guard = account_guard;
         let task_result: agent_client_protocol::Result<_> = async {
             let durable_store = store.clone();
             let durable_internal_id = internal_id.clone();
@@ -562,6 +600,7 @@ pub(super) async fn load_session(
                             correlation_id: Some(envelope.correlation_id.to_string()),
                             revision: None,
                             client_item_id: None,
+                            config: None,
                         },
                     )?;
                     if (index + 1) % 128 == 0 {
@@ -604,6 +643,13 @@ pub(super) async fn load_session(
                             correlation_id: Some(envelope.correlation_id.to_string()),
                             revision: Some(&revision),
                             client_item_id: None,
+                            config: Some(SessionConfigSnapshot {
+                                model: &session_model,
+                                models: &models,
+                                thinking: session_thinking,
+                                supported_thinking: (!local_restore)
+                                    .then_some(supported_thinking.as_slice()),
+                            }),
                         },
                     )?;
                 }
@@ -660,6 +706,7 @@ pub(super) async fn load_session(
                         model: session_model.clone(),
                         thinking: session_thinking,
                         models: models.clone(),
+                        supported_thinking: (!local_restore).then_some(supported_thinking),
                         has_prompt: loaded.events.iter().any(|envelope| {
                             matches!(envelope.event, AppEvent::PromptAccepted { .. })
                         }),
@@ -678,10 +725,90 @@ pub(super) async fn load_session(
             }
             Err(error) => responder.respond_with_error(error),
         }
-    });
-    if let Err(error) = spawn_result {
-        release_session_work(&rollback_sessions, &rollback_internal_id, &rollback_work).await;
+    })?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_cli_account_store_active(
+    account_transition: &Arc<Mutex<()>>,
+    sessions: &Sessions,
+    account_work: &Arc<AccountWorkTracker>,
+    auth: &AuthManager,
+    runner: &dyn TurnRunner,
+    connection: &ConnectionTo<Client>,
+    extension_state: &ExtensionState,
+    store: &SessionStore,
+    request_cancellation: &agent_client_protocol::RequestCancellation,
+) -> agent_client_protocol::Result<()> {
+    if store.is_active() {
+        return Ok(());
+    }
+    let _transition_guard = await_request_future(request_cancellation, account_transition.lock()).await;
+    if store.is_active() {
+        return Ok(());
+    }
+    if request_cancellation.is_cancelled() {
+        return Err(agent_client_protocol::Error::request_cancelled());
+    }
+    if !auth.has_credential() {
+        return Err(agent_client_protocol::Error::new(
+            -32001,
+            "Authentication required. Sign in to your Axiom account before starting a session.",
+        ));
+    }
+    let validation = validation_status_if_current(
+        auth,
+        await_request_future(request_cancellation, auth.validate_with_revision()).await?,
+    );
+    let account_id = match &validation.status {
+        ValidationStatus::Valid(account) => account.account.id.clone(),
+        ValidationStatus::Missing | ValidationStatus::Expired => {
+            return Err(agent_client_protocol::Error::new(
+                -32001,
+                "Authentication required. Sign in to your Axiom account before starting a session.",
+            ));
+        }
+        ValidationStatus::Unavailable(message) => {
+            return Err(agent_client_protocol::util::internal_error(message.clone()));
+        }
+    };
+    if request_cancellation.is_cancelled() {
+        return Err(agent_client_protocol::Error::request_cancelled());
+    }
+    begin_account_switch(sessions, account_work, None, None)
+        .await
+        .map_err(agent_error)?;
+    if let Err(error) = publish_account_switch_started(
+        connection,
+        extension_state,
+        auth,
+        runner,
+    )
+    .await
+    {
+        finish_account_switch(sessions, account_work).await;
         return Err(error);
     }
+    commit_account_store_switch_reporting(
+        sessions,
+        account_work,
+        Some(store),
+        Some(account_id.as_str()),
+        connection,
+        extension_state,
+        auth,
+    )
+    .await
+    .map_err(agent_error)?;
+    let status = extension_account_status(
+        validation.for_prepared_account(Some(account_id.as_str())),
+    );
+    send_extension_activity(
+        connection,
+        extension_state,
+        None,
+        ActivityEvent::AccountChanged { status },
+    )?;
     Ok(())
 }

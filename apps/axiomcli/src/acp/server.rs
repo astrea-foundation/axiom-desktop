@@ -46,6 +46,32 @@ pub async fn serve_stdio(
     auth: AuthManager,
     frontend: FrontendKind,
 ) -> agent_client_protocol::Result<()> {
+    serve_streams(
+        runner,
+        config,
+        store,
+        auth,
+        frontend,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+    )
+    .await
+}
+
+/// Serve ACP v1 over arbitrary byte streams. Used by stdio and in-process tests.
+pub async fn serve_streams<Read, Write>(
+    runner: Arc<dyn TurnRunner>,
+    config: Config,
+    store: Option<SessionStore>,
+    auth: AuthManager,
+    frontend: FrontendKind,
+    read: Read,
+    write: Write,
+) -> agent_client_protocol::Result<()>
+where
+    Read: tokio::io::AsyncRead + Unpin + Send + 'static,
+    Write: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     // Electron validates and opens desktop sign-in URLs in the user's actual
     // desktop session. The CLI's isolated staging storage must not select a
     // different browser or browser profile.
@@ -585,8 +611,8 @@ pub async fn serve_stdio(
     );
 
     let result = Box::pin(builder.connect_to(ByteStreams::new(
-        tokio::io::stdout().compat_write(),
-        tokio::io::stdin().compat(),
+        write.compat_write(),
+        read.compat(),
     )))
     .await;
     // Drain owned processes and any in-flight refresh persistence while Tokio

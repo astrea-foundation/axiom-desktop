@@ -167,6 +167,7 @@ export interface ThreadSettingsResult extends ProfilePreferencesResponse {
 type InteractionResolver = {
   interaction: PendingInteraction;
   respond: (result: unknown) => void;
+  reject: (code: number, message: string) => void;
 };
 
 export class AxiomAcpClient extends EventEmitter {
@@ -485,17 +486,17 @@ export class AxiomAcpClient extends EventEmitter {
     if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart Axiom to enable attachments. No message was sent.");
     if (!clientItemId || clientItemId.length > 512) throw new ProtocolError("invalid client item ID");
     const accountContext = this.state.accountContextToken();
-    const pending = { threadId, cancelled: false };
+    let cancelWait!: () => void;
+    const stopped = new Promise<void>(resolve => { cancelWait = resolve; });
+    const pending = { threadId, cancelled: false, cancelWait };
     this.pendingPrompts.add(pending);
-    try {
-      await this.waitForSecurityPreflight(threadId);
-    } finally {
-      this.pendingPrompts.delete(pending);
-    }
-    this.assertAccountContext(accountContext);
-    if (pending.cancelled) return { stopReason: "cancelled" };
     this.state.setRunning(threadId, true);
+    let submitted = false;
     try {
+      await Promise.race([this.waitForSecurityPreflight(threadId), stopped]);
+      this.assertAccountContext(accountContext);
+      if (pending.cancelled) return { stopReason: "cancelled" };
+      submitted = true;
       const result = await this.process.request<PromptResult>(
         "session/prompt",
         {
@@ -511,9 +512,10 @@ export class AxiomAcpClient extends EventEmitter {
       if (revision && error instanceof AcpError && typeof error.data === "string") throw new ProtocolError(error.data);
       throw error;
     } finally {
+      this.pendingPrompts.delete(pending);
       if (this.state.accountContextToken() === accountContext) {
         this.state.setRunning(threadId, false);
-        await this.refreshThread(threadId, true).catch(() => undefined);
+        if (submitted) await this.refreshThread(threadId, true).catch(() => undefined);
       }
     }
   }
@@ -1312,6 +1314,22 @@ export class AxiomAcpClient extends EventEmitter {
 
   private onNotification(notification: RpcNotification): void {
     if (this.closing) return;
+    if (notification.method === "$/cancel_request") {
+      const params = notification.params as { requestId?: string | number | null } | undefined;
+      const requestId = params?.requestId;
+      if (typeof requestId === "string" || typeof requestId === "number") {
+        let removed = false;
+        for (const [interactionId, pending] of this.interactions) {
+          if (pending.interaction.requestId !== requestId) continue;
+          this.interactions.delete(interactionId);
+          this.state.removeInteraction(interactionId);
+          removed = true;
+          pending.reject(-32800, "Request cancelled");
+        }
+        if (removed) this.state.flush();
+      }
+      return;
+    }
     if (notification.method === "session/update") {
       const threadId = this.state.standardUpdate(notification.params);
       if (threadId) this.runBackground(this.refreshThread(threadId));
@@ -1362,7 +1380,7 @@ export class AxiomAcpClient extends EventEmitter {
       kind,
       payload: request.params,
     };
-    this.interactions.set(interaction.id, { interaction, respond: incoming.respond });
+    this.interactions.set(interaction.id, { interaction, respond: incoming.respond, reject: incoming.reject });
     this.state.addInteraction(interaction);
     // The interaction event must follow the state that lists it.
     this.state.flush();

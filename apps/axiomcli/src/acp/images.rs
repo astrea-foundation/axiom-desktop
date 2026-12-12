@@ -10,7 +10,7 @@ pub(super) async fn read(
     context: &ServerContext,
     request: extension::ReadImageRequest,
     responder: Responder<extension::ReadImageResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if !extension_enabled(&context.extension_state, ExtensionFeature::ImageResources) {
         return responder.respond_with_error(extension_not_negotiated());
@@ -35,25 +35,36 @@ pub(super) async fn read(
     let Ok(thread_id) = request.thread_id.parse::<crate::app::SessionId>() else {
         return responder.respond_with_internal_error("invalid thread ID");
     };
+    let request_cancellation = responder.cancellation();
     // Decoding and hashing an original PNG must not block other native requests.
-    let result = tokio::task::spawn_blocking(move || {
-        let image = account
-            .read(|store| store.generated_image(&thread_id, &request.call_id, &request.sha256));
-        match image {
-            Ok(image) => account.publish(|| {
-                responder.respond(extension::ReadImageResponse {
-                    data: image.data,
-                    mime_type: image.mime_type,
-                    width: image.width,
-                    height: image.height,
-                    sha256: image.sha256,
-                })
-            }),
-            Err(error) => responder.respond_with_error(agent_error(error)),
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
-    })
-    .await;
-    result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+        let result = tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            let image = account
+                .read(|store| store.generated_image(&thread_id, &request.call_id, &request.sha256));
+            match image {
+                Ok(image) => account.publish(|| {
+                    responder.respond(extension::ReadImageResponse {
+                        data: image.data,
+                        mime_type: image.mime_type,
+                        width: image.width,
+                        height: image.height,
+                        sha256: image.sha256,
+                    })
+                }),
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await;
+        result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+    })?;
+    Ok(())
 }
 
 /// Resolve one conversation-local `img_…` ID for display. The catalog is
@@ -63,7 +74,7 @@ pub(super) async fn resolve(
     context: &ServerContext,
     request: extension::ResolveImageRequest,
     responder: Responder<extension::ResolveImageResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if !extension_enabled(&context.extension_state, ExtensionFeature::ImageResolution) {
         return responder.respond_with_error(extension_not_negotiated());
@@ -81,28 +92,39 @@ pub(super) async fn resolve(
     let Ok(thread_id) = request.thread_id.parse::<crate::app::SessionId>() else {
         return responder.respond_with_internal_error("invalid thread ID");
     };
+    let request_cancellation = responder.cancellation();
     // Loading history and hashing uploads must not block other native requests.
-    let result = tokio::task::spawn_blocking(move || {
-        let image = account.read(|store| {
-            let history = store.load(&thread_id)?;
-            crate::image_tool::ImageCatalog::from_history(&thread_id, &history)?
-                .resolve(&request.image_id)
-        });
-        match image {
-            Ok(image) => account.publish(|| {
-                responder.respond(extension::ResolveImageResponse {
-                    image_id: image.id,
-                    origin: image.origin.into(),
-                    name: image.name,
-                    data: image.image.data.clone(),
-                    mime_type: image.image.mime_type.clone(),
-                })
-            }),
-            Err(error) => responder.respond_with_error(agent_error(error)),
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
-    })
-    .await;
-    result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+        let result = tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            let image = account.read(|store| {
+                let history = store.load(&thread_id)?;
+                crate::image_tool::ImageCatalog::from_history(&thread_id, &history)?
+                    .resolve(&request.image_id)
+            });
+            match image {
+                Ok(image) => account.publish(|| {
+                    responder.respond(extension::ResolveImageResponse {
+                        image_id: image.id,
+                        origin: image.origin.into(),
+                        name: image.name,
+                        data: image.image.data.clone(),
+                        mime_type: image.image.mime_type.clone(),
+                    })
+                }),
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await;
+        result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+    })?;
+    Ok(())
 }
 
 fn recipe(
@@ -208,7 +230,7 @@ pub(super) async fn regenerate(
     let external_id = protocol::SessionId::new(request.thread_id);
     let turn_id = TurnId::new();
     let work = SessionWork::new(SessionWorkKind::ImageGeneration(turn_id.clone()));
-    let (internal_id, cwd, profile) = {
+    let (internal_id, cwd, profile, session_model, session_thinking) = {
         let mut registry = context.sessions.lock().await;
         if registry.account_switching {
             return responder.respond_with_internal_error("The account is changing.");
@@ -222,7 +244,7 @@ pub(super) async fn regenerate(
                 "Wait for the current response or stop it before regenerating an image.",
             );
         }
-        let values = (id.clone(), session.cwd.clone(), session.profile);
+        let values = (id.clone(), session.cwd.clone(), session.profile, session.model.clone(), session.thinking);
         registry.active_work.insert(id, work.clone());
         values
     };
@@ -261,6 +283,7 @@ pub(super) async fn regenerate(
         let mut started = false;
         let result: agent_client_protocol::Result<()> = async {
             await_session_future(&request_cancellation, &work, runner.restore_session(&internal_id, &history)).await?.map_err(agent_error)?;
+            runner.restore_model_settings(&internal_id, &crate::agent::ModelSettings { model: session_model.clone(), thinking: session_thinking, supports_reasoning: false }).await.map_err(agent_error)?;
             account.ensure_current().map_err(agent_error)?;
             let beginning = runtime.dispatch(AppCommand::StartImageGeneration { session_id: internal_id.clone(), turn_id: turn_id.clone() }).await.map_err(agent_error)?;
             started = true;
@@ -272,16 +295,20 @@ pub(super) async fn regenerate(
                 attachments: Vec::new(), steering: None, approval: None, questions: None, mcp: None,
             }, call_id.clone(), arguments, origin_model, events_tx, work.cancellation.clone());
             tokio::pin!(run);
+            let mut events_open = true;
             let operation = loop {
                 tokio::select! {
                     biased;
                     result = &mut run => break result,
-                    event = events_rx.recv() => {
-                        let Some(event) = event else { continue };
+                    event = events_rx.recv(), if events_open => {
+                        let Some(event) = event else {
+                            events_open = false;
+                            continue;
+                        };
                         let envelope = runtime.emit_for_turn(internal_id.clone(), &turn_id, event.clone()).await.map_err(agent_error)?;
                         let revision = account.store.append(&envelope).map_err(agent_error)?;
                         account.publish(|| send_event(&connection_task, &external_id, event, EventDelivery {
-                            cwd: Some(&cwd), extension_state: Some(&extension), correlation_id: Some(envelope.correlation_id.to_string()), revision: Some(&revision), client_item_id: None,
+                            cwd: Some(&cwd), extension_state: Some(&extension), correlation_id: Some(envelope.correlation_id.to_string()), revision: Some(&revision), client_item_id: None, config: None,
                         }))?;
                     }
                     () = request_cancellation.cancelled() => { work.cancellation.cancel(); break Err(crate::AxiomError::Cancelled); }
@@ -292,7 +319,7 @@ pub(super) async fn regenerate(
                 let envelope = runtime.emit_for_turn(internal_id.clone(), &turn_id, event.clone()).await.map_err(agent_error)?;
                 let revision = account.store.append(&envelope).map_err(agent_error)?;
                 account.publish(|| send_event(&connection_task, &external_id, event, EventDelivery {
-                    cwd: Some(&cwd), extension_state: Some(&extension), correlation_id: Some(envelope.correlation_id.to_string()), revision: Some(&revision), client_item_id: None,
+                    cwd: Some(&cwd), extension_state: Some(&extension), correlation_id: Some(envelope.correlation_id.to_string()), revision: Some(&revision), client_item_id: None, config: None,
                 }))?;
             }
             operation.map_err(agent_error)
@@ -307,7 +334,23 @@ pub(super) async fn regenerate(
                 Err(error) => { result = Err(agent_error(error)); }
             }
             match account.store.load(&internal_id) {
-                Ok(history) => { if let Err(error) = runner.restore_session(&internal_id, &history).await { result = Err(agent_error(error)); } }
+                Ok(history) => {
+                    if let Err(error) = runner.restore_session(&internal_id, &history).await {
+                        result = Err(agent_error(error));
+                    } else if let Err(error) = runner
+                        .restore_model_settings(
+                            &internal_id,
+                            &crate::agent::ModelSettings {
+                                model: session_model,
+                                thinking: session_thinking,
+                                supports_reasoning: false,
+                            },
+                        )
+                        .await
+                    {
+                        result = Err(agent_error(error));
+                    }
+                }
                 Err(error) => { result = Err(agent_error(error)); }
             }
         }

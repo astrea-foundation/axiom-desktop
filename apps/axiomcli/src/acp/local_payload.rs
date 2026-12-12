@@ -66,7 +66,7 @@ pub(super) async fn handle(
     context: &ServerContext,
     request: extension::LocalPayloadRequest,
     responder: Responder<extension::LocalPayloadResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if context.frontend != FrontendKind::DesktopChat
         || !extension_enabled(&context.extension_state, ExtensionFeature::LocalPayload)
@@ -87,12 +87,25 @@ pub(super) async fn handle(
         Ok(account) => account,
         Err(error) => return responder.respond_with_error(agent_error(error)),
     };
-    tokio::task::spawn_blocking(move || match execute(&account, &request) {
-        Ok(response) => account.publish(|| responder.respond(response)),
-        Err(error) => responder.respond_with_error(agent_error(error)),
-    })
-    .await
-    .map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
+        }
+        tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            match execute(&account, &request) {
+                Ok(response) => account.publish(|| responder.respond(response)),
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await
+        .map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

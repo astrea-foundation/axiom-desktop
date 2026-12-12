@@ -468,6 +468,7 @@ pub(super) async fn set_session_config_option(
             &next_model,
             next_thinking,
             &models,
+            Some(&supported_thinking),
             reset_security,
         );
     }
