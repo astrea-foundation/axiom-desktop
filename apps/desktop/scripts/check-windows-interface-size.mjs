@@ -34,17 +34,41 @@ Object.assign(env, {
   XDG_DATA_HOME: join(root, "data"),
 });
 const launch = () => _electron.launch({executablePath: require("electron"), args: [entry], env});
-const selectedSize = (page, size) => page.waitForFunction(async value =>
-  (await window.axiomDesktop.interfaceSize.get()).size === value, size);
+const timeoutMs = 10_000;
+
+async function assertSelectedSize(page, expected) {
+  // Read after the UI reports the change. An async predicate passed to
+  // waitForFunction can resolve with false without failing the assertion.
+  let timer;
+  try {
+    const size = await Promise.race([
+      page.evaluate(async () => (await window.axiomDesktop.interfaceSize.get()).size),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`No interface size reply for ${expected}%`)), timeoutMs);
+      }),
+    ]);
+    assert.equal(size, expected);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readyWindow(app, size) {
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(timeoutMs);
+  // Wait for the app renderer before calling its preload bridge on either launch.
+  const accountMenu = page.getByRole("button", {name: "Account menu", exact: true});
+  await accountMenu.waitFor();
+  await assertSelectedSize(page, size);
+  return {page, accountMenu};
+}
 
 let app;
 try {
   app = await launch();
   assert.equal(await app.evaluate(({app}) => app.getPath("userData")), profile);
-  const page = await app.firstWindow();
-  page.setDefaultTimeout(10000);
-  await selectedSize(page, 110);
-  await page.getByRole("button", {name: "Account menu", exact: true}).click();
+  const {page, accountMenu} = await readyWindow(app, 110);
+  await accountMenu.click();
   const initial = await app.evaluate(() => globalThis.initialWindow);
   assert(Math.abs(initial.zoom - 1.1) < 0.001);
   assert.deepEqual(await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].getSize()), initial.size);
@@ -60,8 +84,8 @@ try {
         type, keyCode, modifiers: ["control"],
       });
     }, key);
-    await selectedSize(page, size);
     await choices.getByRole("radio", {checked: true, name: new RegExp("^" + size + "%")}).waitFor();
+    await assertSelectedSize(page, size);
   };
   await shortcut("=", 125);
   await shortcut("-", 110);
@@ -81,14 +105,12 @@ try {
     await page.getByRole("button", {name: "Restore", exact: true}).click();
     await page.getByRole("button", {name: "Maximize", exact: true}).waitFor();
   }
-  await selectedSize(page, 150);
+  await assertSelectedSize(page, 150);
   await app.close();
   app = undefined;
   assert.equal(JSON.parse(await readFile(join(profile, "interface-size.json"), "utf8")).size, 150);
   app = await launch();
-  const reopened = await app.firstWindow();
-  await selectedSize(reopened, 150);
-  await reopened.getByRole("button", {name: "Account menu", exact: true}).waitFor();
+  await readyWindow(app, 150);
   assert(Math.abs((await app.evaluate(() => globalThis.initialWindow)).zoom - 1.5) < 0.001);
   console.log("Windows interface size, accelerators, frameless controls and persisted startup passed.");
 } finally {
