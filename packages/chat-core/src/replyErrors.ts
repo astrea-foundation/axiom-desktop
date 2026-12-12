@@ -1,23 +1,25 @@
 const TRIAL_CAPACITY = /^(?:provider error: )?(Free trials are currently at capacity\b.*)$/s;
 
 export type FreeTierLimitKind =
-  | "daily_image"
-  | "daily_video"
+  | "lifetime_image"
+  | "lifetime_video"
   | "concurrent_chat"
   | "concurrent_image"
   | "concurrent_video";
 
 export interface FreeTierLimitInfo {
   kind: FreeTierLimitKind;
-  retryAt?: number;
-  resetLabel?: string;
 }
 
 const CODE_TO_FREE_LIMIT_KIND: Record<string, FreeTierLimitKind> = {
-  FREE_DAILY_IMAGE_LIMIT: "daily_image",
-  free_daily_image_limit: "daily_image",
-  FREE_DAILY_VIDEO_LIMIT: "daily_video",
-  free_daily_video_limit: "daily_video",
+  FREE_LIFETIME_IMAGE_LIMIT: "lifetime_image",
+  free_lifetime_image_limit: "lifetime_image",
+  FREE_DAILY_IMAGE_LIMIT: "lifetime_image",
+  free_daily_image_limit: "lifetime_image",
+  FREE_LIFETIME_VIDEO_LIMIT: "lifetime_video",
+  free_lifetime_video_limit: "lifetime_video",
+  FREE_DAILY_VIDEO_LIMIT: "lifetime_video",
+  free_daily_video_limit: "lifetime_video",
   FREE_CONCURRENT_CHAT_LIMIT: "concurrent_chat",
   free_concurrent_chat_limit: "concurrent_chat",
   FREE_CONCURRENT_IMAGE_LIMIT: "concurrent_image",
@@ -26,25 +28,15 @@ const CODE_TO_FREE_LIMIT_KIND: Record<string, FreeTierLimitKind> = {
   free_concurrent_video_limit: "concurrent_video",
 };
 
-const MESSAGE_PATTERNS: readonly [RegExp, FreeTierLimitKind, boolean][] = [
-  [/^Free plan (?:daily )?limit reached: up to 30 images per 24 hours\.(.*)$/s, "daily_image", true],
-  [/^Free plan (?:daily )?limit reached: up to 10 videos per 24 hours\.(.*)$/s, "daily_video", true],
-  [/^Free plan (?:concurrency )?limit reached: up to 2 concurrent chats at a time\b/s, "concurrent_chat", false],
-  [/^Free plan (?:concurrency )?limit reached: up to 2 concurrent image generations at a time\b/s, "concurrent_image", false],
-  [/^Free plan (?:concurrency )?limit reached: up to 1 concurrent video generation at a time\b/s, "concurrent_video", false],
+const MESSAGE_PATTERNS: readonly [RegExp, FreeTierLimitKind][] = [
+  [/^Free plan limit reached: up to \d+ images per free account\b/s, "lifetime_image"],
+  [/^Free plan limit reached: up to \d+ videos per free account\b/s, "lifetime_video"],
+  [/^Free plan (?:daily )?limit reached: up to \d+ images per 24 hours\b/s, "lifetime_image"],
+  [/^Free plan (?:daily )?limit reached: up to \d+ videos per 24 hours\b/s, "lifetime_video"],
+  [/^Free plan (?:concurrency )?limit reached: up to 2 concurrent chats at a time\b/s, "concurrent_chat"],
+  [/^Free plan (?:concurrency )?limit reached: up to 2 concurrent image generations at a time\b/s, "concurrent_image"],
+  [/^Free plan (?:concurrency )?limit reached: up to 1 concurrent video generation at a time\b/s, "concurrent_video"],
 ];
-
-function validUnixSeconds(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 253_402_300_799
-    ? value
-    : undefined;
-}
-
-function extractResetLabel(tail: string): string | undefined {
-  const match = /\bor (?:check back|wait until)\s+([^.\r\n]{1,64})\.?$/i.exec(tail.trim());
-  const raw = match?.[1]?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
-  return raw || undefined;
-}
 
 /**
  * Parses either a typed gateway/API free-tier limit error or a trusted local
@@ -54,26 +46,18 @@ export function parseFreeTierLimitError(input: unknown): FreeTierLimitInfo | nul
   if (typeof input === "object" && input !== null) {
     const record = input as Record<string, unknown>;
     const kind = typeof record.code === "string" ? CODE_TO_FREE_LIMIT_KIND[record.code] : undefined;
-    const retryAt = validUnixSeconds(record.retryAt) ?? validUnixSeconds(record.retry_at_unix_seconds);
     if (kind) {
-      const msg = typeof record.message === "string" ? record.message : "";
-      const resetLabel = !retryAt ? extractResetLabel(msg) : undefined;
-      return {
-        kind,
-        ...(retryAt !== undefined ? { retryAt } : {}),
-        ...(resetLabel ? { resetLabel } : {}),
-      };
+      return { kind };
     }
   }
   const text = (typeof input === "string" ? input : input instanceof Error ? input.message : "")
     .trim()
     .replace(/^provider error:\s*/i, "");
   if (!text) return null;
-  for (const [pattern, kind, hasReset] of MESSAGE_PATTERNS) {
-    const match = pattern.exec(text);
-    if (!match) continue;
-    const resetLabel = hasReset ? extractResetLabel(match[1] ?? "") : undefined;
-    return resetLabel ? { kind, resetLabel } : { kind };
+  for (const [pattern, kind] of MESSAGE_PATTERNS) {
+    if (pattern.test(text)) {
+      return { kind };
+    }
   }
   return null;
 }
