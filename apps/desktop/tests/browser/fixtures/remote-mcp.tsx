@@ -104,7 +104,7 @@ function Harness() {
         <ChatView session={session} draft="" onDraftChange={()=>{}} onSubmit={()=>{}} onStop={()=>{}} isStreaming={false}
           models={[{id:"test-model",label:"DeepSeek V4 Flash",shortLabel:"DeepSeek V4 Flash",providerId:"near",providerLabel:"NEAR",model:"test-model",supportedReasoningEfforts:[],inputPriceMicrousdPerMillionTokens:null,outputPriceMicrousdPerMillionTokens:null}]}
           selectedModelId="test-model" modelStatusLabel="" onModelChange={()=>{}} reasoningEffort="medium" onReasoningEffortChange={()=>{}} securityScope="fixture" webEnabled={false} onWebToggle={()=>{}}
-          agentControl={{scope:"fixture",selection,mcpServers:config.servers,onApply:async next=>setSelection(next),onChooseDirectory:async()=>null}} />
+          agentControl={{scope:"fixture",selection,mcpServers:config.servers,onManageMcp:()=>setView("settings"),onApply:async next=>setSelection(next),onChooseDirectory:async()=>null}} />
       </>}
     </main>
   </div>;

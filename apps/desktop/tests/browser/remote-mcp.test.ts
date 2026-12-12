@@ -81,7 +81,19 @@ test("remote connection form discloses destination before connecting and never d
     const renamed=page.getByRole("region",{name:"Customer support connection"});
     await renamed.getByText("Ready with 1 tool",{exact:true}).waitFor();
     assert.equal((await page.evaluate(()=>(window as any).__remoteMcpTest.snapshot())).servers.find((server:any)=>server.displayName==="Customer support").name,"support_tools");
-    await renamed.getByRole("button",{name:"Disconnect",exact:true}).click();await renamed.getByText("Needs sign-in or API token",{exact:true}).waitFor();
+    await renamed.getByRole("button",{name:"Disconnect",exact:true}).click();await renamed.getByText("Needs API token",{exact:true}).waitFor();
+    await renamed.getByRole("button",{name:"Add API token",exact:true}).click();
+    assert.equal(await page.getByLabel("API token",{exact:true}).evaluate(el=>document.activeElement===el),true,"Add API token opens Edit focused on the token field");
+    await page.getByRole("button",{name:"Cancel",exact:true}).click();
+
+    await renamed.getByRole("button",{name:"Remove",exact:true}).click();
+    await page.getByText("Remove?",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Cancel",exact:true}).click();
+    await renamed.waitFor();
+    assert.equal((await page.evaluate(()=>(window as any).__remoteMcpTest.calls().filter((c:any)=>c.action.kind==="delete").length)),0,"canceling inline removal must not delete");
+    await renamed.getByRole("button",{name:"Remove",exact:true}).click();
+    await page.getByRole("button",{name:"Confirm removal",exact:true}).click();
+    await renamed.waitFor({state:"detached"});
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
@@ -133,11 +145,20 @@ test("remote form validates URLs, tokens, and OAuth metadata before saving and s
     await card.getByText("Ready with 1 tool",{exact:true}).waitFor();
 
     await card.getByRole("button",{name:"Edit",exact:true}).click();
-    await card.locator("..").getByRole("button",{name:"Clear saved token",exact:true}).click();
+    await page.getByLabel("API token",{exact:true}).fill("temporary-typed-value");
+    await page.getByLabel("API token",{exact:true}).fill("");
+    assert.equal(await page.getByText("Saved token will be cleared.").count(),0,"typing then backspacing must not mark saved token for clearing");
+
+    await page.getByRole("button",{name:"Clear saved token",exact:true}).click();
+    await page.getByText("Saved token will be cleared.",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Keep saved token",exact:true}).click();
+    assert.equal(await page.getByText("Saved token will be cleared.").count(),0,"Keep saved token cancels clearing");
+
+    await page.getByRole("button",{name:"Clear saved token",exact:true}).click();
     await page.getByText("Saved token will be cleared.",{exact:true}).waitFor();
     const callsBeforeClear=await page.evaluate(()=>(window as any).__remoteMcpTest.calls().length);
-    await page.getByRole("button",{name:"Connect",exact:true}).click();
-    await card.getByText("Needs sign-in or API token",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Save changes",exact:true}).click();
+    await card.getByText("Needs API token",{exact:true}).waitFor();
     const callsAfterClear=await page.evaluate((n:number)=>(window as any).__remoteMcpTest.calls().slice(n), callsBeforeClear);
     assert.equal(callsAfterClear.some((c:any)=>c.action.kind==="test"),false,"clearing a bearer token must not invoke test without credentials");
     assert.deepEqual(errors,[]);
@@ -163,7 +184,7 @@ test("settings cards recover from unreachable/unauthorized errors, cancel pendin
       testFailure:{status:"needs_auth",error:"MCP server `project_tracker`: rejected the OAuth sign-in (HTTP 401); reconnect in Settings"}
     }));
     await card.getByRole("button",{name:"Test connection",exact:true}).click();
-    await card.getByText("Needs sign-in or API token",{exact:true}).waitFor();
+    await card.getByText("Needs sign-in",{exact:true}).waitFor();
     assert.match(await card.innerText(),/HTTP 401/);
 
     await page.evaluate(()=>(window as any).__remoteMcpTest.setBehavior({connectMode:"slow"}));
@@ -187,6 +208,28 @@ test("settings cards recover from unreachable/unauthorized errors, cancel pendin
     await dialog.getByText("Add an API token for this service in Settings.",{exact:true}).waitFor();
     await dialog.getByText(/HTTP 401/).waitFor();
     await dialog.getByText(/HTTP 503/).waitFor();
+    await capture(page,"light-agent-errors");
+    await dialog.getByRole("button",{name:"Open MCP settings",exact:true}).first().click();
+    await dialog.waitFor({state:"hidden"});
+    await page.getByRole("region",{name:"Broken remote connection"}).waitFor();
+    await capture(page,"light-settings-cards");
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+for(const theme of ["light","dark"])test(`settings cards render mixed states cleanly (${theme})`,async()=>{
+  const {page,errors}=await open(theme);try{
+    await page.evaluate(()=>{
+      (window as any).__remoteMcpTest.setServers([
+        {name:"project_tracker",displayName:"Project tracker",command:"",args:[],remote:{url:"https://mcp.example.com/mcp",auth:"oauth"},enabled:true,environmentKeys:[],credentialId:"grant-1",status:"tested",tools:[{name:"mcp__project_tracker__search",description:"Search issues.",schemaHash:"s1"}]},
+        {name:"billing_api",displayName:"Billing API",command:"",args:[],remote:{url:"https://billing.example.com/v1/mcp",auth:"bearer"},enabled:true,environmentKeys:[],credentialId:null,tools:[],status:"needs_auth",error:"MCP server `billing_api`: save an API token to connect"},
+        {name:"local_files",displayName:"Local files",command:"npx",args:["-y","files-mcp"],enabled:false,environmentKeys:["ROOT_DIR"],tools:[],status:"error",error:"MCP server `local_files`: process exited during initialize"},
+      ]);
+      (window as any).__remoteMcpTest.setView("settings");
+    });
+    await page.getByRole("region",{name:"Project tracker connection"}).waitFor();
+    await page.getByRole("button",{name:"Add API token",exact:true}).waitFor();
+    await capture(page,`${theme}-settings-overview`);
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
