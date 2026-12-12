@@ -181,7 +181,7 @@ fn encode_reference_png(pixels: &image::RgbaImage) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-// Preserve sharp color boundaries on flat art without losslessly encoding photos.
+// Preserve sharp color boundaries on flat art while retaining quality 92 for rich palettes.
 // Sample at most 4096 points across the frame with a deterministic jitter per bin
 // so that e.g. a vertical stripe does not always land on the same column.
 fn small_palette(pixels: &image::RgbaImage) -> bool {
@@ -189,7 +189,12 @@ fn small_palette(pixels: &image::RgbaImage) -> bool {
     let stride = (pixels.as_raw().len() / 4).div_ceil(4096);
     for (i, chunk) in pixels.as_raw().chunks(stride * 4).enumerate() {
         let offset = (i.wrapping_mul(0x9e37_79b9) % (chunk.len() / 4)) * 4;
-        colors.insert(&chunk[offset..offset + 4]);
+        // Alpha ramps add no new foreground colors. Fully transparent pixels
+        // may contain arbitrary RGB left behind by an editor.
+        if chunk[offset + 3] == 0 {
+            continue;
+        }
+        colors.insert(&chunk[offset..offset + 3]);
         if colors.len() > 256 {
             return false;
         }
@@ -698,6 +703,21 @@ mod tests {
                 image::Rgba([0, 0, 255, 255])
             }
         });
+        let encoded = encode_reference_webp(&input).unwrap();
+        assert_eq!(image::load_from_memory(&encoded).unwrap().to_rgba8(), input);
+    }
+
+    #[test]
+    fn alpha_ramps_do_not_turn_two_color_art_into_a_photo() {
+        let input = image::RgbaImage::from_fn(1024, 576, |x, y| {
+            let alpha = (y % 255 + 1) as u8;
+            if x % 4 < 2 {
+                image::Rgba([255, 0, 0, alpha])
+            } else {
+                image::Rgba([0, 0, 255, alpha])
+            }
+        });
+        assert!(small_palette(&input));
         let encoded = encode_reference_webp(&input).unwrap();
         assert_eq!(image::load_from_memory(&encoded).unwrap().to_rgba8(), input);
     }
