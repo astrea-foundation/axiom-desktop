@@ -39,8 +39,9 @@ export function useConversations(agentState: ClientState, connection: ReturnType
   const { desktopReady, models, selectedModel: currentModel, effectiveReasoningEffort: currentReasoningEffort, rememberSelection, restorePreferredSelection } = catalog;
   const draftAccount = agentState.connected && agentState.account?.state === "valid" ? agentState.account.account?.id ?? null : null;
   localPayloads.setContext(draftAccount, agentState.runtimeInstanceId, connection.revision);
-  const [draft, setDraft, writeDraft, writeDraftDurable] = useAccountDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
-  const attachmentDraft = useAttachmentDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
+  const [draft, setDraft, writeDraft, writeDraftDurable, draftReady] = useAccountDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
+  const savedFiles = useAttachmentDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
+  const attachmentDraft = { ...savedFiles, attachmentsBusy: savedFiles.attachmentsBusy || !draftReady };
   useEffect(() => window.axiomDesktop?.onBeforeLocalStateChange?.(flushLocalState, releaseLocalStateFlush), []);
   const savingDraft = useRef(false);
   const [queueRevision, setQueueRevision] = useState(0);

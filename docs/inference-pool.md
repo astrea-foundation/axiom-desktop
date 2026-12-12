@@ -7,6 +7,15 @@ authenticated stream completion. Checked source snapshots under `vendor/` keep
 this checkout independently buildable. `AXIOM_SOURCE.json` records each file's
 SHA-256 and canonical source repository.
 
+## Long media waits
+
+A video queue ticket can last 30 minutes. Before each account request, the
+managed client asks the existing session for a bearer with over two minutes
+remaining. It reuses the cached token while fresh, then renews through the
+account manager. The request ID, signing key and deadline stay fixed. Logout
+or a session change stops the old operation. Fixed automation keys keep their
+original behavior. Renewal never replays generation.
+
 ## Admission boundary
 
 The only qualified pool attestation profile is `tinfoil-gpu-v3`. Installed

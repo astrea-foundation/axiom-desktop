@@ -675,9 +675,12 @@ fn build_direct_client(
     } else {
         DirectClient::new(cfg.clone())
     };
-    client
-        .map(Arc::new)
-        .map_err(|_| SecureClientError::configuration("invalid direct installation"))
+    let client =
+        client.map_err(|_| SecureClientError::configuration("invalid direct installation"))?;
+    Ok(Arc::new(match &credential.pool_source {
+        Some(source) => client.with_account_credential_source(Arc::clone(source)),
+        None => client,
+    }))
 }
 
 pub(crate) fn provider(

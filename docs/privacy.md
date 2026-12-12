@@ -82,6 +82,11 @@ Sensitive content can also appear in user-selected workspace files, explicit
 exports and the system clipboard. Those outputs are outside the encrypted chat
 store; an unlocked running application necessarily holds plaintext in memory.
 
+When the server supports it, a native sign-in keeps a random attempt ID in
+memory while polling for browser approval. If delivery is interrupted the same
+attempt can recover the original live session for up to two minutes. A different
+attempt or an expired approval requires signing in again.
+
 Native method credentials remain in the browser/hosted account flow. Access
 tokens remain in AxiomCLI memory; rotating refresh tokens require the OS credential
 store, with no plaintext-file fallback. Desktop's normal sign-in does not accept

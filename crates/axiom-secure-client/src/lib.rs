@@ -53,19 +53,33 @@ use std::sync::Arc;
 
 use secrecy::{ExposeSecret, SecretString};
 
+pub use axiom_pool_client::{AccountCredentialSource, AuthenticationRejected};
+
 /// An upstream credential whose debug representation is always redacted.
 #[derive(Clone)]
-pub struct ApiCredential(Arc<SecretString>);
+pub struct ApiCredential {
+    value: Arc<SecretString>,
+    pool_source: Option<Arc<dyn AccountCredentialSource>>,
+}
 
 impl ApiCredential {
     #[must_use]
     pub fn new(value: impl Into<Box<str>>) -> Self {
-        Self(Arc::new(SecretString::new(value.into())))
+        Self {
+            value: Arc::new(SecretString::new(value.into())),
+            pool_source: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_pool_source(mut self, source: Arc<dyn AccountCredentialSource>) -> Self {
+        self.pool_source = Some(source);
+        self
     }
 
     #[must_use]
     pub(crate) fn expose(&self) -> &str {
-        self.0.expose_secret()
+        self.value.expose_secret()
     }
 
     #[must_use]

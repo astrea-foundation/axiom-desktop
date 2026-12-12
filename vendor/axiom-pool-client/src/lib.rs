@@ -157,11 +157,34 @@ fn check_status(status: reqwest::StatusCode, detail: &'static str) -> Result<()>
     Ok(())
 }
 
+/// A managed account can renew its bearer without creating a new queue identity.
+/// Implementations must reject a change of account or session.
+pub trait AccountCredentialSource: Send + Sync {
+    fn bearer<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> futures_util::future::BoxFuture<'a, Result<SecretString>>;
+}
+
+enum PoolCredential {
+    Fixed(SecretString),
+    Managed(Arc<dyn AccountCredentialSource>),
+}
+
+impl PoolCredential {
+    async fn current(&self, cancel: &CancellationToken) -> Result<SecretString> {
+        match self {
+            Self::Fixed(value) => Ok(value.clone()),
+            Self::Managed(source) => source.bearer(cancel).await,
+        }
+    }
+}
+
 pub struct PoolClient {
     http: reqwest::Client,
     origin: String,
     issuer_key: ed25519_dalek::VerifyingKey,
-    credential: SecretString,
+    credential: PoolCredential,
     key: p256::ecdsa::SigningKey,
     verifier: attestation::VerifierConfig,
     minimum_sequence: Arc<AtomicU64>,
@@ -282,7 +305,7 @@ impl PoolClient {
             http: http.build()?,
             origin,
             issuer_key: public,
-            credential,
+            credential: PoolCredential::Fixed(credential),
             key,
             minimum_sequence: Arc::new(AtomicU64::new(verifier.minimum_policy_sequence)),
             verifier,
@@ -307,7 +330,16 @@ impl PoolClient {
         body: Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
-        let response = tokio::select! {_ = cancel.cancelled()=>anyhow::bail!("cancelled"),response=self.http.post(format!("{}/api/v1/pool/{route}",self.origin)).bearer_auth(self.credential.expose_secret()).json(&body).send()=>response?};
+        let bearer = self.credential.current(cancel).await?;
+        let request = self
+            .http
+            .post(format!("{}/api/v1/pool/{route}", self.origin))
+            .bearer_auth(bearer.expose_secret())
+            .json(&body);
+        let response = tokio::select! {
+            _ = cancel.cancelled() => anyhow::bail!("cancelled"),
+            response = request.send() => response?,
+        };
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(AuthenticationRejected.into());
         }
@@ -519,7 +551,8 @@ impl PoolClient {
         let (sealed, context) =
             RequestContext::seal(&worker.identity().encryption_key, &plaintext)?;
         let wire_hash = sealed.digest()?;
-        let response = tokio::select! {_=cancel.cancelled()=>anyhow::bail!("cancelled before dispatch"),r=self.http.post(format!("{}/api/v1/pool/exchange",self.origin)).bearer_auth(self.credential.expose_secret()).json(&json!({"reservation_id":reservation,"ticket":ticket,"sealed":sealed})).send()=>r?};
+        let bearer = self.credential.current(&cancel).await?;
+        let response = tokio::select! {_=cancel.cancelled()=>anyhow::bail!("cancelled before dispatch"),r=self.http.post(format!("{}/api/v1/pool/exchange",self.origin)).bearer_auth(bearer.expose_secret()).json(&json!({"reservation_id":reservation,"ticket":ticket,"sealed":sealed})).send()=>r?};
         check_status(
             response.status(),
             "pool exchange rejected; status required before retry",

@@ -257,11 +257,12 @@ export function ChatComposer({
     setPasteNotice(false);
   }, [canAttach, selectedModelId]);
 
+  const hasCatalogEntries = models.length > 0 || Boolean(unavailableModels?.length);
   useEffect(() => {
-    if (modelSelectionLocked || models.length === 0) {
+    if (modelSelectionLocked || !hasCatalogEntries) {
       setOpenMenu((current) => current === "model" ? null : current);
     }
-  }, [modelSelectionLocked, models.length]);
+  }, [modelSelectionLocked, hasCatalogEntries]);
 
   useEffect(() => {
     // Agent owns its top-layer modal, including dismissal and focus.
@@ -408,7 +409,7 @@ export function ChatComposer({
             <div className="composer-model relative shrink-0">
               <button
                 type="button"
-                disabled={modelSelectionLocked || (models.length === 0 && !requiresSignIn)}
+                disabled={modelSelectionLocked || (!hasCatalogEntries && !requiresSignIn)}
                 onClick={() => {
                   if (modelSelectionLocked) return;
                   if (requiresSignIn) {

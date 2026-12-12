@@ -54,3 +54,78 @@ test("account transition flushes only its current owner and retains older dirty 
   owner = "alice"; await writes.retry("alice", "draft");
   assert.deepEqual(saved, ["bob", "alice"]);
 });
+
+test("retry after a lost acknowledgement preserves order, duplicate pastes and new native files", async () => {
+  const earlier = files("same.txt");
+  const edits = [...earlier, ...files("middle.txt"), ...earlier];
+  let current: PromptPayload["attachments"] = [...earlier, ...files("newer.txt")];
+  let reject = true;
+  const writes = new AttachmentDraftWrites({
+    get: async () => ({ text: "", attachments: current }), remove: async () => {},
+    put: async (_, __, value) => {
+      if (reject) throw Error("offline");
+      current = value.attachments;
+    },
+  });
+  await assert.rejects(writes.write("alice", "draft", edits, earlier));
+  reject = false;
+  await writes.retry("alice", "draft");
+  assert.deepEqual(current.map(item => item.name), ["same.txt", "newer.txt", "middle.txt", "same.txt"]);
+  reject = true;
+  await assert.rejects(writes.write("alice", "draft", edits, earlier));
+  reject = false;
+  await writes.flush();
+  assert.deepEqual(current.map(item => item.name), ["same.txt", "newer.txt", "middle.txt", "same.txt"]);
+});
+
+test("retry removes only the requested number of identical copies", async () => {
+  const earlier = files("same.txt");
+  let current: PromptPayload["attachments"] = [...earlier, ...earlier];
+  let fail = true;
+  const writes = new AttachmentDraftWrites({
+    get: async () => ({ text: "", attachments: current }), remove: async () => {},
+    put: async (_, __, value) => {
+      if (fail) throw Error("offline");
+      current = value.attachments;
+    },
+  });
+  await assert.rejects(writes.write("alice", "draft", [], earlier));
+  fail = false;
+  await writes.flush();
+  assert.deepEqual(current, earlier);
+});
+
+test("a completed earlier write becomes the baseline when its removal fails", async () => {
+  let release!: () => void;
+  let fail = true;
+  let current: PromptPayload["attachments"] = files("old.txt");
+  const added = [...current, ...files("added.txt")];
+  const writes = new AttachmentDraftWrites({
+    get: async () => ({ text: "", attachments: current }), remove: async () => {},
+    put: async (_, __, value) => {
+      if (value.attachments === added) await new Promise<void>(resolve => { release = resolve; });
+      else if (fail) throw Error("offline");
+      current = value.attachments;
+    },
+  });
+  const first = writes.write("alice", "draft", added, current);
+  await assert.rejects(writes.write("alice", "draft", current, added));
+  release(); await first;
+  fail = false;
+  await writes.flush();
+  assert.deepEqual(current, files("old.txt"));
+});
+
+test("a concurrent close observes the same failed retry and never overwrites a draft past the count limit", async () => {
+  let reads = 0, puts = 0;
+  const saved = Array.from({ length: 10 }, (_, index) => files(index + ".txt")[0]!);
+  const writes = new AttachmentDraftWrites({
+    get: async () => { reads++; return { text: "", attachments: saved }; }, remove: async () => {},
+    put: async () => { puts++; throw Error("offline"); },
+  });
+  await assert.rejects(writes.write("alice", "draft", files("extra.txt"), []));
+  const restoring = writes.retry("alice", "draft");
+  const closing = writes.flush();
+  await Promise.all([restoring, closing].map(result => assert.rejects(result, /at most 10/)));
+  assert.deepEqual([reads, puts], [1, 1]);
+});
