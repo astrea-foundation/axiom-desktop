@@ -235,7 +235,11 @@ where
         // also proves the request never reached the engine. Exchange errors do not.
         let delay = match error.downcast_ref::<CapacityUnavailable>() {
             Some(CapacityUnavailable::QueuedImage | CapacityUnavailable::QueuedVideo) => {
-                Duration::from_secs(5)
+                if error.is::<axiom_pool_client::direct::QueueRecheck>() {
+                    Duration::from_millis(150)
+                } else {
+                    Duration::from_secs(5)
+                }
             }
             Some(CapacityUnavailable::Preparation) => {
                 let delay = backoff;
@@ -1172,9 +1176,10 @@ impl DirectProvider {
         let mut source_image_ids = Vec::with_capacity(request.references.len());
         for (id, image) in request.references {
             references.push(
-                axiom_pool_protocol::vision::InlineImage::from_video_reference_upload(
+                axiom_pool_protocol::vision::InlineImage::from_reference_upload_with(
                     &image.mime_type,
                     &image.data,
+                    u64::from(preset.spec().width) * u64::from(preset.spec().height),
                     reference_format,
                 )
                 .map_err(|_| SecureClientError::capability("invalid video reference image"))?,
@@ -1281,6 +1286,7 @@ impl DirectProvider {
                             Ok(QueueStatus::Waiting {
                                 position: Some(position),
                                 estimated_wait_seconds,
+                                ..
                             }) => Some(axiom_inference::VideoQueueEstimate {
                                 position: *position,
                                 estimated_wait_seconds: *estimated_wait_seconds,
@@ -1291,10 +1297,10 @@ impl DirectProvider {
                             .send(axiom_inference::VideoGenerationProgress::queued(queue))
                             .await;
                     }
-                    match status? {
-                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedVideo.into()),
-                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
-                        QueueStatus::Disabled => Ok(execute(None).await),
+                    if status?.turn(CapacityUnavailable::QueuedVideo)? {
+                        execute(Some(retry_until)).await.map(Ok)
+                    } else {
+                        Ok(execute(None).await)
                     }
                 }
             })
@@ -2631,6 +2637,37 @@ mod tests {
             .await;
         assert!(result.unwrap_err().is::<CapacityUnavailable>());
         assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queue_wakeup_rechecks_without_granting_a_turn() {
+        for video in [false, true] {
+            let started = Instant::now();
+            let mut attempts = 0;
+            wait_for_media_capacity(
+                video,
+                started + IMAGE_ADMISSION_WAIT,
+                &CancellationToken::new(),
+                || {
+                    attempts += 1;
+                    let queued = if video {
+                        CapacityUnavailable::QueuedVideo
+                    } else {
+                        CapacityUnavailable::QueuedImage
+                    };
+                    std::future::ready(if attempts == 1 {
+                        Err(anyhow::Error::new(queued)
+                            .context(axiom_pool_client::direct::QueueRecheck))
+                    } else {
+                        Ok(())
+                    })
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert_eq!(started.elapsed(), Duration::from_millis(150));
+        }
     }
 
     #[tokio::test(start_paused = true)]

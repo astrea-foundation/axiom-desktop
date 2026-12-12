@@ -323,7 +323,18 @@ Ask the model to create an image or edit an uploaded or earlier generated image;
 an upload or request to describe it does not by itself request generation.
 The model uses `generate` for both operations, with up to five optional reference
 images. It refers to them as `<image1>`, `<image2>`, etc. in the order supplied
-to the tool. The image service uses ComfyUI inside the encrypted worker.
+to the tool. The inventory supplies local image dimensions and aspect ratios
+when available. For edits that preserve a shot, the model can explicitly request
+the matching supported aspect ratio. Style and identity references can use a
+different composition. Omitting the ratio still produces the installed default
+of 1536 × 1536 with Direct. Composer keeps the selected ratio.
+
+The provider fits each reference to the 32-pixel grid after the model and preset
+are known. It retains the existing image pixel limit and uses the selected H3
+frame area for video inputs. WebP-capable workers receive lossless WebP for
+small palettes and quality 92 for complex images. Chat vision copies and saved
+originals have independent policies. The image service uses ComfyUI inside
+the encrypted worker.
 With AstreaAI installed, NEAR and Tinfoil chats use that same
 attested image service while keeping their selected chat model. Image receipts
 and billing identify the AstreaAI worker; saved image provenance retains the
@@ -360,9 +371,15 @@ the native diagnostic to the chat model. The model is instructed to briefly say
 not claim that the selected chat model cannot generate images or recommend
 switching models to resolve an image-service failure.
 
-To make a video, send a message in the chat with one or two reference images from that conversation. Both are equal reference images that the prompt names `<Picture 1>` and `<Picture 2>`; neither is pinned as the first frame. For example, “Animate this image as a vertical 9:16 clip with a slow camera tilt.” You can ask for another take in chat. Use **Save MP4** beneath a finished clip to download it.
+To make a video, send a message in the chat with one or two reference images from that conversation. The prompt names the references `<Picture 1>` and `<Picture 2>` in order. By default all references have equal roles. Even a single reference leaves the opening frame open to interpretation. To start from a particular image, ask the model to use that image for the opening shot. The optional `opening_reference_id` must be one of the selected IDs. A guide influences the first frame and may be center-cropped. It cannot guarantee an exact pixel match or preserve the shot throughout the clip. A new take uses the guide recorded on the verified result. For example, “Animate this image as a vertical 9:16 clip with a slow camera tilt.” You can ask for another take in chat. Use **Save MP4** beneath a finished clip to download it.
 
 Workers with five-second presets support square (1:1), landscape (16:9), and portrait (9:16). Square is the default. The duration option is currently 5 seconds. Each completed five-second MP4 with audio costs $0.05 and contains 120 frames at 24 fps. Workers using the original preset produce a 768 × 768 clip lasting about five seconds.
+
+When a compatible controller reports a busy worker, the first image or video
+ticket can wait for a capacity change for up to two seconds. The client checks
+eligibility again before reserving. Other clients keep polling every five seconds.
+Stop requests cancellation of claimed work. Transport errors request release
+of unclaimed holds only on controllers that support the distinction.
 
 When a video request waits for a GPU, its tool row shows your place in
 the video queue. When the service can estimate the delay, the row also shows

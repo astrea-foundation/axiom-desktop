@@ -238,11 +238,22 @@ impl std::fmt::Display for UploadExpired {
 }
 impl std::error::Error for UploadExpired {}
 
+/// A head-of-line poll already waited for capacity. Repeat the authenticated
+/// check promptly, keeping the usual capacity error and admission deadline.
+#[derive(Debug)]
+pub struct QueueRecheck;
+impl std::fmt::Display for QueueRecheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("media queue recheck requested")
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueueStatus {
     Disabled,
     Ready,
     Waiting {
+        recheck: bool,
         position: Option<u16>,
         estimated_wait_seconds: Option<u32>,
     },
@@ -256,6 +267,7 @@ impl QueueStatus {
         match value["status"].as_str() {
             Some("ready") => Ok(Self::Ready),
             Some("waiting") => Ok(Self::Waiting {
+                recheck: value["recheck"].as_bool() == Some(true),
                 position: value["position"]
                     .as_u64()
                     .and_then(|n| u16::try_from(n).ok())
@@ -269,10 +281,13 @@ impl QueueStatus {
         }
     }
 
-    fn turn(self, waiting: CapacityUnavailable) -> Result<bool> {
+    pub fn turn(self, waiting: CapacityUnavailable) -> Result<bool> {
         match self {
             Self::Disabled => Ok(false),
             Self::Ready => Ok(true),
+            Self::Waiting { recheck: true, .. } => {
+                Err(anyhow::Error::new(waiting).context(QueueRecheck))
+            }
             Self::Waiting { .. } => Err(waiting.into()),
         }
     }
@@ -889,20 +904,24 @@ impl DirectClient {
         F: FnMut(axiom_pool_protocol::frames::Frame) -> Fut + Send,
         Fut: std::future::Future<Output = Result<()>> + Send,
     {
+        let media = matches!(input.operation(), Operation::Image | Operation::Video);
         let reservation = tokio::sync::Mutex::new(None::<String>);
         let result = tokio::select! { _=cancel.cancelled()=>Err(anyhow::anyhow!("cancelled")),
         result=self.execute_inner(input,limits,options,on_frame,&cancel,&reservation)=>result };
         if result.is_err()
             && let (Some(account), Some(id)) = (&self.account, reservation.lock().await.as_ref())
         {
-            // The controller releases unclaimed holds and fences claimed work.
-            // It never marks an uncertain execution idle or replays it.
+            // On a failed exchange, release an unclaimed media hold without
+            // requesting a sampler stop. Only Stop should fence a claimed render.
+            // Older controllers ignore Prefer and retain their previous behavior.
+            let preference = (media && !cancel.is_cancelled()).then_some("release-unclaimed");
             let _ = tokio::time::timeout(
                 Duration::from_secs(3),
-                account.metadata(
+                account.metadata_with_preference(
                     "control",
                     json!({"reservation_id":id,"action":"cancel"}),
                     &CancellationToken::new(),
+                    preference,
                 ),
             )
             .await;
@@ -1362,6 +1381,7 @@ mod tests {
             assert_eq!(
                 status(value),
                 QueueStatus::Waiting {
+                    recheck: false,
                     position: None,
                     estimated_wait_seconds: None
                 }
@@ -1370,10 +1390,19 @@ mod tests {
         assert_eq!(
             status(json!({"status":"waiting","position":2,"estimated_wait_seconds":55})),
             QueueStatus::Waiting {
+                recheck: false,
                 position: Some(2),
                 estimated_wait_seconds: Some(55)
             }
         );
+        let hint = status(json!({"status":"waiting","recheck":true}))
+            .turn(CapacityUnavailable::QueuedVideo)
+            .unwrap_err();
+        assert!(hint.is::<QueueRecheck>());
+        assert!(matches!(
+            hint.downcast_ref(),
+            Some(CapacityUnavailable::QueuedVideo)
+        ));
         assert!(QueueStatus::from_metadata(&json!({"status":"other"})).is_err());
     }
 

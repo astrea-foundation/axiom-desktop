@@ -330,12 +330,29 @@ impl PoolClient {
         body: Value,
         cancel: &CancellationToken,
     ) -> Result<Value> {
+        let preference = matches!(route, "image-queue" | "video-queue").then_some("wait=2");
+        self.metadata_with_preference(route, body, cancel, preference)
+            .await
+    }
+
+    async fn metadata_with_preference(
+        &self,
+        route: &str,
+        body: Value,
+        cancel: &CancellationToken,
+        preference: Option<&str>,
+    ) -> Result<Value> {
         let bearer = self.credential.current(cancel).await?;
         let request = self
             .http
             .post(format!("{}/api/v1/pool/{route}", self.origin))
             .bearer_auth(bearer.expose_secret())
             .json(&body);
+        let request = if let Some(preference) = preference {
+            request.header("Prefer", preference)
+        } else {
+            request
+        };
         let response = tokio::select! {
             _ = cancel.cancelled() => anyhow::bail!("cancelled"),
             response = request.send() => response?,

@@ -15,7 +15,7 @@
     "src/tools.rs": "6698e2f818fdacf00befc5e3e20dc8efe2b254f3b8cbe2273df8c3564c06fd21",
     "src/types.rs": "24d8bbf0c42fae2721ef9610166602a46f074f1a2d3262c3ab5e1acc5a9b06f9",
     "src/video.rs": "615e0ad845b900326a07a85ab40cb3604e00fde0e36263c9260fc0f1c947659e",
-    "src/vision.rs": "8932654d80d380ce7a15b5b419c2677f225d426e4719de16cea4ba8c8860fee3",
+    "src/vision.rs": "55b2d57e3335b5239df1279e00acef1bd3e871297966cc02e81460b559b73ade",
     "examples/generate_vectors.rs": "574e4cfdbec81f69484b922d2b3d0acf21c61ba3f7894216e302f79812c13fdb"
   }
 }
