@@ -20,8 +20,8 @@ pub enum SecureErrorCode {
     InsufficientCredit,
     RateLimited,
     TrialCapacity,
-    FreeDailyImageLimit,
-    FreeDailyVideoLimit,
+    FreeLifetimeImageLimit,
+    FreeLifetimeVideoLimit,
     FreeConcurrentChatLimit,
     FreeConcurrentImageLimit,
     FreeConcurrentVideoLimit,
@@ -56,8 +56,8 @@ impl SecureErrorCode {
             Self::InsufficientCredit => "INSUFFICIENT_CREDIT",
             Self::RateLimited => "RATE_LIMITED",
             Self::TrialCapacity => "TRIAL_CAPACITY",
-            Self::FreeDailyImageLimit => "FREE_DAILY_IMAGE_LIMIT",
-            Self::FreeDailyVideoLimit => "FREE_DAILY_VIDEO_LIMIT",
+            Self::FreeLifetimeImageLimit => "FREE_LIFETIME_IMAGE_LIMIT",
+            Self::FreeLifetimeVideoLimit => "FREE_LIFETIME_VIDEO_LIMIT",
             Self::FreeConcurrentChatLimit => "FREE_CONCURRENT_CHAT_LIMIT",
             Self::FreeConcurrentImageLimit => "FREE_CONCURRENT_IMAGE_LIMIT",
             Self::FreeConcurrentVideoLimit => "FREE_CONCURRENT_VIDEO_LIMIT",
@@ -105,13 +105,13 @@ impl SecureClientError {
         .with_retry_at(retry_at.filter(|at| (1..=253_402_300_799).contains(at)))
     }
 
-    pub(crate) fn free_tier_limit(code: SecureErrorCode, retry_at: Option<i64>) -> Self {
+    pub(crate) fn free_tier_limit(code: SecureErrorCode) -> Self {
         let detail = match code {
-            SecureErrorCode::FreeDailyImageLimit => {
-                "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue."
+            SecureErrorCode::FreeLifetimeImageLimit => {
+                "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue."
             }
-            SecureErrorCode::FreeDailyVideoLimit => {
-                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue."
+            SecureErrorCode::FreeLifetimeVideoLimit => {
+                "Free plan limit reached: up to 4 videos per free account. Upgrade your plan to continue."
             }
             SecureErrorCode::FreeConcurrentChatLimit => {
                 "Free plan concurrency limit reached: up to 2 concurrent chats at a time. Wait for a chat to finish or upgrade your plan."
@@ -125,7 +125,6 @@ impl SecureClientError {
             _ => "Free plan limit reached. Upgrade your plan to continue.",
         };
         Self::with_code(ProviderFailureKind::RateLimited, code, detail, false)
-            .with_retry_at(retry_at.filter(|at| (1..=253_402_300_799).contains(at)))
     }
 
     #[must_use]

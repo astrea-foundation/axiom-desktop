@@ -62,11 +62,11 @@ fn exchange_error(
     }
     if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
         let code = match limit.kind {
-            axiom_pool_client::FreeTierLimitKind::DailyImage => {
-                crate::error::SecureErrorCode::FreeDailyImageLimit
+            axiom_pool_client::FreeTierLimitKind::LifetimeImage => {
+                crate::error::SecureErrorCode::FreeLifetimeImageLimit
             }
-            axiom_pool_client::FreeTierLimitKind::DailyVideo => {
-                crate::error::SecureErrorCode::FreeDailyVideoLimit
+            axiom_pool_client::FreeTierLimitKind::LifetimeVideo => {
+                crate::error::SecureErrorCode::FreeLifetimeVideoLimit
             }
             axiom_pool_client::FreeTierLimitKind::ConcurrentChat => {
                 crate::error::SecureErrorCode::FreeConcurrentChatLimit
@@ -78,7 +78,7 @@ fn exchange_error(
                 crate::error::SecureErrorCode::FreeConcurrentVideoLimit
             }
         };
-        return SecureClientError::free_tier_limit(code, limit.retry_at);
+        return SecureClientError::free_tier_limit(code);
     }
     if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
         return SecureClientError::trial_capacity(capacity.retry_at);
@@ -2474,12 +2474,12 @@ mod tests {
     fn free_tier_limit_maps_without_retryable_flag_before_capacity_unavailable() {
         for (kind, expected) in [
             (
-                axiom_pool_client::FreeTierLimitKind::DailyImage,
-                crate::error::SecureErrorCode::FreeDailyImageLimit,
+                axiom_pool_client::FreeTierLimitKind::LifetimeImage,
+                crate::error::SecureErrorCode::FreeLifetimeImageLimit,
             ),
             (
-                axiom_pool_client::FreeTierLimitKind::DailyVideo,
-                crate::error::SecureErrorCode::FreeDailyVideoLimit,
+                axiom_pool_client::FreeTierLimitKind::LifetimeVideo,
+                crate::error::SecureErrorCode::FreeLifetimeVideoLimit,
             ),
             (
                 axiom_pool_client::FreeTierLimitKind::ConcurrentChat,
@@ -2500,7 +2500,7 @@ mod tests {
             });
             let mapped = exchange_error(&error, false, DirectOperation::Chat);
             assert_eq!(mapped.code(), expected);
-            assert_eq!(mapped.retry_at(), Some(1_791_849_600));
+            assert_eq!(mapped.retry_at(), None);
             assert!(!mapped.retryable());
         }
     }

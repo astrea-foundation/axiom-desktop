@@ -206,8 +206,8 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   if (/web is off/i.test(error)) return "Web is off";
   if (/sign in to Axiom again/i.test(error)) return "Sign in to Axiom again";
   if (/search limit reached/i.test(error)) return "Search limit reached";
-  if (/up to 30 images per 24 hours/i.test(error)) return "Daily image limit reached";
-  if (/up to 10 videos per 24 hours/i.test(error)) return "Daily video limit reached";
+  if (/up to \d+ images per (?:free account|24 hours)/i.test(error)) return "Free image limit reached";
+  if (/up to \d+ videos per (?:free account|24 hours)/i.test(error)) return "Free video limit reached";
   if (/up to 2 concurrent image generations/i.test(error)) return "Concurrent image limit reached";
   if (/up to 1 concurrent video generation/i.test(error)) return "Concurrent video limit reached";
   if (/up to 2 concurrent chats/i.test(error)) return "Concurrent chat limit reached";
