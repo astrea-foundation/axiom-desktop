@@ -43,7 +43,10 @@ are never a default, a saved preference or an inference target. AxiomCLI returns
 them as `unavailableModels` from `_axiom/models/list`. When another provider
 still serves the same model, the picker keeps offering that model through it.
 A model with no available provider is shown below the selectable models, greyed
-out and labelled "Temporarily unavailable". They return to normal on
+out and labelled "Temporarily unavailable". This also applies when all remote
+offerings are down. An outage snapshot replaces the selectable remote list,
+and the picker stays readable without changing the saved preference.
+Locally configured offerings remain separate. Models return to normal on
 the first refresh after the provider recovers. A backend that restarted during
 the outage has no last-known models to list, and the TUI picker and browser chat
 still list selectable models only.

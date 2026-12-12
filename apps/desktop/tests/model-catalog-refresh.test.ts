@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProviderModel } from "../src/renderer/src/types";
-import { resolveCatalogRefreshFailure, subscribeCatalogRefreshTriggers } from "../src/renderer/src/useModelCatalog";
+import { readModelCatalog, resolveCatalogRefreshFailure, subscribeCatalogRefreshTriggers } from "../src/renderer/src/useModelCatalog";
 
 const sampleModel: ProviderModel = {
   id: "test-model",
@@ -65,4 +65,22 @@ test("catalog refresh triggers fire on online and focus recovery when visible an
   unsubscribe();
   assert.equal(listeners.get("online")?.size ?? 0, 0);
   assert.equal(listeners.get("focus")?.size ?? 0, 0);
+});
+
+test("an all-down catalog retains display entries without reviving a selectable model", () => {
+  const model = {
+    id: "down", upstreamModel: "down", label: "Down", shortLabel: "Down", providerId: "near",
+    providerLabel: "NEAR", thinkingLevels: [], contextWindowTokens: 8192,
+    maxOutputTokens: 1024, autoCompactThresholdTokens: 4096,
+  };
+  const outage = readModelCatalog({ models: [], unavailableModels: [model] });
+  assert.deepEqual(outage.available, []);
+  assert.equal(outage.unavailable[0]?.id, "down");
+  const failure = resolveCatalogRefreshFailure({
+    loadedScope: "current", models: [], unavailableModels: outage.unavailable,
+  }, "current", "offline");
+  assert.deepEqual(failure.models, []);
+  assert.equal(failure.unavailableModels[0]?.id, "down");
+  assert.deepEqual(readModelCatalog({ models: [model], unavailableModels: [model] }).unavailable, []);
+  assert.throws(() => readModelCatalog({ models: [], unavailableModels: [] }));
 });
