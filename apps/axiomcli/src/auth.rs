@@ -21,7 +21,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use fs2::FileExt as _;
 use reqwest::{Client, StatusCode, Url};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::{
@@ -2469,7 +2469,7 @@ impl NativeLogin {
                 authorization_id: &self.authorization_id,
                 device_code: self.device_code.expose_secret(),
                 code_verifier: self.verifier.expose_secret(),
-                exchange_id: self.exchange_id.as_ref().map(|id| id.expose_secret()),
+                exchange_id: self.exchange_id.as_ref().map(ExposeSecret::expose_secret),
             })
             .await?;
         if response.status == "pending" {
