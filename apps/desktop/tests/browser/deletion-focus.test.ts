@@ -776,6 +776,14 @@ test("a loaded thread also corrects stale thinking before its next message", asy
   } finally { await page.close(); }
 });
 
+async function openExistingThreadAgent(page: Page) {
+  await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+  // Welcome and thread composers both have an Agent button. Only the latter
+  // can edit the saved thread settings exercised by these tests.
+  await page.locator("[data-chat-scroll]").waitFor();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+}
+
 async function enableDraftAgent(page: Page) {
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   await page.getByText("Ask for permission", { exact: true }).click();
@@ -1255,8 +1263,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "hidden" });
       assert.equal(await agent.getAttribute("aria-pressed"), "true", "Escape saves the draft access level");
-      await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
-      await agent.click();
+      await openExistingThreadAgent(page);
       await dialog.getByText("Full access", { exact: true }).click();
       await dialog.getByRole("button", { name: "Choose working directory" }).click();
       const custom = platform === "win32" ? "C:\\Projects\\My Project 日本語" : "/Projects/My Project 日本語";
@@ -1268,8 +1275,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.equal(applied.permission, "full_access");
       assert.equal(applied.workingDirectory, custom);
       await page.reload();
-      await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
-      await agent.click();
+      await openExistingThreadAgent(page);
       assert.equal(await dialog.getByLabel("Full access", { exact: true }).isChecked(), true);
       assert.equal(await dialog.getByLabel("Working directory", { exact: true }).inputValue(), custom);
       await dialog.getByRole("button", { name: "Use default thread folder" }).click();
@@ -1336,8 +1342,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
   test(`Agent modal retains failed autosaves for retry and supports explicit discard (${platform})`, async () => {
     const { page, errors } = await openApp(platform);
     try {
-      await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
-      await page.getByRole("button", { name: "Agent", exact: true }).click();
+      await openExistingThreadAgent(page);
       const dialog = page.getByRole("dialog", { name: "Agent settings" });
       await dialog.getByText("Full access", { exact: true }).click();
       const input = dialog.getByLabel("Working directory", { exact: true });
