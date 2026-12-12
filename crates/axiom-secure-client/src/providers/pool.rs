@@ -487,6 +487,9 @@ impl Session {
     }
 }
 fn pool_error(error: &anyhow::Error, detail: &'static str) -> SecureClientError {
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::AccountConcurrencyLimit>() {
+        return SecureClientError::concurrency_limit(limit.operation);
+    }
     if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
         let code = match limit.kind {
             axiom_pool_client::FreeTierLimitKind::LifetimeImage => {

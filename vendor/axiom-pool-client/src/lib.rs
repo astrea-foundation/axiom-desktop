@@ -119,6 +119,106 @@ impl std::fmt::Display for FreeTierLimit {
 
 impl std::error::Error for FreeTierLimit {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrencyOperation {
+    Chat,
+    Image,
+    Video,
+}
+
+impl ConcurrencyOperation {
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "concurrent_chat_limit" | "concurrent_stream_limit" => Some(Self::Chat),
+            "concurrent_image_limit" => Some(Self::Image),
+            "concurrent_video_limit" => Some(Self::Video),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrencyTier {
+    Payg,
+    Starter,
+    Standard,
+    Pro,
+    Max,
+}
+
+impl ConcurrencyTier {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "payg" => Some(Self::Payg),
+            "starter" => Some(Self::Starter),
+            "standard" => Some(Self::Standard),
+            "plus" => Some(Self::Pro),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    const fn prefix(self) -> &'static str {
+        match self {
+            Self::Payg => "Pay-as-you-go concurrency limit reached",
+            Self::Starter => "Starter plan concurrency limit reached",
+            Self::Standard => "Standard plan concurrency limit reached",
+            Self::Pro => "Pro plan concurrency limit reached",
+            Self::Max => "Max plan concurrency limit reached",
+        }
+    }
+
+    const fn upgradeable(self) -> bool {
+        !matches!(self, Self::Max)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AccountConcurrencyLimit {
+    pub operation: ConcurrencyOperation,
+    pub tier: Option<ConcurrencyTier>,
+    pub limit: Option<u32>,
+}
+
+impl std::fmt::Display for AccountConcurrencyLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let (Some(tier), Some(limit)) = (self.tier, self.limit) {
+            let noun = match (self.operation, limit) {
+                (ConcurrencyOperation::Chat, 1) => "concurrent chat",
+                (ConcurrencyOperation::Chat, _) => "concurrent chats",
+                (ConcurrencyOperation::Image, 1) => "concurrent image generation",
+                (ConcurrencyOperation::Image, _) => "concurrent image generations",
+                (ConcurrencyOperation::Video, 1) => "concurrent video generation",
+                (ConcurrencyOperation::Video, _) => "concurrent video generations",
+            };
+            let suffix = if tier.upgradeable() {
+                "Wait for one to finish or upgrade your plan."
+            } else {
+                "Wait for one to finish before starting another."
+            };
+            return write!(
+                formatter,
+                "{}: up to {limit} {noun} at a time. {suffix}",
+                tier.prefix()
+            );
+        }
+        let message = match self.operation {
+            ConcurrencyOperation::Chat => {
+                "Too many concurrent chats are already active for this account. Wait for one to finish before starting another."
+            }
+            ConcurrencyOperation::Image => {
+                "Too many concurrent image generations are already active for this account. Wait for one to finish before starting another."
+            }
+            ConcurrencyOperation::Video => {
+                "Too many concurrent video generations are already active for this account. Wait for one to finish before starting another."
+            }
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for AccountConcurrencyLimit {}
+
 fn too_many_requests_error(body: &Value) -> anyhow::Error {
     if let Some(kind) = body["detail"]["code"]
         .as_str()
@@ -127,6 +227,21 @@ fn too_many_requests_error(body: &Value) -> anyhow::Error {
         FreeTierLimit {
             kind,
             retry_at: None,
+        }
+        .into()
+    } else if let Some(operation) = body["detail"]["code"]
+        .as_str()
+        .and_then(ConcurrencyOperation::from_code)
+    {
+        AccountConcurrencyLimit {
+            operation,
+            tier: body["detail"]["tier"]
+                .as_str()
+                .and_then(ConcurrencyTier::from_wire),
+            limit: body["detail"]["limit"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=64).contains(n)),
         }
         .into()
     } else {
@@ -794,6 +909,91 @@ mod tests {
         }
         let busy = too_many_requests_error(&json!({"detail": {"error": "pool_busy"}}));
         assert!(busy.is::<direct::CapacityUnavailable>());
+    }
+
+    #[test]
+    fn account_concurrency_limit_parses_paid_codes_tiers_and_sanitizes_untrusted_fields() {
+        for (code, expected_op) in [
+            ("concurrent_chat_limit", ConcurrencyOperation::Chat),
+            ("concurrent_stream_limit", ConcurrencyOperation::Chat),
+            ("concurrent_image_limit", ConcurrencyOperation::Image),
+            ("concurrent_video_limit", ConcurrencyOperation::Video),
+        ] {
+            for (wire_tier, expected_tier, expected_prefix, expect_upgrade) in [
+                (
+                    "payg",
+                    ConcurrencyTier::Payg,
+                    "Pay-as-you-go concurrency limit reached",
+                    true,
+                ),
+                (
+                    "starter",
+                    ConcurrencyTier::Starter,
+                    "Starter plan concurrency limit reached",
+                    true,
+                ),
+                (
+                    "standard",
+                    ConcurrencyTier::Standard,
+                    "Standard plan concurrency limit reached",
+                    true,
+                ),
+                (
+                    "plus",
+                    ConcurrencyTier::Pro,
+                    "Pro plan concurrency limit reached",
+                    true,
+                ),
+                (
+                    "max",
+                    ConcurrencyTier::Max,
+                    "Max plan concurrency limit reached",
+                    false,
+                ),
+            ] {
+                let err = too_many_requests_error(&json!({
+                    "detail": {
+                        "code": code,
+                        "tier": wire_tier,
+                        "limit": 3,
+                        "message": "untrusted remote diagnostic"
+                    }
+                }));
+                let parsed = err.downcast_ref::<AccountConcurrencyLimit>().unwrap();
+                assert_eq!(parsed.operation, expected_op);
+                assert_eq!(parsed.tier, Some(expected_tier));
+                assert_eq!(parsed.limit, Some(3));
+                let text = err.to_string();
+                assert!(text.starts_with(expected_prefix), "unexpected text: {text}");
+                assert!(text.contains("up to 3"), "unexpected text: {text}");
+                assert_eq!(
+                    text.contains("upgrade your plan"),
+                    expect_upgrade,
+                    "text: {text}"
+                );
+                assert!(!text.contains("untrusted"));
+            }
+        }
+
+        // Invalid tier or out-of-range limit must fall back safely without panic or echo.
+        for bad_limit in [json!(0), json!(65), json!(-1), json!("99")] {
+            let err = too_many_requests_error(&json!({
+                "detail": {
+                    "code": "concurrent_image_limit",
+                    "tier": "enterprise_secret",
+                    "limit": bad_limit,
+                    "message": "untrusted leak"
+                }
+            }));
+            let parsed = err.downcast_ref::<AccountConcurrencyLimit>().unwrap();
+            assert_eq!(parsed.operation, ConcurrencyOperation::Image);
+            assert_eq!(parsed.tier, None);
+            assert_eq!(parsed.limit, None);
+            let text = err.to_string();
+            assert!(!text.contains("untrusted"));
+            assert!(!text.contains("enterprise_secret"));
+            assert!(text.contains("Too many concurrent image generations"));
+        }
     }
 
     #[test]
