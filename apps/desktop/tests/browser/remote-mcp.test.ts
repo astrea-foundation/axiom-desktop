@@ -91,6 +91,8 @@ test("failed remote calls preserve inputs and distinguish attempts from calls th
     await page.getByRole("button",{name:/Failed to call Project tracker.*show details/}).click();
     const card=page.locator('[data-tool-call-id="search"]');assert.match(await card.innerText(),/Request attempted/);assert.match(await card.innerText(),/customer onboarding/);
     await page.evaluate(()=>(window as any).__remoteMcpTest.setTool({started:false}));
+    // setTool schedules a React update. Observe the committed state before reading the card.
+    await card.getByText("This call did not start", { exact: false }).waitFor();
     assert.match(await card.innerText(),/This call did not start; inputs were not sent by this call/);
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
