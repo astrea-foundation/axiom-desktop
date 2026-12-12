@@ -3,6 +3,7 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ToolActivity } from "@axiom/axiom-acp-client";
+import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
 import { ToolCallCard } from "../src/renderer/src/components/ToolCallCard";
 import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, videoLengthSeconds, videoRequestSummary, viewedImageId } from "../src/renderer/src/components/toolPresentation";
 
@@ -11,20 +12,69 @@ const search: ToolActivity = {
   input: { query: "current news" }, content: [], locations: [],
 };
 
-test("video queue shows time to start only while waiting", () => {
+test("queued image and video tools show wait-time estimates <= 2:30, heavy load > 2:30, and clean fallback without raw queue positions", () => {
+  const image: ToolActivity = {
+    callId: "image", name: "generate", title: "generate", kind: "other",
+    status: "in_progress", input: { prompt: "A mug" }, content: [], locations: [],
+  };
   const video: ToolActivity = {
     callId: "video", name: "generate_video", title: "generate_video", kind: "other",
     status: "in_progress", input: {}, content: [], locations: [],
   };
-  const queued = (position: number, estimatedWaitSeconds?: number): ToolActivity => ({
+  const queuedImage = (estimatedWaitSeconds?: number, position = 2): ToolActivity => ({
+    ...image, imageProgress: { stage: "queued", percent: 0, queue: { position, estimatedWaitSeconds } },
+  });
+  const queuedVideo = (estimatedWaitSeconds?: number, position = 2): ToolActivity => ({
     ...video, videoProgress: { stage: "queued", percent: 0, queue: { position, estimatedWaitSeconds } },
   });
-  assert.equal(toolLabel(queued(2, 120)), "Video queue · #2 in line · About 2 min to start");
-  assert.equal(toolLabel(queued(1, 23)), "Video queue · Next in line · About 25 sec to start");
-  assert.equal(toolLabel(queued(1)), "Video queue · Next in line");
-  assert.equal(toolLabel({ ...video, videoProgress: { stage: "queued", percent: 0 } }), "Waiting for video GPU");
-  assert.doesNotMatch(renderToStaticMarkup(createElement(ToolCallCard, { tool: queued(2, 120) })), /role="progressbar"/);
-  assert.doesNotMatch(toolLabel({ ...queued(2, 120), status: "cancelled" }), /in line|to start/);
+
+  // < 2:30 (150s)
+  assert.equal(toolLabel(queuedVideo(23, 1)), "Waiting for video · Est. wait 25 sec");
+  assert.equal(toolLabel(queuedVideo(120, 2)), "Waiting for video · Est. wait 2 min");
+  assert.equal(toolLabel(queuedImage(18, 2)), "Waiting for image · Est. wait 20 sec");
+  assert.equal(toolLabel(queuedImage(90, 3)), "Waiting for image · Est. wait 1 min 30 sec");
+
+  // = 2:30 (150s) boundary stays in estimate state
+  assert.equal(toolLabel(queuedVideo(150, 3)), "Waiting for video · Est. wait 2 min 30 sec");
+  assert.equal(toolLabel(queuedImage(150, 10)), "Waiting for image · Est. wait 2 min 30 sec");
+
+  // > 2:30 (151s+) switches to heavy load
+  assert.equal(toolLabel(queuedVideo(151, 3)), "Waiting for video · Heavy load (longer wait)");
+  assert.equal(toolLabel(queuedVideo(300, 5)), "Waiting for video · Heavy load (longer wait)");
+  assert.equal(toolLabel(queuedImage(151, 11)), "Waiting for image · Heavy load (longer wait)");
+
+  // Missing or invalid ETA falls back cleanly with zero raw queue position
+  for (const invalid of [undefined, 0, -5, 12.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(toolLabel(queuedVideo(invalid, 1)), "Waiting for video…");
+    assert.equal(toolLabel(queuedImage(invalid, 3)), "Waiting for image…");
+  }
+  assert.equal(toolLabel({ ...video, videoProgress: { stage: "queued", percent: 0 } }), "Waiting for video…");
+  assert.equal(toolLabel({ ...image, imageProgress: { stage: "queued", percent: 0 } }), "Waiting for image…");
+
+  // Localized Japanese assertions
+  assert.equal(toolLabel(queuedVideo(23, 2), "ja"), "動画の生成待ち · 推定待ち時間 25秒");
+  assert.equal(toolLabel(queuedImage(150, 10), "ja"), "画像の生成待ち · 推定待ち時間 2分30秒");
+  assert.equal(toolLabel(queuedVideo(151, 3), "ja"), "動画の生成待ち · 高負荷のため通常より時間がかかります");
+  assert.equal(toolLabel(queuedImage(undefined, 4), "ja"), "画像の生成を待機中…");
+
+  for (const cardTool of [queuedVideo(120), queuedVideo(151), queuedVideo(undefined), queuedImage(30), queuedImage(165), queuedImage(undefined)]) {
+    const html = renderToStaticMarkup(createElement(ToolCallCard, { tool: cardTool }));
+    assert.doesNotMatch(html, /role="progressbar"/);
+    assert.doesNotMatch(html, /#\d|queue #|in line|Next in line|0%/i);
+  }
+  assert.match(
+    renderToStaticMarkup(createElement(ToolCallCard, { tool: queuedImage(165) })),
+    /data-queue-state="heavy_load"/,
+  );
+  assert.match(
+    renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale: "ja", onChange: () => {} },
+        createElement(ToolCallCard, { tool: queuedVideo(150) })),
+    ),
+    /動画の生成待ち · 推定待ち時間 2分30秒/,
+  );
+
+  assert.doesNotMatch(toolLabel({ ...queuedVideo(120), status: "cancelled" }), /Est\. wait|Heavy load|in line/i);
   assert.equal(toolLabel({ ...video, videoProgress: { stage: "generating", percent: 24 } }), "Generating video (24%)");
 });
 

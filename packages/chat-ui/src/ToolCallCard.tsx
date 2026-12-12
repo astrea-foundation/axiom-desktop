@@ -11,6 +11,7 @@ import { McpSourceLabel, mcpHost } from "./McpPrivacy";
 import { useChatHost } from "./ChatHost";
 import { useChatLocale } from "./ChatLocale";
 import type { ChatTranslator } from "./messages";
+import { classifyQueueWait } from "./queueWait";
 
 const MAX_DETAIL_CHARS = 16_000;
 const SENSITIVE_KEY = /authorization|api.?key|password|secret|token|cookie/i;
@@ -333,14 +334,15 @@ function toolIcon(tool: ToolActivity) {
 
 export function ToolCallCard({ tool, threadId, responseActive = false }: { tool: ToolActivity; threadId?: string; responseActive?: boolean }) {
   const host = useChatHost();
-  const { t } = useChatLocale();
+  const { locale, t } = useChatLocale();
   const [open, setOpen] = useState(false);
   const detailsId = useId();
-  const label = useMemo(() => toolLabel(tool), [tool]);
+  const label = useMemo(() => toolLabel(tool, locale), [tool, locale]);
   const progress = toolImageProgress(tool);
   const videoProgress = toolVideoProgress(tool);
-  const videoQueued = videoProgress?.stage === "queued";
   const activeProgress = progress ?? videoProgress;
+  const mediaQueued = activeProgress?.stage === "queued";
+  const queueState = mediaQueued ? classifyQueueWait(activeProgress?.queue?.estimatedWaitSeconds).kind : undefined;
   const activeProgressKind = t(videoProgress ? "tool.video" : "tool.image");
   const sources = useMemo(() => toolSearchSources(tool), [tool]);
   const images = isImageGenerationTool(tool) && tool.status === "completed"
@@ -372,14 +374,14 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const rowClass = "flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-left leading-5 text-[var(--color-text-secondary)]";
   const row = <>
     <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true">{toolIcon(tool)}</span>
-    <span className={videoQueued ? "min-w-0 whitespace-normal" : "min-w-0 truncate"}>{label}</span>
+    <span className={mediaQueued ? "min-w-0 whitespace-normal" : "min-w-0 truncate"}>{label}</span>
     {tool.mcpSource ? <McpSourceLabel source={tool.mcpSource} /> : null}
     {sources ? <span className="shrink-0 text-[11px] text-[var(--color-text-tertiary)]">{sources.length} {t(sources.length === 1 ? "tool.sourceOne" : "tool.sourceMany")}</span> : null}
     {hasDetails ? <ChevronDown aria-hidden="true" size={12} className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform ${open ? "rotate-0" : "-rotate-90"}`} /> : null}
   </>;
 
   return (
-    <div className="min-w-0 text-[13px]" data-tool-call-id={tool.callId}>
+    <div className="min-w-0 text-[13px]" data-tool-call-id={tool.callId} data-queue-state={queueState}>
       {hasDetails ? <button
         type="button"
         onClick={() => setOpen((value) => !value)}
@@ -392,7 +394,7 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
         {row}
       </button> : <div className={rowClass} title={label}>{row}</div>}
       {activeProgress?.stage === "finishing" ? <LoadProgressBar label={t("tool.progress", { kind: activeProgressKind })} valueText={t(videoProgress ? "tool.receivingVideo" : "tool.receivingImage")}
-        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress && !videoQueued ? <div role="progressbar" aria-label={t("tool.progress", { kind: activeProgressKind })} aria-valuemin={0} aria-valuemax={100}
+        className="mx-1.5 mt-1 max-w-[32rem]" /> : activeProgress && !mediaQueued ? <div role="progressbar" aria-label={t("tool.progress", { kind: activeProgressKind })} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={activeProgress.percent} className="mx-1.5 mt-1 h-1 max-w-[32rem] overflow-hidden rounded-full bg-[var(--color-border)]">
         <div className="h-full rounded-full bg-[var(--color-text-secondary)] transition-[width] motion-reduce:transition-none" style={{width: `${activeProgress.percent}%`}} />
       </div> : null}

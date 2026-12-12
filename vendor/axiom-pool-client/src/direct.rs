@@ -693,9 +693,19 @@ impl DirectClient {
         wait_until: u64,
         cancel: &CancellationToken,
     ) -> Result<bool> {
-        self.media_queue_status("image-queue", request_id, wait_until, cancel)
+        self.image_queue_status(request_id, wait_until, cancel)
             .await?
             .turn(CapacityUnavailable::QueuedImage)
+    }
+
+    pub async fn image_queue_status(
+        &self,
+        request_id: &str,
+        wait_until: u64,
+        cancel: &CancellationToken,
+    ) -> Result<QueueStatus> {
+        self.media_queue_status("image-queue", request_id, wait_until, cancel)
+            .await
     }
 
     pub async fn video_queue_turn(
@@ -1357,6 +1367,7 @@ mod tests {
         assert_eq!(status(json!({"status":"ready"})), QueueStatus::Ready);
         for value in [
             json!({"status":"waiting"}),
+            json!({"status":"waiting","position":0,"estimated_wait_seconds":0}),
             json!({"status":"waiting","position":-1,"estimated_wait_seconds":"bad"}),
         ] {
             assert_eq!(
@@ -1372,6 +1383,13 @@ mod tests {
             QueueStatus::Waiting {
                 position: Some(2),
                 estimated_wait_seconds: Some(55)
+            }
+        );
+        assert_eq!(
+            status(json!({"status":"waiting","estimated_wait_seconds":165})),
+            QueueStatus::Waiting {
+                position: None,
+                estimated_wait_seconds: Some(165)
             }
         );
         assert!(QueueStatus::from_metadata(&json!({"status":"other"})).is_err());

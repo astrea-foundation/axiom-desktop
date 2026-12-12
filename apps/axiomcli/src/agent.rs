@@ -6886,7 +6886,11 @@ mod engine_tests {
                     (ImageGenerationStage::Finishing, 99),
                 ] {
                     progress
-                        .send(ImageGenerationProgress { stage, percent })
+                        .send(ImageGenerationProgress {
+                            stage,
+                            percent,
+                            queue: None,
+                        })
                         .await
                         .map_err(|_| AxiomError::Cancelled)?;
                 }

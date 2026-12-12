@@ -60,9 +60,20 @@ pub enum ImageGenerationStage {
 pub struct ImageGenerationProgress {
     pub stage: ImageGenerationStage,
     pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<VideoQueueEstimate>,
 }
 
 impl ImageGenerationProgress {
+    #[must_use]
+    pub fn queued(queue: Option<VideoQueueEstimate>) -> Self {
+        Self {
+            stage: ImageGenerationStage::Queued,
+            percent: 0,
+            queue,
+        }
+    }
+
     #[must_use]
     pub fn valid_after(self, previous: Option<Self>) -> bool {
         self.percent <= 99
@@ -71,11 +82,17 @@ impl ImageGenerationProgress {
                 ImageGenerationStage::Generating => true,
                 ImageGenerationStage::Finishing => self.percent == 99,
             }
+            && self.queue.is_none_or(|q| {
+                self.stage == ImageGenerationStage::Queued
+                    && q.position > 0
+                    && q.estimated_wait_seconds != Some(0)
+            })
             && previous.is_none_or(|old| self.stage >= old.stage && self.percent >= old.percent)
     }
 }
 
 pub type VideoGenerationStage = ImageGenerationStage;
+pub type MediaQueueEstimate = VideoQueueEstimate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +126,7 @@ impl VideoGenerationProgress {
         let progress = |p: Self| ImageGenerationProgress {
             stage: p.stage,
             percent: p.percent,
+            queue: None,
         };
         progress(self).valid_after(previous.map(progress))
             && self.queue.is_none_or(|q| {
@@ -1032,6 +1050,50 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.kind, ValidationErrorKind::Conflict);
+    }
+
+    #[test]
+    fn image_progress_validates_queue_estimates_and_deserializes_legacy_records() {
+        use crate::{ImageGenerationProgress, ImageGenerationStage, VideoQueueEstimate};
+        let legacy: ImageGenerationProgress =
+            serde_json::from_str(r#"{"stage":"queued","percent":0}"#).unwrap();
+        assert_eq!(legacy, ImageGenerationProgress::queued(None));
+        assert!(legacy.valid_after(None));
+
+        let with_eta = ImageGenerationProgress::queued(Some(VideoQueueEstimate {
+            position: 2,
+            estimated_wait_seconds: Some(30),
+        }));
+        assert!(with_eta.valid_after(Some(legacy)));
+
+        let invalid_zero_eta = ImageGenerationProgress::queued(Some(VideoQueueEstimate {
+            position: 1,
+            estimated_wait_seconds: Some(0),
+        }));
+        assert!(!invalid_zero_eta.valid_after(None));
+
+        let invalid_zero_pos = ImageGenerationProgress::queued(Some(VideoQueueEstimate {
+            position: 0,
+            estimated_wait_seconds: Some(15),
+        }));
+        assert!(!invalid_zero_pos.valid_after(None));
+
+        let queue_while_generating = ImageGenerationProgress {
+            stage: ImageGenerationStage::Generating,
+            percent: 10,
+            queue: Some(VideoQueueEstimate {
+                position: 1,
+                estimated_wait_seconds: Some(10),
+            }),
+        };
+        assert!(!queue_while_generating.valid_after(Some(with_eta)));
+
+        let generating = ImageGenerationProgress {
+            stage: ImageGenerationStage::Generating,
+            percent: 10,
+            queue: None,
+        };
+        assert!(generating.valid_after(Some(with_eta)));
     }
 
     proptest! {

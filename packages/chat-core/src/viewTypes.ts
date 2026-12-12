@@ -377,6 +377,17 @@ export interface PromptResult {
   stopReason: "end_turn" | "cancelled" | "max_tokens" | "refusal" | string;
 }
 
+export type MediaQueueEstimate = {
+  position?: number;
+  estimatedWaitSeconds?: number;
+};
+
+export type MediaProgress = {
+  stage: "queued" | "generating" | "finishing";
+  percent: number;
+  queue?: MediaQueueEstimate;
+};
+
 export type ToolActivity = {
   mcpSource?: { server: string; destination?: string | null };
   started?: boolean;
@@ -388,12 +399,8 @@ export type ToolActivity = {
   input: unknown;
   content: unknown[];
   locations: unknown[];
-  imageProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
-  videoProgress?: {
-    stage: "queued" | "generating" | "finishing";
-    percent: number;
-    queue?: { position: number; estimatedWaitSeconds?: number };
-  };
+  imageProgress?: MediaProgress;
+  videoProgress?: MediaProgress;
 };
 
 export type ClientTimelineItem = {

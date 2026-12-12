@@ -41,6 +41,8 @@ import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import type { ChatMessageKey } from "./messages";
 import { ModelBrandIcon } from "./ModelBrandIcon";
 import { compareModelPreference, defaultModelRank } from "./modelPreferences";
+import { ComposerPendingStatus } from "./ComposerPendingStatus";
+import type { MediaGenerationProgress } from "./queueWait";
 import type { ProviderModel } from "./types";
 import { COARSE_POINTER_QUERY, useMediaQuery } from "./useMediaQuery";
 
@@ -97,11 +99,7 @@ export interface MediaGenerationRequest {
   references: File[];
 }
 
-export interface MediaGenerationProgress {
-  stage: "queued" | "generating" | "finishing";
-  percent: number;
-  queue?: { position: number; estimatedWaitSeconds?: number };
-}
+export type { MediaGenerationProgress } from "./queueWait";
 
 export interface MediaGenerationOptions {
   signal?: AbortSignal;
@@ -729,21 +727,7 @@ function HistoryTile({
             <KindIcon size={18} aria-hidden="true" className="cm-tile-loading-icon" />
           </div>
         ) : item.status === "pending" ? (
-          <div className="cm-tile-pending" role="status">
-            <span className="cm-tile-shimmer" aria-hidden="true" />
-            <LoaderCircle size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
-            <span>
-              {item.progress?.stage === "queued"
-                ? (item.progress.queue?.position
-                  ? t("composerMode.queuedPosition", { position: item.progress.queue.position })
-                  : t("composerMode.queued"))
-                : item.progress?.stage === "finishing"
-                  ? t("composerMode.finishing")
-                  : item.progress?.stage === "generating" && item.progress.percent > 0
-                    ? t("composerMode.generatingPercent", { percent: item.progress.percent })
-                    : t("composerMode.generating")}
-            </span>
-          </div>
+          <ComposerPendingStatus progress={item.progress} />
         ) : (
           <div className="cm-tile-failed" role="alert">
             <TriangleAlert size={16} aria-hidden="true" />

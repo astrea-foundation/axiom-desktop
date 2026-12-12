@@ -2510,3 +2510,83 @@ async fn dropped_tui_approval_surface_fails_closed() {
         ApprovalResponse::deny()
     );
 }
+
+#[test]
+fn tui_media_queue_progress_shows_eta_heavy_load_and_missing_eta_fallback() {
+    use axiom_inference::{
+        ImageGenerationProgress, ImageGenerationStage, VideoGenerationProgress,
+        VideoGenerationStage, VideoQueueEstimate,
+    };
+
+    assert_eq!(format_wait_duration(1), "5 sec");
+    assert_eq!(format_wait_duration(23), "25 sec");
+    assert_eq!(format_wait_duration(58), "1 min");
+    assert_eq!(format_wait_duration(90), "1 min 30 sec");
+    assert_eq!(format_wait_duration(150), "2 min 30 sec");
+
+    let mut state = TuiState::new(
+        PathBuf::from("/tmp/project"),
+        "model".into(),
+        PermissionProfile::Confirm,
+    );
+
+    for (eta, expected_image, expected_video) in [
+        (
+            Some(23),
+            "Waiting for image · Est. wait 25 sec",
+            "Waiting for video · Est. wait 25 sec",
+        ),
+        (
+            Some(150),
+            "Waiting for image · Est. wait 2 min 30 sec",
+            "Waiting for video · Est. wait 2 min 30 sec",
+        ),
+        (
+            Some(151),
+            "Waiting for image · Heavy load (longer wait)",
+            "Waiting for video · Heavy load (longer wait)",
+        ),
+        (None, "Waiting for image…", "Waiting for video…"),
+        (Some(0), "Waiting for image…", "Waiting for video…"),
+    ] {
+        let queue = Some(VideoQueueEstimate {
+            position: 4,
+            estimated_wait_seconds: eta,
+        });
+        state.apply(&AppEvent::ImageGenerationProgress {
+            call_id: "img_1".into(),
+            progress: ImageGenerationProgress::queued(queue),
+        });
+        assert_eq!(state.status, expected_image);
+        assert!(!state.status.contains('#'));
+        assert!(!state.status.contains("in line"));
+
+        state.apply(&AppEvent::VideoGenerationProgress {
+            call_id: "vid_1".into(),
+            progress: VideoGenerationProgress::queued(queue),
+        });
+        assert_eq!(state.status, expected_video);
+        assert!(!state.status.contains('#'));
+        assert!(!state.status.contains("in line"));
+    }
+
+    state.apply(&AppEvent::ImageGenerationProgress {
+        call_id: "img_1".into(),
+        progress: ImageGenerationProgress {
+            stage: ImageGenerationStage::Generating,
+            percent: 42,
+            queue: None,
+        },
+    });
+    assert_eq!(state.status, "Generating image · 42%");
+
+    state.apply(&AppEvent::VideoGenerationProgress {
+        call_id: "vid_1".into(),
+        progress: VideoGenerationProgress {
+            stage: VideoGenerationStage::Finishing,
+            percent: 99,
+            queue: None,
+        },
+    });
+    assert_eq!(state.status, "Finishing video · 99%");
+}
