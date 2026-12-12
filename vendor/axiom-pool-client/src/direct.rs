@@ -530,6 +530,17 @@ impl DirectClient {
         .with_maximum_charge(authority.maximum_charge_microusd)?;
         Self::construct(config, Some(account))
     }
+    /// Keep the same signing key, request and deadlines across bearer rotations.
+    pub fn with_account_credential_source(
+        mut self,
+        source: std::sync::Arc<dyn crate::AccountCredentialSource>,
+    ) -> Self {
+        if let Some(account) = &mut self.account {
+            account.credential = crate::PoolCredential::Managed(source);
+        }
+        self
+    }
+
     fn construct(config: DirectConfig, account: Option<crate::PoolClient>) -> Result<Self> {
         Self::validate_config(&config)?;
         Ok(Self {
@@ -1385,19 +1396,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn account_installations_use_public_pins_without_an_operator_key_or_fallback() {
+    fn account_test_config() -> DirectConfig {
         let price = serde_json::json!({"version":"staging-1","currency":"USD",
             "input_microusd_per_million":250000,"cached_input_microusd_per_million":50000,
             "output_microusd_per_million":1500000,"image_microusd_per_megapixel_step":0,"request_microusd":0});
         let public = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
-        let cfg: DirectConfig = serde_json::from_value(serde_json::json!({
+        serde_json::from_value(serde_json::json!({
             "origin":"https://worker.example:8443","connect_ip":null,"model_manifest":"11".repeat(32),
             "verifier":{"binary":"/not-executed","binary_sha256":"22".repeat(32),
                 "publisher_key":"33".repeat(32),"minimum_policy_sequence":19},
             "account":{"origin":"https://api-staging.example","issuer_key":hex::encode(public.as_bytes()),
                 "chat_price":price,"image_price":price,"maximum_charge_microusd":100000}
-        })).unwrap();
+        })).unwrap()
+    }
+
+    #[test]
+    fn account_installations_use_public_pins_without_an_operator_key_or_fallback() {
+        let cfg = account_test_config();
         assert!(cfg.issuer_key_file.as_os_str().is_empty());
         assert!(DirectClient::new(cfg.clone()).is_err());
         assert!(
@@ -1471,6 +1486,98 @@ mod tests {
         assert!(client.public_evidence().await.is_none());
     }
 
+    fn read_post(stream: &mut std::net::TcpStream, path: &str) -> (String, Vec<u8>) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let count = stream.read(&mut buffer).unwrap();
+            assert!(count > 0);
+            request.extend_from_slice(&buffer[..count]);
+            if let Some(end) = request.windows(4).position(|v| v == b"\r\n\r\n") {
+                let headers = std::str::from_utf8(&request[..end]).unwrap();
+                assert!(headers.starts_with(&format!("POST {path} HTTP/1.1\r\n")));
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(|value| value.parse().unwrap())
+                    })
+                    .unwrap();
+                if request.len() >= end + 4 + length {
+                    return (
+                        headers.to_owned(),
+                        request[end + 4..end + 4 + length].to_vec(),
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rotating_bearer_preserves_the_video_queue_request_and_signing_key() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct RotatingSource(AtomicUsize);
+        impl crate::AccountCredentialSource for RotatingSource {
+            fn bearer<'a>(
+                &'a self,
+                _: &'a CancellationToken,
+            ) -> futures_util::future::BoxFuture<'a, Result<secrecy::SecretString>> {
+                let n = self.0.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move { Ok(secrecy::SecretString::from(format!("fixture-{n}"))) })
+            }
+        }
+
+        let source = Arc::new(RotatingSource(AtomicUsize::new(0)));
+        let mut client = DirectClient::new_account(
+            account_test_config(),
+            secrecy::SecretString::from("expired".to_owned()),
+        )
+        .unwrap()
+        .with_account_credential_source(source.clone());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        client.account.as_mut().unwrap().origin =
+            format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut polls = Vec::new();
+            for n in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (headers, body) = read_post(&mut stream, "/api/v1/pool/video-queue");
+                assert!(headers.lines().any(|line| {
+                    line.eq_ignore_ascii_case(&format!("authorization: Bearer fixture-{n}"))
+                }));
+                polls.push(serde_json::from_slice::<serde_json::Value>(&body).unwrap());
+                let body = r#"{"status":"waiting","position":3}"#;
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            assert_eq!(polls[0], polls[1]);
+            assert!(polls[0]["client_key"].is_object());
+            assert_eq!(polls[0]["request_id"], "ab".repeat(16));
+            assert_eq!(polls[0]["wait_until"], 1800);
+        });
+        for _ in 0..2 {
+            let status = client
+                .video_queue_status(&"ab".repeat(16), 1800, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(matches!(
+                status,
+                QueueStatus::Waiting {
+                    position: Some(3),
+                    ..
+                }
+            ));
+        }
+        server.join().unwrap();
+        assert_eq!(source.0.load(Ordering::Relaxed), 2);
+    }
+
     fn preparation_server(
         path: &'static str,
         statuses: &'static [u16],
@@ -1480,31 +1587,7 @@ mod tests {
         let task = std::thread::spawn(move || {
             for status in statuses {
                 let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 4096];
-                loop {
-                    let count = stream.read(&mut buffer).unwrap();
-                    assert!(count > 0);
-                    request.extend_from_slice(&buffer[..count]);
-                    if let Some(end) = request.windows(4).position(|v| v == b"\r\n\r\n") {
-                        let headers = std::str::from_utf8(&request[..end]).unwrap();
-                        assert!(headers.starts_with(&format!("POST {path} HTTP/1.1\r\n")));
-                        let length: usize = headers
-                            .lines()
-                            .find_map(|line| {
-                                line.to_ascii_lowercase()
-                                    .strip_prefix("content-length: ")
-                                    .map(|value| value.parse().unwrap())
-                            })
-                            .unwrap();
-                        if request.len() >= end + 4 + length {
-                            break;
-                        }
-                    }
-                }
+                read_post(&mut stream, path);
                 write!(
                     stream,
                     "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

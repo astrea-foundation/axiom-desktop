@@ -143,6 +143,8 @@ impl VersionedValidationStatus {
 /// once provider ciphertext may have been dispatched, callers must never retry
 /// the inference merely because authorization subsequently fails.
 pub struct AccessTokenLease {
+    pub(crate) generation: u64,
+    pub(crate) session_id: Option<String>,
     token: SecretString,
     pub expires_at: Option<DateTime<Utc>>,
 }
@@ -176,7 +178,7 @@ impl std::fmt::Debug for AccessTokenLease {
             .debug_struct("AccessTokenLease")
             .field("token", &"[REDACTED]")
             .field("expires_at", &self.expires_at)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -2091,6 +2093,11 @@ impl AuthManager {
             .as_ref()
             .expect("committed bundle has access token");
         Ok(AccessTokenLease {
+            generation: state.generation,
+            session_id: state
+                .session
+                .as_ref()
+                .and_then(|session| session.id.clone()),
             token: token.token.clone(),
             expires_at: Some(token.expires_at),
         })
@@ -2148,6 +2155,11 @@ impl AuthManager {
             if let Some(key) = &state.automation_key {
                 return Ok((
                     AccessTokenLease {
+                        generation: state.generation,
+                        session_id: state
+                            .session
+                            .as_ref()
+                            .and_then(|session| session.id.clone()),
                         token: key.clone(),
                         expires_at: None,
                     },
@@ -2162,6 +2174,11 @@ impl AuthManager {
             {
                 return Ok((
                     AccessTokenLease {
+                        generation: state.generation,
+                        session_id: state
+                            .session
+                            .as_ref()
+                            .and_then(|session| session.id.clone()),
                         token: token.token.clone(),
                         expires_at: Some(token.expires_at),
                     },
@@ -2192,6 +2209,11 @@ impl AuthManager {
             {
                 return Ok((
                     AccessTokenLease {
+                        generation: state.generation,
+                        session_id: state
+                            .session
+                            .as_ref()
+                            .and_then(|session| session.id.clone()),
                         token: token.token.clone(),
                         expires_at: Some(token.expires_at),
                     },
@@ -3226,6 +3248,18 @@ impl TestSignedInAuth {
         self.state
             .refresh_failure
             .store(mode, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn age_cached_access_token(&self) {
+        self.auth
+            .shared
+            .state
+            .write()
+            .unwrap()
+            .access_token
+            .as_mut()
+            .unwrap()
+            .expires_at = Utc::now() + chrono::Duration::seconds(119);
     }
 
     pub(crate) fn clear_cached_access_token(&self) {

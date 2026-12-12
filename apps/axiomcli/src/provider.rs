@@ -13,7 +13,10 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use axiom_secure_client::{ApiCredential, SecureClient, SecureClientConfig, SecurityEvidence};
+use axiom_secure_client::{
+    AccountCredentialSource, ApiCredential, AuthenticationRejected, SecureClient,
+    SecureClientConfig, SecurityEvidence,
+};
 
 use crate::{AxiomError, Result, auth::AuthManager, paths::AxiomPaths};
 pub use axiom_inference::{
@@ -245,6 +248,7 @@ pub struct SecureAxiomProvider {
 
 struct CachedSecureClient {
     credential_fingerprint: [u8; 32],
+    account_generation: Option<u64>,
     client: Arc<SecureClient>,
 }
 
@@ -253,6 +257,47 @@ enum VerificationPurpose {
     Send,
     Prewarm,
     Refresh,
+}
+
+struct ManagedPoolCredential {
+    manager: AuthManager,
+    generation: u64,
+    session_id: Option<String>,
+}
+
+impl AccountCredentialSource for ManagedPoolCredential {
+    fn bearer<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<SecretString>> {
+        Box::pin(async move {
+            if self.manager.generation() != self.generation {
+                return Err(AuthenticationRejected.into());
+            }
+            let lease = self
+                .manager
+                .access_token_for_secure_operation(cancel)
+                .await
+                .map_err(|error| {
+                    if crate::auth::is_authoritative_auth_loss(&error)
+                        || !self.manager.has_credential()
+                    {
+                        anyhow::Error::new(AuthenticationRejected)
+                    } else {
+                        anyhow::anyhow!("Account credential renewal unavailable")
+                    }
+                })?;
+            if lease.generation != self.generation
+                || lease.session_id != self.session_id
+                || self.manager.generation() != self.generation
+            {
+                return Err(AuthenticationRejected.into());
+            }
+            Ok(SecretString::from(
+                lease.expose_for_authorization().to_owned(),
+            ))
+        })
+    }
 }
 
 enum ProviderCredential {
@@ -315,6 +360,7 @@ impl SecureAxiomProvider {
         &self,
         cancellation: &CancellationToken,
     ) -> Result<Arc<SecureClient>> {
+        let mut pool_source = None;
         let value = match &self.credential {
             ProviderCredential::Fixed(value) => value.expose_secret().to_owned(),
             ProviderCredential::Managed(manager) => {
@@ -322,7 +368,16 @@ impl SecureAxiomProvider {
                     .access_token_for_secure_operation(cancellation)
                     .await
                 {
-                    Ok(token) => token.expose_for_authorization().to_owned(),
+                    Ok(token) => {
+                        if token.expires_at.is_some() {
+                            pool_source = Some(ManagedPoolCredential {
+                                manager: manager.clone(),
+                                generation: token.generation,
+                                session_id: token.session_id.clone(),
+                            });
+                        }
+                        token.expose_for_authorization().to_owned()
+                    }
                     Err(error) => {
                         if crate::auth::is_authoritative_auth_loss(&error)
                             || !manager.has_credential()
@@ -334,6 +389,7 @@ impl SecureAxiomProvider {
                 }
             }
         };
+        let account_generation = pool_source.as_ref().map(|source| source.generation);
         let fingerprint: [u8; 32] = Sha256::digest(value.as_bytes()).into();
         let mut cache = self
             .client_cache
@@ -341,15 +397,19 @@ impl SecureAxiomProvider {
             .map_err(|_| AxiomError::Provider("secure client cache is unavailable".into()))?;
         if let Some(cached) = cache.as_ref()
             && cached.credential_fingerprint == fingerprint
+            && cached.account_generation == account_generation
         {
             return Ok(Arc::clone(&cached.client));
         }
-        let client = Arc::new(
-            SecureClient::new(self.config.clone(), ApiCredential::new(value))
-                .map_err(map_secure_error)?,
-        );
+        let mut credential = ApiCredential::new(value);
+        if let Some(source) = pool_source {
+            credential = credential.with_pool_source(Arc::new(source));
+        }
+        let client =
+            Arc::new(SecureClient::new(self.config.clone(), credential).map_err(map_secure_error)?);
         *cache = Some(CachedSecureClient {
             credential_fingerprint: fingerprint,
+            account_generation,
             client: Arc::clone(&client),
         });
         Ok(client)
@@ -2151,6 +2211,40 @@ mod tests {
         let replacement = provider.client(&cancellation).await.unwrap();
         assert!(provider.client_cache.lock().unwrap().is_some());
         drop(replacement);
+    }
+
+    #[tokio::test]
+    async fn queued_operation_renews_before_expiry_and_stops_on_logout() {
+        let harness = AuthManager::test_signed_in().await;
+        let cancel = CancellationToken::new();
+        let lease = harness
+            .auth
+            .access_token_for_secure_operation(&cancel)
+            .await
+            .unwrap();
+        let source = ManagedPoolCredential {
+            manager: harness.auth.clone(),
+            generation: lease.generation,
+            session_id: lease.session_id.clone(),
+        };
+        let first = source.bearer(&cancel).await.unwrap();
+        let initially_cached = first.expose_secret() == lease.expose_for_authorization();
+        assert!(initially_cached);
+        harness.age_cached_access_token();
+        let renewed = source.bearer(&cancel).await.unwrap();
+        let rotated = first.expose_secret() != renewed.expose_secret();
+        assert!(rotated);
+        let next = source.bearer(&cancel).await.unwrap();
+        let reused = next.expose_secret() == renewed.expose_secret();
+        assert!(reused);
+        harness.auth.logout_async().await.unwrap();
+        assert!(
+            source
+                .bearer(&cancel)
+                .await
+                .unwrap_err()
+                .is::<AuthenticationRejected>()
+        );
     }
 
     #[tokio::test]
