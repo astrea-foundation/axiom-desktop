@@ -1454,6 +1454,11 @@ impl AuthManager {
             callback_host: format!("127.0.0.1:{port}"),
             authorization_id: created.id,
             device_code: SecretString::from(created.device_code),
+            exchange_id: if created.exchange_recovery {
+                Some(SecretString::from(random_urlsafe(32)?))
+            } else {
+                None
+            },
             verifier: SecretString::from(verifier),
             state: SecretString::from(created.state),
             user_code: created.user_code,
@@ -1704,6 +1709,11 @@ impl AuthManager {
             })?;
         let status = response.status();
         if !status.is_success() {
+            if status == StatusCode::BAD_REQUEST {
+                return Err(ExchangePollError::Terminal(AxiomError::Provider(
+                    "This sign-in can no longer be completed. Sign in again to request a new browser approval.".into(),
+                )));
+            }
             let error = AxiomError::Provider(format!(
                 "Axiom rejected the one-time login with HTTP {status}"
             ));
@@ -1718,12 +1728,17 @@ impl AuthManager {
                 },
             );
         }
-        response.json().await.map_err(|error| {
+        let body = response.bytes().await.map_err(|_| {
+            ExchangePollError::Transient(AxiomError::Protocol(
+                "incomplete native login exchange response".into(),
+            ))
+        })?;
+        serde_json::from_slice(&body).map_err(|error| {
             let wrapped = AxiomError::Protocol("invalid native login exchange response".into());
-            if error.is_decode() {
-                ExchangePollError::Terminal(wrapped)
-            } else {
+            if request.exchange_id.is_some() && error.is_eof() {
                 ExchangePollError::Transient(wrapped)
+            } else {
+                ExchangePollError::Terminal(wrapped)
             }
         })
     }
@@ -2265,6 +2280,7 @@ pub struct NativeLogin {
     callback_host: String,
     authorization_id: String,
     device_code: SecretString,
+    exchange_id: Option<SecretString>,
     verifier: SecretString,
     state: SecretString,
     user_code: String,
@@ -2453,6 +2469,7 @@ impl NativeLogin {
                 authorization_id: &self.authorization_id,
                 device_code: self.device_code.expose_secret(),
                 code_verifier: self.verifier.expose_secret(),
+                exchange_id: self.exchange_id.as_ref().map(|id| id.expose_secret()),
             })
             .await?;
         if response.status == "pending" {
@@ -3075,6 +3092,8 @@ struct CreateAuthorizationRequest {
 
 #[derive(Clone, Deserialize)]
 struct CreatedAuthorization {
+    #[serde(default)]
+    exchange_recovery: bool,
     id: String,
     device_code: String,
     user_code: String,
@@ -3090,6 +3109,8 @@ struct ExchangeRequest<'a> {
     authorization_id: &'a str,
     device_code: &'a str,
     code_verifier: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exchange_id: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -3373,8 +3394,10 @@ mod tests {
         method_hint: Mutex<Option<String>>,
         auth_origin: Mutex<String>,
         approved: AtomicBool,
+        exchange_attempts: Mutex<Vec<Option<String>>>,
         exchange_transient_failures: AtomicUsize,
         exchange_terminal_error: AtomicBool,
+        truncate_exchange: AtomicBool,
         refreshes: AtomicUsize,
         refresh_inputs: Mutex<Vec<String>>,
         refresh_attempts: Mutex<Vec<String>>,
@@ -3442,7 +3465,8 @@ mod tests {
             "authorization_url": authorization_url,
             "callback_uri": callback,
             "expires_at": (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
-            "interval_seconds": 1
+            "interval_seconds": 1,
+            "exchange_recovery": true
         }))
     }
 
@@ -3450,6 +3474,11 @@ mod tests {
         State(state): State<Arc<MockState>>,
         Json(body): Json<Value>,
     ) -> Response {
+        state.exchange_attempts.lock().unwrap().push(
+            body.get("exchange_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        );
         let verifier = body["code_verifier"].as_str().expect("verifier");
         let actual = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         assert_eq!(
@@ -3471,6 +3500,9 @@ mod tests {
         }
         if !state.approved.load(Ordering::Acquire) {
             return Json(json!({"status": "pending"})).into_response();
+        }
+        if state.truncate_exchange.swap(false, Ordering::AcqRel) {
+            return r#"{"status":"complete","account":"#.into_response();
         }
         let mut result = bundle_json(
             "access-token-with-enough-entropy-123456789",
@@ -3657,8 +3689,10 @@ mod tests {
             method_hint: Mutex::new(None),
             auth_origin: Mutex::new(String::new()),
             approved: AtomicBool::new(false),
+            exchange_attempts: Mutex::new(Vec::new()),
             exchange_transient_failures: AtomicUsize::new(0),
             exchange_terminal_error: AtomicBool::new(false),
+            truncate_exchange: AtomicBool::new(false),
             refreshes: AtomicUsize::new(0),
             refresh_inputs: Mutex::new(Vec::new()),
             refresh_attempts: Mutex::new(Vec::new()),
@@ -5316,6 +5350,43 @@ mod tests {
             .expect("task ok")
             .expect("login succeeds");
         assert_eq!(account.account.id, "acct_test-123");
+        let attempts = state.exchange_attempts.lock().unwrap();
+        assert!(attempts.len() >= 3);
+        assert_eq!(attempts[0].as_deref().unwrap().len(), 43);
+        assert!(attempts.iter().all(|id| id == &attempts[0]));
+    }
+
+    #[tokio::test]
+    async fn interrupted_success_retries_the_original_exchange() {
+        let (auth, state, _store) = manager().await;
+        let mut login = auth.start_native_login(None).await.unwrap();
+        login.interval = Duration::from_millis(20);
+        state.truncate_exchange.store(true, Ordering::Release);
+        state.approved.store(true, Ordering::Release);
+        let account = tokio::time::timeout(
+            Duration::from_secs(2),
+            login.complete(CancellationToken::new()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(account.account.id, "acct_test-123");
+        let attempts = state.exchange_attempts.lock().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts[0].is_some());
+        assert_eq!(attempts[0], attempts[1]);
+    }
+
+    #[tokio::test]
+    async fn legacy_login_omits_new_fields_and_delivery_secret_stays_private() {
+        let (auth, state, _store) = manager().await;
+        let mut login = auth.start_native_login(None).await.unwrap();
+        let debug = format!("{login:?}");
+        let secret = login.exchange_id.take().unwrap();
+        assert!(!debug.contains(secret.expose_secret()));
+        state.approved.store(true, Ordering::Release);
+        login.complete(CancellationToken::new()).await.unwrap();
+        assert_eq!(*state.exchange_attempts.lock().unwrap(), [None]);
     }
 
     #[tokio::test]
@@ -5370,6 +5441,7 @@ mod tests {
     fn authorization_and_account_metadata_cannot_inject_paths_or_unsafe_urls() {
         let expiry = (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
         let valid = CreatedAuthorization {
+            exchange_recovery: false,
             id: "authorization-123".into(),
             device_code: "device-code-with-enough-entropy-123456789".into(),
             user_code: "AXIOM-12".into(),
