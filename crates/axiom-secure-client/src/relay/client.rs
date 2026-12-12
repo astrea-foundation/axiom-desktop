@@ -399,18 +399,12 @@ pub(crate) fn error_for_status_body(status: StatusCode, body: &[u8]) -> SecureCl
         .as_ref()
         .and_then(|envelope| envelope.detail.as_ref())
         .and_then(|detail| detail.code.as_deref());
+    if status == StatusCode::TOO_MANY_REQUESTS
+        && let Some(operation) = code.and_then(axiom_pool_client::ConcurrencyOperation::from_code)
+    {
+        return SecureClientError::concurrency_limit(operation);
+    }
     match code {
-        Some("concurrent_stream_limit") if status == StatusCode::TOO_MANY_REQUESTS => {
-            // This allowlisted admission code identifies an account concurrency
-            // limit, not a failed response-authentication check. Keep the advice
-            // local: remote diagnostics and the advertised limit are untrusted
-            // display data. A retryable error never authorizes replaying an
-            // inference request whose execution outcome could be ambiguous.
-            SecureClientError::new(
-                axiom_inference::ProviderFailureKind::RateLimited,
-                "Too many requests are already active for this account. Wait for a reply or stop a running request, then try again.",
-            )
-        }
         Some("trial_capacity") if status == StatusCode::SERVICE_UNAVAILABLE => {
             let retry_at = public
                 .as_ref()
@@ -554,12 +548,12 @@ mod tests {
             error.kind(),
             axiom_inference::ProviderFailureKind::RateLimited
         );
-        assert_eq!(error.code(), crate::SecureErrorCode::RateLimited);
+        assert_eq!(error.code(), crate::SecureErrorCode::ConcurrentChatLimit);
         assert_eq!(
             error.safe_detail(),
-            "Too many requests are already active for this account. Wait for a reply or stop a running request, then try again."
+            "Concurrent chat limit reached for your plan. Wait for a chat to finish before starting another."
         );
-        assert!(error.retryable());
+        assert!(!error.retryable());
         assert!(!error.requires_reattest_and_reencrypt());
         assert_eq!(error.retry_at(), None);
     }

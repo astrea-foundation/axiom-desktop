@@ -60,6 +60,9 @@ fn exchange_error(
             false,
         );
     }
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::AccountConcurrencyLimit>() {
+        return SecureClientError::concurrency_limit(limit.operation);
+    }
     if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
         let code = match limit.kind {
             axiom_pool_client::FreeTierLimitKind::LifetimeImage => {
@@ -182,8 +185,8 @@ pub const MODEL: &str = "direct:qwen3.8-27b";
 pub const IMAGE_MODEL: &str = "direct:image-generation";
 pub const VIDEO_MODEL: &str = "direct:video-generation";
 const PROFILE: &str = "axiom-snp-nvidia-v1";
-const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(600);
-const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
+const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
+const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(4200);
 
 fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     if cancelled {
@@ -2650,8 +2653,27 @@ mod tests {
         assert_eq!(attempts, 2);
     }
 
+    #[test]
+    fn paid_limit_codes_are_preserved_without_retrying() {
+        use axiom_pool_client::{AccountConcurrencyLimit, ConcurrencyOperation};
+        for (operation, expected) in [
+            (ConcurrencyOperation::Chat, "CONCURRENT_CHAT_LIMIT"),
+            (ConcurrencyOperation::Image, "CONCURRENT_IMAGE_LIMIT"),
+            (ConcurrencyOperation::Video, "CONCURRENT_VIDEO_LIMIT"),
+        ] {
+            let error = anyhow::Error::new(AccountConcurrencyLimit {
+                operation,
+                tier: None,
+                limit: None,
+            });
+            let failure = exchange_error(&error, false, DirectOperation::Chat);
+            assert_eq!(failure.code().as_str(), expected);
+            assert!(!failure.retryable());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn queue_position_is_polled_for_ten_minutes() {
+    async fn queue_position_is_polled_for_thirty_minutes() {
         let cancel = CancellationToken::new();
         let started = Instant::now();
         let mut polls = 0;
@@ -2664,8 +2686,8 @@ mod tests {
             result.unwrap_err().downcast_ref::<CapacityUnavailable>(),
             Some(CapacityUnavailable::QueuedImage)
         ));
-        assert_eq!(started.elapsed(), Duration::from_secs(600));
-        assert_eq!(polls, 120);
+        assert_eq!(started.elapsed(), Duration::from_secs(1800));
+        assert_eq!(polls, 360);
     }
 
     fn installed() -> SecureClientConfig {

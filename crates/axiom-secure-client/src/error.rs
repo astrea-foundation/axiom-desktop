@@ -25,6 +25,9 @@ pub enum SecureErrorCode {
     FreeConcurrentChatLimit,
     FreeConcurrentImageLimit,
     FreeConcurrentVideoLimit,
+    ConcurrentChatLimit,
+    ConcurrentImageLimit,
+    ConcurrentVideoLimit,
     ModelUnavailable,
     CapabilityMismatch,
     AttestationUnavailable,
@@ -61,6 +64,9 @@ impl SecureErrorCode {
             Self::FreeConcurrentChatLimit => "FREE_CONCURRENT_CHAT_LIMIT",
             Self::FreeConcurrentImageLimit => "FREE_CONCURRENT_IMAGE_LIMIT",
             Self::FreeConcurrentVideoLimit => "FREE_CONCURRENT_VIDEO_LIMIT",
+            Self::ConcurrentChatLimit => "CONCURRENT_CHAT_LIMIT",
+            Self::ConcurrentImageLimit => "CONCURRENT_IMAGE_LIMIT",
+            Self::ConcurrentVideoLimit => "CONCURRENT_VIDEO_LIMIT",
             Self::ModelUnavailable => "MODEL_UNAVAILABLE",
             Self::CapabilityMismatch => "CAPABILITY_MISMATCH",
             Self::AttestationUnavailable => "ATTESTATION_UNAVAILABLE",
@@ -103,6 +109,25 @@ impl SecureClientError {
             true,
         )
         .with_retry_at(retry_at.filter(|at| (1..=253_402_300_799).contains(at)))
+    }
+
+    pub(crate) fn concurrency_limit(operation: axiom_pool_client::ConcurrencyOperation) -> Self {
+        use axiom_pool_client::ConcurrencyOperation;
+        let (code, detail) = match operation {
+            ConcurrencyOperation::Chat => (
+                SecureErrorCode::ConcurrentChatLimit,
+                "Concurrent chat limit reached for your plan. Wait for a chat to finish before starting another.",
+            ),
+            ConcurrencyOperation::Image => (
+                SecureErrorCode::ConcurrentImageLimit,
+                "Concurrent image generation limit reached for your plan. Wait for one to finish before starting another.",
+            ),
+            ConcurrencyOperation::Video => (
+                SecureErrorCode::ConcurrentVideoLimit,
+                "Concurrent video generation limit reached for your plan. Wait for one to finish before starting another.",
+            ),
+        };
+        Self::with_code(ProviderFailureKind::RateLimited, code, detail, false)
     }
 
     pub(crate) fn free_tier_limit(code: SecureErrorCode) -> Self {
