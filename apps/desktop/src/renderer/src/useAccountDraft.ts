@@ -13,6 +13,8 @@ interface Draft {
   loaded: boolean;
   revision: number;
   version: number;
+  // Claimed by this account, but not visible until encrypted storage confirms it.
+  adoption?: { text: string; attempted?: string };
   pending?: { text: string };
   timer?: ReturnType<typeof setTimeout>;
   read?: { revision: number; result: Promise<void> };
@@ -61,24 +63,38 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
       const saved = await localPayloads.get(draft.account, draft.id);
       if (!currentOwner()) throw new Error("Draft owner changed during load.");
       const anonymous = drafts.current.get(key(null, null));
-      const adopt = accountId && draft.id === key(accountId, null) && !saved?.text && anonymous?.text
-        ? anonymous : undefined;
-      // Merge exactly once, before any pending timer, replacement or close can
-      // reach the store. An empty early edit leaves the unseen prefix intact.
-      draft.text = (saved?.text || adopt?.text || "") + draft.text;
-      draft.loaded = true;
-      if (draft.pending || adopt) draft.pending = { text: draft.text };
-      changed(value => value + 1);
-      if (adopt) {
-        const version = adopt.version;
-        await commit(draft);
-        if (!currentOwner() || adopt.version !== version) return;
-        clearTimeout(adopt.timer);
-        adopt.pending = undefined;
-        adopt.text = "";
-        adopt.version++;
-        await localPayloads.remove("anonymous", adopt.id);
+      if (accountId && draft.id === key(accountId, null) && !saved?.text && !draft.adoption && anonymous?.text) {
+        // Claim this in-memory value for one owner before yielding. A runtime
+        // change or lost write acknowledgement must not offer it to a second
+        // account. The pending marker keeps it retryable and blocks close.
+        draft.adoption = { text: anonymous.text };
+        draft.pending ??= { text: draft.text };
+        clearTimeout(anonymous.timer);
+        anonymous.pending = undefined;
+        anonymous.text = "";
+        anonymous.version++;
+        await localPayloads.remove("anonymous", anonymous.id);
       }
+      let prefix = saved?.text ?? "";
+      if (draft.adoption) {
+        if (!currentOwner()) throw new Error("Draft owner changed during sign-in.");
+        // A lost acknowledgement can leave the attempted text already saved.
+        // Preserve a distinct draft from a reconnected runtime as well.
+        if (prefix !== draft.adoption.attempted && prefix !== draft.adoption.text) {
+          prefix = prefix ? prefix + "\n\n" + draft.adoption.text : draft.adoption.text;
+          draft.adoption.attempted = prefix;
+          await localPayloads.put(draft.account, draft.id, { text: prefix, attachments: [] });
+          if (!currentOwner()) throw new Error("Draft owner changed during sign-in.");
+        }
+        // Only the prefix was saved. Edits during the write still need a flush.
+        if (!draft.text) draft.pending = undefined;
+      }
+      // Merge exactly once. An empty early edit leaves the unseen prefix intact.
+      draft.text = prefix + draft.text;
+      draft.adoption = undefined;
+      draft.loaded = true;
+      if (draft.pending) draft.pending = { text: draft.text };
+      changed(value => value + 1);
     };
     const result = read().finally(() => {
       if (draft.read?.result === result) draft.read = undefined;
@@ -97,12 +113,15 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
   useEffect(() => registerUpdateFlush(async reason => {
     const account = accountId ?? "anonymous";
     await Promise.all([...drafts.current.values()].map(async draft => {
+      if (accountId && draft.id === key(accountId, null) && drafts.current.get(key(null, null))?.text) {
+        await load(draft);
+      }
       if (!draft.pending) return;
       if (draft.account === account) await flush(draft);
       else if (reason !== "account") await commit(draft);
     }));
     await localPayloads.flush();
-  }), [accountId, flush]);
+  }), [accountId, flush, load]);
 
   useEffect(() => {
     // Retry pending edits after reconnect, including threads no longer selected.

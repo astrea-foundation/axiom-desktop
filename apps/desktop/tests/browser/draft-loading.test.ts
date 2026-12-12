@@ -28,7 +28,7 @@ async function open(t: TestContext, mode: string) {
   const root = server.resolvedUrls!.local[0]!;
   await page.route("**/*", route => route.request().url().startsWith(root) ? route.continue() : route.abort());
   await page.goto(root + "tests/browser/draft-loading.fixture.html?mode=" + mode);
-  await page.waitForFunction(() => window.draftProbe?.blocked);
+  await page.waitForFunction(adopting => adopting ? window.draftProbe?.ready : window.draftProbe?.blocked, mode === "adoption");
   return page;
 }
 const field = (page: Page) => page.locator("textarea[data-chat-input]");
@@ -172,4 +172,51 @@ test("a normal close inside the debounce commits the current edit before remount
   });
   await ready(page);
   assert.equal(await field(page).inputValue(), "EARLIERNEW");
+});
+
+for (const outcome of ["delayed", "failed", "lost acknowledgement"]) {
+  test("signed-out text is hidden until the encrypted transfer is confirmed, " + outcome, async t => {
+    const page = await open(t, "adoption");
+    await field(page).fill("BEFORE");
+    await page.evaluate(() => window.draftProbe.change("alice", null));
+    await page.waitForFunction(() => window.draftProbe.blocked);
+    assert.equal(await field(page).inputValue(), "");
+    await field(page).fill("AFTER");
+    assert.equal(await page.evaluate(() => window.draftProbe.ready), false);
+    await page.evaluate(outcome => {
+      window.draftProbe.fail = outcome === "failed";
+      window.draftProbe.loseAck = outcome === "lost acknowledgement";
+      window.draftProbe.release();
+    }, outcome);
+    if (outcome !== "delayed") {
+      await page.waitForFunction(() => window.draftProbe.errors.length > 0);
+      assert.equal(await field(page).inputValue(), "AFTER");
+      assert.equal(await page.evaluate(() => window.draftProbe.ready), false);
+      if (outcome === "failed") await assert.rejects(page.evaluate(() => window.draftProbe.flush()));
+      await page.evaluate(() => { window.draftProbe.fail = false; window.draftProbe.loseAck = false; });
+    }
+    await page.evaluate(() => window.draftProbe.flush());
+    await ready(page);
+    assert.equal(await field(page).inputValue(), "BEFOREAFTER");
+    assert.equal(await page.evaluate(() => window.draftProbe.stored().text), "BEFOREAFTER");
+    await page.evaluate(() => window.draftProbe.change("second-account", null));
+    await ready(page);
+    assert.equal(await field(page).inputValue(), "");
+  });
+}
+
+test("a switch during transfer never offers the signed-out text to another account", async t => {
+  const page = await open(t, "adoption");
+  await field(page).fill("CLAIMED BY ALICE");
+  await page.evaluate(() => window.draftProbe.change("alice", null));
+  await page.waitForFunction(() => window.draftProbe.blocked);
+  await page.evaluate(() => window.draftProbe.change("second-account", null));
+  await ready(page);
+  assert.equal(await field(page).inputValue(), "");
+  await page.evaluate(() => window.draftProbe.release());
+  await page.waitForFunction(() => window.draftProbe.writes === 1);
+  assert.equal(await field(page).inputValue(), "");
+  await page.evaluate(() => window.draftProbe.change("alice", null));
+  await ready(page);
+  assert.equal(await field(page).inputValue(), "CLAIMED BY ALICE");
 });

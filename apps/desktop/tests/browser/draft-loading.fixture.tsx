@@ -11,14 +11,14 @@ const mode = new URL(location.href).searchParams.get("mode");
 const saved = (name: string) => ({ kind: "file", name, file: { name, mimeType: "text/plain", data: "eA==" } });
 const initialFiles = mode === "limit" ? Array.from({ length: 10 }, (_, i) => saved(i + ".txt")) : [saved("saved.txt")];
 const rows = new Map<string, { text: string; attachments: { name: string }[] }>([
-  ["alice/axiom.draft.v1:alice:new", { text: "EARLIER", attachments: [] }],
+  ["alice/axiom.draft.v1:alice:new", { text: mode === "adoption" ? "" : "EARLIER", attachments: [] }],
   ["alice/draft-attachments:new", { text: "", attachments: initialFiles }],
   ["bob/axiom.draft.v1:bob:new", { text: "OTHER", attachments: [] }],
 ]);
 
 const probe = {
-  blocked: false, fail: false, ready: false, writes: 0, files: [] as string[], errors: [] as string[],
-  release: () => {}, change: (_owner: string, _thread: string | null) => {}, remount: () => {},
+  blocked: false, fail: false, loseAck: false, ready: false, writes: 0, files: [] as string[], errors: [] as string[],
+  release: () => {}, change: (_owner: string | null, _thread: string | null) => {}, remount: () => {},
   async flush() {
     try { await flushLocalState("close"); }
     finally { releaseLocalStateFlush(); }
@@ -39,7 +39,7 @@ const agent: NativeLocalApi = {
     if (action.kind === "get") {
       const payload = structuredClone(rows.get(key));
       const blocked = mode === "text" ? id === "axiom.draft.v1:alice:new" : id === "draft-attachments:new";
-      if (accountId === "alice" && blocked) {
+      if (accountId === "alice" && blocked && mode !== "adoption") {
         probe.blocked = true;
         await gate;
         if (probe.fail) throw new Error("fixture read failed");
@@ -47,15 +47,21 @@ const agent: NativeLocalApi = {
       return { value: payload && { version: 1, kind: "prompt", payload } };
     }
     if (action.kind === "put" && action.value.kind === "prompt") {
+      if (mode === "adoption" && id === "axiom.draft.v1:alice:new") {
+        probe.blocked = true;
+        await gate;
+        if (probe.fail) throw new Error("fixture write failed");
+      }
       rows.set(key, structuredClone(action.value.payload));
       probe.writes++;
+      if (probe.loseAck) throw new Error("fixture acknowledgement lost");
     }
     return {};
   },
 };
 Object.assign(window, { draftProbe: probe, axiomDesktop: { agent } });
 const report = (message: string | null) => { if (message) probe.errors.push(message); };
-function Composer({ owner, thread, revision }: { owner: string; thread: string | null; revision: number }) {
+function Composer({ owner, thread, revision }: { owner: string | null; thread: string | null; revision: number }) {
   localPayloads.setContext(owner, "fixture-runtime", revision);
   const [draft, set, , , ready] = useAccountDraft(owner, thread, report, revision);
   const files = useAttachmentDraft(owner, thread, report, revision);
@@ -70,7 +76,7 @@ function Composer({ owner, thread, revision }: { owner: string; thread: string |
 }
 
 function App() {
-  const [owner, setOwner] = useState("alice");
+  const [owner, setOwner] = useState<string | null>(mode === "adoption" ? null : "alice");
   const [thread, setThread] = useState<string | null>(null);
   const [revision, setRevision] = useState(1);
   const [mount, setMount] = useState(0);

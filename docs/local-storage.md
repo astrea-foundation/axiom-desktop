@@ -210,6 +210,11 @@ use the combined count and size limits. Sending waits for both reads. If a read
 fails, keep the window open and edit the draft or paste the file again to retry.
 Reconnecting also retries loading. An unread draft cannot be replaced by a save.
 
+When a signed-in account has an empty composer, its newly adopted signed-out
+draft stays hidden until the encrypted write succeeds. Edits during this write
+are appended once. An interrupted transfer stays with the first account that
+claimed it and cannot be offered to a second account.
+
 Text draft writes use a short debounce. Normal window close, quit, update restart
 and explicit account transitions flush pending writes and wait for native
 acknowledgement before closing the current storage context. A failed or timed-out
