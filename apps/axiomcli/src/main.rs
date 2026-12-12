@@ -635,6 +635,51 @@ async fn doctor(config: &Config, auth: &AuthManager, paths: &AxiomPaths) {
         Ok(path) => println!("desktop chat workspace: {}", path.display()),
         Err(error) => println!("desktop chat workspace: unavailable ({error})"),
     }
+    if config.mcp_servers.is_empty() {
+        println!("MCP servers: none configured");
+    } else {
+        println!("MCP servers: {} configured", config.mcp_servers.len());
+        for server in &config.mcp_servers {
+            if let Some(remote) = &server.remote {
+                let host = url::Url::parse(&remote.url).ok().map_or_else(
+                    || "invalid URL".to_owned(),
+                    |url| {
+                        let host = url.host_str().unwrap_or("unknown");
+                        match url.port() {
+                            Some(port) => format!("{host}:{port}"),
+                            None => host.to_owned(),
+                        }
+                    },
+                );
+                let auth_label = match remote.auth {
+                    axiom_acp_extension::McpAuthentication::None => "none",
+                    axiom_acp_extension::McpAuthentication::Bearer => "bearer",
+                    axiom_acp_extension::McpAuthentication::Oauth => "oauth",
+                };
+                let token_status = server.bearer_token_env.as_deref().map_or_else(
+                    String::new,
+                    |var| {
+                        let valid = std::env::var(var).ok().is_some_and(|value| {
+                            !value.trim().is_empty()
+                                && value.len() <= 16_384
+                                && !value.chars().any(char::is_control)
+                        });
+                        if valid {
+                            format!(", token env {var}: set")
+                        } else {
+                            format!(", token env {var}: missing or invalid")
+                        }
+                    },
+                );
+                println!(
+                    "  - {} (remote: {host}, auth: {auth_label}{token_status})",
+                    server.name
+                );
+            } else {
+                println!("  - {} (local process: {})", server.name, server.command);
+            }
+        }
+    }
 }
 
 fn manage_permissions(action: PermissionAction) -> anyhow::Result<()> {
@@ -770,8 +815,9 @@ async fn build_runner(
         tools.register(Arc::new(axiomcli::image_tool::ViewImageTool))?;
     }
     if frontend == FrontendKind::Cli {
+        let resolved_mcp = Config::resolve_mcp_credentials(&config.mcp_servers)?;
         for tool in
-            axiomcli::mcp::connect_tools(&config.mcp_servers, config.max_tool_output_bytes).await?
+            axiomcli::mcp::connect_tools(&resolved_mcp, config.max_tool_output_bytes).await?
         {
             tools.register(tool)?;
         }

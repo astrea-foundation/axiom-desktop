@@ -3,11 +3,17 @@ use super::{credential_entry, credential_task};
 use crate::{AxiomError, Result, config::McpServerConfig, session::SessionStore};
 use async_trait::async_trait;
 use axiom_acp_extension::{DesktopMcpServer, McpAuthentication, McpRemoteConnection};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationRequest, CredentialStore, OAuthState,
-    StoredCredentials,
+    StoredCredentials, WWWAuthenticateParams,
 };
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -16,6 +22,14 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 pub(crate) const BEARER_KEY: &str = "bearer_token";
+const PROXY_ENV_VARS: [&str; 6] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
 
 type PendingAuthorizations = std::sync::Mutex<BTreeMap<String, CancellationToken>>;
 static AUTHORIZATIONS: std::sync::OnceLock<PendingAuthorizations> = std::sync::OnceLock::new();
@@ -67,17 +81,55 @@ pub(crate) fn cancel_authorization(store: &SessionStore, name: &str) -> Result<(
     Ok(())
 }
 
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_v4(v4),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map_or_else(|| is_private_v6(v6), is_private_v4),
+    }
+}
+
+fn is_private_v4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private() || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
+const fn is_private_v6(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn is_private_literal_ip(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => is_private_ip(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => is_private_ip(IpAddr::V6(ip)),
+        _ => false,
+    }
+}
+
 pub(crate) fn validate_connection(remote: &McpRemoteConnection) -> Result<()> {
-    validate_endpoint(&remote.url)?;
-    if remote
-        .client_id
-        .as_ref()
-        .is_some_and(|s| s.is_empty() || s.len() > 2048 || s.chars().any(char::is_control))
-    {
+    let base_url = validate_endpoint(&remote.url)?;
+    if remote.client_id.as_ref().is_some_and(|s| {
+        s.is_empty()
+            || s != s.trim()
+            || s.len() > 2048
+            || s.chars().any(char::is_control)
+    }) {
         return Err(AxiomError::Config("invalid MCP OAuth client ID".into()));
     }
     if let Some(metadata) = &remote.client_metadata_url {
-        let url = validate_endpoint(metadata)?;
+        let url = validate_oauth_endpoint(&base_url, metadata).map_err(|_| {
+            AxiomError::Config("MCP client metadata must be an HTTPS document URL".into())
+        })?;
         if url.scheme() != "https" || url.path() == "/" {
             return Err(AxiomError::Config(
                 "MCP client metadata must be an HTTPS document URL".into(),
@@ -95,25 +147,146 @@ pub(crate) fn validate_connection(remote: &McpRemoteConnection) -> Result<()> {
 }
 
 pub(crate) fn validate_endpoint(value: &str) -> Result<Url> {
+    if value != value.trim() || value.len() > 4096 || value.chars().any(char::is_control) {
+        return Err(AxiomError::Config(
+            "remote MCP URLs must use HTTPS (or loopback HTTP), without whitespace, credentials, query strings or fragments".into(),
+        ));
+    }
     let url = Url::parse(value).map_err(|_| AxiomError::Config("invalid remote MCP URL".into()))?;
-    let loopback = match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if value.len() > 4096
-        || value.chars().any(char::is_control)
-        || url.host().is_none()
+    let loopback = is_loopback_url(&url);
+    if url.host().is_none()
         || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(AxiomError::Config("remote MCP URLs must use HTTPS (or loopback HTTP), without credentials, query strings or fragments".into()));
+        return Err(AxiomError::Config(
+            "remote MCP URLs must use HTTPS (or loopback HTTP), without credentials, query strings or fragments".into(),
+        ));
     }
     Ok(url)
+}
+
+pub(crate) fn validate_oauth_endpoint(remote_base: &Url, target: &str) -> Result<Url> {
+    let url = validate_endpoint(target)?;
+    let base_is_loopback = is_loopback_url(remote_base);
+    let base_is_private = is_private_literal_ip(remote_base);
+    if !base_is_loopback && (url.scheme() != "https" || is_loopback_url(&url)) {
+        return Err(AxiomError::Config(
+            "MCP authorization endpoint must use HTTPS on a non-loopback host".into(),
+        ));
+    }
+    let ip_allowed = match url.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            let ip = IpAddr::V4(v4);
+            crate::web::is_public_ip(ip)
+                || (ip.is_loopback() && base_is_loopback)
+                || (is_private_ip(ip) && base_is_private)
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            let ip = IpAddr::V6(v6);
+            crate::web::is_public_ip(ip)
+                || (ip.is_loopback() && base_is_loopback)
+                || (is_private_ip(ip) && base_is_private)
+        }
+        Some(url::Host::Domain(_)) => true,
+        None => false,
+    };
+    if !ip_allowed {
+        return Err(AxiomError::Config(
+            "MCP authorization endpoint uses a disallowed local or reserved IP address".into(),
+        ));
+    }
+    Ok(url)
+}
+
+struct OAuthAddressResolver {
+    base_is_loopback: bool,
+    base_is_private_literal: bool,
+    proxy_hosts: Arc<[String]>,
+}
+
+impl OAuthAddressResolver {
+    fn new(base_url: &Url) -> Self {
+        let proxy_hosts = PROXY_ENV_VARS
+            .iter()
+            .filter_map(|var| std::env::var(var).ok())
+            .filter_map(|proxy| {
+                let candidate = if proxy.contains("://") {
+                    proxy
+                } else {
+                    format!("http://{proxy}")
+                };
+                Url::parse(&candidate)
+                    .ok()?
+                    .host_str()
+                    .map(|host| host.trim_matches(['[', ']']).to_ascii_lowercase())
+            })
+            .collect();
+        Self {
+            base_is_loopback: is_loopback_url(base_url),
+            base_is_private_literal: is_private_literal_ip(base_url),
+            proxy_hosts,
+        }
+    }
+
+    fn address_allowed(&self, ip: IpAddr) -> bool {
+        let ip = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+            v4 @ IpAddr::V4(_) => v4,
+        };
+        if crate::web::is_public_ip(ip) {
+            return true;
+        }
+        if ip.is_loopback() {
+            return self.base_is_loopback;
+        }
+        if is_private_ip(ip) {
+            return self.base_is_private_literal;
+        }
+        false
+    }
+}
+
+impl Resolve for OAuthAddressResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let normalized = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        let proxy_exempt = self
+            .proxy_hosts
+            .iter()
+            .any(|proxy_host| proxy_host == &normalized);
+        let base_is_loopback = self.base_is_loopback;
+        let base_is_private_literal = self.base_is_private_literal;
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> =
+                tokio::task::spawn_blocking(move || (host.as_str(), 0).to_socket_addrs())
+                    .await
+                    .map_err(|error| std::io::Error::other(format!("DNS task failed: {error}")))??
+                    .collect();
+            if proxy_exempt {
+                return Ok(Box::new(addrs.into_iter()) as Addrs);
+            }
+            let checker = OAuthAddressResolver {
+                base_is_loopback,
+                base_is_private_literal,
+                proxy_hosts: Arc::from([]),
+            };
+            let filtered: Vec<SocketAddr> = addrs
+                .into_iter()
+                .filter(|addr| checker.address_allowed(addr.ip()))
+                .collect();
+            if filtered.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "OAuth endpoint resolved only to disallowed local or reserved addresses",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(filtered.into_iter()) as Addrs)
+        })
+    }
 }
 
 /// Separate clients never inherit Axiom sign-in headers or follow credential redirects.
@@ -126,25 +299,198 @@ pub(crate) fn http_client() -> Result<reqwest::Client> {
         .map_err(|_| AxiomError::Config("could not create the remote MCP HTTP client".into()))
 }
 
-pub(crate) async fn auth_manager(remote: &McpRemoteConnection) -> Result<AuthorizationManager> {
+fn oauth_http_client(base_url: &Url) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .dns_resolver(Arc::new(OAuthAddressResolver::new(base_url)))
+        .build()
+        .map_err(|_| AxiomError::Config("could not create the MCP OAuth HTTP client".into()))
+}
+
+fn validated_challenge(base_url: &Url, raw: &str) -> Option<String> {
+    if raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let params = WWWAuthenticateParams::parse(raw, base_url);
+    if let Some(rm_url) = &params.resource_metadata_url
+        && validate_oauth_endpoint(base_url, rm_url.as_str()).is_err()
+    {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+async fn probe_www_authenticate(remote: &McpRemoteConnection, base_url: &Url) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(5))
+        .dns_resolver(Arc::new(OAuthAddressResolver::new(base_url)))
+        .build()
+        .ok()?;
+    if let Ok(response) = client
+        .get(&remote.url)
+        .header("accept", "text/event-stream, application/json")
+        .send()
+        .await
+        && response.status() == reqwest::StatusCode::UNAUTHORIZED
+        && let Some(header) = response
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok())
+        && let Some(valid) = validated_challenge(base_url, header)
+    {
+        return Some(valid);
+    }
+    let discover_probe = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {}
+    });
+    if let Ok(response) = client
+        .post(&remote.url)
+        .header("accept", "application/json, text/event-stream")
+        .json(&discover_probe)
+        .send()
+        .await
+        && response.status() == reqwest::StatusCode::UNAUTHORIZED
+        && let Some(header) = response
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok())
+    {
+        return validated_challenge(base_url, header);
+    }
+    None
+}
+
+fn classify_oauth_discovery_error(error: &AuthError) -> AxiomError {
+    match error {
+        AuthError::DiscoveryRequestFailed { .. } | AuthError::HttpError(_) => AxiomError::Config(
+            "could not reach the MCP server for OAuth discovery; check its URL and availability"
+                .into(),
+        ),
+        AuthError::ProtectedResourceMetadataInvalid { .. }
+        | AuthError::AuthorizationServersUnavailable { .. }
+        | AuthError::MetadataError(_) => AxiomError::Config(
+            "this MCP server published invalid OAuth discovery metadata".into(),
+        ),
+        AuthError::AuthorizationServerMismatch { .. }
+        | AuthError::AuthorizationServerMissingIssuer { .. } => AxiomError::Config(
+            "MCP authorization server issuer could not be verified".into(),
+        ),
+        AuthError::NoAuthorizationSupport => AxiomError::Config(
+            "this MCP server does not publish OAuth discovery metadata".into(),
+        ),
+        _ => AxiomError::Config("could not discover MCP authorization metadata".into()),
+    }
+}
+
+fn classify_start_authorization_error(error: &AuthError) -> AxiomError {
+    match error {
+        AuthError::PkceUnsupported => AxiomError::Config(
+            "this MCP authorization server does not support PKCE (S256)".into(),
+        ),
+        AuthError::RegistrationFailed(_) => AxiomError::Config(
+            "could not register with this MCP authorization server; supply a registered client ID or client metadata URL in Advanced sign-in settings".into(),
+        ),
+        AuthError::AuthorizationServerMismatch { .. }
+        | AuthError::AuthorizationServerMissingIssuer { .. } => AxiomError::Config(
+            "MCP authorization server issuer could not be verified".into(),
+        ),
+        AuthError::DiscoveryRequestFailed { .. } | AuthError::HttpError(_) => AxiomError::Config(
+            "could not reach the MCP authorization server during sign-in setup".into(),
+        ),
+        _ => AxiomError::Config(
+            "could not start MCP sign-in; check the service's OAuth client registration".into(),
+        ),
+    }
+}
+
+fn classify_callback_error(error: &AuthError) -> AxiomError {
+    match error {
+        AuthError::AuthorizationServerMismatch { .. }
+        | AuthError::AuthorizationServerMissingIssuer { .. } => AxiomError::Config(
+            "MCP sign-in authorization issuer mismatch; connect again".into(),
+        ),
+        AuthError::TokenExchangeFailed(_) | AuthError::HttpError(_) => AxiomError::Config(
+            "MCP sign-in token exchange failed; check the service's OAuth client settings".into(),
+        ),
+        AuthError::CredentialStoreError(message) => AxiomError::Storage(message.clone()),
+        _ => AxiomError::Config(
+            "MCP sign-in callback or token exchange could not be verified".into(),
+        ),
+    }
+}
+
+fn classify_oauth_redirect_error_code(code: &str) -> AxiomError {
+    let message = match code {
+        "access_denied" => "MCP sign-in was declined",
+        "invalid_scope" => "MCP sign-in requested an unsupported scope",
+        "unauthorized_client" | "invalid_client" => {
+            "MCP client is not authorized for sign-in; check client ID or metadata URL"
+        }
+        "server_error" | "temporarily_unavailable" => {
+            "MCP authorization server is temporarily unavailable; try again"
+        }
+        _ => "MCP sign-in was denied by the authorization server",
+    };
+    AxiomError::Config(message.into())
+}
+
+pub(crate) async fn auth_manager_with_challenge(
+    remote: &McpRemoteConnection,
+) -> Result<(AuthorizationManager, Option<String>)> {
+    let base_url = validate_endpoint(&remote.url)?;
     let mut manager = AuthorizationManager::new(&remote.url)
         .await
         .map_err(|_| AxiomError::Config("could not prepare MCP authorization".into()))?;
     manager
-        .with_client(http_client()?)
+        .with_client(oauth_http_client(&base_url)?)
         .map_err(|_| AxiomError::Config("could not prepare MCP authorization transport".into()))?;
+    let challenge = probe_www_authenticate(remote, &base_url).await;
     // A configured URL does not authorize guessed /authorize or /token endpoints.
-    let resolution = tokio::time::timeout(Duration::from_secs(25), manager.resolve_metadata())
-        .await
-        .map_err(|_| AxiomError::Config("MCP authorization discovery timed out".into()))?
-        .map_err(|_| AxiomError::Config("could not discover MCP authorization metadata".into()))?;
+    let resolution = tokio::time::timeout(
+        Duration::from_secs(25),
+        manager.resolve_metadata_from_challenge(challenge.as_deref()),
+    )
+    .await
+    .map_err(|_| AxiomError::Config("MCP authorization discovery timed out".into()))?
+    .map_err(|error| classify_oauth_discovery_error(&error))?;
     if !resolution.source.is_discovered() {
         return Err(AxiomError::Config(
             "this MCP server does not publish OAuth discovery metadata".into(),
         ));
     }
+    validate_oauth_endpoint(&base_url, &resolution.metadata.authorization_endpoint).map_err(
+        |_| {
+            AxiomError::Config(
+                "MCP authorization server advertised an invalid authorization endpoint".into(),
+            )
+        },
+    )?;
+    validate_oauth_endpoint(&base_url, &resolution.metadata.token_endpoint).map_err(|_| {
+        AxiomError::Config("MCP authorization server advertised an invalid token endpoint".into())
+    })?;
+    if let Some(registration) = &resolution.metadata.registration_endpoint {
+        validate_oauth_endpoint(&base_url, registration).map_err(|_| {
+            AxiomError::Config(
+                "MCP authorization server advertised an invalid registration endpoint".into(),
+            )
+        })?;
+    }
     manager.set_metadata(resolution.metadata);
-    Ok(manager)
+    Ok((manager, challenge))
+}
+
+#[allow(dead_code)]
+pub(crate) async fn auth_manager(remote: &McpRemoteConnection) -> Result<AuthorizationManager> {
+    Ok(auth_manager_with_challenge(remote).await?.0)
 }
 
 #[derive(Clone)]
@@ -185,10 +531,8 @@ impl KeychainOAuthStore {
     }
 }
 
-fn credential_error(_: AxiomError) -> AuthError {
-    AuthError::InternalError(
-        "MCP system credentials are unavailable; reconnect this service in Settings".into(),
-    )
+fn credential_error(error: &AxiomError) -> AuthError {
+    AuthError::CredentialStoreError(error.to_string())
 }
 
 #[async_trait]
@@ -208,7 +552,7 @@ impl CredentialStore for KeychainOAuthStore {
             }
         })
         .await
-        .map_err(credential_error)
+        .map_err(|error| credential_error(&error))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
@@ -239,7 +583,7 @@ impl CredentialStore for KeychainOAuthStore {
                 .map_err(|_| AxiomError::Storage("could not save MCP OAuth credentials".into()))
         })
         .await
-        .map_err(credential_error)
+        .map_err(|error| credential_error(&error))
     }
 
     async fn clear(&self) -> std::result::Result<(), AuthError> {
@@ -254,7 +598,7 @@ impl CredentialStore for KeychainOAuthStore {
             }
         })
         .await
-        .map_err(credential_error)
+        .map_err(|error| credential_error(&error))
     }
 }
 
@@ -303,6 +647,7 @@ pub(crate) fn launch_config(
         remote: Some(remote.clone()),
         oauth_credentials,
         oauth_identity: server.credential_id.clone(),
+        bearer_token_env: None,
         read_only_tools: vec![],
         tool_timeout_secs: 300,
     })
@@ -314,6 +659,38 @@ pub(crate) async fn authorize(
     server: &DesktopMcpServer,
     cancellation: CancellationToken,
 ) -> Result<String> {
+    authorize_with_opener(store, server, cancellation, |url| {
+        open::that(url).map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[derive(Clone)]
+struct BoxedCredentialStore(Arc<dyn CredentialStore>);
+
+#[async_trait]
+impl CredentialStore for BoxedCredentialStore {
+    async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
+        self.0.load().await
+    }
+    async fn save(&self, value: StoredCredentials) -> std::result::Result<(), AuthError> {
+        self.0.save(value).await
+    }
+    async fn clear(&self) -> std::result::Result<(), AuthError> {
+        self.0.clear().await
+    }
+}
+
+/// Stage a new immutable grant using a caller-supplied browser opener.
+pub async fn authorize_with_opener<F>(
+    store: &SessionStore,
+    server: &DesktopMcpServer,
+    cancellation: CancellationToken,
+    open_browser: F,
+) -> Result<String>
+where
+    F: FnOnce(String) -> std::result::Result<(), String> + Send + 'static,
+{
     let remote = server
         .remote
         .as_ref()
@@ -322,23 +699,49 @@ pub(crate) async fn authorize(
             AxiomError::Config("browser sign-in requires an OAuth remote connection".into())
         })?;
     let credential_id = uuid::Uuid::new_v4().to_string();
-    let credentials = KeychainOAuthStore {
+    let credentials = Arc::new(KeychainOAuthStore {
         store: store.clone(),
         name: server.name.clone(),
         credential_id: credential_id.clone(),
         remote: remote.clone(),
         staging: true,
-    };
-    let work = async {
-        let mut manager = auth_manager(remote).await?;
-        manager.set_credential_store(credentials.clone());
+    });
+    authorize_with_store_and_opener(remote, credentials, cancellation, open_browser).await?;
+    Ok(credential_id)
+}
+
+/// Stage OAuth authorization against any `CredentialStore` (used by Desktop Keychain and loopback tests).
+pub async fn authorize_with_store_and_opener<F>(
+    remote: &McpRemoteConnection,
+    credentials: Arc<dyn CredentialStore>,
+    cancellation: CancellationToken,
+    open_browser: F,
+) -> Result<()>
+where
+    F: FnOnce(String) -> std::result::Result<(), String> + Send + 'static,
+{
+    if remote.auth != McpAuthentication::Oauth {
+        return Err(AxiomError::Config(
+            "browser sign-in requires an OAuth remote connection".into(),
+        ));
+    }
+    validate_connection(remote)?;
+    let base_url = validate_endpoint(&remote.url)?;
+    let store_adapter = BoxedCredentialStore(credentials.clone());
+    let work = async move {
+        let (mut manager, challenge) = auth_manager_with_challenge(remote).await?;
+        manager.set_credential_store(store_adapter);
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let callback_path = "/mcp/oauth/callback".to_owned();
         let redirect = format!("http://{address}{callback_path}");
         let mut request = AuthorizationRequest::new(&redirect)
             .with_client_name("Axiom")
-            .with_application_type("native");
+            .with_application_type("native")
+            .with_initial_scope_selection();
+        if let Some(challenge) = challenge {
+            request = request.with_challenge(challenge);
+        }
         if let Some(client_id) = &remote.client_id {
             request = request.with_preregistered_client(client_id);
         }
@@ -346,11 +749,10 @@ pub(crate) async fn authorize(
             request = request.with_client_metadata_url(metadata);
         }
         let mut state = OAuthState::Unauthorized(manager);
-        state.start_authorization(request).await.map_err(|_| {
-            AxiomError::Config(
-                "could not start MCP sign-in; check the service's OAuth client registration".into(),
-            )
-        })?;
+        state
+            .start_authorization(request)
+            .await
+            .map_err(|error| classify_start_authorization_error(&error))?;
         let authorization = state
             .get_authorization_url()
             .await
@@ -360,13 +762,17 @@ pub(crate) async fn authorize(
         let mut endpoint = authorization_url.clone();
         endpoint.set_query(None);
         endpoint.set_fragment(None);
-        validate_endpoint(endpoint.as_str())?;
+        validate_oauth_endpoint(&base_url, endpoint.as_str()).map_err(|_| {
+            AxiomError::Config(
+                "MCP authorization server advertised an invalid authorization URL".into(),
+            )
+        })?;
         let expected_state = authorization_url
             .query_pairs()
             .find(|(k, _)| k == "state")
             .map(|(_, v)| v.into_owned())
             .ok_or_else(|| AxiomError::Config("MCP sign-in state is missing".into()))?;
-        tokio::task::spawn_blocking(move || open::that(authorization))
+        tokio::task::spawn_blocking(move || open_browser(authorization))
             .await
             .map_err(|_| AxiomError::Config("could not open the sign-in browser".into()))?
             .map_err(|_| AxiomError::Config("could not open the sign-in browser".into()))?;
@@ -399,7 +805,11 @@ pub(crate) async fn authorize(
                 None
             };
             let Some(callback) = callback else {
-                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
                 continue;
             };
             let result = if let Some(code) = callback.get("code") {
@@ -410,13 +820,10 @@ pub(crate) async fn authorize(
                         callback.get("iss").map(String::as_str),
                     )
                     .await
-                    .map_err(|_| {
-                        AxiomError::Config(
-                            "MCP sign-in callback or token exchange could not be verified".into(),
-                        )
-                    })
+                    .map_err(|error| classify_callback_error(&error))
             } else {
-                Err(AxiomError::Config("MCP sign-in was declined".into()))
+                let code = callback.get("error").map_or("", String::as_str);
+                Err(classify_oauth_redirect_error_code(code))
             };
             let body = if result.is_ok() {
                 "Connection authorized. You can return to Axiom."
@@ -429,7 +836,7 @@ pub(crate) async fn authorize(
             );
             let _ = socket.write_all(response.as_bytes()).await;
             result?;
-            return Ok(credential_id.clone());
+            return Ok(());
         }
     };
     let outcome = tokio::select! {
@@ -449,13 +856,18 @@ fn parse_callback(
     path: &str,
     expected_state: &str,
 ) -> Option<BTreeMap<String, String>> {
-    let request = std::str::from_utf8(bytes).ok()?;
-    if bytes.len() >= 16 * 1024 || !request.ends_with("\r\n\r\n") {
+    if bytes.len() >= 16 * 1024 {
         return None;
     }
-    let mut lines = request.split("\r\n");
+    let request = std::str::from_utf8(bytes).ok()?;
+    let header_end = request.find("\r\n\r\n")?;
+    let header_block = &request[..header_end];
+    let mut lines = header_block.split("\r\n");
     let first: Vec<_> = lines.next()?.split(' ').collect();
-    if first.len() != 3 || first[0] != "GET" || first[2] != "HTTP/1.1" || !first[1].starts_with('/')
+    if first.len() != 3
+        || first[0] != "GET"
+        || !matches!(first[2], "HTTP/1.1" | "HTTP/1.0")
+        || !first[1].starts_with('/')
     {
         return None;
     }
@@ -500,24 +912,57 @@ mod tests {
         }
         for url in [
             "http://example.com/mcp",
+            " https://example.com/mcp",
+            "https://example.com/mcp ",
             "file:///mcp",
             "https://user:secret@example.com/mcp",
             "https://example.com/mcp?token=secret",
             "https://example.com/mcp#fragment",
         ] {
-            assert!(validate_endpoint(url).is_err());
+            assert!(validate_endpoint(url).is_err(), "{url} should fail");
         }
         let valid = b"GET /callback?code=one&state=secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n";
         assert!(parse_callback(valid, "127.0.0.1:1234", "/callback", "secret").is_some());
+        let http10_with_trailing =
+            b"GET /callback?code=one&state=secret HTTP/1.0\r\nHost: 127.0.0.1:1234\r\n\r\nextra";
+        assert!(
+            parse_callback(http10_with_trailing, "127.0.0.1:1234", "/callback", "secret")
+                .is_some()
+        );
         for bad in [
             "POST /callback?code=one&state=secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n",
             "GET /callback?code=one&state=wrong HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n",
             "GET /callback?code=one&state=secret&state=secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n",
             "GET /other?code=one&state=secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n",
+            "GET /callback?code=one&state=secret HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+            "GET /callback?code=one&error=access_denied&state=secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n",
         ] {
             assert!(
-                parse_callback(bad.as_bytes(), "127.0.0.1:1234", "/callback", "secret").is_none()
+                parse_callback(bad.as_bytes(), "127.0.0.1:1234", "/callback", "secret").is_none(),
+                "{bad} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn oauth_endpoints_reject_non_https_and_link_local_for_remote_servers() {
+        let remote_base = Url::parse("https://mcp.example.com/mcp").unwrap();
+        assert!(validate_oauth_endpoint(&remote_base, "https://auth.example.com/authorize").is_ok());
+        for bad in [
+            "http://127.0.0.1:8080/authorize",
+            "http://localhost:8080/token",
+            "https://127.0.0.1/authorize",
+            "https://169.254.169.254/latest",
+            "https://10.0.0.5/token",
+            "http://auth.example.com/token",
+        ] {
+            assert!(
+                validate_oauth_endpoint(&remote_base, bad).is_err(),
+                "{bad} should fail for HTTPS remote base"
+            );
+        }
+        let loopback_base = Url::parse("http://127.0.0.1:9000/mcp").unwrap();
+        assert!(validate_oauth_endpoint(&loopback_base, "http://127.0.0.1:9000/authorize").is_ok());
+        assert!(validate_oauth_endpoint(&loopback_base, "https://169.254.169.254/latest").is_err());
     }
 }

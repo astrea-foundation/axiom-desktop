@@ -13,6 +13,22 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
   const remote = servers.filter(server => !!server.remote);
   const local = servers.filter(server => !server.remote);
   const hasRemote = remote.some(server => server.tools.some(tool => selected.includes(tool.name)));
+  function emptyStatus(server: DesktopMcpServer) {
+    if (server.status === "needs_auth") {
+      return <>
+        <p className="text-[12px] text-[var(--color-text-tertiary)]">
+          {server.remote?.auth === "bearer" ? "Add an API token for this service in Settings." : "Sign in to this service in Settings."}
+        </p>
+        {server.error ? <p className="text-[12px] text-[var(--color-danger-strong)]">{server.error}</p> : null}
+      </>;
+    }
+    if (server.status === "error") {
+      return <p className="text-[12px] text-[var(--color-danger-strong)]">
+        {server.error || "Connection failed. Test this connection in Settings."}
+      </p>;
+    }
+    return <p className="text-[12px] text-[var(--color-text-tertiary)]">Test this connection in Settings to discover its tools.</p>;
+  }
   function connection(server: DesktopMcpServer) {
     const host = mcpHost(server.remote?.url);
     return <fieldset key={server.name} disabled={disabled || !server.enabled} className="space-y-2.5 rounded-xl bg-[var(--wash-row)] p-3">
@@ -25,7 +41,7 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
       </label></legend>
       <p className="flex items-center gap-1.5 break-all text-[11px] text-[var(--color-text-tertiary)]">{host ? <Globe2 size={12} className="shrink-0" /> : <Terminal size={12} className="shrink-0" />}{host ? `Remote · ${host}` : "Local process"}</p>
       {host ? <p className="text-[12px] leading-5 text-[var(--color-text-secondary)]">Tool inputs are shared with this service outside Axiom’s attested environment.</p> : null}
-      {!server.tools.length ? <p className="text-[12px] text-[var(--color-text-tertiary)]">{server.status === "needs_auth" ? "Sign in to this service in Settings." : "Test this connection in Settings to discover its tools."}</p> : server.tools.map(tool => <label key={tool.name} className="flex items-start gap-2.5 text-[12px]"><input type="checkbox" className="mt-1" checked={selected.includes(tool.name)} onChange={event => onChange(event.target.checked ? [...new Set([...selected, tool.name])] : selected.filter(name => name !== tool.name))} /><span className="min-w-0"><span className="block break-all font-medium">{tool.name.replace(`mcp__${server.name}__`, "").replaceAll("_", " ")}</span><span className="mt-0.5 block text-[var(--color-text-tertiary)]">{tool.description}</span></span></label>)}
+      {!server.tools.length ? emptyStatus(server) : server.tools.map(tool => <label key={tool.name} className="flex items-start gap-2.5 text-[12px]"><input type="checkbox" className="mt-1" checked={selected.includes(tool.name)} onChange={event => onChange(event.target.checked ? [...new Set([...selected, tool.name])] : selected.filter(name => name !== tool.name))} /><span className="min-w-0"><span className="block break-all font-medium">{tool.name.replace(`mcp__${server.name}__`, "").replaceAll("_", " ")}</span><span className="mt-0.5 block text-[var(--color-text-tertiary)]">{tool.description}</span></span></label>)}
     </fieldset>;
   }
   return <section aria-label="MCP connections" className="space-y-3 border-t border-[var(--color-border)] pt-5">

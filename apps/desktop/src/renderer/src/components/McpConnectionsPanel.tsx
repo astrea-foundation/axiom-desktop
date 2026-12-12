@@ -2,7 +2,14 @@ import { Check, Globe2, LoaderCircle, Plus, RefreshCw, Terminal, Trash2 } from "
 import { useEffect, useRef, useState } from "react";
 import type { DesktopMcpAction, DesktopMcpResponse, DesktopMcpServer, DesktopMcpServerInput, McpAuthentication } from "@axiom/axiom-acp-client";
 import { RemoteMcpNotice, mcpHost } from "@axiom/chat-ui/McpPrivacy";
-import { parseMcpConfig } from "../mcpConfig";
+import {
+  parseMcpConfig,
+  validateBearerToken,
+  validateClientId,
+  validateClientMetadataUrl,
+  validateDisplayName,
+  validateRemoteUrl,
+} from "../mcpConfig";
 
 const button = "rounded-lg bg-[var(--wash-chip)] px-3 py-2 text-[12px] transition-colors hover:bg-[var(--wash-chip-hover)] disabled:opacity-40";
 const input = "w-full rounded-lg border border-[var(--color-border)] bg-[var(--wash-row)] px-3 py-2 text-[13px] outline-none focus:border-[var(--color-border-accent)] disabled:opacity-50";
@@ -77,38 +84,73 @@ export function McpConnectionsPanel() {
   function save() {
     if (!draft) return;
     try {
-      const baseName = draft.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^_+|_+$/g, "").slice(0, 40).replace(/_+$/g, "") || "connection";
+      const displayName = validateDisplayName(draft.name);
+      const baseName = displayName.toLowerCase().replace(/[^a-z0-9_]/g, "_").replace(/^_+|_+$/g, "").slice(0, 40).replace(/_+$/g, "") || "connection";
       let name = draft.editing ? draft.key : baseName;
       let suffix = 2;
       while (!draft.editing && stateRef.current?.servers.some(server => server.name === name)) name = `${baseName}_${suffix++}`;
+      const editingServer = draft.editing ? stateRef.current?.servers.find(server => server.name === draft.key) : undefined;
       let server: DesktopMcpServerInput;
       if (draft.type === "remote") {
-        server = { name, displayName: draft.name.trim(), command: "", args: [], enabled: draft.enabled, remote: {
-          url: draft.url.trim(), auth: draft.auth,
-          ...(draft.auth === "oauth" && draft.clientId ? { clientId: draft.clientId.trim() } : {}),
-          ...(draft.auth === "oauth" && draft.clientMetadataUrl ? { clientMetadataUrl: draft.clientMetadataUrl.trim() } : {}),
-        }, ...(draft.auth === "bearer" && draft.replaceToken ? { bearerToken: draft.token } : {}) };
+        const url = validateRemoteUrl(draft.url);
+        const clientIdText = draft.clientId.trim();
+        const clientMetadataText = draft.clientMetadataUrl.trim();
+        const clientId = draft.auth === "oauth" && clientIdText ? validateClientId(clientIdText) : undefined;
+        const clientMetadataUrl = draft.auth === "oauth" && clientMetadataText ? validateClientMetadataUrl(clientMetadataText) : undefined;
+        let bearerToken: string | undefined;
+        if (draft.auth === "bearer") {
+          const existingHasToken = !!(draft.editing && editingServer?.remote?.auth === "bearer" && editingServer.credentialId);
+          if (!draft.replaceToken) {
+            if (!existingHasToken) throw new Error("Enter an API token for this connection.");
+          } else if (draft.token.length === 0) {
+            if (!existingHasToken) throw new Error("Enter an API token for this connection.");
+            bearerToken = "";
+          } else {
+            bearerToken = validateBearerToken(draft.token);
+          }
+        }
+        server = {
+          name,
+          displayName,
+          command: "",
+          args: [],
+          enabled: draft.enabled,
+          remote: {
+            url,
+            auth: draft.auth,
+            ...(clientId ? { clientId } : {}),
+            ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
+          },
+          ...(bearerToken !== undefined ? { bearerToken } : {}),
+        };
       } else {
+        if (!draft.command.trim()) throw new Error("Enter a command for this local server.");
         const args: unknown = JSON.parse(draft.args);
         if (!Array.isArray(args) || args.some(arg => typeof arg !== "string")) throw new Error("Arguments must be a JSON array of strings.");
         const env: Record<string, string> = Object.create(null);
         for (const row of draft.env) { if (!row.key || Object.hasOwn(env, row.key)) throw new Error("Environment variable names must be nonempty and unique."); env[row.key] = row.value; }
-        server = { name, displayName: draft.name.trim(), command: draft.command, args, enabled: draft.enabled, remote: null, ...(draft.replaceEnv ? { env } : {}) };
+        server = { name, displayName, command: draft.command, args, enabled: draft.enabled, remote: null, ...(draft.replaceEnv ? { env } : {}) };
       }
       const remote = server.remote;
       void perform(async () => {
         const saved = await request({ kind: "save", server });
         if (mounted.current) {
-          setDraft((current) => current ? { ...current, editing: true, key: server.name } : current);
+          setDraft((current) => current ? { ...current, editing: true, key: server.name, token: "", replaceToken: false } : current);
         }
         if (remote) {
           const connection = saved.servers.find(s => s.name === server.name);
-          if (remote.auth === "oauth" && !connection?.credentialId) await signIn(server.name);
-          await request({ kind: "test", name: server.name });
+          if (remote.auth === "oauth" && !connection?.credentialId) {
+            await signIn(server.name);
+            await request({ kind: "test", name: server.name });
+          } else if (remote.auth !== "bearer" || !!connection?.credentialId) {
+            await request({ kind: "test", name: server.name });
+          }
         }
       }, () => setDraft(null));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   }
+  const connectingDisplayName = connecting ? (state?.servers.find(server => server.name === connecting)?.displayName ?? connecting) : null;
+  const editingServer = draft?.editing ? state?.servers.find(server => server.name === draft.key) : undefined;
   return <div className="space-y-4 text-[13px]">
     <p className="text-[var(--color-text-secondary)]">Add connections here, then choose their tools under Agent in each conversation.</p>
     <div className="flex flex-wrap gap-2">
@@ -117,8 +159,8 @@ export function McpConnectionsPanel() {
       <button type="button" className={button} disabled={busy} onClick={() => void refresh()} aria-label="Refresh MCP connections">{busy ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}</button>
     </div>
     {error ? <p role="alert" className="text-[var(--color-danger-strong)]">{error}</p> : null}
-    {connecting ? <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-[var(--wash-chip)] p-3"><LoaderCircle size={14} className="animate-spin" /><span>Finish signing in to {connecting} in your browser. Sign-in expires after 3 minutes.</span><button type="button" className={button} onClick={() => void cancelSignIn()}>Cancel sign-in</button></div> : null}
-    {draft ? <form className="space-y-4 rounded-xl border border-[var(--color-border)] p-4" onSubmit={event => { event.preventDefault(); save(); }}>
+    {connectingDisplayName ? <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-[var(--wash-chip)] p-3"><LoaderCircle size={14} className="animate-spin" /><span>Finish signing in to {connectingDisplayName} in your browser. Sign-in expires after 3 minutes.</span><button type="button" className={button} onClick={() => void cancelSignIn()}>Cancel sign-in</button></div> : null}
+    {draft ? <form noValidate className="space-y-4 rounded-xl border border-[var(--color-border)] p-4" onSubmit={event => { event.preventDefault(); save(); }}>
       <h3 className="font-medium">{draft.editing ? "Edit connection" : "Add connection"}</h3>
       <fieldset disabled={busy || draft.editing} className="flex gap-2" aria-label="Connection type">{([['remote', 'Remote service', Globe2], ['local', 'Local process', Terminal]] as const).map(([type, label, Icon]) => <label key={type} className={`flex flex-1 cursor-pointer items-center gap-2 rounded-lg border px-3 py-3 ${draft.type === type ? "border-[var(--color-border-accent)] bg-[var(--wash-chip)]" : "border-[var(--color-border)]"}`}><input type="radio" name="mcp-type" value={type} disabled={type === "remote" && !state?.remoteSupported} checked={draft.type === type} onChange={() => setDraft({ ...draft, type })} /><Icon size={14} />{label}</label>)}</fieldset>
       {!state?.remoteSupported ? <p className="text-[12px] text-[var(--color-text-tertiary)]">Restart Axiom with the updated native app to add remote services.</p> : null}
@@ -126,7 +168,7 @@ export function McpConnectionsPanel() {
       {draft.type === "remote" ? <>
         <label className="block">Service URL<input required type="url" disabled={busy} className={`${input} mt-1`} value={draft.url} placeholder="https://mcp.example.com/mcp" onChange={event => setDraft({ ...draft, url: event.target.value })} /></label>
         <label className="block">Authentication<select aria-label="Authentication" disabled={busy} className={`${input} mt-1`} value={draft.auth} onChange={event => setDraft({ ...draft, auth: event.target.value as McpAuthentication })}><option value="oauth">Sign in with browser</option><option value="bearer">API token</option><option value="none">No authentication</option></select></label>
-        {draft.auth === "bearer" ? <label className="block">API token<input aria-label="API token" type="password" autoComplete="off" disabled={busy} className={`${input} mt-1`} value={draft.token} placeholder={draft.editing ? "Leave unchanged to keep the saved token" : "Token"} onChange={event => setDraft({ ...draft, token: event.target.value, replaceToken: true })} /><span className="mt-1 block text-[11px] text-[var(--color-text-tertiary)]">Stored in your system credential store. Saved tokens are never shown.</span>{draft.editing ? <button type="button" disabled={busy} className="mt-1 underline" onClick={() => setDraft({ ...draft, token: "", replaceToken: true })}>Clear saved token</button> : null}</label> : null}
+        {draft.auth === "bearer" ? <label className="block">API token<input aria-label="API token" type="password" autoComplete="off" disabled={busy} className={`${input} mt-1`} value={draft.token} placeholder={draft.editing && editingServer?.credentialId ? "Leave unchanged to keep the saved token" : "Token"} onChange={event => setDraft({ ...draft, token: event.target.value, replaceToken: true })} /><span className="mt-1 block text-[11px] text-[var(--color-text-tertiary)]">Stored in your system credential store. Saved tokens are never shown.</span>{draft.editing && editingServer?.credentialId ? <button type="button" disabled={busy} className="mt-1 underline" onClick={() => setDraft({ ...draft, token: "", replaceToken: true })}>Clear saved token</button> : null}{draft.editing && draft.replaceToken && !draft.token ? <p role="status" className="mt-1 text-[12px]">Saved token will be cleared.</p> : null}</label> : null}
         {draft.auth === "oauth" ? <details><summary className="cursor-pointer text-[12px] text-[var(--color-text-secondary)]">Advanced sign-in settings</summary><div className="mt-3 space-y-3"><label className="block">Registered client ID (optional)<input disabled={busy} className={`${input} mt-1`} value={draft.clientId} onChange={event => setDraft({ ...draft, clientId: event.target.value })} /></label><label className="block">Client metadata document URL (optional)<input type="url" disabled={busy} className={`${input} mt-1`} value={draft.clientMetadataUrl} onChange={event => setDraft({ ...draft, clientMetadataUrl: event.target.value })} /></label></div></details> : null}
         <RemoteMcpNotice destination={draft.url} />
       </> : <>
@@ -142,7 +184,16 @@ export function McpConnectionsPanel() {
       <label className="flex items-center gap-2"><input type="checkbox" disabled={busy} checked={draft.enabled} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} />Enable this connection</label>
       <div className="flex gap-2"><button className={button} disabled={busy} type="submit">{busy ? "Connecting…" : draft.type === "remote" ? "Connect" : "Save connection"}</button><button className={button} disabled={busy} type="button" onClick={() => setDraft(null)}>Cancel</button></div>
     </form> : null}
-    {importText !== null ? <form className="space-y-3 rounded-xl border border-[var(--color-border)] p-4" onSubmit={event => { event.preventDefault(); try { void perform({ kind: "import", servers: parseMcpConfig(importText) }, () => setImportText(null)); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }}>
+    {importText !== null ? <form className="space-y-3 rounded-xl border border-[var(--color-border)] p-4" onSubmit={event => {
+      event.preventDefault();
+      try {
+        const imported = parseMcpConfig(importText);
+        if (!state?.remoteSupported && imported.some(server => !!server.remote)) {
+          throw new Error("Restart Axiom with the updated native app to import remote services.");
+        }
+        void perform({ kind: "import", servers: imported }, () => setImportText(null));
+      } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    }}>
       <label className="block">Paste MCP configuration<textarea aria-label="MCP configuration JSON" disabled={busy} className={`${input} mt-2 font-mono`} rows={6} value={importText} onChange={event => setImportText(event.target.value)} placeholder={'{"mcpServers":{"example":{"url":"https://mcp.example.com/mcp"}}}'} /></label>
       <p className="text-[12px] text-[var(--color-text-tertiary)]">Imports start disabled. Review each destination or command, enable the connections you trust, and test them before selecting tools.</p>
       <RemoteMcpNotice compact />

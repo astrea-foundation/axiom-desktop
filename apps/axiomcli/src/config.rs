@@ -80,6 +80,9 @@ pub struct McpServerConfig {
     pub oauth_credentials: Option<std::sync::Arc<dyn rmcp::transport::auth::CredentialStore>>,
     #[serde(skip)]
     pub oauth_identity: Option<String>,
+    /// Environment variable name supplying the bearer token for remote CLI servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env: Option<String>,
     /// Names explicitly trusted by the user as read-only. Server annotations
     /// are display hints and never grant this policy classification.
     #[serde(default)]
@@ -102,6 +105,7 @@ impl std::fmt::Debug for McpServerConfig {
             .field("args", &self.args)
             .field("environment_keys", &self.env.keys().collect::<Vec<_>>())
             .field("has_remote", &self.remote.is_some())
+            .field("bearer_token_env", &self.bearer_token_env)
             .finish_non_exhaustive()
     }
 }
@@ -415,12 +419,20 @@ impl Config {
             ));
         }
         let mut names = HashSet::new();
+        let mut sanitized_names = HashSet::new();
         for rule in self.policy_rules.iter().chain(&self.project_policy_rules) {
             rule.validate()?;
         }
         for server in &self.mcp_servers {
-            if let Some(remote) = &server.remote {
-                crate::desktop_mcp::remote::validate_connection(remote)?;
+            if server.display_name.as_ref().is_some_and(|name| {
+                name.trim().is_empty()
+                    || name.len() > 512
+                    || name.chars().count() > 128
+                    || name.chars().any(char::is_control)
+            }) {
+                return Err(AxiomError::Config(
+                    "MCP display_name must contain 1–128 visible characters".into(),
+                ));
             }
             if !(1..=86_400).contains(&server.tool_timeout_secs) {
                 return Err(AxiomError::Config(
@@ -448,6 +460,74 @@ impl Config {
                     server.name
                 )));
             }
+            let sanitized = crate::mcp::sanitize_name(&server.name);
+            if sanitized.is_empty() {
+                return Err(AxiomError::Config(format!(
+                    "MCP server name `{}` has no safe namespace characters",
+                    server.name
+                )));
+            }
+            if !sanitized_names.insert(sanitized) {
+                return Err(AxiomError::Config(format!(
+                    "MCP server `{}` collides with another server's namespace",
+                    server.name
+                )));
+            }
+            if let Some(var) = &server.bearer_token_env
+                && (var.is_empty()
+                    || var.len() > 128
+                    || var.as_bytes()[0].is_ascii_digit()
+                    || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                return Err(AxiomError::Config(format!(
+                    "MCP server `{}` has invalid bearer_token_env variable name",
+                    server.name
+                )));
+            }
+            if let Some(remote) = &server.remote {
+                crate::desktop_mcp::remote::validate_connection(remote)?;
+                if !server.command.is_empty() || !server.args.is_empty() {
+                    return Err(AxiomError::Config(format!(
+                        "remote MCP server `{}` cannot contain a command or arguments",
+                        server.name
+                    )));
+                }
+                match remote.auth {
+                    axiom_acp_extension::McpAuthentication::None => {
+                        if server.bearer_token_env.is_some() {
+                            return Err(AxiomError::Config(format!(
+                                "remote MCP server `{}` sets bearer_token_env without auth = \"bearer\"",
+                                server.name
+                            )));
+                        }
+                    }
+                    axiom_acp_extension::McpAuthentication::Bearer => {
+                        if server.bearer_token_env.is_none()
+                            && !server
+                                .env
+                                .contains_key(crate::desktop_mcp::remote::BEARER_KEY)
+                        {
+                            return Err(AxiomError::Config(format!(
+                                "remote MCP server `{}` with bearer auth requires `bearer_token_env` (never store tokens directly in config.toml)",
+                                server.name
+                            )));
+                        }
+                    }
+                    axiom_acp_extension::McpAuthentication::Oauth => {
+                        if server.oauth_credentials.is_none() {
+                            return Err(AxiomError::Config(format!(
+                                "remote MCP server `{}` uses browser OAuth sign-in, which is managed in Axiom Desktop Settings; CLI config.toml supports auth = \"none\" or auth = \"bearer\" with bearer_token_env",
+                                server.name
+                            )));
+                        }
+                    }
+                }
+            } else if server.bearer_token_env.is_some() {
+                return Err(AxiomError::Config(format!(
+                    "local MCP server `{}` cannot set bearer_token_env",
+                    server.name
+                )));
+            }
         }
         Ok(())
     }
@@ -455,6 +535,47 @@ impl Config {
     #[must_use]
     pub fn request_timeout(&self) -> Duration {
         Duration::from_secs(self.request_timeout_secs)
+    }
+
+    pub fn resolve_mcp_credentials(servers: &[McpServerConfig]) -> Result<Vec<McpServerConfig>> {
+        Self::resolve_mcp_credentials_with(servers, |name| std::env::var(name).ok())
+    }
+
+    pub fn resolve_mcp_credentials_with(
+        servers: &[McpServerConfig],
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<McpServerConfig>> {
+        let mut resolved = servers.to_vec();
+        for server in &mut resolved {
+            let Some(var) = server.bearer_token_env.as_deref() else {
+                continue;
+            };
+            if server
+                .env
+                .contains_key(crate::desktop_mcp::remote::BEARER_KEY)
+            {
+                continue;
+            }
+            let Some(value) = lookup(var) else {
+                return Err(AxiomError::Config(format!(
+                    "remote MCP server `{}` requires environment variable `{var}` to be set",
+                    server.name
+                )));
+            };
+            if value.trim().is_empty()
+                || value.len() > 16_384
+                || value.chars().any(char::is_control)
+            {
+                return Err(AxiomError::Config(format!(
+                    "remote MCP server `{}` environment variable `{var}` must contain a valid non-empty bearer token",
+                    server.name
+                )));
+            }
+            server
+                .env
+                .insert(crate::desktop_mcp::remote::BEARER_KEY.into(), value);
+        }
+        Ok(resolved)
     }
 
     #[must_use]
@@ -587,6 +708,7 @@ fn warn_about_unknown_config_fields(path: &Path, content: &str) -> Result<()> {
     const MCP_FIELDS: &[&str] = &[
         "display_name",
         "remote",
+        "bearer_token_env",
         "name",
         "command",
         "args",
@@ -917,5 +1039,67 @@ mod tests {
         assert_eq!(selected_config.project_policy_rules.len(), 1);
         assert_eq!(launch_config.permission_profile, PermissionProfile::Confirm);
         assert!(launch_config.project_policy_rules.is_empty());
+    }
+
+    #[test]
+    fn remote_cli_mcp_configs_validate_auth_and_resolve_bearer_env_without_leaking() {
+        let layer: ConfigLayer = toml::from_str(
+            r#"
+[[mcp_servers]]
+name = "remote-docs"
+bearer_token_env = "DOCS_MCP_TOKEN"
+read_only_tools = ["search"]
+[mcp_servers.remote]
+url = "https://mcp.example.com/mcp"
+auth = "bearer"
+"#,
+        )
+        .expect("remote bearer layer");
+        let mut config = Config::default();
+        layer.apply_trusted(&mut config);
+        config.validate().expect("valid remote bearer config");
+
+        let secret = "fixture-secret-token-value-123";
+        let resolved =
+            Config::resolve_mcp_credentials_with(&config.mcp_servers, |name| {
+                (name == "DOCS_MCP_TOKEN").then(|| secret.to_owned())
+            })
+            .expect("resolve env bearer token");
+        assert_eq!(
+            resolved[0]
+                .env
+                .get(crate::desktop_mcp::remote::BEARER_KEY)
+                .map(String::as_str),
+            Some(secret)
+        );
+        let debug = format!("{:?}", resolved[0]);
+        assert!(!debug.contains(secret));
+        assert!(debug.contains("DOCS_MCP_TOKEN"));
+
+        assert!(
+            Config::resolve_mcp_credentials_with(&config.mcp_servers, |_| None).is_err(),
+            "missing env var must fail"
+        );
+        for bad_secret in ["", "   ", "bad\nline"] {
+            let err = Config::resolve_mcp_credentials_with(&config.mcp_servers, |_| {
+                Some(bad_secret.into())
+            })
+            .unwrap_err();
+            assert!(!err.to_string().contains("bad\nline"));
+        }
+
+        for invalid_toml in [
+            "[[mcp_servers]]\nname='bad'\ncommand='cmd'\n[mcp_servers.remote]\nurl='https://mcp.example.com/mcp'\nauth='none'\n",
+            "[[mcp_servers]]\nname='bad'\n[mcp_servers.remote]\nurl='https://mcp.example.com/mcp'\nauth='bearer'\n",
+            "[[mcp_servers]]\nname='bad'\nbearer_token_env='1INVALID'\n[mcp_servers.remote]\nurl='https://mcp.example.com/mcp'\nauth='bearer'\n",
+            "[[mcp_servers]]\nname='bad'\nbearer_token_env='DOCS_TOKEN'\n[mcp_servers.remote]\nurl='https://mcp.example.com/mcp'\nauth='none'\n",
+            "[[mcp_servers]]\nname='bad'\n[mcp_servers.remote]\nurl='https://mcp.example.com/mcp'\nauth='oauth'\n",
+            "[[mcp_servers]]\nname='a-b'\ncommand='echo'\n[[mcp_servers]]\nname='a_b'\ncommand='echo'\n",
+        ] {
+            let mut bad = Config::default();
+            let layer: ConfigLayer = toml::from_str(invalid_toml).expect("toml parses");
+            layer.apply_trusted(&mut bad);
+            assert!(bad.validate().is_err(), "{invalid_toml} must fail validation");
+        }
     }
 }

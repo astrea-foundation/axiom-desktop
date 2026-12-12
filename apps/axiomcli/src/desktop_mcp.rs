@@ -1,5 +1,6 @@
 //! Desktop-owned MCP configuration. No tool payload crosses the hosted backend.
 pub(crate) mod remote;
+pub use remote::authorize_with_store_and_opener;
 use crate::{AxiomError, Result, app::SessionId, config::McpServerConfig, session::SessionStore};
 use axiom_acp_extension::{DesktopMcpResponse, DesktopMcpServer, DesktopMcpServerInput};
 use serde::{Deserialize, Serialize};
@@ -97,11 +98,11 @@ pub(crate) fn validate_input(input: &DesktopMcpServerInput) -> Result<()> {
             "bearer tokens are only valid for remote MCP connections".into(),
         ));
     }
-    if input
-        .bearer_token
-        .as_ref()
-        .is_some_and(|s| s.len() > 16_384 || s.contains(['\0', '\r', '\n']))
-    {
+    if input.bearer_token.as_ref().is_some_and(|s| {
+        s.len() > 16_384
+            || s.chars().any(char::is_control)
+            || (!s.is_empty() && s.trim().is_empty())
+    }) {
         return Err(AxiomError::Config("invalid MCP bearer token".into()));
     }
     if let Some(env) = &input.env
@@ -182,6 +183,7 @@ pub(crate) fn launch_config(
         remote: None,
         oauth_credentials: None,
         oauth_identity: None,
+        bearer_token_env: None,
         read_only_tools: Vec::new(),
         tool_timeout_secs: 300,
     })
@@ -274,6 +276,12 @@ mod tests {
         .unwrap();
         validate_input(&remote).unwrap();
         assert!(!format!("{remote:?}").contains("private-fixture-value"));
+        remote.bearer_token = Some("   ".into());
+        assert!(validate_input(&remote).is_err());
+        remote.bearer_token = Some("bad\x07token".into());
+        assert!(validate_input(&remote).is_err());
+        remote.bearer_token = Some(String::new());
+        validate_input(&remote).unwrap();
         remote.command = "unexpected-process".into();
         assert!(validate_input(&remote).is_err());
         let old: DesktopMcpServer = serde_json::from_value(serde_json::json!({
