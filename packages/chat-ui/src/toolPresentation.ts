@@ -1,4 +1,6 @@
-import type { ToolActivity } from "@axiom/chat-core/viewTypes";
+import type { MediaProgress, MediaQueueEstimate, ToolActivity } from "@axiom/chat-core/viewTypes";
+import type { ChatLocale } from "./messages";
+import { formatQueuedToolLabel, parseQueueWaitSeconds } from "./queueWait";
 
 export function redactToolText(text: string): string {
   return text
@@ -75,22 +77,36 @@ function processFailureReason(tool: ToolActivity): string {
   return `${subject} failed`;
 }
 
-export function toolImageProgress(tool: ToolActivity): ToolActivity["imageProgress"] | null {
-  const progress = tool.imageProgress;
-  if (!isImageGenerationTool(tool) || tool.status === "completed" || toolFailed(tool) || !progress
-    || !["queued", "generating", "finishing"].includes(progress.stage) || !Number.isInteger(progress.percent)
-    || progress.percent < 0 || progress.percent > 99
-    || (progress.stage === "queued" && progress.percent !== 0) || (progress.stage === "finishing" && progress.percent !== 99)) return null;
-  return { ...progress };
+function sanitizeMediaQueue(queue: MediaProgress["queue"] | undefined): MediaQueueEstimate | undefined {
+  if (!queue || typeof queue !== "object") return undefined;
+  const position = typeof queue.position === "number" && Number.isSafeInteger(queue.position) && queue.position > 0
+    ? queue.position : undefined;
+  const estimatedWaitSeconds = parseQueueWaitSeconds(queue.estimatedWaitSeconds);
+  if (position === undefined && estimatedWaitSeconds === undefined) return undefined;
+  return {
+    ...(position !== undefined ? { position } : {}),
+    ...(estimatedWaitSeconds !== undefined ? { estimatedWaitSeconds } : {}),
+  };
 }
 
-export function toolVideoProgress(tool: ToolActivity): ToolActivity["videoProgress"] | null {
-  const progress = tool.videoProgress;
-  if (!isVideoGenerationTool(tool) || tool.status === "completed" || toolFailed(tool) || !progress
+function sanitizeMediaProgress(tool: ToolActivity, progress: MediaProgress | undefined): MediaProgress | null {
+  if (tool.status === "completed" || toolFailed(tool) || !progress
     || !["queued", "generating", "finishing"].includes(progress.stage) || !Number.isInteger(progress.percent)
     || progress.percent < 0 || progress.percent > 99
     || (progress.stage === "queued" && progress.percent !== 0) || (progress.stage === "finishing" && progress.percent !== 99)) return null;
-  return { ...progress };
+  if (progress.stage !== "queued") return { stage: progress.stage, percent: progress.percent };
+  const queue = sanitizeMediaQueue(progress.queue);
+  return queue ? { stage: "queued", percent: 0, queue } : { stage: "queued", percent: 0 };
+}
+
+export function toolImageProgress(tool: ToolActivity): MediaProgress | null {
+  if (!isImageGenerationTool(tool)) return null;
+  return sanitizeMediaProgress(tool, tool.imageProgress);
+}
+
+export function toolVideoProgress(tool: ToolActivity): MediaProgress | null {
+  if (!isVideoGenerationTool(tool)) return null;
+  return sanitizeMediaProgress(tool, tool.videoProgress);
 }
 
 const IMAGE_TOOLS = ["generate", "generate_image", "edit_image"];
@@ -240,7 +256,7 @@ export function toolFailureReason(tool: ToolActivity): string | null {
 }
 
 /** Match the TUI's phase-aware action + target labels, including older records. */
-export function toolLabel(tool: ToolActivity): string {
+export function toolLabel(tool: ToolActivity, locale: ChatLocale = "en"): string {
   const name = toolName(tool);
   const input = object(tool.input);
   const failed = toolFailed(tool);
@@ -293,22 +309,15 @@ export function toolLabel(tool: ToolActivity): string {
   const progress = toolImageProgress(tool);
   if (progress) {
     if (progress.stage === "finishing") label = "Receiving image…";
-    else {
-      if (progress.stage === "queued") label = "Waiting for GPU";
-      label += ` (${progress.percent}%)`;
-    }
+    else if (progress.stage === "queued") {
+      label = formatQueuedToolLabel("image", progress.queue?.estimatedWaitSeconds, locale);
+    } else label += ` (${progress.percent}%)`;
   }
   const vProgress = toolVideoProgress(tool);
   if (vProgress) {
     if (vProgress.stage === "finishing") label = "Receiving video…";
     else if (vProgress.stage === "queued") {
-      const queue = vProgress.queue;
-      label = queue ? `Video queue · ${queue.position === 1 ? "Next in line" : `#${queue.position} in line`}` : "Waiting for video GPU";
-      const seconds = queue?.estimatedWaitSeconds;
-      if (seconds !== undefined) {
-        const wait = seconds < 60 ? `${Math.ceil(seconds / 5) * 5} sec` : `${Math.round(seconds / 60)} min`;
-        label += ` · About ${wait} to start`;
-      }
+      label = formatQueuedToolLabel("video", vProgress.queue?.estimatedWaitSeconds, locale);
     } else label += ` (${vProgress.percent}%)`;
   }
   return compact(label, 220);

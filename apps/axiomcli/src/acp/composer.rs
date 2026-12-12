@@ -413,8 +413,8 @@ pub(super) async fn generate(
                                     request_id: request_id.clone(),
                                     stage: stage.into(),
                                     percent: p.percent,
-                                    queue_position: None,
-                                    queue_estimated_wait_seconds: None,
+                                    queue_position: p.queue.map(|q| q.position),
+                                    queue_estimated_wait_seconds: p.queue.and_then(|q| q.estimated_wait_seconds),
                                 });
                             }
                             None => rx_open = false,

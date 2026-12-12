@@ -19,6 +19,39 @@ const HISTORY_PAGE_SIZE = 24;
 const CLEAR_HISTORY_PAGE_SIZE = 100;
 const MAX_CLEAR_HISTORY_PAGES = 100;
 
+export function mapComposerProgress(progress: {
+  stage: string;
+  percent: number;
+  queuePosition?: number | null;
+  queueEstimatedWaitSeconds?: number | null;
+}): MediaGenerationProgress | null {
+  if (progress.stage !== "queued" && progress.stage !== "generating" && progress.stage !== "finishing") {
+    return null;
+  }
+  if (!Number.isInteger(progress.percent) || progress.percent < 0 || progress.percent > 99) {
+    return null;
+  }
+  if (progress.stage !== "queued") {
+    return { stage: progress.stage, percent: progress.percent };
+  }
+  const position = typeof progress.queuePosition === "number"
+    && Number.isSafeInteger(progress.queuePosition) && progress.queuePosition > 0
+    ? progress.queuePosition : undefined;
+  const estimatedWaitSeconds = typeof progress.queueEstimatedWaitSeconds === "number"
+    && Number.isSafeInteger(progress.queueEstimatedWaitSeconds) && progress.queueEstimatedWaitSeconds > 0
+    ? progress.queueEstimatedWaitSeconds : undefined;
+  return position !== undefined || estimatedWaitSeconds !== undefined
+    ? {
+        stage: "queued",
+        percent: 0,
+        queue: {
+          ...(position !== undefined ? { position } : {}),
+          ...(estimatedWaitSeconds !== undefined ? { estimatedWaitSeconds } : {}),
+        },
+      }
+    : { stage: "queued", percent: 0 };
+}
+
 export async function clearPersistedComposerHistory(options: {
   listComposerHistory?: (params?: { limit?: number; cursor?: string }) => Promise<{
     items: ReadonlyArray<{ id: string }>;
@@ -386,17 +419,8 @@ export function useComposerMode(params: {
         },
         (progress) => {
           if (controller.signal.aborted || scopeRef.current !== expectedScope) return;
-          if (progress.stage !== "queued" && progress.stage !== "generating" && progress.stage !== "finishing") return;
-          const mapped: MediaGenerationProgress = {
-            stage: progress.stage,
-            percent: progress.percent,
-            ...(typeof progress.queuePosition === "number" ? {
-              queue: {
-                position: progress.queuePosition,
-                ...(typeof progress.queueEstimatedWaitSeconds === "number" ? { estimatedWaitSeconds: progress.queueEstimatedWaitSeconds } : {}),
-              },
-            } : {}),
-          };
+          const mapped = mapComposerProgress(progress);
+          if (!mapped) return;
           setPendingJobs((current) => current.map((entry) => entry.id === jobId ? { ...entry, progress: mapped } : entry));
           options?.onProgress?.(mapped);
         },

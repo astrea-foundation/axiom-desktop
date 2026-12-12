@@ -170,7 +170,7 @@ test("videos are requested in chat and completed media keep their viewing and do
         // The clip itself unloads while offscreen, so locate its figure.
         await page.locator("figure").last().elementHandle()), "request details appear above the clip");
 
-      await page.getByRole("button", { name: "Video queue · #2 in line · About 20 sec to start; show details", exact: true }).click();
+      await page.getByRole("button", { name: "Waiting for video · Est. wait 20 sec; show details", exact: true }).click();
       const waiting = details.nth(1);
       await waiting.waitFor();
       const waitingText = await waiting.innerText();

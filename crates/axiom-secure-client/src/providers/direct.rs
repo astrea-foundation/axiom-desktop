@@ -883,10 +883,7 @@ impl DirectProvider {
             .as_millis()
             .to_string();
         if let Some(tx) = &progress {
-            let queued = axiom_inference::ImageGenerationProgress {
-                stage: axiom_inference::ImageGenerationStage::Queued,
-                percent: 0,
-            };
+            let queued = axiom_inference::ImageGenerationProgress::queued(None);
             tokio::select! {
                 () = cancel.cancelled() => return Err(SecureClientError::cancelled()),
                 _ = tx.send(queued) => {}
@@ -1014,18 +1011,35 @@ impl DirectProvider {
                 let client = Arc::clone(&client);
                 let request_id = logical_request_id.as_str();
                 let cancel = cancel.clone();
+                let progress = progress.as_ref();
                 async move {
-                    let queued = tokio::time::timeout_at(
+                    use axiom_pool_client::direct::QueueStatus;
+                    let status = tokio::time::timeout_at(
                         retry_until,
-                        client.image_queue_turn(request_id, wait_until, &cancel),
+                        client.image_queue_status(request_id, wait_until, &cancel),
                     )
                     .await
-                    .map_err(|_| CapacityUnavailable::QueuedImage)??;
-                    if queued {
-                        execute(Some(retry_until)).await.map(Ok)
-                    } else {
+                    .map_err(|_| CapacityUnavailable::QueuedImage)?;
+                    if let Some(tx) = progress {
+                        let queue = match &status {
+                            Ok(QueueStatus::Waiting {
+                                position: Some(position),
+                                estimated_wait_seconds,
+                            }) => Some(axiom_inference::VideoQueueEstimate {
+                                position: *position,
+                                estimated_wait_seconds: *estimated_wait_seconds,
+                            }),
+                            _ => None,
+                        };
+                        let _ = tx
+                            .send(axiom_inference::ImageGenerationProgress::queued(queue))
+                            .await;
+                    }
+                    match status? {
+                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedImage.into()),
+                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
                         // An account outside the rollout gets the worker's short wait.
-                        Ok(execute(None).await)
+                        QueueStatus::Disabled => Ok(execute(None).await),
                     }
                 }
             })
@@ -1443,11 +1457,13 @@ fn image_progress(
             ImageGenerationProgress {
                 stage: ImageGenerationStage::Generating,
                 percent: u8::try_from(1 + usage.image_steps * 94 / 8)?,
+                queue: None,
             }
         }
         "image_manifest" => ImageGenerationProgress {
             stage: ImageGenerationStage::Finishing,
             percent: 99,
+            queue: None,
         },
         _ => return Ok(None),
     };
@@ -2255,11 +2271,11 @@ mod tests {
 
     #[test]
     fn image_step_usage_advances_without_claiming_completion() {
-        use axiom_inference::{ImageGenerationProgress, ImageGenerationStage};
-        let mut previous = Some(ImageGenerationProgress {
-            stage: ImageGenerationStage::Queued,
-            percent: 0,
-        });
+        use axiom_inference::{ImageGenerationProgress, ImageGenerationStage, VideoQueueEstimate};
+        let mut previous = Some(ImageGenerationProgress::queued(Some(VideoQueueEstimate {
+            position: 2,
+            estimated_wait_seconds: Some(30),
+        })));
         for kind in ["accepted", "heartbeat"] {
             assert!(
                 image_progress(&progress_frame(kind, 0), previous)
@@ -2279,6 +2295,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(update.percent, expected);
+            assert!(update.queue.is_none());
             assert_eq!(
                 update.stage,
                 if expected == 99 {

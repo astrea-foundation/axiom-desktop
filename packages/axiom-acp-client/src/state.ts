@@ -36,7 +36,7 @@ export type ToolActivity = {
   input: unknown;
   content: unknown[];
   locations: unknown[];
-  imageProgress?: { stage: "queued" | "generating" | "finishing"; percent: number };
+  imageProgress?: ViewToolActivity["imageProgress"];
   videoProgress?: ViewToolActivity["videoProgress"];
 };
 
@@ -196,7 +196,11 @@ function mcpSource(value: unknown): ToolActivity["mcpSource"] {
   } catch { return undefined; }
 }
 
-function imageProgress(value: unknown, previous?: ToolActivity["imageProgress"]): ToolActivity["imageProgress"] {
+function mediaProgress(
+  value: unknown,
+  previous?: ToolActivity["videoProgress"],
+  queue = object(value)?.queue,
+): ToolActivity["videoProgress"] {
   const progress = object(value);
   const stages = ["queued", "generating", "finishing"] as const;
   const stage = progress?.stage;
@@ -204,18 +208,23 @@ function imageProgress(value: unknown, previous?: ToolActivity["imageProgress"])
   if (!stages.includes(stage as typeof stages[number]) || typeof percent !== "number" || !Number.isInteger(percent)
     || percent < 0 || percent > 99 || (stage === "queued" && percent !== 0) || (stage === "finishing" && percent !== 99)
     || (previous && (percent < previous.percent || stages.indexOf(stage as typeof stages[number]) < stages.indexOf(previous.stage)))) return previous;
-  return { stage: stage as typeof stages[number], percent };
-}
-
-function videoProgress(value: unknown, previous?: ToolActivity["videoProgress"], queue = object(value)?.queue): ToolActivity["videoProgress"] {
-  const progress = imageProgress(value, previous);
-  if (!progress || progress === previous || progress.stage !== "queued") return progress;
+  if (stage !== "queued") return { stage: stage as typeof stages[number], percent };
   const estimate = object(queue);
-  const position = estimate?.position;
-  if (typeof position !== "number" || !Number.isSafeInteger(position) || position < 1) return progress;
+  const position = typeof estimate?.position === "number" && Number.isSafeInteger(estimate.position) && estimate.position >= 1
+    ? estimate.position : undefined;
   const seconds = estimate?.estimatedWaitSeconds;
-  const validSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0;
-  return { ...progress, queue: validSeconds ? { position, estimatedWaitSeconds: seconds } : { position } };
+  const estimatedWaitSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0
+    ? seconds : undefined;
+  return position !== undefined || estimatedWaitSeconds !== undefined
+    ? {
+        stage: "queued",
+        percent: 0,
+        queue: {
+          ...(position !== undefined ? { position } : {}),
+          ...(estimatedWaitSeconds !== undefined ? { estimatedWaitSeconds } : {}),
+        },
+      }
+    : { stage: "queued", percent: 0 };
 }
 
 function mergeTool(
@@ -251,8 +260,8 @@ function mergeTool(
       }) : []), ...content,
     ] : (previous?.content ?? []),
     locations: locations.length > 0 ? locations : (previous?.locations ?? []),
-    imageProgress: imageProgress(object(update.rawOutput)?.imageProgress, previous?.imageProgress),
-    videoProgress: videoProgress(object(update.rawOutput)?.videoProgress, previous?.videoProgress),
+    imageProgress: mediaProgress(object(update.rawOutput)?.imageProgress, previous?.imageProgress),
+    videoProgress: mediaProgress(object(update.rawOutput)?.videoProgress, previous?.videoProgress),
   };
 }
 
@@ -285,8 +294,8 @@ function durableTool(item: DurableTimelineItem): ToolActivity {
     input: metadata.arguments ?? metadata.input ?? null,
     content,
     locations,
-    imageProgress: imageProgress(metadata.image_progress),
-    videoProgress: videoProgress(metadata.video_progress, undefined, metadata.video_queue),
+    imageProgress: mediaProgress(metadata.image_progress, undefined, metadata.image_queue),
+    videoProgress: mediaProgress(metadata.video_progress, undefined, metadata.video_queue),
   };
 }
 

@@ -744,12 +744,19 @@ pub(super) fn persist_event(
             )?
             .ok_or_else(|| AxiomError::Storage("image progress requires its owning tool".into()))?;
             let mut metadata = item_metadata(transaction, &item_id)?;
-            let previous = metadata
+            let mut previous: Option<axiom_inference::ImageGenerationProgress> = metadata
                 .get("image_progress")
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(|_| AxiomError::Storage("invalid stored image progress".into()))?;
+            if let Some(prev) = &mut previous
+                && let Some(queue) = metadata.get("image_queue")
+            {
+                prev.queue = serde_json::from_value(queue.clone()).map_err(|_| {
+                    AxiomError::Storage("invalid stored image queue estimate".into())
+                })?;
+            }
             if !matches!(
                 metadata["name"].as_str(),
                 Some("generate" | "generate_image" | "edit_image")
@@ -759,7 +766,10 @@ pub(super) fn persist_event(
                     "invalid image progress or tool identity".into(),
                 ));
             }
-            metadata["image_progress"] = serde_json::to_value(progress)?;
+            // Older app versions strictly decode the two-field progress record.
+            metadata["image_progress"] =
+                json!({"stage": progress.stage, "percent": progress.percent});
+            metadata["image_queue"] = serde_json::to_value(progress.queue)?;
             transaction
                 .execute(
                     "UPDATE timeline_items SET metadata=?2, updated_at=?3 WHERE id=?1",

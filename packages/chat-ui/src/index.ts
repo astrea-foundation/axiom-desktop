@@ -16,6 +16,7 @@ export type { ModelTag, ModelTagTone, ProviderModel, ReasoningEffort } from "./t
 export * from "./ChatComposer";
 export * from "./WelcomeView";
 export * from "./ComposerModeView";
+export * from "./ComposerPendingStatus";
 export * from "./ChatPreparationScreen";
 export * from "./LoadProgressBar";
 export * from "./ChatView";
@@ -55,3 +56,4 @@ export * from "./SettingsLayout";
 export * from "./SettingsRow";
 export * from "./ChatLocale";
 export { chatTranslator, isChatLocale, preferredChatLocale, type ChatLocale } from "./messages";
+export * from "./queueWait";

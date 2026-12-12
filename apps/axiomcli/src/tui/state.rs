@@ -261,6 +261,55 @@ pub struct TuiState {
     pub(super) has_prompt: bool,
 }
 
+const HEAVY_LOAD_WAIT_THRESHOLD_SECONDS: u32 = 150;
+
+pub(super) fn format_wait_duration(seconds: u32) -> String {
+    let rounded = seconds
+        .div_ceil(5)
+        .saturating_mul(5)
+        .min(HEAVY_LOAD_WAIT_THRESHOLD_SECONDS);
+    if rounded < 60 {
+        format!("{rounded} sec")
+    } else if rounded.is_multiple_of(60) {
+        format!("{} min", rounded / 60)
+    } else {
+        format!("{} min {} sec", rounded / 60, rounded % 60)
+    }
+}
+
+pub(super) fn format_media_progress(
+    kind: &str,
+    stage: axiom_inference::ImageGenerationStage,
+    percent: u8,
+    queue: Option<axiom_inference::VideoQueueEstimate>,
+) -> String {
+    match stage {
+        axiom_inference::ImageGenerationStage::Queued => {
+            match queue
+                .and_then(|q| q.estimated_wait_seconds)
+                .filter(|s| *s > 0)
+            {
+                Some(seconds) if seconds > HEAVY_LOAD_WAIT_THRESHOLD_SECONDS => {
+                    format!("Waiting for {kind} · Heavy load (longer wait)")
+                }
+                Some(seconds) => {
+                    format!(
+                        "Waiting for {kind} · Est. wait {}",
+                        format_wait_duration(seconds)
+                    )
+                }
+                None => format!("Waiting for {kind}…"),
+            }
+        }
+        axiom_inference::ImageGenerationStage::Generating => {
+            format!("Generating {kind} · {percent}%")
+        }
+        axiom_inference::ImageGenerationStage::Finishing => {
+            format!("Finishing {kind} · {percent}%")
+        }
+    }
+}
+
 impl TuiState {
     #[must_use]
     pub fn new(cwd: PathBuf, model: String, profile: PermissionProfile) -> Self {
@@ -811,12 +860,12 @@ impl TuiState {
                 self.status_tone = StatusTone::Active;
             }
             AppEvent::ImageGenerationProgress { call_id, progress } => {
-                let action = match progress.stage {
-                    axiom_inference::ImageGenerationStage::Queued => "Waiting for GPU",
-                    axiom_inference::ImageGenerationStage::Generating => "Generating image",
-                    axiom_inference::ImageGenerationStage::Finishing => "Finishing image",
-                };
-                let label = format!("{action} · {}%", progress.percent);
+                let label = format_media_progress(
+                    "image",
+                    progress.stage,
+                    progress.percent,
+                    progress.queue,
+                );
                 if let Some(task) = self.task_for_call_mut(call_id) {
                     task.activity = TaskActivity::Working(label.clone());
                 }
@@ -824,12 +873,12 @@ impl TuiState {
                 self.status_tone = StatusTone::Active;
             }
             AppEvent::VideoGenerationProgress { call_id, progress } => {
-                let action = match progress.stage {
-                    axiom_inference::VideoGenerationStage::Queued => "Waiting for video GPU",
-                    axiom_inference::VideoGenerationStage::Generating => "Generating video",
-                    axiom_inference::VideoGenerationStage::Finishing => "Finishing video",
-                };
-                let label = format!("{action} · {}%", progress.percent);
+                let label = format_media_progress(
+                    "video",
+                    progress.stage,
+                    progress.percent,
+                    progress.queue,
+                );
                 if let Some(task) = self.task_for_call_mut(call_id) {
                     task.activity = TaskActivity::Working(label.clone());
                 }

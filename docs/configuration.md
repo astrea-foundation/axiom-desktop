@@ -329,10 +329,12 @@ recommending a model switch. See the
 [image-generation contract](../../axiom-inference/docs/image-generation.md).
 
 Image tools forward authenticated progress percentages through the native
-client, including queued, generating and finishing states. “Waiting for GPU”
-continues through the worker's acknowledgment and queue heartbeats. Once the
-controller enables the account, image calls keep a position for up to ten minutes before
-starting inference. The execution reservation and fresh worker verification
+client, including queued, generating and finishing states. Queued image and
+video requests display an estimated wait time while `<= 2:30` (150s), switch to
+a heavy-load notice when `> 2:30`, or fall back to a generic waiting label when
+no valid estimate is available, instead of exposing raw queue position numbers.
+Once the controller enables the account, image calls keep a position for up to
+ten minutes before starting inference. The execution reservation and fresh worker verification
 apply when the request reaches the front. The client uses one request ID,
 and Stop releases its waiting position. Accounts outside the rollout and older
 controllers use the worker's short admission wait. A lost or unverified exchange
