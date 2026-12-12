@@ -203,6 +203,13 @@ without appending notices to authored text or resending messages. A sidecar that
 supports only `localPayload@1` can still perform ordinary persistence; legacy
 import requires an updated native app and keeps its browser source until then.
 
+Before the first encrypted read succeeds, Desktop buffers typed text in memory
+and appends it to any earlier saved text. Clearing a loaded field still clears
+the draft. Clipboard, picker and dropped files wait for saved attachments and
+use the combined count and size limits. Sending waits for both reads. If a read
+fails, keep the window open and edit the draft or paste the file again to retry.
+Reconnecting also retries loading. An unread draft cannot be replaced by a save.
+
 Text draft writes use a short debounce. Normal window close, quit, update restart
 and explicit account transitions flush pending writes and wait for native
 acknowledgement before closing the current storage context. A failed or timed-out
