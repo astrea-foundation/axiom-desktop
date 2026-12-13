@@ -14,8 +14,11 @@ import { useChatLocale } from "./ChatLocale";
 import { FreeLimitNotice } from "./FreeLimitNotice";
 import { hasActiveResponse, messageRevisionSources, presentTimeline } from "./timelinePresentation";
 
-function ActivityRow({ item, onRetry, onUpgrade }: {
-  item: ClientTimelineItem; onRetry?: () => Promise<void>; onUpgrade?: () => void;
+function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
+  item: ClientTimelineItem;
+  onRetry?: () => Promise<void>;
+  onUpgrade?: () => void;
+  onReportProblem?: (context: { errorCode?: string }) => void;
 }) {
   const { t } = useChatLocale();
   const error = item.kind === "error";
@@ -49,7 +52,12 @@ function ActivityRow({ item, onRetry, onUpgrade }: {
       <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
       <div className="min-w-0">
         <p>{failure.message}</p>
-        {onRetry ? <button type="button" data-preserve-follow className="mt-2 rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
+        {onRetry || onReportProblem ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {onRetry ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
+            {onReportProblem ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: failure.interrupted ? "reply_interrupted" : "reply_failed" })}>{t("feedback.reportError")}</button> : null}
+          </div>
+        ) : null}
         <details data-preserve-follow className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
           <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-secondary)]">{t("action.details")}</summary>
           <p className="mt-1 break-words">{item.text}</p>
@@ -59,7 +67,11 @@ function ActivityRow({ item, onRetry, onUpgrade }: {
   );
   if (error) return <DismissibleNotice data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
-    <span className="min-w-0 break-words"><span>{item.text}</span>{onRetry ? <button type="button" data-preserve-follow className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}</span>
+    <span className="min-w-0 break-words">
+      <span>{item.text}</span>
+      {onRetry ? <button type="button" data-preserve-follow className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
+      {onReportProblem ? <button type="button" data-preserve-follow className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: "activity_error" })}>{t("feedback.reportError")}</button> : null}
+    </span>
   </DismissibleNotice>;
   return (
     <div role="status" data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--wash-row)] px-3 py-2 text-[12.5px] text-[var(--color-text-tertiary)]">
@@ -76,6 +88,7 @@ export const TimelineView = memo(function TimelineView({
   onRevise,
   onContinue,
   onUpgrade,
+  onReportProblem,
   attachmentPreviews,
 }: {
   session: ClientSessionState;
@@ -85,6 +98,7 @@ export const TimelineView = memo(function TimelineView({
   onContinue?: () => Promise<void>;
   /** Opens the host's plans or billing screen from a free-trial capacity notice. */
   onUpgrade?: () => void;
+  onReportProblem?: (context: { errorCode?: string }) => void;
   attachmentPreviews?: AttachmentPreviews;
 }) {
   const { locale, t } = useChatLocale();
@@ -147,7 +161,8 @@ export const TimelineView = memo(function TimelineView({
     }
     return <ActivityRow key={JSON.stringify([session.sessionId, row.key, row.item.text])} item={row.item}
       onRetry={!responseActive && row.item.kind === "error" && row.item.turnId === latestReplyTurn ? onContinue : undefined}
-      onUpgrade={onUpgrade} />;
+      onUpgrade={onUpgrade}
+      onReportProblem={row.item.kind === "error" ? onReportProblem : undefined} />;
   });
   if (showPendingUser && pendingUserMessage) {
     rows.push(

@@ -39,6 +39,8 @@ import type {
   DesktopMcpResponse,
   ConfigureDesktopAgentResponse,
   EventNotification,
+  FeedbackSubmitRequest,
+  FeedbackSubmitResponse,
   GetThreadTimelineResponse,
   ListComposerHistoryResponse,
   ReadComposerAssetResponse,
@@ -101,6 +103,7 @@ const EXTENSION_CAPABILITIES = {
     commandInvocation: 1,
     sessionContinuation: 1,
     composer: 1,
+    feedback: 1,
   },
 } as const;
 
@@ -1044,6 +1047,26 @@ export class AxiomAcpClient extends EventEmitter {
     this.assertAccountContext(accountContext);
     this.state.setBilling(result.status);
     return result;
+  }
+
+  async submitFeedback(request: FeedbackSubmitRequest): Promise<FeedbackSubmitResponse> {
+    const description = typeof request.description === "string" ? request.description.trim() : "";
+    if (description.length < 10 || description.length > 4000) {
+      throw new ProtocolError("Please enter between 10 and 4000 characters.");
+    }
+    const title = typeof request.title === "string" ? request.title.trim() : "";
+    if (title.length > 120) {
+      throw new ProtocolError("Feedback summary must be 120 characters or fewer.");
+    }
+    const includeDiagnostics = request.includeDiagnostics === true;
+    const payload: FeedbackSubmitRequest = {
+      category: request.category,
+      ...(title ? { title } : {}),
+      description,
+      includeDiagnostics,
+      ...(includeDiagnostics && request.diagnostics ? { diagnostics: request.diagnostics } : {}),
+    };
+    return this.process.request<FeedbackSubmitResponse>("_axiom/feedback/submit", payload);
   }
 
   /** Prepare the selected model while its composer is active. */

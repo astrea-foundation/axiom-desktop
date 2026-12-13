@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { createChildEnvironment, DESKTOP_SIDECAR_INHERITED_ENV } from "@axiom/axiom-acp-client";
-import type { ElicitationOutcome, ListThreadsRequest, LoginMethod, PermissionOutcome, ThreadSettingsRequest } from "@axiom/axiom-acp-client";
+import type { ElicitationOutcome, FeedbackCategory, FeedbackDiagnostics, FeedbackSubmitRequest, ListThreadsRequest, LoginMethod, PermissionOutcome, ThreadSettingsRequest } from "@axiom/axiom-acp-client";
 import { AgentSidecar, resolveSidecar } from "./agent-sidecar";
 import { ProxySupervisor } from "./proxy-supervisor";
 import { desktopMcpRequest } from "./desktop-mcp-settings";
@@ -142,6 +142,61 @@ function threadIds(value: unknown): string[] {
 }
 
 const LOGIN_METHODS = new Set<LoginMethod>(["passkey", "google", "password", "ethereum_wallet"]);
+const FEEDBACK_CATEGORIES = new Set<FeedbackCategory>(["bug", "broken_feature", "performance", "ui_ux", "other"]);
+
+function optionalBoundedString(value: unknown, label: string, max: number): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  return boundedString(value, label, max);
+}
+
+function feedbackDiagnostics(value: unknown): FeedbackDiagnostics {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("feedback diagnostics are invalid");
+  }
+  const fields = value as Record<string, unknown>;
+  const allowed = new Set(["locale", "modelId", "errorCode", "surfaceContext"]);
+  if (Object.keys(fields).some((key) => !allowed.has(key))) {
+    throw new Error("feedback diagnostics contain unsupported fields");
+  }
+  return {
+    locale: optionalBoundedString(fields.locale, "feedback locale", 20),
+    modelId: optionalBoundedString(fields.modelId, "feedback model ID", 120),
+    errorCode: optionalBoundedString(fields.errorCode, "feedback error code", 80),
+    surfaceContext: optionalBoundedString(fields.surfaceContext, "feedback surface context", 80),
+  };
+}
+
+function feedbackSubmitRequest(value: unknown): FeedbackSubmitRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("feedback request is invalid");
+  }
+  const fields = value as Record<string, unknown>;
+  const allowed = new Set(["category", "title", "description", "includeDiagnostics", "diagnostics"]);
+  if (Object.keys(fields).some((key) => !allowed.has(key))) {
+    throw new Error("feedback request contains unsupported fields");
+  }
+  if (typeof fields.category !== "string" || !FEEDBACK_CATEGORIES.has(fields.category as FeedbackCategory)) {
+    throw new Error("feedback category is invalid");
+  }
+  const includeDiagnostics = fields.includeDiagnostics === true;
+  if (fields.includeDiagnostics !== undefined && typeof fields.includeDiagnostics !== "boolean") {
+    throw new Error("feedback includeDiagnostics is invalid");
+  }
+  const description = boundedString(fields.description, "feedback description", 4000);
+  const title = optionalBoundedString(fields.title, "feedback title", 120);
+  if (!includeDiagnostics && fields.diagnostics !== undefined && fields.diagnostics !== null) {
+    throw new Error("feedback diagnostics require includeDiagnostics");
+  }
+  return {
+    category: fields.category as FeedbackCategory,
+    ...(title !== undefined ? { title } : {}),
+    description,
+    includeDiagnostics,
+    ...(includeDiagnostics && fields.diagnostics !== undefined && fields.diagnostics !== null
+      ? { diagnostics: feedbackDiagnostics(fields.diagnostics) }
+      : {}),
+  };
+}
 
 function loginMethod(value: unknown): LoginMethod | undefined {
   if (value === undefined) return undefined;
@@ -487,6 +542,13 @@ function installAgentIpc(): void {
     const result = await sidecar.redeemGiftCode(boundedString(code, "gift code", 64));
     requirePaymentAccount(id, sidecar.state());
     return result;
+  });
+  agentHandle("agent:submit-feedback", async (_event, request: unknown) => {
+    const validated = feedbackSubmitRequest(request);
+    if (sidecar.state().account?.state !== "valid") {
+      return { ok: false, code: "unauthenticated", message: "Please sign in to send a problem report." };
+    }
+    return sidecar.submitFeedback(validated);
   });
   agentHandle("agent:native-login-start", (_event, methodHint: unknown) =>
     sidecar.nativeLoginStart(loginMethod(methodHint)),

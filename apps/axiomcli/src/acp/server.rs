@@ -13,6 +13,7 @@ pub(super) struct ServerContext {
     pub(super) account_transition: Arc<Mutex<()>>,
     pub(super) extension_state: Arc<ExtensionState>,
     pub(super) billing: BillingClient,
+    pub(super) feedback: FeedbackClient,
     pub(super) profile_settings_lock: Arc<Mutex<()>>,
     pub(super) persistence_failpoint: Arc<PersistenceFailpoint>,
     pub(super) runtime: Runtime,
@@ -86,6 +87,8 @@ where
     let extension_state = Arc::new(ExtensionState::new());
     let billing = BillingClient::new(&config.base_url, auth.clone(), config.request_timeout())
         .map_err(agent_error)?;
+    let feedback = FeedbackClient::new(&config.base_url, auth.clone(), config.request_timeout())
+        .map_err(agent_error)?;
     let profile_settings_lock = Arc::new(Mutex::new(()));
     let persistence_failpoint = Arc::new(PersistenceFailpoint::from_environment());
     let runtime = Runtime::new(512);
@@ -105,6 +108,7 @@ where
         account_transition,
         extension_state,
         billing,
+        feedback,
         profile_settings_lock,
         persistence_failpoint,
         runtime,
@@ -537,6 +541,14 @@ where
         account::redeem_gift_code,
         extension::GiftCodeRedeemRequest,
         extension::GiftCodeRedeemResponse
+    );
+    let builder = request_handler!(
+        sync,
+        builder,
+        context,
+        account::submit_feedback,
+        extension::FeedbackSubmitRequest,
+        extension::FeedbackSubmitResponse
     );
     let builder = request_handler!(
         async,

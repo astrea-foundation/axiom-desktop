@@ -14,6 +14,7 @@ pub mod config;
 pub mod desktop_mcp;
 pub mod error;
 pub mod factory_reset;
+pub mod feedback;
 pub mod image_tool;
 pub(crate) mod local_storage;
 pub mod mcp;

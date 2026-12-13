@@ -31,6 +31,7 @@ interface ChatViewProps {
   onContinue?: () => Promise<void>;
   /** Opens plans or billing from a free-trial capacity notice. */
   onUpgrade?: () => void;
+  onReportProblem?: (context: { errorCode?: string; modelId?: string }) => void;
   isStreaming: boolean;
   isStopping?: boolean;
   models: ProviderModel[];
@@ -66,6 +67,7 @@ export function ChatView({
   onRevise,
   onContinue,
   onUpgrade,
+  onReportProblem,
   isStreaming,
   isStopping = false,
   models,
@@ -119,7 +121,17 @@ export function ChatView({
         {...autoScroll.handlers}
       >
         <div ref={autoScroll.contentRef} className="mx-auto flex w-full max-w-[760px] flex-col pb-8 pt-[88px]">
-          <TimelineView key={securityScope} session={session} isStopping={isStopping} pendingUserMessage={pendingUserMessage} onRevise={handleRevise} onContinue={handleContinue} onUpgrade={onUpgrade} attachmentPreviews={attachmentPreviews} />
+          <TimelineView
+            key={securityScope}
+            session={session}
+            isStopping={isStopping}
+            pendingUserMessage={pendingUserMessage}
+            onRevise={handleRevise}
+            onContinue={handleContinue}
+            onUpgrade={onUpgrade}
+            onReportProblem={onReportProblem ? (ctx) => onReportProblem({ ...ctx, modelId: selectedModelId || undefined }) : undefined}
+            attachmentPreviews={attachmentPreviews}
+          />
         </div>
       </div>
 

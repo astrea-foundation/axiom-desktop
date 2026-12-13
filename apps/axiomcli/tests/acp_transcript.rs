@@ -2944,3 +2944,62 @@ async fn slash_model_and_thinking_emit_full_config_options() {
     }
     acp.close().await;
 }
+
+#[tokio::test]
+async fn feedback_extension_requires_negotiation_and_authentication() {
+    // Without feedback feature negotiated, _axiom/feedback/submit returns unsupported_feature (-32601).
+    let mut unnegotiated = AcpProcess::spawn_desktop_without_provider();
+    unnegotiated.initialize_extension().await;
+    unnegotiated
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "_axiom/feedback/submit",
+            "params": {
+                "category": "bug",
+                "description": "This should fail without feature negotiation."
+            }
+        }))
+        .await;
+    let missing = unnegotiated.response(2).await;
+    assert_eq!(missing["error"]["code"], -32601, "{missing}");
+    assert_eq!(
+        missing["error"]["data"]["code"], "unsupported_feature",
+        "{missing}"
+    );
+    unnegotiated.close().await;
+
+    // With feedback: 1 negotiated on desktop frontend while signed out -> structured unauthenticated error.
+    let mut acp = AcpProcess::spawn_desktop_without_provider();
+    acp.initialize_with_capabilities(json!({
+        "_meta": {
+            "axiom": {
+                "protocolVersion": "0.2",
+                "features": {
+                    "desktopChat": 1,
+                    "account": 2,
+                    "feedback": 1
+                }
+            }
+        }
+    }))
+    .await;
+
+    acp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "_axiom/feedback/submit",
+        "params": {
+            "category": "bug",
+            "description": "Signed out request must fail cleanly."
+        }
+    }))
+    .await;
+    let signed_out = acp.response(2).await;
+    assert_eq!(signed_out["error"]["code"], -32001, "{signed_out}");
+    assert_eq!(
+        signed_out["error"]["data"]["code"], "unauthenticated",
+        "{signed_out}"
+    );
+    acp.close().await;
+}

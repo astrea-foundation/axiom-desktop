@@ -43,6 +43,7 @@ interface SidebarProps {
   onCollapse?: () => void;
   onNewChat: () => void;
   onOpenProxy?: AccountMenuProps["onOpenProxy"];
+  onOpenFeedback?: AccountMenuProps["onOpenFeedback"];
   onSelectThread: (id: string) => void;
   onCreateFolder: () => void;
   onToggleFolder: (id: string) => void;
@@ -235,6 +236,7 @@ export function Sidebar({
   onCollapse,
   onNewChat,
   onOpenProxy,
+  onOpenFeedback,
   onSelectThread,
   onCreateFolder,
   onToggleFolder,
@@ -313,6 +315,7 @@ export function Sidebar({
         onCollapse={onCollapse}
         onNewChat={onNewChat}
         onOpenProxy={onOpenProxy}
+        onOpenFeedback={onOpenFeedback}
         onSelectThread={onSelectThread}
         onCreateFolder={onCreateFolder}
         onToggleFolder={onToggleFolder}
@@ -350,6 +353,7 @@ function SidebarFrame({
   onCollapse,
   onNewChat,
   onOpenProxy,
+  onOpenFeedback,
   onSelectThread,
   onCreateFolder,
   onToggleFolder,
@@ -382,6 +386,7 @@ function SidebarFrame({
   onCollapse?: () => void;
   onNewChat: () => void;
   onOpenProxy?: AccountMenuProps["onOpenProxy"];
+  onOpenFeedback?: AccountMenuProps["onOpenFeedback"];
   onSelectThread: (id: string) => void;
   onCreateFolder: () => void;
   onToggleFolder: (id: string) => void;
@@ -557,7 +562,7 @@ function SidebarFrame({
         <div className="no-drag shrink-0 px-2 py-2">
           <AccountMenu account={account} accountId={accountId} connected={connected} billing={billing}
             onSignIn={onSignIn} onLogout={onLogout} onOpenSettings={onOpenSettings} onOpenBalance={onOpenBalance}
-            onOpenProxy={showProxy ? onOpenProxy : undefined} onRefreshBalance={onRefreshBalance} />
+            onOpenProxy={showProxy ? onOpenProxy : undefined} onOpenFeedback={onOpenFeedback} onRefreshBalance={onRefreshBalance} />
         </div>
       </aside>
       {menu ? <SidebarContextMenu

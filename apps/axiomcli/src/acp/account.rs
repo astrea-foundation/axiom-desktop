@@ -2,13 +2,14 @@
 
 use super::{
     ActivityEvent, BillingStatusRequest, BillingStatusResponse, CancellationToken, Client,
-    ConnectionTo, ExtensionFeature, LogoutRequest, NativeLoginCancelRequest,
-    NativeLoginCompleteRequest, NativeLoginStartRequest, NativeLoginStartResponse,
-    NativeLoginState, Responder, ServerContext, ValidationStatus, VersionedValidationStatus,
-    agent_error, auth_login_method, await_request_future, begin_account_switch,
-    commit_account_store_switch_reporting, extension, extension_account_status,
-    extension_billing_status, extension_enabled, extension_not_negotiated,
-    publish_account_switch_started, send_extension_activity, validation_status_if_current,
+    ConnectionTo, ExtensionFeature, FeedbackError, FrontendKind, LogoutRequest,
+    NativeLoginCancelRequest, NativeLoginCompleteRequest, NativeLoginStartRequest,
+    NativeLoginStartResponse, NativeLoginState, Responder, ServerContext, ValidationStatus,
+    VersionedValidationStatus, agent_error, auth_login_method, await_request_future,
+    begin_account_switch, commit_account_store_switch_reporting, extension,
+    extension_account_status, extension_billing_status, extension_enabled,
+    extension_not_negotiated, publish_account_switch_started, send_extension_activity,
+    validation_status_if_current,
 };
 
 pub(super) fn account_status(
@@ -881,6 +882,93 @@ pub(super) fn crypto_payments(
         };
         let payments = respond_or_return!(responder, result.map_err(agent_error));
         responder.respond(extension::CryptoPaymentsResponse { payments })
+    })?;
+    Ok(())
+}
+
+fn feedback_rpc_error(error: FeedbackError) -> agent_client_protocol::Error {
+    match error {
+        FeedbackError::RateLimited {
+            retry_after_seconds,
+        } => agent_client_protocol::Error::new(
+            -32029,
+            "Too many feedback reports sent recently. Please try again later.",
+        )
+        .data(serde_json::json!({
+            "code": "rate_limited",
+            "retryAfterSeconds": retry_after_seconds,
+        })),
+        FeedbackError::Unauthenticated => agent_client_protocol::Error::new(
+            -32001,
+            "Sign in to your Axiom account before sending a problem report.",
+        )
+        .data(serde_json::json!({
+            "code": "unauthenticated",
+        })),
+        FeedbackError::Validation(message) => agent_client_protocol::Error::new(-32602, message)
+            .data(serde_json::json!({
+                "code": "validation",
+            })),
+        FeedbackError::Cancelled => agent_client_protocol::Error::request_cancelled(),
+        FeedbackError::Unavailable => agent_client_protocol::Error::new(
+            -32002,
+            "Feedback service is temporarily unavailable.",
+        )
+        .data(serde_json::json!({
+            "code": "unavailable",
+        })),
+    }
+}
+
+pub(super) fn submit_feedback(
+    context: &ServerContext,
+    request: extension::FeedbackSubmitRequest,
+    responder: Responder<extension::FeedbackSubmitResponse>,
+    connection: &ConnectionTo<Client>,
+) -> agent_client_protocol::Result<()> {
+    if !extension_enabled(&context.extension_state, ExtensionFeature::Feedback) {
+        return responder.respond_with_error(extension_not_negotiated());
+    }
+    let surface = match context.frontend {
+        FrontendKind::DesktopChat => "desktop",
+        FrontendKind::Cli => "cli",
+    };
+    let host_diagnostics = if request.include_diagnostics {
+        let caller = request.diagnostics.as_ref();
+        Some(extension::FeedbackDiagnostics {
+            app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            os: Some(std::env::consts::OS.to_owned()),
+            arch: Some(std::env::consts::ARCH.to_owned()),
+            browser_family: caller.and_then(|d| d.browser_family.clone()),
+            locale: caller.and_then(|d| d.locale.clone()),
+            model_id: caller.and_then(|d| d.model_id.clone()),
+            error_code: caller.and_then(|d| d.error_code.clone()),
+            surface_context: caller.and_then(|d| d.surface_context.clone()),
+        })
+    } else {
+        None
+    };
+    let client = context.feedback.clone();
+    let cancellation = CancellationToken::new();
+    let guard = respond_or_return!(
+        responder,
+        context
+            .account_work
+            .register(cancellation.clone())
+            .map_err(agent_error)
+    );
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        let _guard = guard;
+        let operation = client.submit(surface, &request, host_diagnostics, &cancellation);
+        tokio::pin!(operation);
+        let result = tokio::select! {
+            biased;
+            result = &mut operation => result,
+            () = request_cancellation.cancelled() => { cancellation.cancel(); operation.await }
+        };
+        let response = respond_or_return!(responder, result.map_err(feedback_rpc_error));
+        responder.respond(response)
     })?;
     Ok(())
 }

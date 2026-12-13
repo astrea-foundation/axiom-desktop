@@ -1343,3 +1343,294 @@ async fn in_process_ephemeral_store_none_preserves_repaired_history_across_cance
     drop(requests);
     client.close().await;
 }
+
+#[tokio::test]
+async fn in_process_feedback_extension_merges_host_diagnostics_and_propagates_rate_limit() {
+    use axum::{
+        Json, Router,
+        extract::State,
+        http::{HeaderMap, HeaderValue, StatusCode},
+        response::{IntoResponse as _, Response},
+        routing::{delete, post},
+    };
+    use std::sync::RwLock as StdRwLock;
+
+    #[derive(Default)]
+    struct MockServerState {
+        captured: StdRwLock<Vec<Value>>,
+        rate_limit_next: AtomicBool,
+    }
+
+    async fn create_login(Json(request): Json<Value>) -> Json<Value> {
+        let origin =
+            std::env::var("AXIOM_AUTH_URL").unwrap_or_else(|_| "https://auth.axiom.stream".into());
+        Json(json!({
+            "id": "fb-auth-1",
+            "device_code": "fb-device-code-with-enough-entropy-123456",
+            "user_code": "FB-CODE",
+            "state": "fb-state-with-enough-entropy-1234567890",
+            "authorization_url": format!(
+                "{}/native/authorize?authorization_id=fb-auth-1&state=fb-state-with-enough-entropy-1234567890",
+                origin.trim_end_matches('/')
+            ),
+            "callback_uri": request["callback_uri"],
+            "expires_at": (chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339(),
+            "interval_seconds": 1
+        }))
+    }
+
+    async fn exchange_login() -> Json<Value> {
+        let expiry = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+        Json(json!({
+            "status": "complete",
+            "token_type": "bearer",
+            "access_token": "axa_engine-test-feedback-token-with-entropy-123",
+            "access_expires_at": expiry,
+            "refresh_token": "fb-refresh-token-with-enough-entropy-123456",
+            "refresh_expires_at": expiry,
+            "account": {"id": "fb-acct-1", "display_name": null, "avatar_url": null, "verified_email": null, "linked_methods": []},
+            "session": {"id": "fb-sess-1", "expires_at": expiry}
+        }))
+    }
+
+    async fn post_feedback(
+        State(state): State<Arc<MockServerState>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Response {
+        assert_eq!(
+            headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer axa_engine-test-feedback-token-with-entropy-123")
+        );
+        state.captured.write().expect("captured").push(body);
+        if state.rate_limit_next.load(AtomicOrdering::Acquire) {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"detail": {"code": "rate_limited", "retry_after_seconds": 900}})),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert("retry-after", HeaderValue::from_static("900"));
+            return resp;
+        }
+        (
+            StatusCode::ACCEPTED,
+            Json(json!({"id": "fb-queued-1", "status": "queued"})),
+        )
+            .into_response()
+    }
+
+    async fn send_rpc(writer: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, value: &Value) {
+        writer
+            .write_all(format!("{value}\n").as_bytes())
+            .await
+            .expect("write");
+        writer.flush().await.expect("flush");
+    }
+
+    async fn recv_rpc(
+        lines: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+        id: i64,
+    ) -> Value {
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+                .await
+                .expect("timeout")
+                .expect("read")
+                .expect("eof");
+            let val: Value = serde_json::from_str(&line).expect("json");
+            if val.get("id").and_then(Value::as_i64) == Some(id) {
+                return val;
+            }
+        }
+    }
+
+    let server_state = Arc::new(MockServerState::default());
+    let router = Router::new()
+        .route("/api/v1/auth/native/authorizations", post(create_login))
+        .route("/api/v1/auth/native/exchange", post(exchange_login))
+        .route(
+            "/api/v1/auth/session",
+            delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route("/api/v1/feedback", post(post_feedback))
+        .with_state(Arc::clone(&server_state));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("serve");
+    });
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths =
+        crate::paths::AxiomPaths::from_roots(dir.path().join("config"), dir.path().join("data"));
+    let auth = AuthManager::new_ephemeral_test(&origin, Duration::from_secs(2), &paths)
+        .expect("ephemeral auth");
+    auth.start_native_login(None)
+        .await
+        .expect("start login")
+        .complete(CancellationToken::new())
+        .await
+        .expect("complete login");
+
+    let provider = Arc::new(MockProvider::with_steps(
+        vec![fixture_model("model-a")],
+        vec![],
+    ));
+    let engine = Arc::new(AgentEngine::new(
+        provider,
+        Arc::new(ToolRegistry::new()),
+        "model-a",
+        8,
+    ));
+    let config = Config {
+        base_url: origin,
+        model: "model-a".into(),
+        ..Config::default()
+    };
+    let (client_to_server, server_read) = tokio::io::duplex(128 * 1024);
+    let (server_write, server_to_client) = tokio::io::duplex(128 * 1024);
+    let (_, mut writer) = tokio::io::split(client_to_server);
+    let (reader, _) = tokio::io::split(server_to_client);
+    let server = tokio::spawn(async move {
+        serve_streams(
+            engine,
+            config,
+            Some(fixture_store(dir.path())),
+            auth,
+            FrontendKind::DesktopChat,
+            server_read,
+            server_write,
+        )
+        .await
+    });
+    let mut lines = BufReader::new(reader).lines();
+
+    send_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "_meta": {
+                        "axiom": {
+                            "protocolVersion": "0.2",
+                            "features": { "desktopChat": 1, "account": 2, "feedback": 1 }
+                        }
+                    }
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(recv_rpc(&mut lines, 1).await.get("result").is_some());
+
+    // Submit with includeDiagnostics: true merges host app_version/os/arch and desktop surface.
+    send_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "_axiom/feedback/submit",
+            "params": {
+                "category": "performance",
+                "title": "Slow stream",
+                "description": "Token streaming stalled for ten seconds.",
+                "includeDiagnostics": true,
+                "diagnostics": {
+                    "locale": "en",
+                    "modelId": "zai-org/GLM-4.7-TEE",
+                    "errorCode": "reply_interrupted"
+                }
+            }
+        }),
+    )
+    .await;
+    let ok_with_diag = recv_rpc(&mut lines, 2).await;
+    assert_eq!(
+        ok_with_diag["result"]["id"], "fb-queued-1",
+        "{ok_with_diag}"
+    );
+    assert_eq!(ok_with_diag["result"]["status"], "queued", "{ok_with_diag}");
+
+    // Submit with includeDiagnostics: false drops diagnostics even if caller provided any.
+    send_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "_axiom/feedback/submit",
+            "params": {
+                "category": "other",
+                "description": "Diagnostics must not be sent when false.",
+                "includeDiagnostics": false,
+                "diagnostics": { "modelId": "should-never-appear" }
+            }
+        }),
+    )
+    .await;
+    let ok_without_diag = recv_rpc(&mut lines, 3).await;
+    assert_eq!(
+        ok_without_diag["result"]["id"], "fb-queued-1",
+        "{ok_without_diag}"
+    );
+
+    // 429 from API propagates structured retryAfterSeconds in JSON-RPC error data.
+    server_state
+        .rate_limit_next
+        .store(true, AtomicOrdering::Release);
+    send_rpc(
+        &mut writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "_axiom/feedback/submit",
+            "params": {
+                "category": "bug",
+                "description": "Fourth submission hits durable rate limit."
+            }
+        }),
+    )
+    .await;
+    let limited = recv_rpc(&mut lines, 4).await;
+    assert_eq!(limited["error"]["code"], -32029, "{limited}");
+    assert_eq!(
+        limited["error"]["data"]["code"], "rate_limited",
+        "{limited}"
+    );
+    assert_eq!(
+        limited["error"]["data"]["retryAfterSeconds"], 900,
+        "{limited}"
+    );
+
+    drop(writer);
+    let server_res = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("server join timeout")
+        .expect("server task");
+    assert!(server_res.is_ok(), "serve_streams failed: {server_res:?}");
+    mock_server.abort();
+
+    let captured = server_state.captured.read().expect("captured");
+    assert_eq!(captured.len(), 3);
+    assert_eq!(captured[0]["surface"], "desktop");
+    assert_eq!(captured[0]["include_diagnostics"], true);
+    assert!(captured[0]["diagnostics"]["app_version"].as_str().is_some());
+    assert!(captured[0]["diagnostics"]["os"].as_str().is_some());
+    assert!(captured[0]["diagnostics"]["arch"].as_str().is_some());
+    assert_eq!(
+        captured[0]["diagnostics"]["model_id"],
+        "zai-org/GLM-4.7-TEE"
+    );
+    assert_eq!(
+        captured[0]["diagnostics"]["error_code"],
+        "reply_interrupted"
+    );
+    assert_eq!(captured[1]["include_diagnostics"], false);
+    assert!(captured[1].get("diagnostics").is_none());
+}

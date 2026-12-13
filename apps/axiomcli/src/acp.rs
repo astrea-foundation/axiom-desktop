@@ -43,6 +43,7 @@ use crate::{
     auth::{AuthManager, LoginMethod, ValidationStatus, VersionedValidationStatus},
     billing::BillingClient,
     config::Config,
+    feedback::{FeedbackClient, FeedbackError},
     paths::FrontendKind,
     policy::{ApprovalChoice, ApprovalHandler, ApprovalRequest, ApprovalResponse},
     session::{SessionStore, model_for_resume, permission_for_resume, thinking_for_resume},
@@ -1763,6 +1764,7 @@ enum ExtensionFeature {
     VideoGeneration = 1 << 32,
     VideoResources = 1 << 33,
     Composer = 1 << 34,
+    Feedback = 1 << 35,
 }
 
 struct ExtensionState {
@@ -1929,6 +1931,9 @@ impl ExtensionState {
         }
         if features.composer >= 1 {
             mask |= ExtensionFeature::Composer as u64;
+        }
+        if features.feedback >= 1 {
+            mask |= ExtensionFeature::Feedback as u64;
         }
         self.enabled_features.store(mask, Ordering::Release);
     }

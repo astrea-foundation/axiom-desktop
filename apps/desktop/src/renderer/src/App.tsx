@@ -12,6 +12,11 @@ import { ChatView } from "./components/ChatView";
 import { BackToChatButton, ComposerModeView, type MediaKind } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
+import {
+  FeedbackDialog,
+  type FeedbackCategory,
+  type FeedbackDiagnosticEntry,
+} from "./components/FeedbackDialog";
 import { FreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
@@ -97,6 +102,12 @@ export function App() {
   const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | "proxy" | null>(null);
   const accountScreenOpen = accountScreen !== null;
   const accountScreenReturnFocus = useRef<HTMLElement | null>(null);
+  const [feedbackDialog, setFeedbackDialog] = useState<{
+    category?: FeedbackCategory;
+    errorCode?: string;
+    modelId?: string;
+  } | null>(null);
+  const feedbackReturnFocus = useRef<HTMLElement | null>(null);
   // Composer mode takes the whole window: the sidebar slides away and the chat underneath keeps its place.
   const [composerMode, setComposerMode] = useState(false);
   const [composerMounted, setComposerMounted] = useState(false);
@@ -611,6 +622,10 @@ export function App() {
             accountScreenReturnFocus.current = trigger;
             setAccountScreen("balance");
           }}
+          onOpenFeedback={accountView.kind === "valid" ? (trigger) => {
+            feedbackReturnFocus.current = trigger;
+            setFeedbackDialog({ category: "bug" });
+          } : undefined}
         />
       </div>
 
@@ -782,6 +797,14 @@ export function App() {
                 securityScope={agentAccountScope}
                 securityRefreshDisabledReason={!agentState.connected ? "Reconnect to refresh verification" : requiresSignIn ? "Sign in to refresh verification" : undefined}
                 onAcceptOutdatedTee={() => conversations.acceptOutdatedTee(modelId)}
+                onReportProblem={accountView.kind === "valid" ? (ctx) => {
+                  feedbackReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                  setFeedbackDialog({
+                    category: "broken_feature",
+                    errorCode: ctx.errorCode,
+                    modelId: ctx.modelId ?? (modelId || models[0]?.id || undefined),
+                  });
+                } : undefined}
               />
             ) : !accountPreparing && surface === "thread" ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-[13px] text-[var(--color-text-tertiary)]">
@@ -865,6 +888,54 @@ export function App() {
           }}
         />
       ) : null}
+      {feedbackDialog ? (() => {
+        const diagnosticsPreview: FeedbackDiagnosticEntry[] = [
+          { label: t("feedback.field.runtime"), value: "Astrea Desktop (version, OS, arch)" },
+          { label: t("language.label"), value: locale },
+          ...(feedbackDialog.modelId ? [{ label: t("privacy.fact.model"), value: feedbackDialog.modelId }] : []),
+          ...(feedbackDialog.errorCode ? [{ label: t("feedback.field.errorCode"), value: feedbackDialog.errorCode }] : []),
+        ];
+        return (
+          <FeedbackDialog
+            initialCategory={feedbackDialog.category}
+            diagnosticsPreview={diagnosticsPreview}
+            onCancel={() => {
+              setFeedbackDialog(null);
+              requestAnimationFrame(() => {
+                const opener = feedbackReturnFocus.current;
+                feedbackReturnFocus.current = null;
+                if (opener?.isConnected && !opener.closest("[inert]")) {
+                  opener.focus({ preventScroll: true });
+                } else {
+                  document.querySelector<HTMLTextAreaElement>("[data-chat-input]")?.focus({ preventScroll: true });
+                }
+              });
+            }}
+            onSubmit={async (payload) => {
+              const submit = window.axiomDesktop?.agent.submitFeedback;
+              if (!submit) {
+                return { ok: false, code: "unavailable" };
+              }
+              return submit({
+                category: payload.category,
+                ...(payload.title ? { title: payload.title } : {}),
+                description: payload.description,
+                includeDiagnostics: payload.includeDiagnostics,
+                ...(payload.includeDiagnostics
+                  ? {
+                      diagnostics: {
+                        locale,
+                        ...(feedbackDialog.modelId ? { modelId: feedbackDialog.modelId } : {}),
+                        ...(feedbackDialog.errorCode ? { errorCode: feedbackDialog.errorCode } : {}),
+                        surfaceContext: surface,
+                      },
+                    }
+                  : {}),
+              });
+            }}
+          />
+        );
+      })() : null}
       {accountScreen === "settings" ? (
         <SettingsSheet
           initialCategory={settingsCategory}

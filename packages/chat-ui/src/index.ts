@@ -42,6 +42,7 @@ export * from "./SidebarContextMenu";
 export * from "./AccountMenu";
 export * from "./RenameDialog";
 export * from "./DeleteConfirmationDialog";
+export * from "./FeedbackDialog";
 export * from "./AgentModeControl";
 export * from "./AgentSettingsDialog";
 export * from "./UsagePanel";
