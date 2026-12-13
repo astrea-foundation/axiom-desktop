@@ -6250,7 +6250,11 @@ mod engine_tests {
                 if efforts.len() > 1 {
                     assert_eq!(
                         levels,
-                        efforts.iter().copied().map(thinking_level).collect::<Vec<_>>()
+                        efforts
+                            .iter()
+                            .copied()
+                            .map(thinking_level)
+                            .collect::<Vec<_>>()
                     );
                     assert!(!levels.contains(&ThinkingLevel::Enabled));
                     assert!(!levels.contains(&ThinkingLevel::Disabled));

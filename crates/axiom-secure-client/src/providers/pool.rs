@@ -255,6 +255,10 @@ impl SecureProvider for PoolProvider {
                     .map_or(0, |offering| offering.maximum_charge_microusd),
             )
         })
+        .and_then(|client| match self.config.client_kind {
+            Some(kind) => client.with_client_kind(kind.as_header_value()),
+            None => Ok(client),
+        })
         .map_err(|_| SecureClientError::configuration("invalid pool client configuration"))?;
         let client = Arc::new(client);
         let worker = client

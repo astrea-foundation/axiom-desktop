@@ -6,11 +6,16 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use reqwest::{Client, Response, redirect::Policy};
+use reqwest::{
+    Client, Response,
+    header::{HeaderMap, HeaderName, HeaderValue},
+    redirect::Policy,
+};
 use url::Url;
 
 use crate::{
-    EndpointPolicy, Result, SecureClientConfig, SecureClientError, config::is_public_address,
+    EndpointPolicy, NativeClientKind, Result, SecureClientConfig, SecureClientError,
+    config::is_public_address,
 };
 
 fn loopback_https(url: &Url) -> bool {
@@ -56,6 +61,7 @@ pub(crate) struct RelayTransport {
     origin: url::Origin,
     policy: EndpointPolicy,
     ca: Option<Vec<u8>>,
+    client_kind: Option<NativeClientKind>,
     resolved_at: Instant,
     http: Client,
 }
@@ -75,15 +81,18 @@ pub(crate) async fn relay_client(config: &SecureClientConfig, url: &Url) -> Resu
         && cached.origin == origin
         && cached.policy == policy
         && cached.ca == ca
+        && cached.client_kind == config.client_kind
         && cached.resolved_at.elapsed() < Duration::from_secs(300)
     {
         return Ok(cached.http.clone());
     }
-    let http = pinned_client_inner(url, &policy, None, false, ca.as_deref()).await?;
+    let http =
+        pinned_client_inner(url, &policy, None, false, ca.as_deref(), config.client_kind).await?;
     *transport = Some(RelayTransport {
         origin,
         policy,
         ca,
+        client_kind: config.client_kind,
         resolved_at: Instant::now(),
         http: http.clone(),
     });
@@ -96,7 +105,7 @@ pub(crate) async fn pinned_client(
     timeout: impl Into<Option<Duration>>,
     expose_tls_info: bool,
 ) -> Result<Client> {
-    pinned_client_inner(url, endpoint_policy, timeout, expose_tls_info, None).await
+    pinned_client_inner(url, endpoint_policy, timeout, expose_tls_info, None, None).await
 }
 
 async fn pinned_client_inner(
@@ -105,6 +114,7 @@ async fn pinned_client_inner(
     timeout: impl Into<Option<Duration>>,
     expose_tls_info: bool,
     ca_pem: Option<&[u8]>,
+    client_kind: Option<NativeClientKind>,
 ) -> Result<Client> {
     let host = url
         .host_str()
@@ -155,6 +165,14 @@ async fn pinned_client_inner(
             reqwest::Certificate::from_pem(pem)
                 .map_err(|_| SecureClientError::configuration("invalid local relay CA"))?,
         );
+    }
+    if let Some(kind) = client_kind {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-axiom-client-kind"),
+            HeaderValue::from_static(kind.as_header_value()),
+        );
+        builder = builder.default_headers(headers);
     }
     builder
         .tls_info(expose_tls_info)
@@ -306,5 +324,68 @@ mod tests {
             assert_eq!(response.text().await.unwrap(), "ok");
         }
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_kind_header_is_sent_on_relay_client_only() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut config = crate::SecureClientConfig::new("https://relay.example").unwrap();
+        config.relay_base_url = url::Url::parse(&origin).unwrap();
+        config.endpoint_policy.reject_local_addresses = false;
+        config.client_kind = Some(crate::NativeClientKind::Desktop);
+
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                let mut found_kind = None;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, val)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("x-axiom-client-kind")
+                    {
+                        found_kind = Some(val.trim().to_owned());
+                    }
+                }
+                seen.push(found_kind);
+                reader
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await
+                    .unwrap();
+            }
+            seen
+        });
+
+        let relay_url = config.relay_base_url.join("/v1/models").unwrap();
+        let resp = relay_client(&config, &relay_url)
+            .await
+            .unwrap()
+            .get(relay_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "ok");
+
+        let provider_url = config.relay_base_url.join("/worker").unwrap();
+        let resp = super::pinned_client(&provider_url, &config.endpoint_policy, None, false)
+            .await
+            .unwrap()
+            .get(provider_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "ok");
+
+        let headers = server.await.unwrap();
+        assert_eq!(headers, vec![Some("desktop".to_owned()), None]);
     }
 }

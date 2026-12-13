@@ -669,6 +669,7 @@ fn media_model_info(direct: &DirectConfig, model_id: &str, label: &str) -> Model
 fn build_direct_client(
     cfg: &DirectConfig,
     credential: &ApiCredential,
+    client_kind: Option<crate::NativeClientKind>,
 ) -> Result<Arc<DirectClient>> {
     let client = if cfg.account.is_some() {
         DirectClient::new_account(
@@ -680,6 +681,12 @@ fn build_direct_client(
     };
     let client =
         client.map_err(|_| SecureClientError::configuration("invalid direct installation"))?;
+    let client = match client_kind {
+        Some(kind) => client
+            .with_account_client_kind(kind.as_header_value())
+            .map_err(|_| SecureClientError::configuration("invalid direct client kind"))?,
+        None => client,
+    };
     Ok(Arc::new(match &credential.pool_source {
         Some(source) => client.with_account_credential_source(Arc::clone(source)),
         None => client,
@@ -689,15 +696,17 @@ fn build_direct_client(
 pub(crate) fn provider(
     shared: Option<Arc<crate::SharedDirectConfig>>,
     credential: &Arc<ApiCredential>,
+    client_kind: Option<crate::NativeClientKind>,
 ) -> Result<Option<Arc<dyn SecureProvider>>> {
     let Some(shared) = shared else {
         return Ok(None);
     };
     let initial_cfg = shared.current()?;
-    let client = build_direct_client(&initial_cfg, credential)?;
+    let client = build_direct_client(&initial_cfg, credential, client_kind)?;
     Ok(Some(Arc::new(DirectProvider {
         shared,
         credential: Arc::clone(credential),
+        client_kind,
         active: Arc::new(tokio::sync::RwLock::new((initial_cfg, client))),
         warm_started: std::sync::atomic::AtomicBool::new(false),
         warm_cancel: CancellationToken::new(),
@@ -707,6 +716,7 @@ pub(crate) fn provider(
 struct DirectProvider {
     shared: Arc<crate::SharedDirectConfig>,
     credential: Arc<ApiCredential>,
+    client_kind: Option<crate::NativeClientKind>,
     active: Arc<tokio::sync::RwLock<(DirectConfig, Arc<DirectClient>)>>,
     warm_started: std::sync::atomic::AtomicBool,
     warm_cancel: CancellationToken,
@@ -727,7 +737,7 @@ impl DirectProvider {
         }
         let mut guard = self.active.write().await;
         if guard.0 != cfg {
-            let client = build_direct_client(&cfg, &self.credential)?;
+            let client = build_direct_client(&cfg, &self.credential, self.client_kind)?;
             *guard = (cfg.clone(), Arc::clone(&client));
             return Ok((cfg, client));
         }
@@ -752,6 +762,7 @@ impl DirectProvider {
         let weak_active = Arc::downgrade(&self.active);
         let weak_shared = Arc::downgrade(&self.shared);
         let credential = Arc::clone(&self.credential);
+        let client_kind = self.client_kind;
         let cancel = self.warm_cancel.clone();
         runtime.spawn(async move {
             loop {
@@ -774,7 +785,7 @@ impl DirectProvider {
                         let mut guard = active.write().await;
                         if guard.0 == cfg {
                             Some(Arc::clone(&guard.1))
-                        } else if let Ok(fresh) = build_direct_client(&cfg, &credential) {
+                        } else if let Ok(fresh) = build_direct_client(&cfg, &credential, client_kind) {
                             *guard = (cfg, Arc::clone(&fresh));
                             Some(fresh)
                         } else {
@@ -2707,9 +2718,13 @@ mod tests {
 
     fn make_provider(config: &SecureClientConfig) -> Arc<dyn SecureProvider> {
         let shared = config.build_shared_direct_config().unwrap();
-        provider(shared, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap()
+        provider(
+            shared,
+            &Arc::new(ApiCredential::new("synthetic")),
+            config.client_kind,
+        )
+        .unwrap()
+        .unwrap()
     }
 
     #[test]
@@ -2910,6 +2925,7 @@ mod tests {
         let direct = DirectProvider {
             shared,
             credential: Arc::new(ApiCredential::new("synthetic")),
+            client_kind: None,
             active: Arc::new(tokio::sync::RwLock::new((
                 initial_cfg.clone(),
                 Arc::new(DirectClient::new(initial_cfg).unwrap()),

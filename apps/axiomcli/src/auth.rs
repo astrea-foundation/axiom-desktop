@@ -687,6 +687,7 @@ pub struct AuthManager {
     api_base_url: Url,
     auth_base_url: Url,
     launch_browser: bool,
+    client_kind: Option<axiom_secure_client::NativeClientKind>,
 }
 
 impl std::fmt::Debug for AuthManager {
@@ -967,7 +968,20 @@ impl AuthManager {
             api_base_url,
             auth_base_url,
             launch_browser: true,
+            client_kind: None,
         }
+    }
+
+    /// Identify whether this native session belongs to Desktop or CLI.
+    #[must_use]
+    pub fn with_client_kind(mut self, client_kind: axiom_secure_client::NativeClientKind) -> Self {
+        self.client_kind = Some(client_kind);
+        self
+    }
+
+    #[must_use]
+    pub const fn client_kind(&self) -> Option<axiom_secure_client::NativeClientKind> {
+        self.client_kind
     }
 
     /// Let a desktop frontend open the validated URL using its own OS session.
@@ -1415,7 +1429,7 @@ impl AuthManager {
             load_or_create_client_id(&client_id_path).map_err(|error| error.to_string())
         })
         .await?;
-        let response = self
+        let mut request = self
             .client
             .post(self.endpoint("/api/v1/auth/native/authorizations"))
             .json(&CreateAuthorizationRequest {
@@ -1424,15 +1438,16 @@ impl AuthManager {
                 client_id: client_id.clone(),
                 client_name: client_name(&client_id),
                 method_hint,
-            })
-            .send()
-            .await
-            .map_err(|error| {
-                // Keep transport causes (including TLS errors) visible across ACP,
-                // without reflecting request URLs into Desktop's error banner.
-                let error = anyhow::Error::new(error.without_url());
-                AxiomError::Provider(format!("could not start login: {error:#}"))
-            })?;
+            });
+        if let Some(kind) = self.client_kind {
+            request = request.header("X-Axiom-Client-Kind", kind.as_header_value());
+        }
+        let response = request.send().await.map_err(|error| {
+            // Keep transport causes (including TLS errors) visible across ACP,
+            // without reflecting request URLs into Desktop's error banner.
+            let error = anyhow::Error::new(error.without_url());
+            AxiomError::Provider(format!("could not start login: {error:#}"))
+        })?;
         if !response.status().is_success() {
             return Err(AxiomError::Provider(format!(
                 "Axiom rejected the login request with HTTP {}",
@@ -3392,6 +3407,7 @@ mod tests {
     pub(super) struct MockState {
         challenge: Mutex<Option<String>>,
         method_hint: Mutex<Option<String>>,
+        client_kind_header: Mutex<Option<String>>,
         auth_origin: Mutex<String>,
         approved: AtomicBool,
         exchange_attempts: Mutex<Vec<Option<String>>>,
@@ -3446,12 +3462,20 @@ mod tests {
 
     async fn create_authorization(
         State(state): State<Arc<MockState>>,
+        headers: axum::http::HeaderMap,
         Json(body): Json<Value>,
     ) -> Json<Value> {
         *state.challenge.lock().expect("challenge lock") =
             body["code_challenge"].as_str().map(str::to_owned);
         *state.method_hint.lock().expect("method lock") =
             body["method_hint"].as_str().map(str::to_owned);
+        *state
+            .client_kind_header
+            .lock()
+            .expect("client_kind_header lock") = headers
+            .get("x-axiom-client-kind")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let callback = body["callback_uri"].as_str().expect("callback");
         let authorization_url = format!(
             "{}/native/authorize?authorization_id=authorization-123&state=state-with-enough-entropy-123456789012345",
@@ -3687,6 +3711,7 @@ mod tests {
         let state = Arc::new(MockState {
             challenge: Mutex::new(None),
             method_hint: Mutex::new(None),
+            client_kind_header: Mutex::new(None),
             auth_origin: Mutex::new(String::new()),
             approved: AtomicBool::new(false),
             exchange_attempts: Mutex::new(Vec::new()),
@@ -5522,6 +5547,22 @@ mod tests {
         let mut account: AccountProfile = serde_json::from_value(account_json()).expect("account");
         account.avatar_url = Some("file:///tmp/tracking-pixel".into());
         assert!(validate_account(&account).is_err());
+    }
+
+    #[tokio::test]
+    async fn start_native_login_attaches_client_kind_header() {
+        let (auth, state, _) = manager().await;
+        let auth = auth.with_client_kind(axiom_secure_client::NativeClientKind::Desktop);
+        let login = auth.start_native_login(None).await.unwrap();
+        drop(login);
+        assert_eq!(
+            state
+                .client_kind_header
+                .lock()
+                .expect("client_kind_header lock")
+                .as_deref(),
+            Some("desktop")
+        );
     }
     include!("auth/gift_code_tests.rs");
 }
