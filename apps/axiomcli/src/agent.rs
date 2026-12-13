@@ -138,6 +138,14 @@ fn thinking_level(effort: axiom_inference::ReasoningEffort) -> ThinkingLevel {
 /// Explicit controls for this offering. `ProviderDefault` is only a compatibility
 /// sentinel for models without controls, never a selectable preference.
 pub fn supported_thinking_levels(model: &axiom_inference::ModelInfo) -> Vec<ThinkingLevel> {
+    if model.supported_reasoning_efforts.len() > 1 {
+        return model
+            .supported_reasoning_efforts
+            .iter()
+            .copied()
+            .map(thinking_level)
+            .collect();
+    }
     if !model.supported_thinking_modes.is_empty() {
         let mut levels = Vec::new();
         for mode in &model.supported_thinking_modes {
@@ -2491,6 +2499,12 @@ impl TurnRunner for AgentEngine {
             Vec::new(),
             thinking,
         );
+        if can_disable {
+            request.thinking_mode = ThinkingMode::Disabled;
+        }
+        if let Some(effort) = effort {
+            request.reasoning_effort = effort;
+        }
         let budget = if can_disable { 1024 } else { 4096 };
         request.max_output_tokens = Some(if model.max_output_tokens > 0 {
             model.max_output_tokens.min(budget)
@@ -5278,6 +5292,9 @@ fn title_request(model: &axiom_inference::ModelInfo, first_prompt: &str) -> Infe
         thinking,
     );
     // Honor each independent capability. Some models expose both a toggle and effort.
+    if can_disable {
+        request.thinking_mode = ThinkingMode::Disabled;
+    }
     if let Some(effort) = effort {
         request.reasoning_effort = effort;
     }
@@ -5464,6 +5481,17 @@ fn inference_request_for_model_with_context(
         request.thinking_mode = match thinking {
             ThinkingLevel::Enabled => axiom_inference::ThinkingMode::Enabled,
             ThinkingLevel::Disabled => axiom_inference::ThinkingMode::Disabled,
+            ThinkingLevel::Minimal
+            | ThinkingLevel::Low
+            | ThinkingLevel::Medium
+            | ThinkingLevel::High
+            | ThinkingLevel::ExtraHigh
+                if model
+                    .supported_thinking_modes
+                    .contains(&axiom_inference::ThinkingMode::Enabled) =>
+            {
+                axiom_inference::ThinkingMode::Enabled
+            }
             _ => axiom_inference::ThinkingMode::ProviderDefault,
         };
     }
@@ -6214,19 +6242,28 @@ mod engine_tests {
                 let model = ModelInfo {
                     id: "model".into(),
                     supported_thinking_modes: modes.clone(),
-                    supported_reasoning_efforts: efforts,
+                    supported_reasoning_efforts: efforts.clone(),
                     ..ModelInfo::default()
                 };
                 let levels = supported_thinking_levels(&model);
                 assert!(!levels.contains(&ThinkingLevel::ProviderDefault));
-                assert_eq!(
-                    levels.contains(&ThinkingLevel::Enabled),
-                    modes.contains(&ThinkingMode::Enabled)
-                );
-                assert_eq!(
-                    levels.contains(&ThinkingLevel::Disabled),
-                    modes.contains(&ThinkingMode::Disabled)
-                );
+                if efforts.len() > 1 {
+                    assert_eq!(
+                        levels,
+                        efforts.iter().copied().map(thinking_level).collect::<Vec<_>>()
+                    );
+                    assert!(!levels.contains(&ThinkingLevel::Enabled));
+                    assert!(!levels.contains(&ThinkingLevel::Disabled));
+                } else {
+                    assert_eq!(
+                        levels.contains(&ThinkingLevel::Enabled),
+                        modes.contains(&ThinkingMode::Enabled)
+                    );
+                    assert_eq!(
+                        levels.contains(&ThinkingLevel::Disabled),
+                        modes.contains(&ThinkingMode::Disabled)
+                    );
+                }
                 for preferred in preferences {
                     let normalized = reconcile_model_settings(&model, preferred).thinking;
                     if levels.is_empty() {
@@ -6280,6 +6317,73 @@ mod engine_tests {
             )
             .thinking_mode,
             ThinkingMode::Enabled
+        );
+
+        let tinfoil_deepseek = ModelInfo {
+            id: "tinfoil-deepseek-v4-1-flash".into(),
+            supported_thinking_modes: vec![ThinkingMode::Enabled, ThinkingMode::Disabled],
+            supported_reasoning_efforts: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+            ..ModelInfo::default()
+        };
+        assert_eq!(
+            supported_thinking_levels(&tinfoil_deepseek),
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
+        );
+        for stale in [
+            ThinkingLevel::ProviderDefault,
+            ThinkingLevel::Enabled,
+            ThinkingLevel::Disabled,
+        ] {
+            assert_eq!(
+                reconcile_model_settings(&tinfoil_deepseek, stale).thinking,
+                ThinkingLevel::Medium
+            );
+        }
+        for (level, effort) in [
+            (ThinkingLevel::Low, ReasoningEffort::Low),
+            (ThinkingLevel::Medium, ReasoningEffort::Medium),
+            (ThinkingLevel::High, ReasoningEffort::High),
+        ] {
+            assert_eq!(
+                reconcile_model_settings(&tinfoil_deepseek, level).thinking,
+                level
+            );
+            let request = inference_request_for_model(
+                &tinfoil_deepseek,
+                tinfoil_deepseek.id.clone(),
+                vec![],
+                vec![],
+                level,
+            );
+            assert_eq!(request.thinking_mode, ThinkingMode::Enabled);
+            assert_eq!(request.reasoning_effort, effort);
+        }
+
+        let pool_model = ModelInfo {
+            id: "pool:test".into(),
+            supported_thinking_modes: vec![ThinkingMode::ProviderDefault, ThinkingMode::Enabled],
+            supported_reasoning_efforts: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+            ..ModelInfo::default()
+        };
+        assert_eq!(
+            supported_thinking_levels(&pool_model),
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
         );
     }
 

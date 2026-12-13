@@ -736,13 +736,17 @@ for (const platform of ["linux", "win32", "darwin"]) {
   test(`stale thinking preferences become an offered value and persist after sending (${platform})`, async () => {
     const { page, errors } = await openApp(platform, false, ["provider_default", "enabled", "disabled"], "provider_default");
     try {
-      const selector = page.getByTitle("Thinking level", { exact: true });
+      const selector = page.locator("[data-thinking-trigger]");
+      assert.equal(await selector.getAttribute("aria-label"), "Thinking: On");
       assert.equal(await selector.innerText(), "On");
       await selector.click();
+      const menu = page.locator("[data-composer-popover]");
+      assert.equal(await menu.getByText("Thinking", { exact: true }).isVisible(), true);
       assert.equal(await page.getByRole("menuitemradio", { name: "On", exact: true }).getAttribute("aria-checked"), "true");
       assert.equal(await page.getByRole("menuitemradio", { name: "Medium", exact: true }).count(), 0);
       assert.equal(await page.getByRole("menuitemradio", { name: "Provider default", exact: true }).count(), 0);
       await page.getByRole("menuitemradio", { name: "Off", exact: true }).click();
+      assert.equal(await selector.getAttribute("aria-label"), "Thinking: Off");
       assert.equal(await selector.innerText(), "Off");
       await page.locator("textarea[data-chat-input]").fill("Keep thinking off");
       await page.locator("textarea[data-chat-input]").press("Control+Enter");
@@ -752,6 +756,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.ok(settings.every((request: any) => request.thinkingLevel === "disabled"));
       await page.reload();
       await selector.waitFor();
+      assert.equal(await selector.getAttribute("aria-label"), "Thinking: Off");
       assert.equal(await selector.innerText(), "Off");
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
@@ -762,7 +767,8 @@ test("a loaded thread also corrects stale thinking before its next message", asy
   const { page, errors } = await openApp("linux", false, ["provider_default", "enabled"]);
   try {
     await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
-    const selector = page.getByTitle("Thinking level", { exact: true });
+    const selector = page.locator("[data-thinking-trigger]");
+    assert.equal(await selector.getAttribute("aria-label"), "Thinking: On");
     assert.equal(await selector.innerText(), "On");
     await selector.click();
     assert.equal(await page.getByRole("menuitemradio", { name: "Off", exact: true }).count(), 0);
@@ -772,6 +778,36 @@ test("a loaded thread also corrects stale thinking before its next message", asy
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "prompt"));
     const settings = await page.evaluate(() => (window as any).__deletionTest.settingsCalls);
     assert.ok(settings.some((request: any) => request.threadId === "old-thread" && request.thinkingLevel === "enabled"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("thinking effort selector shows Thinking level header and persists choice", async () => {
+  const { page, errors } = await openApp("linux", false, ["low", "medium", "high"], "medium");
+  try {
+    const selector = page.locator("[data-thinking-trigger]");
+    assert.equal(await selector.getAttribute("aria-label"), "Thinking: Medium");
+    assert.equal(await selector.innerText(), "Medium");
+    await selector.click();
+    const menu = page.locator("[data-composer-popover]");
+    assert.equal(await menu.getByText("Thinking level", { exact: true }).isVisible(), true);
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+    const triggerBox = await selector.boundingBox();
+    const menuBox = await menu.boundingBox();
+    assert.ok(triggerBox && menuBox);
+    assert.ok(menuBox.y + menuBox.height <= triggerBox.y || menuBox.y >= triggerBox.y + triggerBox.height);
+    for (const label of ["Low", "Medium", "High"]) {
+      assert.equal(await page.getByRole("menuitemradio", { name: label, exact: true }).isVisible(), true);
+    }
+    assert.equal(await page.getByRole("menuitemradio", { name: "Off", exact: true }).count(), 0);
+    await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+    assert.equal(await selector.getAttribute("aria-label"), "Thinking: High");
+    assert.equal(await selector.innerText(), "High");
+    await page.locator("textarea[data-chat-input]").fill("Use high effort");
+    await page.locator("textarea[data-chat-input]").press("Control+Enter");
+    await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "prompt"));
+    const settings = await page.evaluate(() => (window as any).__deletionTest.settingsCalls);
+    assert.ok(settings.some((request: any) => request.thinkingLevel === "high"));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
