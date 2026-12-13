@@ -247,3 +247,58 @@ for (const theme of ['light', 'dark']) {
     }
   });
 }
+
+test('Desktop previews the exact installed version and platform sent with a report', async () => {
+  const { page, errors } = await open('light', { currentVersion: '0.1.37' }, { connected: true });
+  const calls: unknown[] = [];
+  const report = 'The update notice reappears after dismissal.';
+  try {
+    await page.exposeFunction('sendTestReport', (payload: unknown, accountId: string) => {
+      calls.push({ payload, accountId });
+      return calls.length === 1
+        ? { ok: false, code: 'rate_limited', retryAfterSeconds: 120 }
+        : { ok: true, status: 'queued', id: 'test-report' };
+    });
+    await page.evaluate(() => {
+      if (!window.axiomDesktop || !('sendTestReport' in window)) throw new Error('Missing test bridge');
+      Object.assign(window.axiomDesktop.agent, { submitFeedback: window.sendTestReport });
+    });
+    const menu = page.getByRole('button', { name: 'Account menu' });
+    const openReport = async () => {
+      await menu.click();
+      await page.getByRole('menuitem', { name: 'Report a problem' }).click();
+    };
+    await openReport();
+    const dialog = page.getByRole('dialog', { name: 'Report a problem' });
+    const consent = dialog.getByRole('checkbox');
+    const send = dialog.getByRole('button', { name: 'Send report' });
+    assert.equal(await consent.isChecked(), false);
+    assert.equal(await send.isDisabled(), true);
+    await dialog.locator('textarea').fill(report);
+    await consent.check();
+    const diagnostics = { appVersion: '0.1.37', os: 'linux', arch: 'x64', locale: 'en' };
+    for (const value of Object.values(diagnostics)) await dialog.getByText(value, { exact: true }).waitFor();
+    await capture(page, 'feedback-diagnostics');
+    await send.click();
+    await dialog.getByRole('alert').getByText(/try again in 2m/i).waitFor();
+    assert.deepEqual(calls, [{
+      accountId: 'acc-1',
+      payload: { category: 'bug', description: report, includeDiagnostics: true, diagnostics },
+    }]);
+    await consent.uncheck();
+    await send.click();
+    await page.getByText('Report received', { exact: true }).waitFor();
+    assert.deepEqual(calls[1], {
+      accountId: 'acc-1',
+      payload: { category: 'bug', description: report, includeDiagnostics: false },
+    });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await openReport();
+    assert.equal(await consent.isChecked(), false);
+    assert.equal(await dialog.locator('textarea').inputValue(), '');
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
