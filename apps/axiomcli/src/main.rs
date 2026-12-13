@@ -350,7 +350,11 @@ async fn main() -> anyhow::Result<()> {
                 .await
         }
     }
-    .context("failed to initialize Axiom authentication")?;
+    .context("failed to initialize Axiom authentication")?
+    .with_client_kind(match frontend {
+        FrontendKind::DesktopChat => axiom_secure_client::NativeClientKind::Desktop,
+        FrontendKind::Cli => axiom_secure_client::NativeClientKind::Cli,
+    });
     let account_store_router = SessionStoreRouter::new(paths.clone(), frontend);
     if cfg!(debug_assertions) && std::env::var_os("AXIOMCLI_TEST_RUNNER").is_some() {
         #[cfg(debug_assertions)]

@@ -541,6 +541,15 @@ impl DirectClient {
         self
     }
 
+    /// Attach a bounded native client surface header to control-plane requests.
+    pub fn with_account_client_kind(mut self, client_kind: impl Into<String>) -> Result<Self> {
+        let kind = client_kind.into();
+        if let Some(account) = self.account.take() {
+            self.account = Some(account.with_client_kind(kind)?);
+        }
+        Ok(self)
+    }
+
     fn construct(config: DirectConfig, account: Option<crate::PoolClient>) -> Result<Self> {
         Self::validate_config(&config)?;
         Ok(Self {

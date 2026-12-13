@@ -298,6 +298,7 @@ pub struct PoolClient {
     origin: String,
     issuer_key: ed25519_dalek::VerifyingKey,
     credential: PoolCredential,
+    client_kind: Option<String>,
     key: p256::ecdsa::SigningKey,
     verifier: attestation::VerifierConfig,
     minimum_sequence: Arc<AtomicU64>,
@@ -419,12 +420,23 @@ impl PoolClient {
             origin,
             issuer_key: public,
             credential: PoolCredential::Fixed(credential),
+            client_kind: None,
             key,
             minimum_sequence: Arc::new(AtomicU64::new(verifier.minimum_policy_sequence)),
             verifier,
             fixture,
             maximum_charge_microusd: 0,
         })
+    }
+
+    pub fn with_client_kind(mut self, client_kind: impl Into<String>) -> Result<Self> {
+        let kind = client_kind.into();
+        ensure!(
+            matches!(kind.as_str(), "desktop" | "cli"),
+            "invalid native client kind"
+        );
+        self.client_kind = Some(kind);
+        Ok(self)
     }
 
     /// Native financial policy. The renderer and the worker cannot raise it.
@@ -444,11 +456,14 @@ impl PoolClient {
         cancel: &CancellationToken,
     ) -> Result<Value> {
         let bearer = self.credential.current(cancel).await?;
-        let request = self
+        let mut request = self
             .http
             .post(format!("{}/api/v1/pool/{route}", self.origin))
             .bearer_auth(bearer.expose_secret())
             .json(&body);
+        if let Some(kind) = &self.client_kind {
+            request = request.header("X-Axiom-Client-Kind", kind);
+        }
         let response = tokio::select! {
             _ = cancel.cancelled() => anyhow::bail!("cancelled"),
             response = request.send() => response?,
@@ -903,7 +918,10 @@ mod tests {
             assert_eq!(limit.kind, expected);
             assert_eq!(limit.retry_at, None);
             let text = err.to_string();
-            assert!(text.contains(expected_fragment), "unexpected message: {text}");
+            assert!(
+                text.contains(expected_fragment),
+                "unexpected message: {text}"
+            );
             assert!(!text.contains("per 24 hours"));
             assert!(!text.contains("untrusted"));
         }
@@ -1037,6 +1055,45 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn with_client_kind_accepts_only_desktop_or_cli() {
+        let issuer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let issuer_key = hex::encode(issuer.verifying_key().as_bytes());
+        let verifier: attestation::VerifierConfig = serde_json::from_value(json!({
+            "binary": "/not-installed", "binary_sha256": "11".repeat(32),
+            "publisher_key": "22".repeat(32), "minimum_policy_sequence": 1
+        }))
+        .unwrap();
+        let make = || {
+            PoolClient::new(
+                "https://api.example".into(),
+                &issuer_key,
+                SecretString::new("test-only".into()),
+                verifier.clone(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            make()
+                .with_client_kind("desktop")
+                .unwrap()
+                .client_kind
+                .as_deref(),
+            Some("desktop")
+        );
+        assert_eq!(
+            make()
+                .with_client_kind("cli")
+                .unwrap()
+                .client_kind
+                .as_deref(),
+            Some("cli")
+        );
+        for invalid in ["", "web", "api_key", "DESKTOP"] {
+            assert!(make().with_client_kind(invalid).is_err(), "{invalid}");
         }
     }
 }

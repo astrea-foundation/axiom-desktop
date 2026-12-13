@@ -336,6 +336,7 @@ impl SecureAxiomProvider {
         let mut config = SecureClientConfig::new(relay_base_url)
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
         let paths = AxiomPaths::discover()?;
+        config.client_kind = auth.client_kind();
         config.request_timeout = timeout;
         config.trust_policy_cache_path = Some(paths.trust_policy_cache_path());
         config.direct_config_cache_path = Some(paths.direct_config_cache_path());

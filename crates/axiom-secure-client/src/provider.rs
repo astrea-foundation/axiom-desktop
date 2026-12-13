@@ -186,7 +186,8 @@ impl ProviderRegistry {
                 config.clone(),
                 Arc::clone(&credential),
             )) as Arc<dyn SecureProvider>;
-            let direct = crate::providers::direct::provider(shared_direct, &credential)?;
+            let direct =
+                crate::providers::direct::provider(shared_direct, &credential, config.client_kind)?;
             let pool = Arc::new(crate::providers::pool::PoolProvider::new(
                 config, credential,
             )) as Arc<dyn SecureProvider>;
@@ -216,7 +217,7 @@ impl ProviderRegistry {
                     config, credential,
                 )) as Arc<dyn SecureProvider>);
             } else if let Some(direct) =
-                crate::providers::direct::provider(shared_direct, &credential)?
+                crate::providers::direct::provider(shared_direct, &credential, config.client_kind)?
             {
                 providers.push(direct);
             }
