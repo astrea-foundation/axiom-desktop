@@ -400,7 +400,7 @@ export function App() {
     }
     : undefined;
   const openPlansFromLimit = openBillingFromLimit("balance");
-  const { limitNotice, activeLimitId, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
+  const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
     composerMode,
     session: surface === "thread" ? activeSession : null,
     error: !errorNotice ? null : errorNotice.source === "ui"
@@ -735,7 +735,7 @@ export function App() {
                 activeLimitId={activeLimitId}
                 onUpgrade={openPlansFromLimit}
                 agentControl={agentControlWithMcp}
-                queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
+                queue={<MessageQueue coveredLimitKind={coveredLimitKind} messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
                   onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)}

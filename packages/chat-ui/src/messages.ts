@@ -385,6 +385,7 @@ const messages = {
   "queue.paused": { en: "Queue paused", ja: "送信待ちを一時停止中" },
   "queue.resume": { en: "Resume", ja: "再開" },
   "queue.queued": { en: "Queued messages", ja: "送信待ちのメッセージ" },
+  "queue.unconfirmed": { en: "Delivery unconfirmed. Your message is still queued. Check the thread before retrying.", ja: "送信を確認できなかったため、メッセージは送信待ちです。再送する前にスレッドを確認してください。" },
   "queue.statusPaused": { en: "Paused", ja: "一時停止中" },
   "queue.statusAfter": { en: "Sends after the current reply", ja: "現在の応答のあとに送信されます" },
   "queue.webOn": { en: "Web on", ja: "ウェブ検索オン" },

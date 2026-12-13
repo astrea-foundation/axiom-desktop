@@ -116,5 +116,8 @@ export function useFreeLimitNotice({ composerMode, session, error, onSeePlans, o
 
   const limitNotice = limit ? <FreeLimitNotice limit={limit} variant={composerMode ? "banner" : "composer"}
     onSeePlans={onSeePlans} onTopUp={onTopUp} onDismiss={dismiss} /> : undefined;
-  return { limitNotice, activeLimitId, isLimitError: !!errorLimit, setMediaLimit, resetLimits };
+  // Even after dismissal the transcript keeps the reason. The outbox only
+  // needs to explain delivery status for that same limit.
+  const coveredLimitKind = limit?.kind ?? timeline?.limit.kind;
+  return { limitNotice, activeLimitId, coveredLimitKind, isLimitError: !!errorLimit, setMediaLimit, resetLimits };
 }

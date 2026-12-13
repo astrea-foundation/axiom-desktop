@@ -7,6 +7,7 @@ import { parseFreeTierLimitError, timelineFreeTierLimit } from "@axiom/chat-core
 import { chatTranslator } from "@axiom/chat-ui/messages";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
 import { FreeLimitNotice } from "../src/renderer/src/components/FreeLimitNotice";
+import { MessageQueue } from "../src/renderer/src/components/MessageQueue";
 import { TimelineView } from "../src/renderer/src/components/TimelineView";
 import { toolFailureReason } from "../src/renderer/src/components/toolPresentation";
 
@@ -191,4 +192,23 @@ test("TimelineView keeps past limit reasons without duplicating the active notic
     locations: [],
   };
   assert.equal(toolFailureReason(videoTool), "Free video limit reached");
+});
+
+test("the queue keeps delivery guidance without repeating a limit already shown in chat", () => {
+  const rejection = "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue.";
+  const render = (error: string, coveredLimitKind?: "lifetime_image" | "lifetime_video") => renderToStaticMarkup(
+    createElement(MessageQueue, {
+      messages: [{ id: "q1", threadId: "t1", text: "Draw a cabin", webEnabled: false, agentRevision: 0, status: "queued", error }],
+      paused: true, canSend: true, coveredLimitKind, onSendNow: () => {}, onRemove: () => {},
+    }),
+  );
+  const queued = rejection + " Not confirmed. Your message is still queued; check the thread before retrying.";
+  const html = render(queued, "lifetime_image");
+  assert.doesNotMatch(html, /Free plan limit|Upgrade your plan/);
+  assert.match(html, /Your message is still queued/);
+  assert.match(html, /Check the thread before retrying/);
+  assert.match(html, /Send now/);
+  assert.match(render(queued), /Free plan limit reached/);
+  assert.match(render(queued, "lifetime_video"), /Free plan limit reached/);
+  assert.match(render("Connection interrupted", "lifetime_image"), /Connection interrupted/);
 });

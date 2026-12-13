@@ -1,15 +1,28 @@
 /** @jsxRuntime automatic */
 import { ArrowUp, LoaderCircle, X } from "lucide-react";
 import type { QueuedMessage } from "@axiom/chat-core/messageQueue";
+import { parseFreeTierLimitError, type FreeTierLimitKind } from "@axiom/chat-core/replyErrors";
 import { useChatLocale } from "./ChatLocale";
 import { AttachmentCards } from "./Attachments";
 
-export function MessageQueue({ messages, paused, canSend, onSendNow, onRemove, onResume }: {
+export function MessageQueue({ messages, paused, canSend, coveredLimitKind, onSendNow, onRemove, onResume }: {
   messages: QueuedMessage[]; paused: boolean; canSend: boolean;
+  coveredLimitKind?: FreeTierLimitKind;
   onSendNow: (id: string) => void; onRemove: (id: string) => void; onResume?: () => void;
 }) {
   const { t } = useChatLocale();
   if (!messages.length) return null;
+  function status(message: QueuedMessage) {
+    if (message.error) {
+      if (coveredLimitKind && !message.preparing && parseFreeTierLimitError(message.error)?.kind === coveredLimitKind) {
+        return t("queue.unconfirmed");
+      }
+      return message.error;
+    }
+    if (message.status === "stopping") return t("timeline.stopping");
+    if (message.status === "sending") return t("message.sendingText");
+    return t(paused ? "queue.statusPaused" : "queue.statusAfter");
+  }
   return <section aria-label={t("queue.label")} className="mb-2 max-h-48 overflow-y-auto rounded-xl bg-[var(--wash-chip)] px-3 py-2 text-[12px]">
     <div className="mb-1 flex items-center gap-2 text-[var(--color-text-tertiary)]">
       <span>{t(paused ? "queue.paused" : "queue.queued")}</span>
@@ -22,7 +35,7 @@ export function MessageQueue({ messages, paused, canSend, onSendNow, onRemove, o
       <div className="min-w-0 flex-1">
         <p className="line-clamp-2 whitespace-pre-wrap break-words text-[var(--color-text-secondary)]">{message.text}</p>
         <AttachmentCards files={message.attachments ?? []} compact />
-        <p className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-[var(--color-text-tertiary)]"><span>{message.error ?? (message.status === "stopping" ? t("timeline.stopping") : message.status === "sending" ? t("message.sendingText") : paused ? t("queue.statusPaused") : t("queue.statusAfter"))}</span>{message.webEnabled ? <span>{t("queue.webOn")}</span> : null}</p>
+        <p className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-[var(--color-text-tertiary)]"><span>{status(message)}</span>{message.webEnabled ? <span>{t("queue.webOn")}</span> : null}</p>
       </div>
       {message.status === "queued"
         ? <button type="button" onClick={() => onSendNow(message.id)} disabled={!canSend} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 hover:bg-[var(--wash-chip-hover)] disabled:opacity-40" title={t(message.preparing ? "queue.reviewTitle" : "queue.sendNowTitle")}><ArrowUp size={12} />{t(message.preparing ? "queue.reviewDraft" : "queue.sendNow")}</button>
