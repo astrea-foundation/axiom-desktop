@@ -11,7 +11,7 @@ import { ToolCallCard } from "./ToolCallCard";
 import { InteractionCard } from "./InteractionCard";
 import { DismissibleNotice } from "./DismissibleNotice";
 import { useChatLocale } from "./ChatLocale";
-import { FreeLimitNotice } from "./FreeLimitNotice";
+import { FreeLimitHistory } from "./FreeLimitNotice";
 import { hasActiveResponse, messageRevisionSources, presentTimeline } from "./timelinePresentation";
 
 function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
@@ -23,11 +23,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
   const { t } = useChatLocale();
   const error = item.kind === "error";
   const freeLimit = error ? parseFreeTierLimitError(item.text) : null;
-  if (freeLimit) return (
-    <div data-timeline-kind="activity">
-      <FreeLimitNotice limit={freeLimit} variant="banner" onSeePlans={onUpgrade} />
-    </div>
-  );
+  if (freeLimit) return <FreeLimitHistory limit={freeLimit} />;
   const capacity = error ? trialCapacityMessage(item.text) : null;
   // Plans and paid credit are not limited by the shared free-trial window.
   if (capacity) return <DismissibleNotice data-timeline-kind="activity" role="alert" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
@@ -83,6 +79,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
 
 export const TimelineView = memo(function TimelineView({
   session,
+  activeLimitId,
   isStopping = false,
   pendingUserMessage,
   onRevise,
@@ -92,6 +89,7 @@ export const TimelineView = memo(function TimelineView({
   attachmentPreviews,
 }: {
   session: ClientSessionState;
+  activeLimitId?: string;
   isStopping?: boolean;
   pendingUserMessage?: PendingUserMessage | null;
   onRevise?: (userItemId: string, text: string) => Promise<void>;
@@ -159,6 +157,7 @@ export const TimelineView = memo(function TimelineView({
     if (row.kind === "tool" && row.item.tool) {
       return <div key={row.item.tool.callId} data-timeline-kind="tool"><ToolCallCard tool={row.item.tool} threadId={session.sessionId} responseActive={responseActive} /></div>;
     }
+    if (row.item.kind === "error" && row.item.id === activeLimitId) return null;
     return <ActivityRow key={JSON.stringify([session.sessionId, row.key, row.item.text])} item={row.item}
       onRetry={!responseActive && row.item.kind === "error" && row.item.turnId === latestReplyTurn ? onContinue : undefined}
       onUpgrade={onUpgrade}

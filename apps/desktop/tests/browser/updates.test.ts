@@ -270,6 +270,7 @@ test('Desktop previews the exact installed version and platform sent with a repo
     };
     await openReport();
     const dialog = page.getByRole('dialog', { name: 'Report a problem' });
+    assert.doesNotMatch(await dialog.innerText(), /Linear/i);
     const consent = dialog.getByRole('checkbox');
     const send = dialog.getByRole('button', { name: 'Send report' });
     assert.equal(await consent.isChecked(), false);

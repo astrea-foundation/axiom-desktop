@@ -35,11 +35,12 @@ function retireIntent(account: string, id: string) {
 }
 
 /** Credentials and Stripe redirects are handled by the native account client. */
-export function CreditBillingPanel({ accountId, connected, cryptoContent, onSummary, onRefreshBilling, dollarBalanceShown = false }: {
+export function CreditBillingPanel({ accountId, connected, cryptoContent, onSummary, onRefreshBilling, topUpFirst = false, dollarBalanceShown = false }: {
   accountId: string; connected: boolean; cryptoContent: ReactNode;
   onSummary: (active: boolean) => void; onRefreshBilling: () => Promise<void>;
   /** The screen above already shows trial and added credit in dollars. */
   dollarBalanceShown?: boolean;
+  topUpFirst?: boolean;
 }) {
   const [summary, setSummary] = useState<CreditSummary | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
@@ -236,7 +237,28 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
       setRenewalConfirm(null);
     }, renewalConfirm ? "Automatic balance renewal is on." : "Automatic balance renewal is off.");
   }
+  const funding = (
+    <section aria-label="Add credit"><h3 className="mb-3 font-medium">Add credit</h3>
+      <div className="mb-4 flex gap-2" role="group" aria-label="Payment method"><button className={button} aria-pressed={tab === "card"} onClick={() => setTab("card")}><CreditCard size={14} />Card</button><button className={button} aria-pressed={tab === "crypto"} onClick={() => setTab("crypto")}><Wallet size={14} />Crypto</button></div>
+      {tab === "crypto" ? cryptoContent : options?.enabled ? <>
+        <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); void perform(async () => {
+          const value = paymentAmount(amount); if (!value) throw new Error("Enter an amount between $5 and $1,000 with at most two decimal places.");
+          if (value < options.min_amount_microusd || value > options.max_amount_microusd) throw new Error("This amount is outside the available card payment range.");
+          await call({kind: "create_card_payment", id: intent(accountId, `card.${value}`), amount_microusd: value}, "card_payment");
+        }, "Complete your payment in the browser. Added credit appears after payment is confirmed."); }}>
+          <label className="min-w-36 flex-1">Amount (USD)<input className={`${field} mt-1`} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label><button className={button} disabled={busy || !connected}>Continue with card <ExternalLink size={13} /></button>
+        </form>
+        {payments.length ? <details className="mt-3"><summary className="cursor-pointer py-2">Card payments</summary><ul className="space-y-3">{payments.map(p => <li key={p.id} className="flex flex-wrap items-center gap-2"><span>{usdFromMicrousd(p.amount_microusd, 2)} · {p.status}</span>
+          {["creating","open","pending"].includes(p.status) ? <><button className={button} disabled={busy} onClick={() => void perform(async () => {
+            const value = await call({kind: "check_card_payment", id: p.id}, "card_payment");
+            if (value.checkout_url && value.status === "open") await call({kind: "create_card_payment", id: p.id, amount_microusd: p.amount_microusd}, "card_payment");
+          })}>Check or resume</button><button className={button} disabled={busy} onClick={() => void perform(() => call({kind: "cancel_card_payment", id: p.id}, "card_payment"))}>Cancel</button></> : null}
+        </li>)}</ul></details> : null}
+      </> : <p className="text-[var(--color-text-secondary)]">{!connected ? "Reconnect to load payment options." : options ? "Card payments are currently unavailable." : "Loading card payment options…"}</p>}
+    </section>
+  );
   return <div className="space-y-7 text-[13px] text-[var(--color-text-primary)]">
+    {topUpFirst && funding}
     {summary ? <>
       <div className={`grid gap-3 ${dollarBalanceShown ? "" : "sm:grid-cols-2"}`}>
         <div className="rounded-2xl bg-[var(--wash-row)] p-4"><h2 className="text-[12px] text-[var(--color-text-secondary)]">Weekly credits</h2>
@@ -345,24 +367,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
       </div> : null}
     </> : null}
 
-    <section aria-label="Add credit"><h3 className="mb-3 font-medium">Add credit</h3>
-      <div className="mb-4 flex gap-2" role="group" aria-label="Payment method"><button className={button} aria-pressed={tab === "card"} onClick={() => setTab("card")}><CreditCard size={14} />Card</button><button className={button} aria-pressed={tab === "crypto"} onClick={() => setTab("crypto")}><Wallet size={14} />Crypto</button></div>
-      {tab === "crypto" ? cryptoContent : options?.enabled ? <>
-        <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); void perform(async () => {
-          const value = paymentAmount(amount); if (!value) throw new Error("Enter an amount between $5 and $1,000 with at most two decimal places.");
-          if (value < options.min_amount_microusd || value > options.max_amount_microusd) throw new Error("This amount is outside the available card payment range.");
-          await call({kind: "create_card_payment", id: intent(accountId, `card.${value}`), amount_microusd: value}, "card_payment");
-        }, "Complete your payment in the browser. Added credit appears after payment is confirmed."); }}>
-          <label className="min-w-36 flex-1">Amount (USD)<input className={`${field} mt-1`} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label><button className={button} disabled={busy || !connected}>Continue with card <ExternalLink size={13} /></button>
-        </form>
-        {payments.length ? <details className="mt-3"><summary className="cursor-pointer py-2">Card payments</summary><ul className="space-y-3">{payments.map(p => <li key={p.id} className="flex flex-wrap items-center gap-2"><span>{usdFromMicrousd(p.amount_microusd, 2)} · {p.status}</span>
-          {["creating","open","pending"].includes(p.status) ? <><button className={button} disabled={busy} onClick={() => void perform(async () => {
-            const value = await call({kind: "check_card_payment", id: p.id}, "card_payment");
-            if (value.checkout_url && value.status === "open") await call({kind: "create_card_payment", id: p.id, amount_microusd: p.amount_microusd}, "card_payment");
-          })}>Check or resume</button><button className={button} disabled={busy} onClick={() => void perform(() => call({kind: "cancel_card_payment", id: p.id}, "card_payment"))}>Cancel</button></> : null}
-        </li>)}</ul></details> : null}
-      </> : <p className="text-[var(--color-text-secondary)]">{!connected ? "Reconnect to load payment options." : options ? "Card payments are currently unavailable." : "Loading card payment options…"}</p>}
-    </section>
+    {!topUpFirst && funding}
 
     {auto && (auto.available || auto.enabled) ? <details aria-label="Automatic top-up" className="auto-topup group border-t border-[var(--color-border)] pt-5">
       <summary className="flex cursor-pointer list-none items-center gap-2 text-[14px] font-medium">Automatic top-up <span className="text-[11px] font-normal text-[var(--color-text-tertiary)]">{auto.enabled ? "Enabled" : "Off"}</span><ChevronDown size={14} aria-hidden="true" className="ml-auto text-[var(--color-text-tertiary)] transition-transform group-open:rotate-180" /></summary>

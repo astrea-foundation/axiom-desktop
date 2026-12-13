@@ -20,6 +20,8 @@ interface ChatViewProps {
   queue?: ReactNode;
   /** A usage nudge (UsageNudge) shown on the composer's top edge. */
   usageNotice?: ReactNode;
+  /** The error already shown above the composer. */
+  activeLimitId?: string;
   session: ClientSessionState | null;
   preparation?: { id: string; text: string; attachments: PromptAttachment[] } | null;
   attachmentPreviews?: AttachmentPreviews;
@@ -57,6 +59,7 @@ export function ChatView({
   agentControl,
   queue,
   usageNotice,
+  activeLimitId,
   session,
   preparation,
   attachmentPreviews,
@@ -124,6 +127,7 @@ export function ChatView({
           <TimelineView
             key={securityScope}
             session={session}
+            activeLimitId={activeLimitId}
             isStopping={isStopping}
             pendingUserMessage={pendingUserMessage}
             onRevise={handleRevise}

@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ClientSessionState, ClientTimelineItem, ToolActivity } from "@axiom/axiom-acp-client";
 import { parseFreeTierLimitError, timelineFreeTierLimit } from "@axiom/chat-core/replyErrors";
+import { chatTranslator } from "@axiom/chat-ui/messages";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
 import { FreeLimitNotice } from "../src/renderer/src/components/FreeLimitNotice";
 import { TimelineView } from "../src/renderer/src/components/TimelineView";
@@ -92,6 +93,7 @@ test("timelineFreeTierLimit surfaces unresolved latest limit errors and ignores 
 
 test("FreeLimitNotice renders both composer and banner variants in English and Japanese without reset countdowns", () => {
   for (const locale of ["en", "ja"] as const) {
+    assert.doesNotMatch(chatTranslator(locale)("feedback.subtitle"), /Linear/i);
     for (const kind of ["lifetime_image", "lifetime_video"] as const) {
       const composerHtml = renderToStaticMarkup(
         createElement(ChatLocaleProvider, { locale, onChange: () => {} },
@@ -99,6 +101,7 @@ test("FreeLimitNotice renders both composer and banner variants in English and J
             limit: { kind },
             variant: "composer",
             onSeePlans: () => {},
+            onTopUp: () => {},
             onDismiss: () => {},
           }),
         ),
@@ -106,6 +109,8 @@ test("FreeLimitNotice renders both composer and banner variants in English and J
       assert.match(composerHtml, /data-usage-nudge="limit"/);
       assert.match(composerHtml, new RegExp(`data-free-limit="${kind}"`));
       assert.match(composerHtml, locale === "ja" ? /プランを見る/ : /See plans/);
+      assert.match(composerHtml, locale === "ja" ? /プランに登録するか、残高をチャージ/ : /Subscribe or top up your credits/);
+      assert.match(composerHtml, locale === "ja" ? />チャージ</ : />Top up</);
       assert.match(composerHtml, kind === "lifetime_image" ? /10/ : /4/);
       for (const forbidden of [/per day/i, /per 24 hours/i, /Resets/i, /Try again/i, /1日/, /リセット/]) {
         assert.doesNotMatch(composerHtml, forbidden);
@@ -118,17 +123,19 @@ test("FreeLimitNotice renders both composer and banner variants in English and J
           limit: { kind: "concurrent_video" },
           variant: "banner",
           onSeePlans: () => {},
+          onTopUp: () => {},
           onDismiss: () => {},
         }),
       ),
     );
+    assert.doesNotMatch(bannerHtml, /Top up|チャージ/);
     assert.match(bannerHtml, /data-announcement="limit"/);
     assert.match(bannerHtml, /data-free-limit="concurrent_video"/);
     assert.match(bannerHtml, locale === "ja" ? /プランを見る/ : /See plans/);
   }
 });
 
-test("TimelineView and toolFailureReason render actionable free-tier limit UI", () => {
+test("TimelineView keeps past limit reasons without duplicating the active notice or hiding failed tools", () => {
   const session: ClientSessionState = {
     sessionId: "t1",
     title: null,
@@ -155,8 +162,11 @@ test("TimelineView and toolFailureReason render actionable free-tier limit UI", 
     lastTimelineSequence: 0,
   };
   const html = renderToStaticMarkup(createElement(TimelineView, { session, onUpgrade: () => {} }));
-  assert.match(html, /data-announcement="limit"/);
-  assert.match(html, /See plans/);
+  assert.match(html, /1 video at a time on Free/);
+  assert.doesNotMatch(html, /data-free-limit|See plans|Top up/);
+  const active = renderToStaticMarkup(createElement(TimelineView, { session, activeLimitId: "e1" }));
+  assert.doesNotMatch(active, /1 video at a time|data-free-limit|See plans|Top up/);
+  assert.match(active, /hello/);
 
   const imageTool: ToolActivity = {
     callId: "i1",

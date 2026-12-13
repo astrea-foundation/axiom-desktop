@@ -598,7 +598,7 @@ test("free-tier limit errors in Composer mode show FreeLimitNotice without count
     const imageBanner = page.locator('[data-announcement="limit"][data-free-limit="lifetime_image"]');
     await imageBanner.waitFor();
     const imageText = (await imageBanner.textContent()) ?? "";
-    assert.match(imageText, /10 images total/);
+    assert.match(imageText, /used all 10 free images/);
     for (const forbidden of [/per day/i, /24 hours/i, /Resets/i, /check back/i, /wait until/i]) {
       assert.doesNotMatch(imageText, forbidden);
     }
@@ -623,7 +623,7 @@ test("free-tier limit errors in Composer mode show FreeLimitNotice without count
     const videoBanner = page.locator('[data-announcement="limit"][data-free-limit="lifetime_video"]');
     await videoBanner.waitFor();
     const videoText = (await videoBanner.textContent()) ?? "";
-    assert.match(videoText, /4 videos total/);
+    assert.match(videoText, /used all 4 free videos/);
     for (const forbidden of [/per day/i, /24 hours/i, /Resets/i, /check back/i, /wait until/i]) {
       assert.doesNotMatch(videoText, forbidden);
     }

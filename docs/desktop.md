@@ -14,8 +14,8 @@ outside the renderer. Signing out closes the active account store and invalidate
 pending account operations.
 
 Signed-in users can select **Report a problem** from the account menu or a
-chat error. The team receives the report in Linear with its category, client
-surface and a pseudonymous account reference. Send only details you intend
+chat error. Your report includes its category, the app you used and a
+pseudonymous account reference. Send only details you intend
 to share. Optional diagnostics start off and the dialog lists every selected
 value before submission. The app never attaches messages, files, or vault keys.
 The limit is three reports per account in a rolling hour across Web and Desktop.

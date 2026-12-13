@@ -10,6 +10,12 @@ import type { ClientState, DesktopMcpRequest, DesktopMcpResponse, ApiKeyRecord, 
 
 // Real renderer/DOM focus tests, but no Electron window, OS input, account,
 // sidecar, or provider request. The bridge below operates only on fake threads.
+declare global {
+  interface Window {
+    __deletionTest: { setTimeline(items: ClientTimelineItem[], running?: boolean): void };
+  }
+}
+
 let browser: Browser;
 let server: ViteDevServer;
 let origin: string;
@@ -432,6 +438,52 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
 }
 
 describe("desktop renderer browser checks", { concurrency: 2 }, () => {
+test("a free generation limit has one set of actions and returns on the next denied attempt", async () => {
+  const { page, errors } = await openApp("darwin");
+  try {
+    const denial = "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue.";
+    await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+    const rejectTurn = (id: string) => page.evaluate(({ id, denial }) => {
+      window.__deletionTest.setTimeline([
+        { id: "request-" + id, turnId: id, kind: "user", text: "Draw a cabin", status: "completed" },
+        { id, turnId: id, kind: "error", text: denial, status: "failed" },
+      ]);
+    }, { id, denial });
+    await rejectTurn("first");
+    const notice = page.locator("[data-free-limit]");
+    await notice.waitFor();
+    assert.equal(await page.getByRole("button", { name: "See plans" }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Top up" }).count(), 1);
+    const history = page.getByText("Free image limit (10 total) reached.", { exact: true });
+    assert.equal(await history.count(), 0);
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await history.waitFor();
+    assert.equal(await notice.count(), 0);
+    await rejectTurn("second");
+    await notice.waitFor();
+    await page.evaluate(message => {
+      if (!window.axiomDesktop) throw new Error("Missing test bridge");
+      Object.assign(window.axiomDesktop.agent, {
+        generateComposerMedia: async () => { throw new Error(message); },
+      });
+    }, denial);
+    await page.locator("[data-composer-mode-toggle]").click();
+    await page.getByLabel("Prompt", { exact: true }).fill("Draw a cabin");
+    const generate = page.getByRole("button", { name: /Generate image/ });
+    for (let i = 0; i < 2; i++) {
+      await generate.click();
+      await notice.getByRole("button", { name: "Dismiss" }).click();
+      await notice.waitFor({ state: "detached" });
+    }
+    await generate.click();
+    await notice.getByRole("button", { name: "Top up" }).click();
+    await page.getByRole("region", { name: "Balance and payments" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("legacy anonymous conflict becomes a saved preparation without overwriting or automatic sending", async () => {
   const { page, errors, nativePayloads } = await openApp("linux", false, [], "medium", false, true, undefined, "test-model", true);
   try {
