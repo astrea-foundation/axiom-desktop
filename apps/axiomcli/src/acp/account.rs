@@ -933,21 +933,7 @@ pub(super) fn submit_feedback(
         FrontendKind::DesktopChat => "desktop",
         FrontendKind::Cli => "cli",
     };
-    let host_diagnostics = if request.include_diagnostics {
-        let caller = request.diagnostics.as_ref();
-        Some(extension::FeedbackDiagnostics {
-            app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            os: Some(std::env::consts::OS.to_owned()),
-            arch: Some(std::env::consts::ARCH.to_owned()),
-            browser_family: caller.and_then(|d| d.browser_family.clone()),
-            locale: caller.and_then(|d| d.locale.clone()),
-            model_id: caller.and_then(|d| d.model_id.clone()),
-            error_code: caller.and_then(|d| d.error_code.clone()),
-            surface_context: caller.and_then(|d| d.surface_context.clone()),
-        })
-    } else {
-        None
-    };
+    // The frontend previews each value before opt-in. Do not append any host metadata.
     let client = context.feedback.clone();
     let cancellation = CancellationToken::new();
     let guard = respond_or_return!(
@@ -960,7 +946,7 @@ pub(super) fn submit_feedback(
     let request_cancellation = responder.cancellation();
     connection.spawn(async move {
         let _guard = guard;
-        let operation = client.submit(surface, &request, host_diagnostics, &cancellation);
+        let operation = client.submit(surface, &request, &cancellation);
         tokio::pin!(operation);
         let result = tokio::select! {
             biased;

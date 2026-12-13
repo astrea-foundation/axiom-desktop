@@ -37,8 +37,8 @@ test("preload forwards submitFeedback over dedicated IPC channel and preserves s
     description: "The send button stays disabled after retrying.",
     includeDiagnostics: false,
   };
-  const result = await api.submitFeedback!(request);
-  assert.deepEqual(calls, [["agent:submit-feedback", request]]);
+  const result = await api.submitFeedback!(request, "signed-in-account");
+  assert.deepEqual(calls, [["agent:submit-feedback", request, "signed-in-account"]]);
   assert.deepEqual(result, {
     ok: false,
     code: "rate_limited",

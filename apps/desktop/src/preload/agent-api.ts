@@ -106,7 +106,7 @@ export interface AgentApi {
   cryptoInvoiceAction: (request: CryptoInvoiceActionRequest, accountId: string) => Promise<CryptoPaymentResponse>;
   createCryptoPayment: (request: CreateCryptoPaymentRequest, accountId: string) => Promise<CryptoPaymentResponse>;
   redeemGiftCode: (code: string, accountId: string) => Promise<GiftCodeRedeemResponse>;
-  submitFeedback?: (request: FeedbackSubmitRequest) => Promise<FeedbackSubmitResult>;
+  submitFeedback?: (request: FeedbackSubmitRequest, accountId: string) => Promise<FeedbackSubmitResult>;
   usageSummary: (accountId: string, request?: UsageSummaryRequest) => Promise<UsageSummaryResponse>;
   apiKeys: (accountId: string) => Promise<ApiKeyListResponse>;
   createApiKey: (name: string, accountId: string) => Promise<ApiKeyCreatedResponse>;
@@ -402,7 +402,7 @@ export const agentApi: AgentApi = {
   cryptoInvoiceAction: (request, accountId) => invoke("crypto-invoice-action", request, accountId),
   createCryptoPayment: (request, accountId) => invoke("create-crypto-payment", request, accountId),
   redeemGiftCode: (code, accountId) => invoke("redeem-gift-code", code, accountId),
-  submitFeedback: (request) => invoke("submit-feedback", request),
+  submitFeedback: (request, accountId) => invoke("submit-feedback", request, accountId),
   usageSummary: (accountId, request = {}) => invoke("usage-summary", accountId, request.period ?? "all_time", request.timezone ?? "UTC"),
   apiKeys: (accountId) => invoke("api-keys", accountId),
   createApiKey: (name, accountId) => invoke("api-key-create", name, accountId),

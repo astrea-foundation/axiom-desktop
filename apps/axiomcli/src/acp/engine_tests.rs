@@ -1345,7 +1345,7 @@ async fn in_process_ephemeral_store_none_preserves_repaired_history_across_cance
 }
 
 #[tokio::test]
-async fn in_process_feedback_extension_merges_host_diagnostics_and_propagates_rate_limit() {
+async fn in_process_feedback_sends_only_previewed_diagnostics_and_propagates_rate_limit() {
     use axum::{
         Json, Router,
         extract::State,
@@ -1620,16 +1620,13 @@ async fn in_process_feedback_extension_merges_host_diagnostics_and_propagates_ra
     assert_eq!(captured.len(), 3);
     assert_eq!(captured[0]["surface"], "desktop");
     assert_eq!(captured[0]["include_diagnostics"], true);
-    assert!(captured[0]["diagnostics"]["app_version"].as_str().is_some());
-    assert!(captured[0]["diagnostics"]["os"].as_str().is_some());
-    assert!(captured[0]["diagnostics"]["arch"].as_str().is_some());
     assert_eq!(
-        captured[0]["diagnostics"]["model_id"],
-        "zai-org/GLM-4.7-TEE"
-    );
-    assert_eq!(
-        captured[0]["diagnostics"]["error_code"],
-        "reply_interrupted"
+        captured[0]["diagnostics"],
+        json!({
+            "locale": "en",
+            "model_id": "zai-org/GLM-4.7-TEE",
+            "error_code": "reply_interrupted",
+        })
     );
     assert_eq!(captured[1]["include_diagnostics"], false);
     assert!(captured[1].get("diagnostics").is_none());

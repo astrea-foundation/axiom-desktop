@@ -201,6 +201,7 @@ export class AxiomAcpClient extends EventEmitter {
   private supportsImageResolution = false;
   private supportsVideoResources = false;
   private supportsComposer = false;
+  private supportsFeedback = false;
   private readonly composerRewriteListeners = new Map<string, (text: string) => void>();
   private readonly composerProgressListeners = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
   private supportsCryptoInvoices = false;
@@ -297,6 +298,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsImageResolution = (meta?.features?.imageResources ?? 0) >= 2;
     this.supportsVideoResources = (meta?.features?.videoResources ?? 0) >= 1;
     this.supportsComposer = (meta?.features?.composer ?? 0) >= 1;
+    this.supportsFeedback = (meta?.features?.feedback ?? 0) >= 1;
     this.state.setImageGenerationAvailable(this.supportsImageGeneration);
     this.supportsCryptoInvoices = (meta?.features?.billing ?? 0) >= 5;
     this.supportsCreditBilling = (meta?.features?.billing ?? 0) >= 7;
@@ -1050,8 +1052,9 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async submitFeedback(request: FeedbackSubmitRequest): Promise<FeedbackSubmitResponse> {
+    if (!this.supportsFeedback) throw new ProtocolError("Restart Axiom with the updated native app to send feedback.");
     const description = typeof request.description === "string" ? request.description.trim() : "";
-    if (description.length < 10 || description.length > 4000) {
+    if (Array.from(description).length < 10 || description.length > 4000) {
       throw new ProtocolError("Please enter between 10 and 4000 characters.");
     }
     const title = typeof request.title === "string" ? request.title.trim() : "";

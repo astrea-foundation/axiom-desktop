@@ -109,7 +109,6 @@ impl FeedbackClient {
         &self,
         surface: &str,
         request: &axiom_acp_extension::FeedbackSubmitRequest,
-        host_diagnostics: Option<axiom_acp_extension::FeedbackDiagnostics>,
         cancellation: &CancellationToken,
     ) -> std::result::Result<axiom_acp_extension::FeedbackSubmitResponse, FeedbackError> {
         if !matches!(surface, "desktop" | "cli") {
@@ -136,7 +135,7 @@ impl FeedbackClient {
         }
 
         let diagnostics = if request.include_diagnostics {
-            sanitize_diagnostics(host_diagnostics.as_ref().or(request.diagnostics.as_ref()))
+            sanitize_diagnostics(request.diagnostics.as_ref())
         } else {
             None
         };
@@ -448,7 +447,7 @@ mod tests {
         };
         let response = fixture
             .client
-            .submit("desktop", &request, None, &CancellationToken::new())
+            .submit("desktop", &request, &CancellationToken::new())
             .await
             .expect("submit succeeds");
         assert_eq!(response.id, "11111111-1111-4111-8111-111111111111");
@@ -475,7 +474,7 @@ mod tests {
         assert_eq!(
             signed_out
                 .client
-                .submit("desktop", &req, None, &CancellationToken::new())
+                .submit("desktop", &req, &CancellationToken::new())
                 .await,
             Err(FeedbackError::Unauthenticated)
         );
@@ -489,7 +488,7 @@ mod tests {
         assert_eq!(
             fixture
                 .client
-                .submit("desktop", &req, None, &CancellationToken::new())
+                .submit("desktop", &req, &CancellationToken::new())
                 .await,
             Err(FeedbackError::RateLimited {
                 retry_after_seconds: 1750
@@ -504,7 +503,7 @@ mod tests {
         assert_eq!(
             fixture
                 .client
-                .submit("desktop", &req, None, &CancellationToken::new())
+                .submit("desktop", &req, &CancellationToken::new())
                 .await,
             Err(FeedbackError::Unauthenticated)
         );
@@ -517,7 +516,7 @@ mod tests {
         assert!(matches!(
             fixture
                 .client
-                .submit("desktop", &req, None, &CancellationToken::new())
+                .submit("desktop", &req, &CancellationToken::new())
                 .await,
             Err(FeedbackError::Validation(_))
         ));

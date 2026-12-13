@@ -81,6 +81,24 @@ function timelinePage(revision = 1): GetThreadTimelineResponse {
   };
 }
 
+test("feedback requires negotiation, validates character counts and reports signed-out state", async () => {
+  const request = { category: "bug", description: "The toolbar stays hidden.", includeDiagnostics: false } as const;
+  const { client } = await fixture();
+  try {
+    await assert.rejects(client.submitFeedback({ ...request, description: "𠮷".repeat(5) }), /10 and 4000/);
+    await assert.rejects(client.submitFeedback(request), (error: unknown) =>
+      error instanceof AcpError && error.code === -32001);
+  } finally {
+    await client.close();
+  }
+  const disconnected = new AxiomAcpClient({ command: binary, args: ["acp"] });
+  try {
+    await assert.rejects(disconnected.submitFeedback(request), /updated native app/);
+  } finally {
+    await disconnected.close();
+  }
+});
+
 test("extension negotiation accepts additive families and optional features only", () => {
   const required = {
     desktopChat: 1,

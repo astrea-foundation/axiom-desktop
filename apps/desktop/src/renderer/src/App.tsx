@@ -15,7 +15,6 @@ import { DismissibleNotice } from "./components/DismissibleNotice";
 import {
   FeedbackDialog,
   type FeedbackCategory,
-  type FeedbackDiagnosticEntry,
 } from "./components/FeedbackDialog";
 import { FreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
@@ -445,6 +444,8 @@ export function App() {
     />
   ) : undefined;
   useEffect(() => {
+    setFeedbackDialog(null);
+    feedbackReturnFocus.current = null;
     setComposerMounted(false);
     setComposerMode(false);
     setComposerLimit(null);
@@ -888,54 +889,39 @@ export function App() {
           }}
         />
       ) : null}
-      {feedbackDialog ? (() => {
-        const diagnosticsPreview: FeedbackDiagnosticEntry[] = [
-          { label: t("feedback.field.runtime"), value: "Astrea Desktop (version, OS, arch)" },
-          { label: t("language.label"), value: locale },
-          ...(feedbackDialog.modelId ? [{ label: t("privacy.fact.model"), value: feedbackDialog.modelId }] : []),
-          ...(feedbackDialog.errorCode ? [{ label: t("feedback.field.errorCode"), value: feedbackDialog.errorCode }] : []),
-        ];
-        return (
-          <FeedbackDialog
-            initialCategory={feedbackDialog.category}
-            diagnosticsPreview={diagnosticsPreview}
-            onCancel={() => {
-              setFeedbackDialog(null);
-              requestAnimationFrame(() => {
-                const opener = feedbackReturnFocus.current;
-                feedbackReturnFocus.current = null;
-                if (opener?.isConnected && !opener.closest("[inert]")) {
-                  opener.focus({ preventScroll: true });
-                } else {
-                  document.querySelector<HTMLTextAreaElement>("[data-chat-input]")?.focus({ preventScroll: true });
-                }
-              });
-            }}
-            onSubmit={async (payload) => {
-              const submit = window.axiomDesktop?.agent.submitFeedback;
-              if (!submit) {
-                return { ok: false, code: "unavailable" };
+      {feedbackDialog && accountView.kind === "valid" && billingAccountId ? (
+        <FeedbackDialog
+          key={billingAccountId}
+          initialCategory={feedbackDialog.category}
+          diagnostics={{
+            appVersion: updates.state?.currentVersion,
+            os: updates.state?.platform ?? undefined,
+            arch: updates.state?.arch ?? undefined,
+            locale,
+            modelId: feedbackDialog.modelId,
+            errorCode: feedbackDialog.errorCode,
+          }}
+          onCancel={() => {
+            setFeedbackDialog(null);
+            requestAnimationFrame(() => {
+              const opener = feedbackReturnFocus.current;
+              feedbackReturnFocus.current = null;
+              if (opener?.isConnected && !opener.closest("[inert]")) {
+                opener.focus({ preventScroll: true });
+              } else {
+                document.querySelector<HTMLTextAreaElement>("[data-chat-input]")?.focus({ preventScroll: true });
               }
-              return submit({
-                category: payload.category,
-                ...(payload.title ? { title: payload.title } : {}),
-                description: payload.description,
-                includeDiagnostics: payload.includeDiagnostics,
-                ...(payload.includeDiagnostics
-                  ? {
-                      diagnostics: {
-                        locale,
-                        ...(feedbackDialog.modelId ? { modelId: feedbackDialog.modelId } : {}),
-                        ...(feedbackDialog.errorCode ? { errorCode: feedbackDialog.errorCode } : {}),
-                        surfaceContext: surface,
-                      },
-                    }
-                  : {}),
-              });
-            }}
-          />
-        );
-      })() : null}
+            });
+          }}
+          onSubmit={async (payload) => {
+            const submit = window.axiomDesktop?.agent.submitFeedback;
+            if (!submit) {
+              return { ok: false, code: "unavailable" };
+            }
+            return submit(payload, billingAccountId);
+          }}
+        />
+      ) : null}
       {accountScreen === "settings" ? (
         <SettingsSheet
           initialCategory={settingsCategory}
