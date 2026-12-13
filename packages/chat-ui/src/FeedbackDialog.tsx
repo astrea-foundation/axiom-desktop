@@ -5,17 +5,27 @@ import { useChatLocale } from "./ChatLocale";
 
 export type FeedbackCategory = "bug" | "broken_feature" | "performance" | "ui_ux" | "other";
 
-export interface FeedbackDiagnosticEntry {
-  label: string;
-  value: string;
-}
+// This allowlist drives both the displayed values and the submission. Never
+// spread arbitrary host state or error text into the feedback payload.
+const DIAGNOSTIC_FIELDS = [
+  ["appVersion", "feedback.field.version", 40],
+  ["os", "feedback.field.os", 40],
+  ["arch", "feedback.field.arch", 40],
+  ["browserFamily", "feedback.field.browser", 40],
+  ["locale", "language.label", 20],
+  ["modelId", "privacy.fact.model", 120],
+  ["errorCode", "feedback.field.errorCode", 80],
+] as const;
+type DiagnosticFields = Partial<Record<(typeof DIAGNOSTIC_FIELDS)[number][0], string>>;
 
-export interface FeedbackSubmitPayload {
+export type FeedbackSubmitPayload = {
   category: FeedbackCategory;
   title?: string;
   description: string;
-  includeDiagnostics: boolean;
-}
+} & (
+  | { includeDiagnostics: false; diagnostics?: never }
+  | { includeDiagnostics: true; diagnostics: DiagnosticFields }
+);
 
 export type FeedbackSubmitResult =
   | { ok: true; id: string; status: string }
@@ -28,7 +38,7 @@ export type FeedbackSubmitResult =
 
 export interface FeedbackDialogProps {
   initialCategory?: FeedbackCategory;
-  diagnosticsPreview?: FeedbackDiagnosticEntry[];
+  diagnostics: DiagnosticFields;
   onCancel: () => void;
   onSubmit: (payload: FeedbackSubmitPayload) => Promise<FeedbackSubmitResult>;
 }
@@ -47,7 +57,7 @@ const TITLE_MAX_LENGTH = 120;
 
 export function FeedbackDialog({
   initialCategory = "bug",
-  diagnosticsPreview = [],
+  diagnostics,
   onCancel,
   onSubmit,
 }: FeedbackDialogProps) {
@@ -66,6 +76,12 @@ export function FeedbackDialog({
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<{ id: string; status: string } | null>(null);
 
+  const diagnosticsPreview = DIAGNOSTIC_FIELDS.flatMap(([key, label, limit]) => {
+    const value = diagnostics[key]?.trim();
+    return value && value.length <= limit && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
+      ? [{ key, label: t(label), value }]
+      : [];
+  });
   const titleId = useId();
   const errorId = useId();
 
@@ -86,8 +102,9 @@ export function FeedbackDialog({
   };
 
   const trimmedDescription = description.trim();
-  const descriptionTooShort = trimmedDescription.length > 0 && trimmedDescription.length < DESCRIPTION_MIN_LENGTH;
-  const canSubmit = !submitting && trimmedDescription.length >= DESCRIPTION_MIN_LENGTH && trimmedDescription.length <= DESCRIPTION_MAX_LENGTH;
+  const length = Array.from(trimmedDescription).length;
+  const descriptionTooShort = length > 0 && length < DESCRIPTION_MIN_LENGTH;
+  const canSubmit = !submitting && length >= DESCRIPTION_MIN_LENGTH && length <= DESCRIPTION_MAX_LENGTH;
 
   const formatRateLimitWait = (seconds?: number): string => {
     const safeSeconds = Math.max(1, Math.ceil(seconds ?? 60));
@@ -104,10 +121,7 @@ export function FeedbackDialog({
     if (result.code === "unauthenticated") {
       return t("feedback.unauthenticated");
     }
-    if (result.code === "validation" && result.message) {
-      return result.message;
-    }
-    return result.message || t("feedback.failed");
+    return t(result.code === "validation" ? "feedback.validation" : "feedback.failed");
   };
 
   return (
@@ -119,13 +133,10 @@ export function FeedbackDialog({
         event.preventDefault();
         if (!submittingRef.current) finish();
       }}
-      onClick={(event) => {
-        if (event.target === ref.current && !submittingRef.current) finish();
-      }}
       onKeyDown={(event) => {
         if (event.key !== "Tab") return;
         const controls = ref.current?.querySelectorAll<HTMLElement>(
-          "select:not(:disabled), input:not(:disabled), textarea:not(:disabled), button:not(:disabled), summary",
+          "select:not(:disabled), input:not(:disabled), textarea:not(:disabled), button:not(:disabled)",
         );
         const first = controls?.[0];
         const last = controls?.[controls.length - 1];
@@ -164,7 +175,7 @@ export function FeedbackDialog({
           onSubmit={async (event) => {
             event.preventDefault();
             if (submittingRef.current) return;
-            if (trimmedDescription.length < DESCRIPTION_MIN_LENGTH) {
+            if (!canSubmit) {
               setError(t("feedback.descriptionHint"));
               return;
             }
@@ -177,7 +188,10 @@ export function FeedbackDialog({
                 category,
                 ...(trimmedTitle ? { title: trimmedTitle } : {}),
                 description: trimmedDescription,
-                includeDiagnostics,
+                ...(includeDiagnostics ? {
+                  includeDiagnostics: true,
+                  diagnostics: Object.fromEntries(diagnosticsPreview.map(({ key, value }) => [key, value])),
+                } : { includeDiagnostics: false }),
               });
               if (!mounted.current) return;
               if (result.ok) {
@@ -185,10 +199,8 @@ export function FeedbackDialog({
               } else {
                 setError(mapSubmitError(result));
               }
-            } catch (cause) {
-              if (mounted.current) {
-                setError(cause instanceof Error && cause.message ? cause.message : t("feedback.failed"));
-              }
+            } catch {
+              if (mounted.current) setError(t("feedback.failed"));
             } finally {
               submittingRef.current = false;
               if (mounted.current) setSubmitting(false);
@@ -204,7 +216,10 @@ export function FeedbackDialog({
               ref={selectRef}
               value={category}
               disabled={submitting}
-              onChange={(event) => setCategory(event.target.value as FeedbackCategory)}
+              onChange={(event) => {
+                const next = CATEGORIES.find(item => item === event.target.value);
+                if (next) setCategory(next);
+              }}
               className="mt-1.5 block w-full rounded-lg border border-[var(--color-border-default)] bg-[var(--wash-chip)] px-3 py-2 text-[13.5px] text-[var(--color-text-primary)] outline-none focus:ring-1 focus:ring-[var(--color-text-tertiary)]"
             >
               {CATEGORIES.map((item) => (
@@ -252,7 +267,7 @@ export function FeedbackDialog({
           </label>
 
           {descriptionTooShort ? (
-            <p className="mt-1.5 text-[12px] text-[var(--color-text-tertiary)]">
+            <p id={errorId} className="mt-1.5 text-[12px] text-[var(--color-text-tertiary)]">
               {t("feedback.descriptionHint")}
             </p>
           ) : null}
@@ -273,24 +288,19 @@ export function FeedbackDialog({
                 </span>
               </span>
             </label>
-            {diagnosticsPreview.length > 0 ? (
-              <details className="mt-2 pl-6 text-[12px] text-[var(--color-text-tertiary)]">
-                <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-secondary)]">
-                  {t("feedback.diagnosticsPreview")}
-                </summary>
-                <dl className="mt-1.5 space-y-1">
-                  {diagnosticsPreview.map((entry) => (
-                    <div key={`${entry.label}:${entry.value}`} className="flex gap-2">
-                      <dt className="shrink-0 font-medium text-[var(--color-text-secondary)]">{entry.label}:</dt>
-                      <dd className="min-w-0 break-all font-mono text-[11.5px]">{entry.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </details>
+            {includeDiagnostics ? (
+              <dl className="mt-2 space-y-1 pl-6 text-[12px] text-[var(--color-text-tertiary)]">
+                {diagnosticsPreview.map((entry) => (
+                  <div key={entry.key} className="flex gap-2">
+                    <dt className="shrink-0 font-medium text-[var(--color-text-secondary)]">{entry.label}:</dt>
+                    <dd className="min-w-0 break-all font-mono text-[11.5px]">{entry.value}</dd>
+                  </div>
+                ))}
+              </dl>
             ) : null}
           </div>
 
-          {error ? (
+          {error && !descriptionTooShort ? (
             <p id={errorId} role="alert" className="mt-3 text-[13px] text-[var(--color-danger-strong)]">
               {error}
             </p>
