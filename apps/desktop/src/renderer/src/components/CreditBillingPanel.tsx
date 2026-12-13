@@ -343,7 +343,6 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
         {!fromBalance && summary.capabilities.card && <button className={button} disabled={busy || !connected} onClick={() => void perform(() => call({kind: "portal"}, "portal"))}><ExternalLink size={13} />Manage payment method or cancel</button>}
         {pendingSubscription ? <button className={button} disabled={busy} onClick={() => void perform(() => call({kind: "operation", id: summary.subscription!.id}, "operation"))}>Resume subscription checkout</button> : null}
       </div> : null}
-      <label className="flex items-start gap-2"><input type="checkbox" checked={summary.paid_fallback} disabled={busy || !connected} onChange={e => void perform(() => call({kind: "fallback", enabled: e.target.checked}, "summary"))} /><span>Use added credit when weekly credits and free trial credit run out.</span></label>
     </> : null}
 
     <section aria-label="Add credit"><h3 className="mb-3 font-medium">Add credit</h3>

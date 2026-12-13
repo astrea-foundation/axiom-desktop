@@ -124,6 +124,7 @@ test("native credit controls separate balances and require explicit saved-card c
     await alignedPlanCards(page);
     await page.setViewportSize({width:800,height:1000});
     assert.equal(await page.getByLabel("Balance threshold (USD)",{exact:true}).inputValue(), "5.00");
+    assert.equal(await page.getByRole("checkbox", {name: /Use added credit/i}).count(), 0);
     assert(await page.getByRole("button",{name:"Enable automatic top-up",exact:true}).isDisabled());
     const initial=await page.evaluate(()=>(window as any).__billingTest.calls);
     assert(!initial.some((c:any)=>["checkout","create_card_payment","configure_auto_topup"].includes(c.action.kind)));

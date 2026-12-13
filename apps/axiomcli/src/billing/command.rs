@@ -118,11 +118,6 @@ enum BillingCommand {
         consent: bool,
     },
     DisableAutoTopup,
-    /// Permit or stop spending purchased credits after weekly/trial credits.
-    Fallback {
-        #[arg(value_parser = ["on", "off"])]
-        setting: String,
-    },
     Operations,
     Operation {
         #[arg(long)]
@@ -236,9 +231,6 @@ pub async fn run(arguments: Arguments, auth: &AuthManager) -> Result<()> {
                 },
             }
         }
-        BillingCommand::Fallback { setting } => Action::Fallback {
-            enabled: setting == "on",
-        },
         BillingCommand::Operations => Action::Operations,
         BillingCommand::Operation { id } => Action::Operation { id },
         BillingCommand::Check { id } => Action::Check { id },
