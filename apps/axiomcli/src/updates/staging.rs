@@ -11,7 +11,17 @@ const LOCK: &str = "staging.lock";
 const COMPLETE: &str = "completed";
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-pub(super) fn lock(directory: &Path) -> anyhow::Result<File> {
+pub(super) struct Lease(File);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a copy of the open file description until exec.
+        // Release our lock before the installer helper tries to take it over.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+pub(super) fn lock(directory: &Path) -> anyhow::Result<Lease> {
     ensure!(
         directory
             .file_name()
@@ -27,7 +37,7 @@ pub(super) fn lock(directory: &Path) -> anyhow::Result<File> {
         .open(directory.join(LOCK))?;
     file.try_lock_exclusive()
         .context("Update staging is still in use")?;
-    Ok(file)
+    Ok(Lease(file))
 }
 
 // Keep the completion marker until all payloads are gone. Windows cannot remove
@@ -58,7 +68,7 @@ fn remove(directory: &Path) -> std::io::Result<()> {
     fs::remove_dir(directory)
 }
 
-pub(super) fn finish(directory: &Path, _lease: File) {
+pub(super) fn finish(directory: &Path, _lease: Lease) {
     let _ = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -139,6 +149,22 @@ mod tests {
         drop(lease);
         prune_at(root.path(), now + MAX_AGE + Duration::from_secs(1));
         assert!(!active.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn releasing_a_lease_allows_handoff_with_a_duplicate_descriptor_open() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = stage(root.path(), "pending-handoff");
+        let lease = lock(&directory).unwrap();
+        let duplicate = lease.0.try_clone().unwrap();
+        assert!(lock(&directory).is_err());
+        drop(lease);
+        let helper = lock(&directory).unwrap();
+        drop(duplicate);
+        assert!(lock(&directory).is_err());
+        finish(&directory, helper);
+        assert!(!directory.exists());
     }
 
     #[test]
