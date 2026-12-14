@@ -291,9 +291,11 @@ pub(super) fn project_tool(
         );
     }
     if let Some(value) = item.metadata.get("image_progress") {
-        let progress: axiom_inference::ImageGenerationProgress =
+        let mut progress: axiom_inference::ImageGenerationProgress =
             serde_json::from_value(value.clone())
                 .map_err(|_| AxiomError::Storage("invalid stored image progress".into()))?;
+        progress.queue = serde_json::from_value(item.metadata["image_queue"].clone())
+            .map_err(|_| AxiomError::Storage("invalid stored image queue estimate".into()))?;
         if !matches!(name.as_str(), "generate" | "generate_image" | "edit_image")
             || !progress.valid_after(None)
         {

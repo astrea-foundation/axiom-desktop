@@ -60,13 +60,16 @@ fn exchange_error(
             false,
         );
     }
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::AccountConcurrencyLimit>() {
+        return SecureClientError::concurrency_limit(limit.operation);
+    }
     if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
         let code = match limit.kind {
-            axiom_pool_client::FreeTierLimitKind::DailyImage => {
-                crate::error::SecureErrorCode::FreeDailyImageLimit
+            axiom_pool_client::FreeTierLimitKind::LifetimeImage => {
+                crate::error::SecureErrorCode::FreeLifetimeImageLimit
             }
-            axiom_pool_client::FreeTierLimitKind::DailyVideo => {
-                crate::error::SecureErrorCode::FreeDailyVideoLimit
+            axiom_pool_client::FreeTierLimitKind::LifetimeVideo => {
+                crate::error::SecureErrorCode::FreeLifetimeVideoLimit
             }
             axiom_pool_client::FreeTierLimitKind::ConcurrentChat => {
                 crate::error::SecureErrorCode::FreeConcurrentChatLimit
@@ -78,7 +81,7 @@ fn exchange_error(
                 crate::error::SecureErrorCode::FreeConcurrentVideoLimit
             }
         };
-        return SecureClientError::free_tier_limit(code, limit.retry_at);
+        return SecureClientError::free_tier_limit(code);
     }
     if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
         return SecureClientError::trial_capacity(capacity.retry_at);
@@ -182,8 +185,8 @@ pub const MODEL: &str = "direct:qwen3.8-27b";
 pub const IMAGE_MODEL: &str = "direct:image-generation";
 pub const VIDEO_MODEL: &str = "direct:video-generation";
 const PROFILE: &str = "axiom-snp-nvidia-v1";
-const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(600);
-const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
+const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
+const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(4200);
 
 fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     if cancelled {
@@ -666,6 +669,7 @@ fn media_model_info(direct: &DirectConfig, model_id: &str, label: &str) -> Model
 fn build_direct_client(
     cfg: &DirectConfig,
     credential: &ApiCredential,
+    client_kind: Option<crate::NativeClientKind>,
 ) -> Result<Arc<DirectClient>> {
     let client = if cfg.account.is_some() {
         DirectClient::new_account(
@@ -677,6 +681,12 @@ fn build_direct_client(
     };
     let client =
         client.map_err(|_| SecureClientError::configuration("invalid direct installation"))?;
+    let client = match client_kind {
+        Some(kind) => client
+            .with_account_client_kind(kind.as_header_value())
+            .map_err(|_| SecureClientError::configuration("invalid direct client kind"))?,
+        None => client,
+    };
     Ok(Arc::new(match &credential.pool_source {
         Some(source) => client.with_account_credential_source(Arc::clone(source)),
         None => client,
@@ -686,15 +696,17 @@ fn build_direct_client(
 pub(crate) fn provider(
     shared: Option<Arc<crate::SharedDirectConfig>>,
     credential: &Arc<ApiCredential>,
+    client_kind: Option<crate::NativeClientKind>,
 ) -> Result<Option<Arc<dyn SecureProvider>>> {
     let Some(shared) = shared else {
         return Ok(None);
     };
     let initial_cfg = shared.current()?;
-    let client = build_direct_client(&initial_cfg, credential)?;
+    let client = build_direct_client(&initial_cfg, credential, client_kind)?;
     Ok(Some(Arc::new(DirectProvider {
         shared,
         credential: Arc::clone(credential),
+        client_kind,
         active: Arc::new(tokio::sync::RwLock::new((initial_cfg, client))),
         warm_started: std::sync::atomic::AtomicBool::new(false),
         warm_cancel: CancellationToken::new(),
@@ -704,6 +716,7 @@ pub(crate) fn provider(
 struct DirectProvider {
     shared: Arc<crate::SharedDirectConfig>,
     credential: Arc<ApiCredential>,
+    client_kind: Option<crate::NativeClientKind>,
     active: Arc<tokio::sync::RwLock<(DirectConfig, Arc<DirectClient>)>>,
     warm_started: std::sync::atomic::AtomicBool,
     warm_cancel: CancellationToken,
@@ -724,7 +737,7 @@ impl DirectProvider {
         }
         let mut guard = self.active.write().await;
         if guard.0 != cfg {
-            let client = build_direct_client(&cfg, &self.credential)?;
+            let client = build_direct_client(&cfg, &self.credential, self.client_kind)?;
             *guard = (cfg.clone(), Arc::clone(&client));
             return Ok((cfg, client));
         }
@@ -749,6 +762,7 @@ impl DirectProvider {
         let weak_active = Arc::downgrade(&self.active);
         let weak_shared = Arc::downgrade(&self.shared);
         let credential = Arc::clone(&self.credential);
+        let client_kind = self.client_kind;
         let cancel = self.warm_cancel.clone();
         runtime.spawn(async move {
             loop {
@@ -771,7 +785,7 @@ impl DirectProvider {
                         let mut guard = active.write().await;
                         if guard.0 == cfg {
                             Some(Arc::clone(&guard.1))
-                        } else if let Ok(fresh) = build_direct_client(&cfg, &credential) {
+                        } else if let Ok(fresh) = build_direct_client(&cfg, &credential, client_kind) {
                             *guard = (cfg, Arc::clone(&fresh));
                             Some(fresh)
                         } else {
@@ -883,10 +897,7 @@ impl DirectProvider {
             .as_millis()
             .to_string();
         if let Some(tx) = &progress {
-            let queued = axiom_inference::ImageGenerationProgress {
-                stage: axiom_inference::ImageGenerationStage::Queued,
-                percent: 0,
-            };
+            let queued = axiom_inference::ImageGenerationProgress::queued(None);
             tokio::select! {
                 () = cancel.cancelled() => return Err(SecureClientError::cancelled()),
                 _ = tx.send(queued) => {}
@@ -1014,18 +1025,35 @@ impl DirectProvider {
                 let client = Arc::clone(&client);
                 let request_id = logical_request_id.as_str();
                 let cancel = cancel.clone();
+                let progress = progress.as_ref();
                 async move {
-                    let queued = tokio::time::timeout_at(
+                    use axiom_pool_client::direct::QueueStatus;
+                    let status = tokio::time::timeout_at(
                         retry_until,
-                        client.image_queue_turn(request_id, wait_until, &cancel),
+                        client.image_queue_status(request_id, wait_until, &cancel),
                     )
                     .await
-                    .map_err(|_| CapacityUnavailable::QueuedImage)??;
-                    if queued {
-                        execute(Some(retry_until)).await.map(Ok)
-                    } else {
+                    .map_err(|_| CapacityUnavailable::QueuedImage)?;
+                    if let Some(tx) = progress {
+                        let queue = match &status {
+                            Ok(QueueStatus::Waiting {
+                                position: Some(position),
+                                estimated_wait_seconds,
+                            }) => Some(axiom_inference::VideoQueueEstimate {
+                                position: *position,
+                                estimated_wait_seconds: *estimated_wait_seconds,
+                            }),
+                            _ => None,
+                        };
+                        let _ = tx
+                            .send(axiom_inference::ImageGenerationProgress::queued(queue))
+                            .await;
+                    }
+                    match status? {
+                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedImage.into()),
+                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
                         // An account outside the rollout gets the worker's short wait.
-                        Ok(execute(None).await)
+                        QueueStatus::Disabled => Ok(execute(None).await),
                     }
                 }
             })
@@ -1443,11 +1471,13 @@ fn image_progress(
             ImageGenerationProgress {
                 stage: ImageGenerationStage::Generating,
                 percent: u8::try_from(1 + usage.image_steps * 94 / 8)?,
+                queue: None,
             }
         }
         "image_manifest" => ImageGenerationProgress {
             stage: ImageGenerationStage::Finishing,
             percent: 99,
+            queue: None,
         },
         _ => return Ok(None),
     };
@@ -2255,11 +2285,11 @@ mod tests {
 
     #[test]
     fn image_step_usage_advances_without_claiming_completion() {
-        use axiom_inference::{ImageGenerationProgress, ImageGenerationStage};
-        let mut previous = Some(ImageGenerationProgress {
-            stage: ImageGenerationStage::Queued,
-            percent: 0,
-        });
+        use axiom_inference::{ImageGenerationProgress, ImageGenerationStage, VideoQueueEstimate};
+        let mut previous = Some(ImageGenerationProgress::queued(Some(VideoQueueEstimate {
+            position: 2,
+            estimated_wait_seconds: Some(30),
+        })));
         for kind in ["accepted", "heartbeat"] {
             assert!(
                 image_progress(&progress_frame(kind, 0), previous)
@@ -2279,6 +2309,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(update.percent, expected);
+            assert!(update.queue.is_none());
             assert_eq!(
                 update.stage,
                 if expected == 99 {
@@ -2474,12 +2505,12 @@ mod tests {
     fn free_tier_limit_maps_without_retryable_flag_before_capacity_unavailable() {
         for (kind, expected) in [
             (
-                axiom_pool_client::FreeTierLimitKind::DailyImage,
-                crate::error::SecureErrorCode::FreeDailyImageLimit,
+                axiom_pool_client::FreeTierLimitKind::LifetimeImage,
+                crate::error::SecureErrorCode::FreeLifetimeImageLimit,
             ),
             (
-                axiom_pool_client::FreeTierLimitKind::DailyVideo,
-                crate::error::SecureErrorCode::FreeDailyVideoLimit,
+                axiom_pool_client::FreeTierLimitKind::LifetimeVideo,
+                crate::error::SecureErrorCode::FreeLifetimeVideoLimit,
             ),
             (
                 axiom_pool_client::FreeTierLimitKind::ConcurrentChat,
@@ -2500,7 +2531,7 @@ mod tests {
             });
             let mapped = exchange_error(&error, false, DirectOperation::Chat);
             assert_eq!(mapped.code(), expected);
-            assert_eq!(mapped.retry_at(), Some(1_791_849_600));
+            assert_eq!(mapped.retry_at(), None);
             assert!(!mapped.retryable());
         }
     }
@@ -2633,8 +2664,27 @@ mod tests {
         assert_eq!(attempts, 2);
     }
 
+    #[test]
+    fn paid_limit_codes_are_preserved_without_retrying() {
+        use axiom_pool_client::{AccountConcurrencyLimit, ConcurrencyOperation};
+        for (operation, expected) in [
+            (ConcurrencyOperation::Chat, "CONCURRENT_CHAT_LIMIT"),
+            (ConcurrencyOperation::Image, "CONCURRENT_IMAGE_LIMIT"),
+            (ConcurrencyOperation::Video, "CONCURRENT_VIDEO_LIMIT"),
+        ] {
+            let error = anyhow::Error::new(AccountConcurrencyLimit {
+                operation,
+                tier: None,
+                limit: None,
+            });
+            let failure = exchange_error(&error, false, DirectOperation::Chat);
+            assert_eq!(failure.code().as_str(), expected);
+            assert!(!failure.retryable());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn queue_position_is_polled_for_ten_minutes() {
+    async fn queue_position_is_polled_for_thirty_minutes() {
         let cancel = CancellationToken::new();
         let started = Instant::now();
         let mut polls = 0;
@@ -2647,8 +2697,8 @@ mod tests {
             result.unwrap_err().downcast_ref::<CapacityUnavailable>(),
             Some(CapacityUnavailable::QueuedImage)
         ));
-        assert_eq!(started.elapsed(), Duration::from_secs(600));
-        assert_eq!(polls, 120);
+        assert_eq!(started.elapsed(), Duration::from_secs(1800));
+        assert_eq!(polls, 360);
     }
 
     fn installed() -> SecureClientConfig {
@@ -2668,9 +2718,13 @@ mod tests {
 
     fn make_provider(config: &SecureClientConfig) -> Arc<dyn SecureProvider> {
         let shared = config.build_shared_direct_config().unwrap();
-        provider(shared, &Arc::new(ApiCredential::new("synthetic")))
-            .unwrap()
-            .unwrap()
+        provider(
+            shared,
+            &Arc::new(ApiCredential::new("synthetic")),
+            config.client_kind,
+        )
+        .unwrap()
+        .unwrap()
     }
 
     #[test]
@@ -2871,6 +2925,7 @@ mod tests {
         let direct = DirectProvider {
             shared,
             credential: Arc::new(ApiCredential::new("synthetic")),
+            client_kind: None,
             active: Arc::new(tokio::sync::RwLock::new((
                 initial_cfg.clone(),
                 Arc::new(DirectClient::new(initial_cfg).unwrap()),

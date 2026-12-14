@@ -3,10 +3,10 @@ import { useChatLocale } from "./ChatLocale";
 import { acceptsAttachment, attachmentAccept, extractPastedFiles } from "@axiom/chat-core/attachments";
 import {
   ArrowUp,
-  BrainCog,
   Check,
   ChevronDown,
   Globe2,
+  Lightbulb,
   LoaderCircle,
   Paperclip,
   Plus,
@@ -35,11 +35,15 @@ type OpenMenu = "model" | "thinking" | "agent" | "plus" | null;
 function ComposerAnchoredMenu({
   anchorRef,
   ariaLabel,
+  ariaLabelledBy,
+  ariaDescribedBy,
   className,
   children,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
-  ariaLabel: string;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
   className: string;
   children: ReactNode;
 }) {
@@ -54,21 +58,22 @@ function ComposerAnchoredMenu({
       const pad = 8;
       const topSafe = Math.max(pad, Math.min(52, rect.top));
       menu.style.maxHeight = `${Math.max(120, window.innerHeight - pad * 2)}px`;
-      const box = menu.getBoundingClientRect();
+      const menuWidth = menu.offsetWidth;
+      const menuHeight = menu.offsetHeight;
       const gap = 10;
-      const left = Math.max(pad, Math.min(rect.left, window.innerWidth - box.width - pad));
+      const left = Math.max(pad, Math.min(rect.left, window.innerWidth - menuWidth - pad));
       const roomAbove = rect.top - topSafe - gap;
       const roomBelow = window.innerHeight - rect.bottom - pad - gap;
       let top: number;
       let maxHeight: number;
-      if (box.height <= roomAbove || roomAbove >= roomBelow) {
+      if (menuHeight <= roomAbove || roomAbove >= roomBelow) {
         const upwardLimit = rect.top - pad - gap < 120 ? pad : topSafe;
         maxHeight = Math.max(120, rect.top - upwardLimit - gap);
-        const effectiveHeight = Math.min(box.height, maxHeight);
+        const effectiveHeight = Math.min(menuHeight, maxHeight);
         top = Math.max(upwardLimit, rect.top - gap - effectiveHeight);
       } else {
         maxHeight = Math.max(120, roomBelow);
-        top = Math.min(rect.bottom + gap, window.innerHeight - pad - Math.min(box.height, maxHeight));
+        top = Math.min(rect.bottom + gap, window.innerHeight - pad - Math.min(menuHeight, maxHeight));
       }
       menu.style.left = `${left}px`;
       menu.style.top = `${top}px`;
@@ -89,6 +94,8 @@ function ComposerAnchoredMenu({
       role="menu"
       data-composer-popover
       aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
       className={className}
     >
       {children}
@@ -190,6 +197,12 @@ export function ChatComposer({
   const supportedReasoningEfforts = explicitReasoningEfforts(selectedModel?.supportedReasoningEfforts ?? []);
   const showThinkingSelector = supportedReasoningEfforts.length > 0;
   const selectedThinking = reconcileReasoningEffort(reasoningEffort, supportedReasoningEfforts);
+  const thinkingId = useId();
+  const thinkingDisabled = selectedThinking === "disabled";
+  const isBinaryThinking = supportedReasoningEfforts.every((effort) => effort === "enabled" || effort === "disabled");
+  const thinkingHeading = t(isBinaryThinking ? "composer.thinkingMode" : "composer.thinking");
+  const thinkingStateLabel = t(`composer.effort.${selectedThinking}`);
+  const thinkingButtonLabel = t("composer.thinkingValue", { value: thinkingStateLabel });
   const canAttach = accountReady && !requiresSignIn && !!selectedModel && (selectedModel.supportsImages === true || !!selectedModel.fileMimeTypes?.length);
   const attachmentHint = !selectedModel ? t("composer.attachChooseModel") : !canAttach ? t("composer.attachSupportedModel")
     : t("composer.attachForModel", { model: selectedModel.shortLabel });
@@ -453,29 +466,38 @@ export function ChatComposer({
               <div ref={thinkingRef} className="relative shrink-0">
                 <button
                   type="button"
+                  data-thinking-trigger
                   onClick={() =>
                     setOpenMenu((open) => (open === "thinking" ? null : "thinking"))
                   }
                   className="composer-thinking flex h-7 items-center gap-1.5 rounded-[7px] bg-[var(--wash-chip)] px-2.5 text-[12px] font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)]"
+                  aria-label={thinkingButtonLabel}
                   aria-haspopup="menu"
                   aria-expanded={openMenu === "thinking"}
-                  title={t("composer.thinking")}
+                  title={thinkingHeading}
                 >
-                  <BrainCog
+                  <Lightbulb
                     size={13}
-                    className="text-[var(--color-cherry)]"
+                    aria-hidden="true"
+                    className={`shrink-0 ${thinkingDisabled ? "text-[var(--color-text-tertiary)]" : "text-[var(--color-cherry)]"}`}
                   />
-                  <span className="composer-thinking-label hidden sm:inline">
-                    {t(`composer.effort.${selectedThinking}`)}
+                  <span className="composer-thinking-label whitespace-nowrap">
+                    {thinkingStateLabel}
                   </span>
-                  <ChevronDown size={12} className="composer-thinking-chevron opacity-70" />
+                  <ChevronDown size={12} aria-hidden="true" className="composer-thinking-chevron shrink-0 opacity-70" />
                 </button>
                 {openMenu === "thinking" ? (
                   <ComposerAnchoredMenu
                     anchorRef={thinkingRef}
-                    ariaLabel={t("composer.thinking")}
+                    ariaLabelledBy={`${thinkingId}-title`}
                     className="glass-panel-solid shadow-glass-pop animate-pop-in fixed z-40 w-[168px] origin-bottom-left overflow-y-auto rounded-[10px] p-1"
                   >
+                    <div
+                      id={`${thinkingId}-title`}
+                      className="px-2.5 pb-1 pt-1.5 text-[11px] font-medium text-[var(--color-text-tertiary)]"
+                    >
+                      {thinkingHeading}
+                    </div>
                     {supportedReasoningEfforts.map((effort) => (
                       <button
                         key={effort}
@@ -486,7 +508,7 @@ export function ChatComposer({
                           onReasoningEffortChange(effort);
                           setOpenMenu(null);
                         }}
-                        className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-2 text-left text-[12.5px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] hover:text-[var(--color-text-primary)]"
+                        className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] hover:text-[var(--color-text-primary)]"
                       >
                         <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--color-cherry)]">
                           {selectedThinking === effort ? <Check size={13} /> : null}

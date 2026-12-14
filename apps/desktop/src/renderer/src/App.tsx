@@ -2,7 +2,6 @@ import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { isChatPreparation } from "@axiom/chat-core/account";
 import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
-import { parseFreeTierLimitError, timelineFreeTierLimit, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnnouncementBanner, type Announcement } from "./components/AnnouncementBanner";
 import type { ProviderModel } from "@axiom/chat-core/types";
@@ -12,7 +11,11 @@ import { ChatView } from "./components/ChatView";
 import { BackToChatButton, ComposerModeView, type MediaKind } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
-import { FreeLimitNotice } from "./components/FreeLimitNotice";
+import {
+  FeedbackDialog,
+  type FeedbackCategory,
+} from "./components/FeedbackDialog";
+import { useFreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
 import { OverflowTitle } from "./components/OverflowTitle";
@@ -94,9 +97,15 @@ export function App() {
 
   useTheme();
 
-  const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | "proxy" | null>(null);
+  const [accountScreen, setAccountScreen] = useState<"settings" | "balance" | "top-up" | "proxy" | null>(null);
   const accountScreenOpen = accountScreen !== null;
   const accountScreenReturnFocus = useRef<HTMLElement | null>(null);
+  const [feedbackDialog, setFeedbackDialog] = useState<{
+    category?: FeedbackCategory;
+    errorCode?: string;
+    modelId?: string;
+  } | null>(null);
+  const feedbackReturnFocus = useRef<HTMLElement | null>(null);
   // Composer mode takes the whole window: the sidebar slides away and the chat underneath keeps its place.
   const [composerMode, setComposerMode] = useState(false);
   const [composerMounted, setComposerMounted] = useState(false);
@@ -123,6 +132,12 @@ export function App() {
   const catalog = useModelCatalog(agentState, navigation, setUiError);
   const { models, unavailableModels, modelId, effectiveReasoningEffort, modelCatalogError, modelStatusLabel, updateSettings } = catalog;
   const closeAccountScreen = useCallback(() => setAccountScreen(null), []);
+  const openMcpSettings = useCallback(() => {
+    // The Agent dialog has closed and returned focus to its trigger.
+    accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSettingsCategory("mcp");
+    setAccountScreen("settings");
+  }, []);
   useEffect(() => {
     if (accountScreenOpen) return;
     const opener = accountScreenReturnFocus.current;
@@ -140,6 +155,9 @@ export function App() {
     threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming,
     ensureThreadLoaded, loadThread, showWelcome, reviseMessage, continueReply, submitDraft, stopStream, deleteThread, deleteAllThreads,
     messageQueue, threadLoads } = conversations;
+  const agentControlWithMcp = typeof window.axiomDesktop?.agent.desktopMcp === "function"
+    ? { ...agentControl, onManageMcp: openMcpSettings }
+    : agentControl;
   const selectedModel = modelId || models[0]?.id;
   const preparation = threadPreparation?.accountId === billingAccountId
     && threadPreparation?.runtimeId === agentState.runtimeInstanceId
@@ -375,61 +393,29 @@ export function App() {
       onDismiss={() => dismissNotice(nudgeKey(shownNudge))}
     />
   ) : null;
-  const [composerLimit, setComposerLimit] = useState<{ nonce: number; limit: FreeTierLimitInfo } | null>(null);
-  const [dismissedLimitKey, setDismissedLimitKey] = useState<string | null>(null);
-  const errorLimit = errorNotice ? parseFreeTierLimitError(errorNotice.text) : null;
-  const timelineLimit = surface === "thread" && activeSession ? timelineFreeTierLimit(activeSession.timeline) : null;
-  const openPlansFromLimit = agentState.account?.state === "valid"
+  const openBillingFromLimit = (screen: "balance" | "top-up") => agentState.account?.state === "valid"
     ? () => {
       accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setAccountScreen("balance");
+      setAccountScreen(screen);
     }
     : undefined;
-  const composerBannerEntry = composerMode
-    ? composerLimit
-      ? { key: `composer:${agentAccountScope}:${composerLimit.nonce}`, limit: composerLimit.limit, isUiError: false }
-      : errorLimit && errorNotice
-        ? { key: `error:${agentAccountScope}:${errorNotice.source}:${errorNotice.text}:${errorNotice.source === "agent" ? errorRevision : 0}`, limit: errorLimit, isUiError: errorNotice.source === "ui" }
-        : null
-    : null;
-  const chatLimitEntry = !composerMode
-    ? errorLimit && errorNotice
-      ? { key: `error:${agentAccountScope}:${errorNotice.source}:${errorNotice.text}:${errorNotice.source === "agent" ? errorRevision : 0}`, limit: errorLimit, isUiError: errorNotice.source === "ui" }
-      : timelineLimit
-        ? { key: `timeline:${agentAccountScope}:${activeThreadId}:${timelineLimit.id}`, limit: timelineLimit.limit, isUiError: false }
-        : null
-    : null;
-  const composerLimitNotice = composerBannerEntry && dismissedLimitKey !== composerBannerEntry.key ? (
-    <FreeLimitNotice
-      key={composerBannerEntry.key}
-      limit={composerBannerEntry.limit}
-      variant="banner"
-      onSeePlans={openPlansFromLimit}
-      onDismiss={() => {
-        setDismissedLimitKey(composerBannerEntry.key);
-        if (composerBannerEntry.isUiError) setUiError(null);
-        else setComposerLimit(null);
-      }}
-    />
-  ) : undefined;
-  const chatLimitNotice = chatLimitEntry && dismissedLimitKey !== chatLimitEntry.key ? (
-    <FreeLimitNotice
-      key={chatLimitEntry.key}
-      limit={chatLimitEntry.limit}
-      variant="composer"
-      onSeePlans={openPlansFromLimit}
-      onDismiss={() => {
-        setDismissedLimitKey(chatLimitEntry.key);
-        if (chatLimitEntry.isUiError) setUiError(null);
-      }}
-    />
-  ) : undefined;
+  const openPlansFromLimit = openBillingFromLimit("balance");
+  const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
+    composerMode,
+    session: surface === "thread" ? activeSession : null,
+    error: !errorNotice ? null : errorNotice.source === "ui"
+      ? { text: errorNotice.text, clear: () => setUiError(null) }
+      : { text: errorNotice.text, key: JSON.stringify([errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0]) },
+    onSeePlans: openPlansFromLimit,
+    onTopUp: openBillingFromLimit("top-up"),
+  });
   useEffect(() => {
+    setFeedbackDialog(null);
+    feedbackReturnFocus.current = null;
     setComposerMounted(false);
     setComposerMode(false);
-    setComposerLimit(null);
-    setDismissedLimitKey(null);
-  }, [agentAccountScope]);
+    resetLimits();
+  }, [agentAccountScope, resetLimits]);
 
   const showProxy = useCallback(() => {
     setAccountScreen("proxy");
@@ -602,6 +588,10 @@ export function App() {
             accountScreenReturnFocus.current = trigger;
             setAccountScreen("balance");
           }}
+          onOpenFeedback={accountView.kind === "valid" ? (trigger) => {
+            feedbackReturnFocus.current = trigger;
+            setFeedbackDialog({ category: "bug" });
+          } : undefined}
         />
       </div>
 
@@ -681,7 +671,7 @@ export function App() {
             </div>
           ) : null}
 
-          {errorNotice && !errorLimit && !accountPreparing ? (
+          {errorNotice && !isLimitError && !accountPreparing ? (
             <DismissibleNotice key={JSON.stringify([billingAccountId, agentState.runtimeInstanceId, errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0])}
               onDismiss={errorNotice.source === "ui" ? () => setUiError(null) : undefined}
               className={`shadow-glass-pop absolute left-1/2 top-12 z-40 max-w-[80%] -translate-x-1/2 rounded-xl bg-[var(--surface-float)] px-4 py-2 text-[12.5px] ${errorNotice.source === "catalog" ? "text-[var(--color-text-secondary)]" : "text-[var(--color-danger-strong)]"} backdrop-blur`}>
@@ -723,11 +713,11 @@ export function App() {
                   onRewritePrompt={composer.onRewritePrompt}
                   onGenerate={composer.onGenerate ? async (request, options) => {
                     const result = await composer.onGenerate!(request, options);
-                    setComposerLimit(null);
+                    setMediaLimit(null);
                     return result;
                   } : undefined}
-                  limitNotice={composerLimitNotice}
-                  onLimitHit={(limit) => setComposerLimit((prev) => ({ nonce: (prev?.nonce ?? 0) + 1, limit }))}
+                  limitNotice={composerMode ? limitNotice : undefined}
+                  onLimitHit={setMediaLimit}
                   supportedKinds={composer.supportedKinds}
                   aspectRatios={composer.aspectRatios}
                   priceLabels={composer.priceLabels}
@@ -741,10 +731,11 @@ export function App() {
                 attachmentPreviews={conversations.attachmentPreviews}
                 onRevise={!isStreaming && agentState.account?.state === "valid" ? reviseMessage : undefined}
                 onContinue={!isStreaming && activeThreadId && agentState.account?.state === "valid" ? continueReply : undefined}
-                usageNotice={chatLimitNotice ?? usageNotice}
+                usageNotice={limitNotice ?? usageNotice}
+                activeLimitId={activeLimitId}
                 onUpgrade={openPlansFromLimit}
-                agentControl={agentControl}
-                queue={<MessageQueue messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
+                agentControl={agentControlWithMcp}
+                queue={<MessageQueue coveredLimitKind={coveredLimitKind} messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
                   onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)}
@@ -773,6 +764,14 @@ export function App() {
                 securityScope={agentAccountScope}
                 securityRefreshDisabledReason={!agentState.connected ? "Reconnect to refresh verification" : requiresSignIn ? "Sign in to refresh verification" : undefined}
                 onAcceptOutdatedTee={() => conversations.acceptOutdatedTee(modelId)}
+                onReportProblem={accountView.kind === "valid" ? (ctx) => {
+                  feedbackReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                  setFeedbackDialog({
+                    category: "broken_feature",
+                    errorCode: ctx.errorCode,
+                    modelId: ctx.modelId ?? (modelId || models[0]?.id || undefined),
+                  });
+                } : undefined}
               />
             ) : !accountPreparing && surface === "thread" ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-[13px] text-[var(--color-text-tertiary)]">
@@ -798,8 +797,8 @@ export function App() {
               <WelcomeView
                 savedMessages={<MessageQueue messages={messageQueue.preparations(billingAccountId)} paused canSend={agentState.connected && !draft.trim()}
                   onSendNow={(id) => void reviewPreparation(id)} onRemove={(id) => messageQueue?.remove(id)} />}
-                usageNotice={chatLimitNotice ?? usageNotice}
-                agentControl={agentControl}
+                usageNotice={limitNotice ?? usageNotice}
+                agentControl={agentControlWithMcp}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
                 onWebToggle={webAccess.toggle}
@@ -856,6 +855,39 @@ export function App() {
           }}
         />
       ) : null}
+      {feedbackDialog && accountView.kind === "valid" && billingAccountId ? (
+        <FeedbackDialog
+          key={billingAccountId}
+          initialCategory={feedbackDialog.category}
+          diagnostics={{
+            appVersion: updates.state?.currentVersion,
+            os: updates.state?.platform ?? undefined,
+            arch: updates.state?.arch ?? undefined,
+            locale,
+            modelId: feedbackDialog.modelId,
+            errorCode: feedbackDialog.errorCode,
+          }}
+          onCancel={() => {
+            setFeedbackDialog(null);
+            requestAnimationFrame(() => {
+              const opener = feedbackReturnFocus.current;
+              feedbackReturnFocus.current = null;
+              if (opener?.isConnected && !opener.closest("[inert]")) {
+                opener.focus({ preventScroll: true });
+              } else {
+                document.querySelector<HTMLTextAreaElement>("[data-chat-input]")?.focus({ preventScroll: true });
+              }
+            });
+          }}
+          onSubmit={async (payload) => {
+            const submit = window.axiomDesktop?.agent.submitFeedback;
+            if (!submit) {
+              return { ok: false, code: "unavailable" };
+            }
+            return submit(payload, billingAccountId);
+          }}
+        />
+      ) : null}
       {accountScreen === "settings" ? (
         <SettingsSheet
           initialCategory={settingsCategory}
@@ -877,8 +909,9 @@ export function App() {
           onLogout={logout}
         />
       ) : null}
-      {accountScreen === "balance" ? (
+      {accountScreen === "balance" || accountScreen === "top-up" ? (
         <BalanceScreen
+          topUpFirst={accountScreen === "top-up"}
           onClose={closeAccountScreen}
           connected={agentState.connected}
           account={agentState.account}

@@ -107,6 +107,8 @@ pub struct FeatureVersions {
     pub session_continuation: u16,
     /// Standalone composer mode for image/video generation and prompt rewriting.
     pub composer: u16,
+    /// Authenticated user feedback and problem report submission.
+    pub feedback: u16,
 }
 
 impl FeatureVersions {
@@ -140,6 +142,7 @@ impl FeatureVersions {
             command_invocation: 1,
             session_continuation: 1,
             composer: 1,
+            feedback: 1,
         }
     }
 }
@@ -1760,6 +1763,58 @@ pub struct SteerTurnResponse {
     pub client_item_id: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackCategory {
+    Bug,
+    BrokenFeature,
+    Performance,
+    UiUx,
+    Other,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedbackDiagnostics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_context: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
+#[request(method = "_axiom/feedback/submit", response = FeedbackSubmitResponse)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedbackSubmitRequest {
+    pub category: FeedbackCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub description: String,
+    #[serde(default)]
+    pub include_diagnostics: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<FeedbackDiagnostics>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackSubmitResponse {
+    pub id: String,
+    pub status: String,
+}
+
 /// Schema root used to generate the checked-in language-neutral contract.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1867,6 +1922,8 @@ pub struct ProtocolSchema {
     pub composer_generate_progress_notification: ComposerGenerateProgressNotification,
     pub composer_cancel_request: ComposerCancelRequest,
     pub composer_cancel_response: ComposerCancelResponse,
+    pub feedback_submit_request: FeedbackSubmitRequest,
+    pub feedback_submit_response: FeedbackSubmitResponse,
     pub event_notification: EventNotification,
     pub error: ExtensionError,
     pub metadata: BTreeMap<String, serde_json::Value>,
@@ -1926,6 +1983,7 @@ mod tests {
             "VerifySecurityRequest",
             "PrewarmSecurityRequest",
             "CompactRequest",
+            "FeedbackSubmitRequest",
             "EventNotification",
         ] {
             assert!(schema.contains(needle), "missing {needle}");

@@ -19,7 +19,7 @@ mod security;
 mod vision;
 
 pub use client::SecureClient;
-pub use config::{EndpointPolicy, SecureClientConfig, SecureClientLimits};
+pub use config::{EndpointPolicy, NativeClientKind, SecureClientConfig, SecureClientLimits};
 pub use error::{INSUFFICIENT_CREDIT_MESSAGE, Result, SecureClientError, SecureErrorCode};
 pub use http::local_relay_ca_pem;
 pub use near_budget::{NEAR_REQUEST_BUDGET_BYTES, near_request_bytes};

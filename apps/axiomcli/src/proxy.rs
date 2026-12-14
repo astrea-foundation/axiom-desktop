@@ -66,8 +66,9 @@ pub async fn run(arguments: Arguments, account_id: String) -> anyhow::Result<()>
     let paths = AxiomPaths::discover()?;
     paths.prepare()?;
     let timeout = Duration::from_secs(arguments.request_timeout_secs);
-    let auth =
-        AuthManager::new_with_paths_async(&arguments.axiom_base_url, timeout, &paths).await?;
+    let auth = AuthManager::new_with_paths_async(&arguments.axiom_base_url, timeout, &paths)
+        .await?
+        .with_client_kind(axiom_secure_client::NativeClientKind::Desktop);
     anyhow::ensure!(
         matches!(auth.validate().await, ValidationStatus::Valid(ref status) if status.account.id == account_id),
         "Sign in to the selected account before starting the proxy"

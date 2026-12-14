@@ -255,6 +255,10 @@ impl SecureProvider for PoolProvider {
                     .map_or(0, |offering| offering.maximum_charge_microusd),
             )
         })
+        .and_then(|client| match self.config.client_kind {
+            Some(kind) => client.with_client_kind(kind.as_header_value()),
+            None => Ok(client),
+        })
         .map_err(|_| SecureClientError::configuration("invalid pool client configuration"))?;
         let client = Arc::new(client);
         let worker = client
@@ -487,13 +491,16 @@ impl Session {
     }
 }
 fn pool_error(error: &anyhow::Error, detail: &'static str) -> SecureClientError {
+    if let Some(limit) = error.downcast_ref::<axiom_pool_client::AccountConcurrencyLimit>() {
+        return SecureClientError::concurrency_limit(limit.operation);
+    }
     if let Some(limit) = error.downcast_ref::<axiom_pool_client::FreeTierLimit>() {
         let code = match limit.kind {
-            axiom_pool_client::FreeTierLimitKind::DailyImage => {
-                crate::error::SecureErrorCode::FreeDailyImageLimit
+            axiom_pool_client::FreeTierLimitKind::LifetimeImage => {
+                crate::error::SecureErrorCode::FreeLifetimeImageLimit
             }
-            axiom_pool_client::FreeTierLimitKind::DailyVideo => {
-                crate::error::SecureErrorCode::FreeDailyVideoLimit
+            axiom_pool_client::FreeTierLimitKind::LifetimeVideo => {
+                crate::error::SecureErrorCode::FreeLifetimeVideoLimit
             }
             axiom_pool_client::FreeTierLimitKind::ConcurrentChat => {
                 crate::error::SecureErrorCode::FreeConcurrentChatLimit
@@ -505,7 +512,7 @@ fn pool_error(error: &anyhow::Error, detail: &'static str) -> SecureClientError 
                 crate::error::SecureErrorCode::FreeConcurrentVideoLimit
             }
         };
-        SecureClientError::free_tier_limit(code, limit.retry_at)
+        SecureClientError::free_tier_limit(code)
     } else if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {
         SecureClientError::trial_capacity(capacity.retry_at)
     } else if error.is::<axiom_pool_client::InsufficientCredit>() {

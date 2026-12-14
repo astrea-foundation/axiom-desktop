@@ -17,6 +17,7 @@ must be recorded against the actual source revision and signed installers.
 | [Privacy](privacy.md) | Local storage, credentials and what leaves the device |
 | [Encrypted local storage](local-storage.md) | Binary assets, forward migration, OS-protected keys and recovery |
 | [Troubleshooting](troubleshooting.md) | Diagnosis, factory reset and recovery |
+| [0.1.38 release notes](releases/0.1.38.md) | Feedback, free media limits, queue estimates, remote MCP and ACP compatibility |
 | [0.1.37 release notes](releases/0.1.37.md) | Native sign-in recovery, queued media, draft persistence and Composer history |
 | [0.1.36 release notes](releases/0.1.36.md) | Sidebar/Proxy reorg, 7 video presets, announcements, auto-update, reliability fixes, and Windows signing fix |
 | [0.1.35 candidate notes](releases/0.1.35.md) | Unpublished candidate; included in 0.1.36 |

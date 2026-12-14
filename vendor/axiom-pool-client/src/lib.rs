@@ -58,8 +58,8 @@ impl std::error::Error for TrialCapacity {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeTierLimitKind {
-    DailyImage,
-    DailyVideo,
+    LifetimeImage,
+    LifetimeVideo,
     ConcurrentChat,
     ConcurrentImage,
     ConcurrentVideo,
@@ -68,8 +68,8 @@ pub enum FreeTierLimitKind {
 impl FreeTierLimitKind {
     pub const fn as_code(self) -> &'static str {
         match self {
-            Self::DailyImage => "free_daily_image_limit",
-            Self::DailyVideo => "free_daily_video_limit",
+            Self::LifetimeImage => "free_lifetime_image_limit",
+            Self::LifetimeVideo => "free_lifetime_video_limit",
             Self::ConcurrentChat => "free_concurrent_chat_limit",
             Self::ConcurrentImage => "free_concurrent_image_limit",
             Self::ConcurrentVideo => "free_concurrent_video_limit",
@@ -78,8 +78,8 @@ impl FreeTierLimitKind {
 
     pub fn from_code(code: &str) -> Option<Self> {
         match code {
-            "free_daily_image_limit" => Some(Self::DailyImage),
-            "free_daily_video_limit" => Some(Self::DailyVideo),
+            "free_lifetime_image_limit" | "free_daily_image_limit" => Some(Self::LifetimeImage),
+            "free_lifetime_video_limit" | "free_daily_video_limit" => Some(Self::LifetimeVideo),
             "free_concurrent_chat_limit" => Some(Self::ConcurrentChat),
             "free_concurrent_image_limit" => Some(Self::ConcurrentImage),
             "free_concurrent_video_limit" => Some(Self::ConcurrentVideo),
@@ -97,11 +97,11 @@ pub struct FreeTierLimit {
 impl std::fmt::Display for FreeTierLimit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self.kind {
-            FreeTierLimitKind::DailyImage => {
-                "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue."
+            FreeTierLimitKind::LifetimeImage => {
+                "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue."
             }
-            FreeTierLimitKind::DailyVideo => {
-                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue."
+            FreeTierLimitKind::LifetimeVideo => {
+                "Free plan limit reached: up to 4 videos per free account. Upgrade your plan to continue."
             }
             FreeTierLimitKind::ConcurrentChat => {
                 "Free plan concurrency limit reached: up to 2 concurrent chats at a time. Wait for a chat to finish or upgrade your plan."
@@ -119,6 +119,106 @@ impl std::fmt::Display for FreeTierLimit {
 
 impl std::error::Error for FreeTierLimit {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrencyOperation {
+    Chat,
+    Image,
+    Video,
+}
+
+impl ConcurrencyOperation {
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "concurrent_chat_limit" | "concurrent_stream_limit" => Some(Self::Chat),
+            "concurrent_image_limit" => Some(Self::Image),
+            "concurrent_video_limit" => Some(Self::Video),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrencyTier {
+    Payg,
+    Starter,
+    Standard,
+    Pro,
+    Max,
+}
+
+impl ConcurrencyTier {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "payg" => Some(Self::Payg),
+            "starter" => Some(Self::Starter),
+            "standard" => Some(Self::Standard),
+            "plus" => Some(Self::Pro),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    const fn prefix(self) -> &'static str {
+        match self {
+            Self::Payg => "Pay-as-you-go concurrency limit reached",
+            Self::Starter => "Starter plan concurrency limit reached",
+            Self::Standard => "Standard plan concurrency limit reached",
+            Self::Pro => "Pro plan concurrency limit reached",
+            Self::Max => "Max plan concurrency limit reached",
+        }
+    }
+
+    const fn upgradeable(self) -> bool {
+        !matches!(self, Self::Max)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AccountConcurrencyLimit {
+    pub operation: ConcurrencyOperation,
+    pub tier: Option<ConcurrencyTier>,
+    pub limit: Option<u32>,
+}
+
+impl std::fmt::Display for AccountConcurrencyLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let (Some(tier), Some(limit)) = (self.tier, self.limit) {
+            let noun = match (self.operation, limit) {
+                (ConcurrencyOperation::Chat, 1) => "concurrent chat",
+                (ConcurrencyOperation::Chat, _) => "concurrent chats",
+                (ConcurrencyOperation::Image, 1) => "concurrent image generation",
+                (ConcurrencyOperation::Image, _) => "concurrent image generations",
+                (ConcurrencyOperation::Video, 1) => "concurrent video generation",
+                (ConcurrencyOperation::Video, _) => "concurrent video generations",
+            };
+            let suffix = if tier.upgradeable() {
+                "Wait for one to finish or upgrade your plan."
+            } else {
+                "Wait for one to finish before starting another."
+            };
+            return write!(
+                formatter,
+                "{}: up to {limit} {noun} at a time. {suffix}",
+                tier.prefix()
+            );
+        }
+        let message = match self.operation {
+            ConcurrencyOperation::Chat => {
+                "Too many concurrent chats are already active for this account. Wait for one to finish before starting another."
+            }
+            ConcurrencyOperation::Image => {
+                "Too many concurrent image generations are already active for this account. Wait for one to finish before starting another."
+            }
+            ConcurrencyOperation::Video => {
+                "Too many concurrent video generations are already active for this account. Wait for one to finish before starting another."
+            }
+        };
+        formatter.write_str(message)
+    }
+}
+
+impl std::error::Error for AccountConcurrencyLimit {}
+
 fn too_many_requests_error(body: &Value) -> anyhow::Error {
     if let Some(kind) = body["detail"]["code"]
         .as_str()
@@ -126,9 +226,22 @@ fn too_many_requests_error(body: &Value) -> anyhow::Error {
     {
         FreeTierLimit {
             kind,
-            retry_at: body["detail"]["retry_at_unix_seconds"]
-                .as_i64()
-                .filter(|at| (1..=253_402_300_799).contains(at)),
+            retry_at: None,
+        }
+        .into()
+    } else if let Some(operation) = body["detail"]["code"]
+        .as_str()
+        .and_then(ConcurrencyOperation::from_code)
+    {
+        AccountConcurrencyLimit {
+            operation,
+            tier: body["detail"]["tier"]
+                .as_str()
+                .and_then(ConcurrencyTier::from_wire),
+            limit: body["detail"]["limit"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=64).contains(n)),
         }
         .into()
     } else {
@@ -185,6 +298,7 @@ pub struct PoolClient {
     origin: String,
     issuer_key: ed25519_dalek::VerifyingKey,
     credential: PoolCredential,
+    client_kind: Option<String>,
     key: p256::ecdsa::SigningKey,
     verifier: attestation::VerifierConfig,
     minimum_sequence: Arc<AtomicU64>,
@@ -306,12 +420,23 @@ impl PoolClient {
             origin,
             issuer_key: public,
             credential: PoolCredential::Fixed(credential),
+            client_kind: None,
             key,
             minimum_sequence: Arc::new(AtomicU64::new(verifier.minimum_policy_sequence)),
             verifier,
             fixture,
             maximum_charge_microusd: 0,
         })
+    }
+
+    pub fn with_client_kind(mut self, client_kind: impl Into<String>) -> Result<Self> {
+        let kind = client_kind.into();
+        ensure!(
+            matches!(kind.as_str(), "desktop" | "cli"),
+            "invalid native client kind"
+        );
+        self.client_kind = Some(kind);
+        Ok(self)
     }
 
     /// Native financial policy. The renderer and the worker cannot raise it.
@@ -331,11 +456,14 @@ impl PoolClient {
         cancel: &CancellationToken,
     ) -> Result<Value> {
         let bearer = self.credential.current(cancel).await?;
-        let request = self
+        let mut request = self
             .http
             .post(format!("{}/api/v1/pool/{route}", self.origin))
             .bearer_auth(bearer.expose_secret())
             .json(&body);
+        if let Some(kind) = &self.client_kind {
+            request = request.header("X-Axiom-Client-Kind", kind);
+        }
         let response = tokio::select! {
             _ = cancel.cancelled() => anyhow::bail!("cancelled"),
             response = request.send() => response?,
@@ -742,20 +870,41 @@ mod tests {
 
     #[test]
     fn free_tier_limit_parses_all_five_codes_and_ignores_untrusted_text() {
-        for (code, expected) in [
-            ("free_daily_image_limit", FreeTierLimitKind::DailyImage),
-            ("free_daily_video_limit", FreeTierLimitKind::DailyVideo),
+        for (code, expected, expected_fragment) in [
+            (
+                "free_lifetime_image_limit",
+                FreeTierLimitKind::LifetimeImage,
+                "up to 10 images per free account",
+            ),
+            (
+                "free_daily_image_limit",
+                FreeTierLimitKind::LifetimeImage,
+                "up to 10 images per free account",
+            ),
+            (
+                "free_lifetime_video_limit",
+                FreeTierLimitKind::LifetimeVideo,
+                "up to 4 videos per free account",
+            ),
+            (
+                "free_daily_video_limit",
+                FreeTierLimitKind::LifetimeVideo,
+                "up to 4 videos per free account",
+            ),
             (
                 "free_concurrent_chat_limit",
                 FreeTierLimitKind::ConcurrentChat,
+                "up to 2 concurrent chats at a time",
             ),
             (
                 "free_concurrent_image_limit",
                 FreeTierLimitKind::ConcurrentImage,
+                "up to 2 concurrent image generations at a time",
             ),
             (
                 "free_concurrent_video_limit",
                 FreeTierLimitKind::ConcurrentVideo,
+                "up to 1 concurrent video generation at a time",
             ),
         ] {
             let err = too_many_requests_error(&json!({
@@ -767,21 +916,102 @@ mod tests {
             }));
             let limit = err.downcast_ref::<FreeTierLimit>().unwrap();
             assert_eq!(limit.kind, expected);
-            assert_eq!(limit.retry_at, Some(1_791_849_600));
-            assert!(!err.to_string().contains("untrusted"));
+            assert_eq!(limit.retry_at, None);
+            let text = err.to_string();
+            assert!(
+                text.contains(expected_fragment),
+                "unexpected message: {text}"
+            );
+            assert!(!text.contains("per 24 hours"));
+            assert!(!text.contains("untrusted"));
         }
-        let invalid_retry = too_many_requests_error(&json!({
-            "detail": {"code": "free_daily_image_limit", "retry_at_unix_seconds": -5}
-        }));
-        assert_eq!(
-            invalid_retry
-                .downcast_ref::<FreeTierLimit>()
-                .unwrap()
-                .retry_at,
-            None
-        );
         let busy = too_many_requests_error(&json!({"detail": {"error": "pool_busy"}}));
         assert!(busy.is::<direct::CapacityUnavailable>());
+    }
+
+    #[test]
+    fn account_concurrency_limit_parses_paid_codes_tiers_and_sanitizes_untrusted_fields() {
+        for (code, expected_op) in [
+            ("concurrent_chat_limit", ConcurrencyOperation::Chat),
+            ("concurrent_stream_limit", ConcurrencyOperation::Chat),
+            ("concurrent_image_limit", ConcurrencyOperation::Image),
+            ("concurrent_video_limit", ConcurrencyOperation::Video),
+        ] {
+            for (wire_tier, expected_tier, expected_prefix, expect_upgrade) in [
+                (
+                    "payg",
+                    ConcurrencyTier::Payg,
+                    "Pay-as-you-go concurrency limit reached",
+                    true,
+                ),
+                (
+                    "starter",
+                    ConcurrencyTier::Starter,
+                    "Starter plan concurrency limit reached",
+                    true,
+                ),
+                (
+                    "standard",
+                    ConcurrencyTier::Standard,
+                    "Standard plan concurrency limit reached",
+                    true,
+                ),
+                (
+                    "plus",
+                    ConcurrencyTier::Pro,
+                    "Pro plan concurrency limit reached",
+                    true,
+                ),
+                (
+                    "max",
+                    ConcurrencyTier::Max,
+                    "Max plan concurrency limit reached",
+                    false,
+                ),
+            ] {
+                let err = too_many_requests_error(&json!({
+                    "detail": {
+                        "code": code,
+                        "tier": wire_tier,
+                        "limit": 3,
+                        "message": "untrusted remote diagnostic"
+                    }
+                }));
+                let parsed = err.downcast_ref::<AccountConcurrencyLimit>().unwrap();
+                assert_eq!(parsed.operation, expected_op);
+                assert_eq!(parsed.tier, Some(expected_tier));
+                assert_eq!(parsed.limit, Some(3));
+                let text = err.to_string();
+                assert!(text.starts_with(expected_prefix), "unexpected text: {text}");
+                assert!(text.contains("up to 3"), "unexpected text: {text}");
+                assert_eq!(
+                    text.contains("upgrade your plan"),
+                    expect_upgrade,
+                    "text: {text}"
+                );
+                assert!(!text.contains("untrusted"));
+            }
+        }
+
+        // Invalid tier or out-of-range limit must fall back safely without panic or echo.
+        for bad_limit in [json!(0), json!(65), json!(-1), json!("99")] {
+            let err = too_many_requests_error(&json!({
+                "detail": {
+                    "code": "concurrent_image_limit",
+                    "tier": "enterprise_secret",
+                    "limit": bad_limit,
+                    "message": "untrusted leak"
+                }
+            }));
+            let parsed = err.downcast_ref::<AccountConcurrencyLimit>().unwrap();
+            assert_eq!(parsed.operation, ConcurrencyOperation::Image);
+            assert_eq!(parsed.tier, None);
+            assert_eq!(parsed.limit, None);
+            let text = err.to_string();
+            assert!(!text.contains("untrusted"));
+            assert!(!text.contains("enterprise_secret"));
+            assert!(text.contains("Too many concurrent image generations"));
+        }
     }
 
     #[test]
@@ -825,6 +1055,45 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn with_client_kind_accepts_only_desktop_or_cli() {
+        let issuer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let issuer_key = hex::encode(issuer.verifying_key().as_bytes());
+        let verifier: attestation::VerifierConfig = serde_json::from_value(json!({
+            "binary": "/not-installed", "binary_sha256": "11".repeat(32),
+            "publisher_key": "22".repeat(32), "minimum_policy_sequence": 1
+        }))
+        .unwrap();
+        let make = || {
+            PoolClient::new(
+                "https://api.example".into(),
+                &issuer_key,
+                SecretString::new("test-only".into()),
+                verifier.clone(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            make()
+                .with_client_kind("desktop")
+                .unwrap()
+                .client_kind
+                .as_deref(),
+            Some("desktop")
+        );
+        assert_eq!(
+            make()
+                .with_client_kind("cli")
+                .unwrap()
+                .client_kind
+                .as_deref(),
+            Some("cli")
+        );
+        for invalid in ["", "web", "api_key", "DESKTOP"] {
+            assert!(make().with_client_kind(invalid).is_err(), "{invalid}");
         }
     }
 }

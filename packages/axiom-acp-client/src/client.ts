@@ -39,6 +39,8 @@ import type {
   DesktopMcpResponse,
   ConfigureDesktopAgentResponse,
   EventNotification,
+  FeedbackSubmitRequest,
+  FeedbackSubmitResponse,
   GetThreadTimelineResponse,
   ListComposerHistoryResponse,
   ReadComposerAssetResponse,
@@ -101,6 +103,7 @@ const EXTENSION_CAPABILITIES = {
     commandInvocation: 1,
     sessionContinuation: 1,
     composer: 1,
+    feedback: 1,
   },
 } as const;
 
@@ -167,6 +170,7 @@ export interface ThreadSettingsResult extends ProfilePreferencesResponse {
 type InteractionResolver = {
   interaction: PendingInteraction;
   respond: (result: unknown) => void;
+  reject: (code: number, message: string) => void;
 };
 
 export class AxiomAcpClient extends EventEmitter {
@@ -197,6 +201,7 @@ export class AxiomAcpClient extends EventEmitter {
   private supportsImageResolution = false;
   private supportsVideoResources = false;
   private supportsComposer = false;
+  private supportsFeedback = false;
   private readonly composerRewriteListeners = new Map<string, (text: string) => void>();
   private readonly composerProgressListeners = new Map<string, (progress: ComposerGenerateProgressNotification) => void>();
   private supportsCryptoInvoices = false;
@@ -293,6 +298,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsImageResolution = (meta?.features?.imageResources ?? 0) >= 2;
     this.supportsVideoResources = (meta?.features?.videoResources ?? 0) >= 1;
     this.supportsComposer = (meta?.features?.composer ?? 0) >= 1;
+    this.supportsFeedback = (meta?.features?.feedback ?? 0) >= 1;
     this.state.setImageGenerationAvailable(this.supportsImageGeneration);
     this.supportsCryptoInvoices = (meta?.features?.billing ?? 0) >= 5;
     this.supportsCreditBilling = (meta?.features?.billing ?? 0) >= 7;
@@ -477,7 +483,9 @@ export class AxiomAcpClient extends EventEmitter {
       || !Number.isSafeInteger(revision.expectedRevision) || revision.expectedRevision < 0)) {
       throw new ProtocolError("Restart Axiom before editing or regenerating messages.");
     }
-    if (revision && this.state.snapshot().sessions[threadId]?.running) throw new ProtocolError("Stop the current reply first.");
+    if (this.state.snapshot().sessions[threadId]?.running || [...this.pendingPrompts].some(item => item.threadId === threadId)) {
+      throw new ProtocolError(revision ? "Stop the current reply first." : "Wait for the current response or stop it first.");
+    }
     if (typeof webEnabled !== "boolean") throw new ProtocolError("webEnabled must be a boolean");
     if (!Number.isSafeInteger(agentRevision) || agentRevision < 0) throw new ProtocolError("invalid Agent settings revision");
     if (mcpRevision !== undefined && (!this.supportsMcp || !Number.isSafeInteger(mcpRevision) || mcpRevision < 0)) throw new ProtocolError("invalid or unsupported MCP settings revision");
@@ -485,17 +493,17 @@ export class AxiomAcpClient extends EventEmitter {
     if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart Axiom to enable attachments. No message was sent.");
     if (!clientItemId || clientItemId.length > 512) throw new ProtocolError("invalid client item ID");
     const accountContext = this.state.accountContextToken();
-    const pending = { threadId, cancelled: false };
+    let cancelWait!: () => void;
+    const stopped = new Promise<void>(resolve => { cancelWait = resolve; });
+    const pending = { threadId, cancelled: false, cancelWait };
     this.pendingPrompts.add(pending);
-    try {
-      await this.waitForSecurityPreflight(threadId);
-    } finally {
-      this.pendingPrompts.delete(pending);
-    }
-    this.assertAccountContext(accountContext);
-    if (pending.cancelled) return { stopReason: "cancelled" };
     this.state.setRunning(threadId, true);
+    let submitted = false;
     try {
+      await Promise.race([this.waitForSecurityPreflight(threadId), stopped]);
+      this.assertAccountContext(accountContext);
+      if (pending.cancelled) return { stopReason: "cancelled" };
+      submitted = true;
       const result = await this.process.request<PromptResult>(
         "session/prompt",
         {
@@ -511,9 +519,10 @@ export class AxiomAcpClient extends EventEmitter {
       if (revision && error instanceof AcpError && typeof error.data === "string") throw new ProtocolError(error.data);
       throw error;
     } finally {
+      this.pendingPrompts.delete(pending);
       if (this.state.accountContextToken() === accountContext) {
         this.state.setRunning(threadId, false);
-        await this.refreshThread(threadId, true).catch(() => undefined);
+        if (submitted) await this.refreshThread(threadId, true).catch(() => undefined);
       }
     }
   }
@@ -1042,6 +1051,27 @@ export class AxiomAcpClient extends EventEmitter {
     return result;
   }
 
+  async submitFeedback(request: FeedbackSubmitRequest): Promise<FeedbackSubmitResponse> {
+    if (!this.supportsFeedback) throw new ProtocolError("Restart Axiom with the updated native app to send feedback.");
+    const description = typeof request.description === "string" ? request.description.trim() : "";
+    if (Array.from(description).length < 10 || description.length > 4000) {
+      throw new ProtocolError("Please enter between 10 and 4000 characters.");
+    }
+    const title = typeof request.title === "string" ? request.title.trim() : "";
+    if (title.length > 120) {
+      throw new ProtocolError("Feedback summary must be 120 characters or fewer.");
+    }
+    const includeDiagnostics = request.includeDiagnostics === true;
+    const payload: FeedbackSubmitRequest = {
+      category: request.category,
+      ...(title ? { title } : {}),
+      description,
+      includeDiagnostics,
+      ...(includeDiagnostics && request.diagnostics ? { diagnostics: request.diagnostics } : {}),
+    };
+    return this.process.request<FeedbackSubmitResponse>("_axiom/feedback/submit", payload);
+  }
+
   /** Prepare the selected model while its composer is active. */
   prewarmSecurity(modelId: string, options?: { refresh?: boolean }): Promise<VerifySecurityResponse> {
     const refresh = options?.refresh === true;
@@ -1312,6 +1342,22 @@ export class AxiomAcpClient extends EventEmitter {
 
   private onNotification(notification: RpcNotification): void {
     if (this.closing) return;
+    if (notification.method === "$/cancel_request") {
+      const params = notification.params as { requestId?: string | number | null } | undefined;
+      const requestId = params?.requestId;
+      if (typeof requestId === "string" || typeof requestId === "number") {
+        let removed = false;
+        for (const [interactionId, pending] of this.interactions) {
+          if (pending.interaction.requestId !== requestId) continue;
+          this.interactions.delete(interactionId);
+          this.state.removeInteraction(interactionId);
+          removed = true;
+          pending.reject(-32800, "Request cancelled");
+        }
+        if (removed) this.state.flush();
+      }
+      return;
+    }
     if (notification.method === "session/update") {
       const threadId = this.state.standardUpdate(notification.params);
       if (threadId) this.runBackground(this.refreshThread(threadId));
@@ -1362,7 +1408,7 @@ export class AxiomAcpClient extends EventEmitter {
       kind,
       payload: request.params,
     };
-    this.interactions.set(interaction.id, { interaction, respond: incoming.respond });
+    this.interactions.set(interaction.id, { interaction, respond: incoming.respond, reject: incoming.reject });
     this.state.addInteraction(interaction);
     // The interaction event must follow the state that lists it.
     this.state.flush();

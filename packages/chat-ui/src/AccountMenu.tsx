@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { chatTranslator, type ChatTranslator } from "./messages";
 import { useChatLocale } from "./ChatLocale";
-import { ChevronUp, LoaderCircle, LogIn, LogOut, Settings, Shield, WalletCards } from "lucide-react";
+import { ChevronUp, Flag, LoaderCircle, LogIn, LogOut, Settings, Shield, WalletCards } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { BillingStatus } from "@axiom/chat-core/viewTypes";
@@ -20,6 +20,7 @@ export interface AccountMenuProps {
   onOpenSettings: (trigger: HTMLElement) => void;
   onOpenBalance: (trigger: HTMLElement) => void;
   onOpenProxy?: (trigger: HTMLElement) => void;
+  onOpenFeedback?: (trigger: HTMLElement) => void;
 }
 
 /**
@@ -33,7 +34,7 @@ export function balanceLabel(billing: BillingStatus, t: ChatTranslator = chatTra
   return t(singular ? "account.creditBalanceOne" : "account.creditBalance", { credits: formatted, dollars });
 }
 
-export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance, onOpenProxy }: AccountMenuProps) {
+export function AccountMenu({ account, accountId, billing, connected, onRefreshBalance, onSignIn, onLogout, onOpenSettings, onOpenBalance, onOpenProxy, onOpenFeedback }: AccountMenuProps) {
   const { t } = useChatLocale();
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState<"loading" | "ready" | "failed">("ready");
@@ -126,6 +127,11 @@ export function AccountMenu({ account, accountId, billing, connected, onRefreshB
         </button>
       ) : null}
       {account.kind === "valid" ? <>
+        {onOpenFeedback ? (
+          <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onOpenFeedback(trigger.current!); }}>
+            <Flag size={15} className="shrink-0" aria-hidden="true" /><span>{t("feedback.menuItem")}</span>
+          </button>
+        ) : null}
         <div className="mx-2 my-1 h-px bg-[var(--color-border)]" />
         <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onLogout(); }}><LogOut size={15} aria-hidden="true" />{t("account.logOut")}</button>
       </> : null}

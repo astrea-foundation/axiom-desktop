@@ -30,7 +30,7 @@ available balance during these holds.
 Opening Billing shows eligible legacy balances without enrolling the account in
 credits. One-time card top-ups retain the account's existing spending authority.
 Eligible trial credits are separate. The spending order is weekly, eligible trial,
-then purchased dollars when fallback is enabled. The two balances are never summed.
+then added credit (purchased dollars). The two balances are never summed.
 
 Free trials share a configurable budget across all accounts and providers over
 the preceding five hours. Once it is full, new trial-funded requests show **Free
@@ -39,9 +39,8 @@ time zone. In Desktop the notice includes **Upgrade plan**, which opens Balance 
 choose a plan or add credit and keep chatting. Existing requests finish
 normally; their cost can take the shared spending over the limit and move the
 retry time later. Subscription allowance and purchased dollars remain usable
-when available and do not contribute to the trial budget. Purchased fallback
-still follows your account setting. This limit does not reset your lifetime trial
-grant or turn it into a recurring allowance.
+when available and do not contribute to the trial budget. This limit does not
+reset your lifetime trial grant or turn it into a recurring allowance.
 
 Plans are billed on the calendar-month billing anniversary while allowance
 refreshes every seven days. A month can include five weekly grants. To upgrade a
@@ -128,7 +127,6 @@ axiomcli billing auto-topup
 axiomcli billing enable-auto-topup --threshold-usd 1.00 \
   --amount-cents 1000 --monthly-cap-cents 3000 --payment-method pm_CARD --consent
 axiomcli billing disable-auto-topup
-axiomcli billing fallback off
 axiomcli billing operations
 axiomcli billing check --id OPERATION_UUID
 ```

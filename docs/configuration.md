@@ -123,13 +123,23 @@ command = "documentation-mcp"
 args = []
 read_only_tools = ["lookup"]
 tool_timeout_secs = 300 # per-call absolute deadline; 1–86400 seconds
+
+[[mcp_servers]]
+name = "remote_docs"
+bearer_token_env = "REMOTE_DOCS_TOKEN" # required when auth = "bearer"; keep tokens out of TOML
+read_only_tools = ["search"]
+tool_timeout_secs = 300
+
+[mcp_servers.remote]
+url = "https://mcp.example.com/mcp" # HTTPS, or loopback HTTP for local development
+auth = "bearer"                      # none | bearer (CLI does not launch browser OAuth)
 ```
 
 Set `model` to an ID discovered by `axiomcli models` or use the model picker.
 Model availability, prices, context capacity and reasoning capabilities come
 from the authenticated catalog and are validated by the registered provider.
-MCP names are unique; local connections require nonempty commands. `read_only_tools` is
-an explicit trust decision about a user-configured executable; a server's own
+MCP names and sanitized namespaces are unique; local connections require nonempty commands, while remote CLI connections omit `command`/`args`, use HTTPS (or loopback HTTP), and support `auth = "none"` or `auth = "bearer"` with `bearer_token_env` (browser OAuth connections are managed in Axiom Desktop Settings). `axiomcli doctor` reports configured MCP server destinations, auth modes, and whether `bearer_token_env` variables are set without exposing values or making MCP network requests. `read_only_tools` is
+an explicit trust decision about a user-configured server; a server's own
 annotation cannot grant that classification. MCP initialization/discovery retain a
 30-second deadline. Tool calls default to five minutes and use the server's
 `tool_timeout_secs`, including any progress notifications; progress does not reset
@@ -329,10 +339,12 @@ recommending a model switch. See the
 [image-generation contract](../../axiom-inference/docs/image-generation.md).
 
 Image tools forward authenticated progress percentages through the native
-client, including queued, generating and finishing states. “Waiting for GPU”
-continues through the worker's acknowledgment and queue heartbeats. Once the
-controller enables the account, image calls keep a position for up to ten minutes before
-starting inference. The execution reservation and fresh worker verification
+client, including queued, generating and finishing states. Queued image and
+video requests display an estimated wait time while `<= 2:30` (150s), switch to
+a heavy-load notice when `> 2:30`, or fall back to a generic waiting label when
+no valid estimate is available, instead of exposing raw queue position numbers.
+Once the controller enables the account, image calls keep a position for up to
+ten minutes before starting inference. The execution reservation and fresh worker verification
 apply when the request reaches the front. The client uses one request ID,
 and Stop releases its waiting position. Accounts outside the rollout and older
 controllers use the worker's short admission wait. A lost or unverified exchange

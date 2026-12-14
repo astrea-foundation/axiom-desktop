@@ -313,6 +313,12 @@
     "composerCancelResponse": {
       "$ref": "#/$defs/ComposerCancelResponse"
     },
+    "feedbackSubmitRequest": {
+      "$ref": "#/$defs/FeedbackSubmitRequest"
+    },
+    "feedbackSubmitResponse": {
+      "$ref": "#/$defs/FeedbackSubmitResponse"
+    },
     "eventNotification": {
       "$ref": "#/$defs/EventNotification"
     },
@@ -428,6 +434,8 @@
     "composerGenerateProgressNotification",
     "composerCancelRequest",
     "composerCancelResponse",
+    "feedbackSubmitRequest",
+    "feedbackSubmitResponse",
     "eventNotification",
     "error",
     "metadata"
@@ -1340,6 +1348,14 @@
         },
         "composer": {
           "description": "Standalone composer mode for image/video generation and prompt rewriting.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0
+        },
+        "feedback": {
+          "description": "Authenticated user feedback and problem report submission.",
           "type": "integer",
           "format": "uint16",
           "minimum": 0,
@@ -6403,6 +6419,121 @@
       },
       "required": [
         "cancelled"
+      ]
+    },
+    "FeedbackSubmitRequest": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/FeedbackCategory"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "includeDiagnostics": {
+          "type": "boolean",
+          "default": false
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FeedbackDiagnostics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "description"
+      ]
+    },
+    "FeedbackCategory": {
+      "type": "string",
+      "enum": [
+        "bug",
+        "broken_feature",
+        "performance",
+        "ui_ux",
+        "other"
+      ]
+    },
+    "FeedbackDiagnostics": {
+      "type": "object",
+      "properties": {
+        "appVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "browserFamily": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "locale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "surfaceContext": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FeedbackSubmitResponse": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "status"
       ]
     },
     "EventNotification": {

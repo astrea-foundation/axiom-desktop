@@ -336,6 +336,7 @@ impl SecureAxiomProvider {
         let mut config = SecureClientConfig::new(relay_base_url)
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
         let paths = AxiomPaths::discover()?;
+        config.client_kind = auth.client_kind();
         config.request_timeout = timeout;
         config.trust_policy_cache_path = Some(paths.trust_policy_cache_path());
         config.direct_config_cache_path = Some(paths.direct_config_cache_path());
@@ -933,12 +934,16 @@ impl SecureAxiomProvider {
             Ok(assistant)
         };
         tokio::pin!(operation);
+        let mut incoming_open = true;
         let mut result = loop {
             tokio::select! {
                 result = &mut operation => break result,
-                event = incoming.recv() => if let Some(event) = event {
-                    update_request_accounting(&mut accounting, &event)?;
-                    output.send(event).await.map_err(|_| AxiomError::Cancelled)?;
+                event = incoming.recv(), if incoming_open => match event {
+                    Some(event) => {
+                        update_request_accounting(&mut accounting, &event)?;
+                        output.send(event).await.map_err(|_| AxiomError::Cancelled)?;
+                    }
+                    None => incoming_open = false,
                 }
             }
         };
@@ -1098,29 +1103,20 @@ where
     }
 }
 
-fn free_tier_limit_message<Tz: chrono::TimeZone>(
+fn free_tier_limit_message(
     code: axiom_secure_client::SecureErrorCode,
     safe_detail: &str,
-    retry_at: Option<i64>,
-    now: &chrono::DateTime<Tz>,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+) -> String {
     use axiom_secure_client::SecureErrorCode;
     match code {
-        SecureErrorCode::FreeDailyImageLimit => match format_retry_when(retry_at, now) {
-            Some(when) => format!(
-                "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back {when}."
-            ),
-            None => safe_detail.to_owned(),
-        },
-        SecureErrorCode::FreeDailyVideoLimit => match format_retry_when(retry_at, now) {
-            Some(when) => format!(
-                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue, or check back {when}."
-            ),
-            None => safe_detail.to_owned(),
-        },
+        SecureErrorCode::FreeLifetimeImageLimit => {
+            "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue."
+                .to_owned()
+        }
+        SecureErrorCode::FreeLifetimeVideoLimit => {
+            "Free plan limit reached: up to 4 videos per free account. Upgrade your plan to continue."
+                .to_owned()
+        }
         _ => safe_detail.to_owned(),
     }
 }
@@ -1133,17 +1129,12 @@ fn map_secure_error(error: axiom_secure_client::SecureClientError) -> AxiomError
             error.retry_at(),
             &chrono::Local::now(),
         )),
-        code @ (SecureErrorCode::FreeDailyImageLimit
-        | SecureErrorCode::FreeDailyVideoLimit
+        code @ (SecureErrorCode::FreeLifetimeImageLimit
+        | SecureErrorCode::FreeLifetimeVideoLimit
         | SecureErrorCode::FreeConcurrentChatLimit
         | SecureErrorCode::FreeConcurrentImageLimit
         | SecureErrorCode::FreeConcurrentVideoLimit) => {
-            AxiomError::FreeTierLimit(free_tier_limit_message(
-                code,
-                error.safe_detail(),
-                error.retry_at(),
-                &chrono::Local::now(),
-            ))
+            AxiomError::FreeTierLimit(free_tier_limit_message(code, error.safe_detail()))
         }
         _ => match error.kind() {
             ProviderFailureKind::Cancelled => AxiomError::Cancelled,
@@ -1755,28 +1746,22 @@ mod tests {
         );
         assert_eq!(
             super::free_tier_limit_message(
-                axiom_secure_client::SecureErrorCode::FreeDailyImageLimit,
+                axiom_secure_client::SecureErrorCode::FreeLifetimeImageLimit,
                 "fallback",
-                Some(retry),
-                &new_york.with_ymd_and_hms(2026, 11, 20, 11, 0, 0).unwrap(),
             ),
-            "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM."
+            "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue."
         );
         assert_eq!(
             super::free_tier_limit_message(
-                axiom_secure_client::SecureErrorCode::FreeDailyVideoLimit,
-                "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue.",
-                None,
-                &tokyo.with_ymd_and_hms(2026, 11, 20, 23, 45, 0).unwrap(),
+                axiom_secure_client::SecureErrorCode::FreeLifetimeVideoLimit,
+                "fallback",
             ),
-            "Free plan daily limit reached: up to 10 videos per 24 hours. Upgrade your plan to continue."
+            "Free plan limit reached: up to 4 videos per free account. Upgrade your plan to continue."
         );
         assert_eq!(
             super::free_tier_limit_message(
                 axiom_secure_client::SecureErrorCode::FreeConcurrentVideoLimit,
                 "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan.",
-                None,
-                &tokyo.with_ymd_and_hms(2026, 11, 20, 23, 45, 0).unwrap(),
             ),
             "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan."
         );

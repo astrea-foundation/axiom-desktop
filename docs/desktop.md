@@ -13,6 +13,13 @@ handles passkey, Google, password and wallet authentication. Native login creden
 outside the renderer. Signing out closes the active account store and invalidates
 pending account operations.
 
+Signed-in users can select **Report a problem** from the account menu or a
+chat error. Your report includes its category, the app you used and a
+pseudonymous account reference. Send only details you intend
+to share. Optional diagnostics start off and the dialog lists every selected
+value before submission. The app never attaches messages, files, or vault keys.
+The limit is three reports per account in a rolling hour across Web and Desktop.
+
 Startup replaces the composer with an integrated preparation screen. A large
 heading names the native operation: checking the saved sign-in, updating the
 local account, unlocking the saved key, or **Decrypting your chats**. Decryption

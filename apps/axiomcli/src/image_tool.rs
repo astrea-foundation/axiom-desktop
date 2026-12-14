@@ -734,14 +734,15 @@ impl Tool for ImageGenerationTool {
                 .image_request_with_progress(request, sender, cancellation.clone());
         tokio::pin!(operation);
         let mut open = true;
+        let mut previous = None;
         let image = loop {
             tokio::select! {
                 result = &mut operation => {
-                    while let Ok(progress) = receiver.try_recv() { report_progress(context, progress).await?; }
+                    while let Ok(progress) = receiver.try_recv() { report_progress(context, progress, &mut previous).await?; }
                     break result?;
                 }
                 update = receiver.recv(), if open => {
-                    if let Some(progress) = update { report_progress(context, progress).await?; }
+                    if let Some(progress) = update { report_progress(context, progress, &mut previous).await?; }
                     else { open = false; }
                 }
             }
@@ -805,7 +806,12 @@ fn reference_output_dimensions_with_limit(
 async fn report_progress(
     context: &ToolContext,
     progress: axiom_inference::ImageGenerationProgress,
+    previous: &mut Option<axiom_inference::ImageGenerationProgress>,
 ) -> Result<()> {
+    if *previous == Some(progress) {
+        return Ok(());
+    }
+    *previous = Some(progress);
     if let Some(output) = &context.progress {
         output
             .events
@@ -1703,5 +1709,148 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("synthetic capture"));
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    }
+
+    struct QueuedImageSpy {
+        updates: Vec<axiom_inference::ImageGenerationProgress>,
+    }
+
+    #[async_trait]
+    impl InferenceProvider for QueuedImageSpy {
+        async fn stream(
+            &self,
+            _: axiom_inference::InferenceRequest,
+            _: tokio::sync::mpsc::Sender<axiom_inference::ProviderEvent>,
+            _: CancellationToken,
+        ) -> Result<axiom_inference::AssistantTurn> {
+            unreachable!()
+        }
+
+        async fn image_request_with_progress(
+            &self,
+            _: axiom_inference::ImageGenerationRequest<'_>,
+            progress: tokio::sync::mpsc::Sender<axiom_inference::ImageGenerationProgress>,
+            _: CancellationToken,
+        ) -> Result<axiom_secure_client::GeneratedImage> {
+            for update in &self.updates {
+                progress.send(*update).await.unwrap();
+            }
+            Err(AxiomError::Provider("synthetic queued image".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_image_progress_deduplicates_and_persists_eta_estimate() {
+        use crate::app::{AppCommand, Origin, Runtime, TurnId};
+        use crate::session::SessionStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::in_memory().unwrap();
+        let runtime = Runtime::new(64);
+        let session_id = SessionId::new();
+        let turn_id = TurnId::new();
+        store
+            .append_all(
+                &runtime
+                    .dispatch(AppCommand::CreateSession {
+                        session_id: session_id.clone(),
+                        cwd: dir.path().to_path_buf(),
+                        origin: Origin::Test,
+                        profile: PermissionProfile::Web,
+                    })
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .append_all(
+                &runtime
+                    .dispatch(AppCommand::StartImageGeneration {
+                        session_id: session_id.clone(),
+                        turn_id: turn_id.clone(),
+                    })
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+
+        let queued = axiom_inference::ImageGenerationProgress::queued(Some(
+            axiom_inference::VideoQueueEstimate {
+                position: 2,
+                estimated_wait_seconds: Some(30),
+            },
+        ));
+        let tool = ImageGenerationTool {
+            provider: Arc::new(QueuedImageSpy {
+                updates: vec![queued, queued],
+            }),
+        };
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
+        let call_id = "image_call_1".to_owned();
+        let context = ToolContext {
+            model_id: "direct:qwen3.8-27b".into(),
+            session_id: session_id.clone(),
+            cwd: dir.path().to_path_buf(),
+            permission_profile: PermissionProfile::Web,
+            images: ImageCatalog::default(),
+            progress: Some(crate::tools::ToolProgress {
+                call_id: call_id.clone(),
+                events: events_tx,
+            }),
+        };
+        let err = tool
+            .execute(
+                &context,
+                json!({"prompt": "A blue mug"}),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("synthetic queued image"));
+        drop(context);
+
+        let mut emitted = Vec::new();
+        while let Some(event) = events_rx.recv().await {
+            emitted.push(event);
+        }
+        assert_eq!(emitted.len(), 1);
+        assert!(matches!(
+            emitted[0],
+            AppEvent::ImageGenerationProgress { progress, .. } if progress == queued
+        ));
+
+        for event in [
+            AppEvent::ToolProposed {
+                mcp_source: None,
+                turn_id: turn_id.clone(),
+                call_id: call_id.clone(),
+                name: "generate".into(),
+                arguments: json!({"prompt": "A blue mug"}),
+            },
+            AppEvent::ToolStarted {
+                call_id: call_id.clone(),
+                name: "generate".into(),
+            },
+            emitted.remove(0),
+        ] {
+            let env = runtime
+                .emit_for_turn(session_id.clone(), &turn_id, event)
+                .await
+                .unwrap();
+            store.append(&env).unwrap();
+        }
+        let page = store
+            .thread_page_with_image_resources(&session_id, None, None, 50)
+            .unwrap();
+        let item = page
+            .items
+            .iter()
+            .find(|i| i.external_id.as_ref() == Some(&call_id))
+            .unwrap();
+        assert_eq!(
+            item.metadata["image_progress"],
+            json!({"stage": "queued", "percent": 0})
+        );
+        assert_eq!(item.metadata["image_queue"]["estimatedWaitSeconds"], 30);
     }
 }

@@ -326,11 +326,15 @@ pub(super) async fn compact(
                 work.cancellation.clone(),
             );
             tokio::pin!(compact);
+            let mut events_open = true;
             let result = loop {
                 tokio::select! {
                     result = &mut compact => break result,
-                    event = events_rx.recv() => {
-                        let Some(event) = event else { continue };
+                    event = events_rx.recv(), if events_open => {
+                        let Some(event) = event else {
+                            events_open = false;
+                            continue;
+                        };
                         let envelope = ctx_runtime
                             .emit(internal_id.clone(), event.clone())
                             .await
@@ -349,6 +353,7 @@ pub(super) async fn compact(
                                 correlation_id: Some(envelope.correlation_id.to_string()),
                                 revision: revision.as_ref(),
                                 client_item_id: None,
+                                config: None,
                             },
                         )?;
                     }
@@ -361,6 +366,29 @@ pub(super) async fn compact(
                     }
                 }
             };
+            while let Ok(event) = events_rx.try_recv() {
+                let envelope = ctx_runtime
+                    .emit(internal_id.clone(), event.clone())
+                    .await
+                    .map_err(agent_error)?;
+                let revision = match &ctx_store {
+                    Some(store) => Some(store.append(&envelope).map_err(agent_error)?),
+                    None => None,
+                };
+                send_event(
+                    &connection,
+                    &external_id,
+                    event,
+                    EventDelivery {
+                        cwd: None,
+                        extension_state: Some(&ctx_extension_state),
+                        correlation_id: Some(envelope.correlation_id.to_string()),
+                        revision: revision.as_ref(),
+                        client_item_id: None,
+                        config: None,
+                    },
+                )?;
+            }
             match result {
                 Ok(result) => {
                     let messages_before = result.messages_before;
@@ -387,6 +415,7 @@ pub(super) async fn compact(
                                 correlation_id: Some(event.correlation_id.to_string()),
                                 revision: revision.as_ref(),
                                 client_item_id: None,
+                                config: None,
                             },
                         )?;
                     }

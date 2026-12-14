@@ -57,22 +57,24 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
       if (mounted.current) setBusy(null);
     }
   };
-  const dismiss = async () => {
-    if (inFlight.current) return;
+  const dismiss = async (): Promise<boolean> => {
+    if (inFlight.current) return false;
     // MCP may save before the Agent write fails. After an attempt, compare to
     // the host's acknowledged state so reverting a draft can undo that save.
     const baseline = attemptedSave.current ? options.selection : original.current;
-    if (sameSelection(draft, baseline)) { finish(); return; }
-    if (options.disabledReason) { setError({ kind: "save", message: options.disabledReason }); return; }
-    if (draft.mcpTools.length > 256) { setError({ kind: "save", message: "Select up to 256 tools for this conversation." }); return; }
+    if (sameSelection(draft, baseline)) { finish(); return true; }
+    if (options.disabledReason) { setError({ kind: "save", message: options.disabledReason }); return false; }
+    if (draft.mcpTools.length > 256) { setError({ kind: "save", message: "Select up to 256 tools for this conversation." }); return false; }
     inFlight.current = true;
     setBusy("saving"); setError(null);
     try {
       attemptedSave.current = true;
       await options.onApply({ ...draft, workingDirectory: draft.workingDirectory || null });
       if (mounted.current) finish();
+      return true;
     } catch (cause) {
       if (mounted.current) setError({ kind: "save", message: cause instanceof Error ? cause.message : String(cause) });
+      return false;
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(null);
@@ -137,6 +139,7 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
 
         <p className="flex items-start gap-2 text-[12px] leading-[18px] text-[var(--color-text-tertiary)]"><Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" /><span>Commands use your computer’s permissions and can access files and the network outside this folder.</span></p>
         <McpToolSelection servers={options.mcpServers} error={options.mcpError} selected={draft.mcpTools ?? []} disabled={blocked}
+          onManageConnections={options.onManageMcp ? () => { void dismiss().then((closed) => { if (closed) options.onManageMcp?.(); }); } : undefined}
           onChange={mcpTools => { setDraft(value => ({ ...value, mcpTools })); setError(null); }} />
       </div>
 

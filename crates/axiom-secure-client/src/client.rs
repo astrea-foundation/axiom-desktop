@@ -806,6 +806,7 @@ mod tests {
                                 _ => axiom_inference::ImageGenerationStage::Generating,
                             },
                             percent,
+                            queue: None,
                         })
                         .await;
                 }

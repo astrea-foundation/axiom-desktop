@@ -586,22 +586,57 @@ test("ComposerModeView menu Home/End, IME Escape, hidden cleanup, history ref wi
   }
 });
 
-test("free-tier limit errors in Composer mode show FreeLimitNotice without leaving a failed card", async () => {
+test("free-tier limit errors in Composer mode show FreeLimitNotice without countdowns or failed cards and clear on post-upgrade generation", async () => {
   const { page, errors } = await openHarnessPage();
   try {
     await page.getByLabel("Prompt").fill("A calm mountain cabin");
     await page.evaluate(() => (window as any).__composerTest.setNextGenerateError(
-      "Free plan daily limit reached: up to 30 images per 24 hours. Upgrade your plan to continue, or check back at 2:30 PM tomorrow.",
+      "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue.",
     ));
     await page.getByRole("button", { name: /Generate image/ }).click();
 
-    const banner = page.locator('[data-announcement="limit"][data-free-limit="daily_image"]');
-    await banner.waitFor();
+    const imageBanner = page.locator('[data-announcement="limit"][data-free-limit="lifetime_image"]');
+    await imageBanner.waitFor();
+    const imageText = (await imageBanner.textContent()) ?? "";
+    assert.match(imageText, /used all 10 free images/);
+    for (const forbidden of [/per day/i, /24 hours/i, /Resets/i, /check back/i, /wait until/i]) {
+      assert.doesNotMatch(imageText, forbidden);
+    }
     assert.equal(await page.locator(".cm-tile").count(), 0, "unstarted limit rejection should not leave a failed history card");
-    await banner.getByRole("button", { name: "See plans" }).click();
+    await imageBanner.getByRole("button", { name: "See plans" }).click();
     assert.equal(await page.evaluate(() => (window as any).__composerTest.plansOpenedCount()), 1);
-    await banner.getByRole("button", { name: "Dismiss" }).click();
-    assert.equal(await banner.count(), 0);
+    await imageBanner.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await imageBanner.count(), 0);
+
+    // Video lifetime limit also surfaces without reset countdowns.
+    await page.getByRole("tab", { name: "Video", exact: true }).click();
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "frame.png", mimeType: "image/png", buffer: TINY_PNG },
+    ]);
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+    await page.getByLabel("Prompt").fill("Gentle snow falling over the cabin");
+    await page.evaluate(() => (window as any).__composerTest.setNextGenerateError(
+      "Free plan limit reached: up to 4 videos per free account. Upgrade your plan to continue.",
+    ));
+    await page.getByRole("button", { name: /Generate video/ }).click();
+
+    const videoBanner = page.locator('[data-announcement="limit"][data-free-limit="lifetime_video"]');
+    await videoBanner.waitFor();
+    const videoText = (await videoBanner.textContent()) ?? "";
+    assert.match(videoText, /used all 4 free videos/);
+    for (const forbidden of [/per day/i, /24 hours/i, /Resets/i, /check back/i, /wait until/i]) {
+      assert.doesNotMatch(videoText, forbidden);
+    }
+    assert.equal(await page.locator(".cm-tile").count(), 0);
+    await videoBanner.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await videoBanner.count(), 0);
+
+    // Post-upgrade retry succeeds and creates a history tile with no limit notice.
+    await page.getByRole("tab", { name: "Image", exact: true }).click();
+    await page.getByLabel("Prompt").fill("Cabin after upgrade");
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.locator(".cm-tile").first().waitFor();
+    assert.equal(await page.locator('[data-announcement="limit"]').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

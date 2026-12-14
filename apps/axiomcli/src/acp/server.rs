@@ -13,6 +13,7 @@ pub(super) struct ServerContext {
     pub(super) account_transition: Arc<Mutex<()>>,
     pub(super) extension_state: Arc<ExtensionState>,
     pub(super) billing: BillingClient,
+    pub(super) feedback: FeedbackClient,
     pub(super) profile_settings_lock: Arc<Mutex<()>>,
     pub(super) persistence_failpoint: Arc<PersistenceFailpoint>,
     pub(super) runtime: Runtime,
@@ -46,6 +47,32 @@ pub async fn serve_stdio(
     auth: AuthManager,
     frontend: FrontendKind,
 ) -> agent_client_protocol::Result<()> {
+    serve_streams(
+        runner,
+        config,
+        store,
+        auth,
+        frontend,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+    )
+    .await
+}
+
+/// Serve ACP v1 over arbitrary byte streams. Used by stdio and in-process tests.
+pub async fn serve_streams<Read, Write>(
+    runner: Arc<dyn TurnRunner>,
+    config: Config,
+    store: Option<SessionStore>,
+    auth: AuthManager,
+    frontend: FrontendKind,
+    read: Read,
+    write: Write,
+) -> agent_client_protocol::Result<()>
+where
+    Read: tokio::io::AsyncRead + Unpin + Send + 'static,
+    Write: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     // Electron validates and opens desktop sign-in URLs in the user's actual
     // desktop session. The CLI's isolated staging storage must not select a
     // different browser or browser profile.
@@ -59,6 +86,8 @@ pub async fn serve_stdio(
     let account_transition = Arc::new(Mutex::new(()));
     let extension_state = Arc::new(ExtensionState::new());
     let billing = BillingClient::new(&config.base_url, auth.clone(), config.request_timeout())
+        .map_err(agent_error)?;
+    let feedback = FeedbackClient::new(&config.base_url, auth.clone(), config.request_timeout())
         .map_err(agent_error)?;
     let profile_settings_lock = Arc::new(Mutex::new(()));
     let persistence_failpoint = Arc::new(PersistenceFailpoint::from_environment());
@@ -79,6 +108,7 @@ pub async fn serve_stdio(
         account_transition,
         extension_state,
         billing,
+        feedback,
         profile_settings_lock,
         persistence_failpoint,
         runtime,
@@ -513,6 +543,14 @@ pub async fn serve_stdio(
         extension::GiftCodeRedeemResponse
     );
     let builder = request_handler!(
+        sync,
+        builder,
+        context,
+        account::submit_feedback,
+        extension::FeedbackSubmitRequest,
+        extension::FeedbackSubmitResponse
+    );
+    let builder = request_handler!(
         async,
         builder,
         context,
@@ -584,11 +622,8 @@ pub async fn serve_stdio(
         agent_client_protocol::on_receive_notification!(),
     );
 
-    let result = Box::pin(builder.connect_to(ByteStreams::new(
-        tokio::io::stdout().compat_write(),
-        tokio::io::stdin().compat(),
-    )))
-    .await;
+    let result =
+        Box::pin(builder.connect_to(ByteStreams::new(write.compat_write(), read.compat()))).await;
     // Drain owned processes and any in-flight refresh persistence while Tokio
     // is alive so shutdown does not abandon a committed server rotation.
     context.runner.shutdown().await;

@@ -265,6 +265,7 @@ export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
 export type ComposerMediaKind = "image" | "video";
 export type ComposerAssetVariant = "full" | "thumbnail";
+export type FeedbackCategory = "bug" | "broken_feature" | "performance" | "ui_ux" | "other";
 export type ActivityEvent =
   | {
       turnId?: string | null;
@@ -455,6 +456,8 @@ export interface ProtocolSchema {
   composerGenerateProgressNotification: ComposerGenerateProgressNotification;
   composerCancelRequest: ComposerCancelRequest;
   composerCancelResponse: ComposerCancelResponse;
+  feedbackSubmitRequest: FeedbackSubmitRequest;
+  feedbackSubmitResponse: FeedbackSubmitResponse;
   eventNotification: EventNotification;
   error: ExtensionError;
   metadata: {
@@ -650,6 +653,10 @@ export interface FeatureVersions {
    * Standalone composer mode for image/video generation and prompt rewriting.
    */
   composer?: number;
+  /**
+   * Authenticated user feedback and problem report submission.
+   */
+  feedback?: number;
   [k: string]: unknown;
 }
 export interface DesktopBootstrapRequest {
@@ -1784,6 +1791,28 @@ export interface ComposerCancelRequest {
 }
 export interface ComposerCancelResponse {
   cancelled: boolean;
+  [k: string]: unknown;
+}
+export interface FeedbackSubmitRequest {
+  category: FeedbackCategory;
+  title?: string | null;
+  description: string;
+  includeDiagnostics?: boolean;
+  diagnostics?: FeedbackDiagnostics | null;
+}
+export interface FeedbackDiagnostics {
+  appVersion?: string | null;
+  os?: string | null;
+  arch?: string | null;
+  browserFamily?: string | null;
+  locale?: string | null;
+  modelId?: string | null;
+  errorCode?: string | null;
+  surfaceContext?: string | null;
+}
+export interface FeedbackSubmitResponse {
+  id: string;
+  status: string;
   [k: string]: unknown;
 }
 export interface EventNotification {

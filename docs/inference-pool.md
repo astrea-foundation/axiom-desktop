@@ -9,7 +9,7 @@ SHA-256 and canonical source repository.
 
 ## Long media waits
 
-A video queue ticket can last 30 minutes. Before each account request, the
+Image tickets can last 30 minutes and video tickets can last 70 minutes. Before each account request, the
 managed client asks the existing session for a bearer with over two minutes
 remaining. It reuses the cached token while fresh, then renews through the
 account manager. The request ID, signing key and deadline stay fixed. Logout

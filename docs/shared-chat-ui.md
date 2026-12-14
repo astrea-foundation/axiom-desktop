@@ -5,6 +5,15 @@ sidebar and context/account menus, transcript/reasoning/tool cards, queue,
 attachment cards, privacy proof, Web consent, rename/delete dialogs, usage and
 settings presentation. Desktop consumes these components through preserved
 renderer re-exports. Hosted applications consume the same committed artifact.
+A free generation limit has one actionable notice above the chat input or
+in media Composer. The transcript retains the reason after dismissal. A queued
+message retains its delivery warning without repeating the same limit. Closing a
+notice clears that rejection, so a denied retry shows its own notice. For the
+image and video totals, **See plans** opens Billing and **Top up** opens Billing
+with **Add credit** first. A concurrency limit still suggests waiting.
+The feedback form asks for the problem and warns against including private data.
+It leaves out internal routing details.
+
 Image tool cards show a reason when the host identifies a gateway or verification
 failure. Older generic gateway failures retain a neutral completion message.
 Failed local command cards show the exit code or a recorded timeout. Expanding

@@ -103,3 +103,76 @@ fn system_prompt_file_is_global_and_validated_before_launch() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("failed to open system prompt file"));
 }
+
+#[test]
+fn exec_reconciles_auto_and_retired_stored_model_preferences() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let state = tempfile::tempdir().expect("isolated state");
+    let db_path = state
+        .path()
+        .join("data/axiom/accounts/local-test-account/cli/state.sqlite3");
+    std::fs::create_dir_all(db_path.parent().expect("db parent")).expect("create db dir");
+
+    {
+        let store =
+            axiomcli::session::SessionStore::open_fixture(&db_path).expect("open fixture store");
+        store
+            .set_profile_preferences("auto", axiomcli::app::ThinkingLevel::High)
+            .expect("seed auto preference");
+    }
+
+    let binary = env!("CARGO_BIN_EXE_axiomcli");
+    let output = Command::new(binary)
+        .env("AXIOMCLI_TEST_RUNNER", "echo")
+        .env("AXIOM_MODEL", "auto")
+        .env("XDG_CONFIG_HOME", state.path().join("config"))
+        .env("XDG_DATA_HOME", state.path().join("data"))
+        .current_dir(workspace.path())
+        .args(["exec", "reconcile auto preference"])
+        .output()
+        .expect("exec with auto preference");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    {
+        let store =
+            axiomcli::session::SessionStore::open_fixture(&db_path).expect("reopen fixture store");
+        assert_eq!(
+            store.last_used_model().expect("last_used_model").as_deref(),
+            Some("alternate-model")
+        );
+        assert_eq!(
+            store.last_used_thinking().expect("last_used_thinking"),
+            Some(axiomcli::app::ThinkingLevel::High)
+        );
+        store
+            .set_profile_preferences("retired/old-model", axiomcli::app::ThinkingLevel::High)
+            .expect("seed retired preference");
+    }
+
+    let output = Command::new(binary)
+        .env("AXIOMCLI_TEST_RUNNER", "echo")
+        .env("XDG_CONFIG_HOME", state.path().join("config"))
+        .env("XDG_DATA_HOME", state.path().join("data"))
+        .current_dir(workspace.path())
+        .args(["exec", "reconcile retired preference"])
+        .output()
+        .expect("exec with retired preference");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store =
+        axiomcli::session::SessionStore::open_fixture(&db_path).expect("reopen fixture store");
+    assert_eq!(
+        store.last_used_model().expect("last_used_model").as_deref(),
+        Some("alternate-model")
+    );
+    assert_eq!(
+        store.last_used_thinking().expect("last_used_thinking"),
+        Some(axiomcli::app::ThinkingLevel::High)
+    );
+}

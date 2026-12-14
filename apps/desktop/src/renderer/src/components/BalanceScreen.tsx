@@ -10,6 +10,7 @@ import { GiftCodePanel } from "./GiftCodePanel";
 import { CreditBillingPanel } from "./CreditBillingPanel";
 
 interface BalanceScreenProps {
+  topUpFirst?: boolean;
   onClose: () => void;
   connected: boolean;
   account: AccountStatus | null;
@@ -18,7 +19,7 @@ interface BalanceScreenProps {
   onLogin: () => void;
 }
 
-export function BalanceScreen({ onClose, connected, account, billing, onRefreshBilling, onLogin }: BalanceScreenProps) {
+export function BalanceScreen({ topUpFirst, onClose, connected, account, billing, onRefreshBilling, onLogin }: BalanceScreenProps) {
   const [billingBusy, setBillingBusy] = useState(false);
   const [billingError, setBillingError] = useState<string | null>(null);
   const [creditsActive, setCreditsActive] = useState(false);
@@ -136,7 +137,7 @@ export function BalanceScreen({ onClose, connected, account, billing, onRefreshB
               ) : null}
               {billing?.paymentReviewRequired && !creditsActive ? <p role="alert" className="mt-4 text-[12px] text-[var(--color-warning-strong)]">Spending is paused while a deposit is reviewed. Your trial credit is unchanged.</p> : null}
               </div>
-              {account?.account?.id ? <CreditBillingPanel key={`billing:${account.account.id}`} accountId={account.account.id} connected={connected} onSummary={setCreditsActive} onRefreshBilling={onRefreshBilling} dollarBalanceShown={!!billing}
+              {account?.account?.id ? <CreditBillingPanel topUpFirst={topUpFirst} key={`billing:${account.account.id}`} accountId={account.account.id} connected={connected} onSummary={setCreditsActive} onRefreshBilling={onRefreshBilling} dollarBalanceShown={!!billing}
                 cryptoContent={<FundingPanel key={`funding:${account.account.id}`} accountId={account.account.id} payment={billing ? billing.paymentAccount ?? null : undefined} connected={connected} quote={billing?.zecUsdQuote} onRefreshBilling={onRefreshBilling} collapseDirect={typeof window !== "undefined" && !!window.axiomDesktop?.agent.creditBilling} />} /> : null}
 
               {account?.account?.id ? <GiftCodePanel key={`gift:${account.account.id}`} accountId={account.account.id} connected={connected} /> : null}

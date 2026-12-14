@@ -145,6 +145,27 @@ test("queued video estimates hydrate, update on poll and clear when rendering st
   assert.deepEqual(progress(), { stage: "generating", percent: 1 });
 });
 
+test("queued image estimates hydrate, update with ETA-only or invalid values, and clear when sampling starts", () => {
+  const store = new AxiomStateStore();
+  const snapshot = page(1);
+  const queue = { position: 3, estimatedWaitSeconds: 45 };
+  snapshot.items[0] = { ...snapshot.items[0]!, kind: "tool_call", externalId: "image",
+    metadata: { name: "generate", image_progress: { stage: "queued", percent: 0 }, image_queue: queue } };
+  store.replaceTimeline([snapshot]);
+  const progress = () => store.snapshot().sessions.thread!.timeline.find(row => row.tool?.callId === "image")!.tool!.imageProgress;
+  const update = (revision: number, imageProgress: object) => store.standardUpdate({
+    ...toolUpdate(revision, "image", "in_progress"),
+    update: { sessionUpdate: "tool_call_update", toolCallId: "image", rawOutput: { imageProgress } },
+  });
+  assert.deepEqual(progress()?.queue, queue);
+  update(2, { stage: "queued", percent: 0, queue: { estimatedWaitSeconds: 165 } });
+  assert.deepEqual(progress()?.queue, { estimatedWaitSeconds: 165 });
+  update(3, { stage: "queued", percent: 0, queue: { position: 2, estimatedWaitSeconds: 0 } });
+  assert.deepEqual(progress()?.queue, { position: 2 });
+  update(4, { stage: "generating", percent: 12, queue: { position: 1, estimatedWaitSeconds: 10 } });
+  assert.deepEqual(progress(), { stage: "generating", percent: 12 });
+});
+
 test("live video progress and videoResource survive tool completion without inline data", () => {
   const store = new AxiomStateStore(); store.replaceTimeline([page(1)]);
   const proposed = toolUpdate(2, "video");

@@ -12,12 +12,30 @@ use url::Url;
 
 use crate::{Result, SecureClientError};
 
+/// Bounded native runtime identity attached only to Axiom control-plane and relay requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeClientKind {
+    Desktop,
+    Cli,
+}
+
+impl NativeClientKind {
+    #[must_use]
+    pub const fn as_header_value(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Cli => "cli",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SecureClientConfig {
     // Shared by this runtime's client clones, never serialized or written to disk.
     accept_outdated_near_tcb: Arc<AtomicBool>,
     pub(crate) relay_transport: Arc<tokio::sync::Mutex<Option<crate::http::RelayTransport>>>,
     pub relay_base_url: Url,
+    pub client_kind: Option<NativeClientKind>,
     pub request_timeout: Duration,
     pub attestation_timeout: Duration,
     /// Last-known-good model metadata is for discovery only. Establishment
@@ -57,6 +75,7 @@ impl SecureClientConfig {
             accept_outdated_near_tcb: Arc::new(AtomicBool::new(false)),
             relay_transport: Arc::default(),
             relay_base_url,
+            client_kind: None,
             request_timeout: Duration::from_secs(120),
             attestation_timeout: Duration::from_secs(60),
             catalog_max_stale: Duration::from_secs(30 * 60),
@@ -94,6 +113,7 @@ impl SecureClientConfig {
             accept_outdated_near_tcb: Arc::new(AtomicBool::new(false)),
             relay_transport: Arc::default(),
             relay_base_url,
+            client_kind: None,
             request_timeout: Duration::from_secs(15),
             attestation_timeout: Duration::from_secs(10),
             catalog_max_stale: Duration::from_secs(60),

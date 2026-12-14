@@ -216,7 +216,24 @@ export function SettingsSheet({
             /> : null}
           </SettingsPanel>
           <SettingsPanel category="mcp" active={category} idPrefix={id}>
-            {category === "mcp" ? connected && signedIn ? <McpConnectionsPanel key={`${runtimeInstanceId}:${account.account?.id}`} /> : <p>Sign in and connect to manage MCP connections.</p> : null}
+            {category === "mcp" ? (
+              connected && signedIn ? (
+                <McpConnectionsPanel key={`${runtimeInstanceId}:${account.account?.id}`} />
+              ) : (
+                <div className="rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-5 text-[13px] text-[var(--color-text-secondary)]">
+                  <p>Sign in and connect to manage MCP connections.</p>
+                  <button
+                    type="button"
+                    disabled={!connected || preparingAccount}
+                    onClick={onLogin}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--color-cherry)] px-3 py-1.5 text-[12.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-cherry-bright)] enabled:active:scale-[0.97] disabled:opacity-50"
+                  >
+                    <LogIn size={13} />
+                    {preparingAccount ? t("account.readying") : account?.state === "expired" ? t("action.signInAgain") : t("action.signIn")}
+                  </button>
+                </div>
+              )
+            ) : null}
           </SettingsPanel>
           <SettingsPanel category="api-keys" active={category} idPrefix={id}>
             {category === "api-keys" && (connected && signedIn && account.account ? <ApiKeysPanel

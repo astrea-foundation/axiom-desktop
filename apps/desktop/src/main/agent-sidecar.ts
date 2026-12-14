@@ -12,12 +12,15 @@ import type {
 } from "@axiom/axiom-acp-client";
 import {
   AxiomAcpClient,
+  AcpError,
   DESKTOP_SIDECAR_INHERITED_ENV,
   type ClientState,
   type StateChange,
   type DesktopBootstrapResponse,
   type ConfigureDesktopAgentRequest,
   type ElicitationOutcome,
+  type FeedbackSubmitRequest,
+  type FeedbackSubmitResponse,
   type ListThreadsRequest,
   type LoginMethod,
   type PendingInteraction,
@@ -32,6 +35,9 @@ import { resolveServiceOrigins, trustedNativeAuthorizationUrl } from "./service-
 import { localProfile } from "./local-profile";
 import { AgentStateTransport } from "./agent-state-transport";
 import type { AgentComposerAssetPacket } from "../shared/agent-state";
+import type { FeedbackSubmitResult } from "../shared/feedback";
+
+export type { FeedbackSubmitResult };
 
 export const AGENT_STATE_CHANNEL = "agent:state-changed";
 export const AGENT_INTERACTION_CHANNEL = "agent:interaction";
@@ -339,6 +345,36 @@ export class AgentSidecar {
     return this.requireClient().redeemGiftCode(code).catch((error: unknown) => {
       throw actionableAcpError(error);
     });
+  }
+
+  async submitFeedback(request: FeedbackSubmitRequest): Promise<FeedbackSubmitResult> {
+    try {
+      const response: FeedbackSubmitResponse = await this.requireClient().submitFeedback(request);
+      return { ok: true, id: response.id, status: response.status };
+    } catch (error: unknown) {
+      if (error instanceof AcpError) {
+        const data = error.data && typeof error.data === "object" ? error.data as Record<string, unknown> : null;
+        const rawCode = typeof data?.code === "string" ? data.code : undefined;
+        const retryAfterSeconds = typeof data?.retryAfterSeconds === "number" && Number.isFinite(data.retryAfterSeconds)
+          ? Math.max(1, Math.ceil(data.retryAfterSeconds))
+          : undefined;
+        if (rawCode === "rate_limited") {
+          return { ok: false, code: "rate_limited", message: error.message, retryAfterSeconds };
+        }
+        if (rawCode === "unauthenticated") {
+          return { ok: false, code: "unauthenticated", message: error.message };
+        }
+        if (rawCode === "validation") {
+          return { ok: false, code: "validation", message: error.message };
+        }
+        return { ok: false, code: "unavailable", message: error.message };
+      }
+      return {
+        ok: false,
+        code: "unavailable",
+        message: error instanceof Error && error.message ? error.message : "Feedback service is temporarily unavailable.",
+      };
+    }
   }
 
   apiKeys() {

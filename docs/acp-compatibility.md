@@ -23,11 +23,11 @@ non-Desktop consumers.
 | Operation | Implemented behavior |
 |---|---|
 | `initialize` | ACP v1, metadata, load-session support and optional Axiom negotiation |
-| `session/new`, `session/load` | Canonical workspace, durable state and restored model/thinking/profile |
+| `session/new`, `session/load` | Canonical workspace, durable state and restored model/thinking/profile; CLI ACP activates account storage lazily so startup `initialize` does not block on network auth checks, returning `-32001` when signed out |
 | `session/prompt` | Literal text/resource links, ordered user/assistant/reasoning chunks, tools and stop reason; leading slashes never invoke application controls |
-| `session/cancel`, `$/cancel_request` | Cooperative cancellation; supported long-running extension requests also cancel. A cancelled permission response also cancels its prompt, even if it arrives before the cancellation notification. |
+| `session/cancel`, `$/cancel_request` | Cooperative cancellation before prompt submission, mid-stream, mid-tool, and on supported extension/account requests; pending tool calls emit `tool_call_update` `failed` status, open permission/elicitation requests emit `$/cancel_request` (which clients clear with `-32800`), and `activity` clears `active_turn_changed` (`turnId: null`). A cancelled permission response also cancels its prompt, even if it arrives before the cancellation notification. |
 | `session/set_mode` | CLI permission profile; Desktop Agent changes use the dedicated revisioned method |
-| `session/set_config_option` | Model/thinking selection validated by native policy and the catalog |
+| `session/set_config_option` | Model/thinking selection validated by native policy and the catalog; runtime model/thinking changes and `/model`/`/thinking` emit full `config_option_update` options |
 | Permission requests | Only offered deny/once/eligible session-grant choices are valid |
 | Form elicitation | Text/enum/multiple-choice questions when the unstable client capability is advertised |
 | Plans, tools and diffs | Standard plan updates, stable tool IDs/states, bounded output and before/after diffs |

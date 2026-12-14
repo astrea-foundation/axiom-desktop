@@ -10,6 +10,12 @@ import type { ClientState, DesktopMcpRequest, DesktopMcpResponse, ApiKeyRecord, 
 
 // Real renderer/DOM focus tests, but no Electron window, OS input, account,
 // sidecar, or provider request. The bridge below operates only on fake threads.
+declare global {
+  interface Window {
+    __deletionTest: { setTimeline(items: ClientTimelineItem[], running?: boolean): void };
+  }
+}
+
 let browser: Browser;
 let server: ViteDevServer;
 let origin: string;
@@ -432,6 +438,52 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
 }
 
 describe("desktop renderer browser checks", { concurrency: 2 }, () => {
+test("a free generation limit has one set of actions and returns on the next denied attempt", async () => {
+  const { page, errors } = await openApp("darwin");
+  try {
+    const denial = "Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue.";
+    await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+    const rejectTurn = (id: string) => page.evaluate(({ id, denial }) => {
+      window.__deletionTest.setTimeline([
+        { id: "request-" + id, turnId: id, kind: "user", text: "Draw a cabin", status: "completed" },
+        { id, turnId: id, kind: "error", text: denial, status: "failed" },
+      ]);
+    }, { id, denial });
+    await rejectTurn("first");
+    const notice = page.locator("[data-free-limit]");
+    await notice.waitFor();
+    assert.equal(await page.getByRole("button", { name: "See plans" }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Top up" }).count(), 1);
+    const history = page.getByText("Free image limit (10 total) reached.", { exact: true });
+    assert.equal(await history.count(), 0);
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await history.waitFor();
+    assert.equal(await notice.count(), 0);
+    await rejectTurn("second");
+    await notice.waitFor();
+    await page.evaluate(message => {
+      if (!window.axiomDesktop) throw new Error("Missing test bridge");
+      Object.assign(window.axiomDesktop.agent, {
+        generateComposerMedia: async () => { throw new Error(message); },
+      });
+    }, denial);
+    await page.locator("[data-composer-mode-toggle]").click();
+    await page.getByLabel("Prompt", { exact: true }).fill("Draw a cabin");
+    const generate = page.getByRole("button", { name: /Generate image/ });
+    for (let i = 0; i < 2; i++) {
+      await generate.click();
+      await notice.getByRole("button", { name: "Dismiss" }).click();
+      await notice.waitFor({ state: "detached" });
+    }
+    await generate.click();
+    await notice.getByRole("button", { name: "Top up" }).click();
+    await page.getByRole("region", { name: "Balance and payments" }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("legacy anonymous conflict becomes a saved preparation without overwriting or automatic sending", async () => {
   const { page, errors, nativePayloads } = await openApp("linux", false, [], "medium", false, true, undefined, "test-model", true);
   try {
@@ -736,13 +788,17 @@ for (const platform of ["linux", "win32", "darwin"]) {
   test(`stale thinking preferences become an offered value and persist after sending (${platform})`, async () => {
     const { page, errors } = await openApp(platform, false, ["provider_default", "enabled", "disabled"], "provider_default");
     try {
-      const selector = page.getByTitle("Thinking level", { exact: true });
+      const selector = page.locator("[data-thinking-trigger]");
+      assert.equal(await selector.getAttribute("aria-label"), "Thinking: On");
       assert.equal(await selector.innerText(), "On");
       await selector.click();
+      const menu = page.locator("[data-composer-popover]");
+      assert.equal(await menu.getByText("Thinking", { exact: true }).isVisible(), true);
       assert.equal(await page.getByRole("menuitemradio", { name: "On", exact: true }).getAttribute("aria-checked"), "true");
       assert.equal(await page.getByRole("menuitemradio", { name: "Medium", exact: true }).count(), 0);
       assert.equal(await page.getByRole("menuitemradio", { name: "Provider default", exact: true }).count(), 0);
       await page.getByRole("menuitemradio", { name: "Off", exact: true }).click();
+      assert.equal(await selector.getAttribute("aria-label"), "Thinking: Off");
       assert.equal(await selector.innerText(), "Off");
       await page.locator("textarea[data-chat-input]").fill("Keep thinking off");
       await page.locator("textarea[data-chat-input]").press("Control+Enter");
@@ -752,6 +808,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.ok(settings.every((request: any) => request.thinkingLevel === "disabled"));
       await page.reload();
       await selector.waitFor();
+      assert.equal(await selector.getAttribute("aria-label"), "Thinking: Off");
       assert.equal(await selector.innerText(), "Off");
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
@@ -762,7 +819,8 @@ test("a loaded thread also corrects stale thinking before its next message", asy
   const { page, errors } = await openApp("linux", false, ["provider_default", "enabled"]);
   try {
     await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
-    const selector = page.getByTitle("Thinking level", { exact: true });
+    const selector = page.locator("[data-thinking-trigger]");
+    assert.equal(await selector.getAttribute("aria-label"), "Thinking: On");
     assert.equal(await selector.innerText(), "On");
     await selector.click();
     assert.equal(await page.getByRole("menuitemradio", { name: "Off", exact: true }).count(), 0);
@@ -772,6 +830,36 @@ test("a loaded thread also corrects stale thinking before its next message", asy
     await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "prompt"));
     const settings = await page.evaluate(() => (window as any).__deletionTest.settingsCalls);
     assert.ok(settings.some((request: any) => request.threadId === "old-thread" && request.thinkingLevel === "enabled"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("thinking effort selector shows Thinking level header and persists choice", async () => {
+  const { page, errors } = await openApp("linux", false, ["low", "medium", "high"], "medium");
+  try {
+    const selector = page.locator("[data-thinking-trigger]");
+    assert.equal(await selector.getAttribute("aria-label"), "Thinking: Medium");
+    assert.equal(await selector.innerText(), "Medium");
+    await selector.click();
+    const menu = page.locator("[data-composer-popover]");
+    assert.equal(await menu.getByText("Thinking level", { exact: true }).isVisible(), true);
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+    const triggerBox = await selector.boundingBox();
+    const menuBox = await menu.boundingBox();
+    assert.ok(triggerBox && menuBox);
+    assert.ok(menuBox.y + menuBox.height <= triggerBox.y || menuBox.y >= triggerBox.y + triggerBox.height);
+    for (const label of ["Low", "Medium", "High"]) {
+      assert.equal(await page.getByRole("menuitemradio", { name: label, exact: true }).isVisible(), true);
+    }
+    assert.equal(await page.getByRole("menuitemradio", { name: "Off", exact: true }).count(), 0);
+    await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+    assert.equal(await selector.getAttribute("aria-label"), "Thinking: High");
+    assert.equal(await selector.innerText(), "High");
+    await page.locator("textarea[data-chat-input]").fill("Use high effort");
+    await page.locator("textarea[data-chat-input]").press("Control+Enter");
+    await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "prompt"));
+    const settings = await page.evaluate(() => (window as any).__deletionTest.settingsCalls);
+    assert.ok(settings.some((request: any) => request.thinkingLevel === "high"));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -5608,6 +5696,29 @@ test("MCP selection under Agent applies only to that thread with Agent off", asy
     await page.getByRole("button", { name: "New thread", exact: true }).click();
     await page.getByRole("button", { name: "Agent", exact: true }).click();
     assert.equal(await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).isChecked(), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("MCP settings shortcut saves the thread selection and returns focus to Agent", async () => {
+  const { page, errors } = await openApp();
+  try {
+    await page.evaluate(() => (window as any).__deletionTest.enableMcp());
+    await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+    const agent = page.getByRole("button", { name: "Agent", exact: true });
+    await agent.click();
+    const dialog = page.getByRole("dialog", { name: "Agent settings" });
+    await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).check();
+    await dialog.getByRole("button", { name: "Manage connections" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    const settings = page.getByRole("region", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Add connection" }).waitFor();
+    assert.deepEqual(await page.evaluate(async () =>
+      (await (window as any).axiomDesktop.agent.desktopMcp({ threadId: "old-thread", action: { kind: "list" } })).selectedTools,
+    ), ["mcp__fixture__echo"]);
+    await page.keyboard.press("Escape");
+    await settings.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.hasAttribute("data-agent-toggle"));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -176,7 +176,7 @@ pub(super) async fn delete_item(
     context: &ServerContext,
     request: DeleteComposerItemRequest,
     responder: Responder<DeleteComposerItemResponse>,
-    _connection: &ConnectionTo<Client>,
+    connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     if !extension_enabled(&context.extension_state, ExtensionFeature::Composer) {
         return responder.respond_with_error(extension_not_negotiated());
@@ -191,16 +191,27 @@ pub(super) async fn delete_item(
         Ok(account) => account,
         Err(error) => return responder.respond_with_error(agent_error(error)),
     };
-    let result = tokio::task::spawn_blocking(move || {
-        match account.read(|store| store.delete_composer_item(&request.item_id)) {
-            Ok(deleted) => {
-                account.publish(|| responder.respond(DeleteComposerItemResponse { deleted }))
-            }
-            Err(error) => responder.respond_with_error(agent_error(error)),
+    let request_cancellation = responder.cancellation();
+    connection.spawn(async move {
+        if request_cancellation.is_cancelled() {
+            return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
         }
-    })
-    .await;
-    result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+        let result = tokio::task::spawn_blocking(move || {
+            if request_cancellation.is_cancelled() {
+                return responder
+                    .respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
+            match account.read(|store| store.delete_composer_item(&request.item_id)) {
+                Ok(deleted) => {
+                    account.publish(|| responder.respond(DeleteComposerItemResponse { deleted }))
+                }
+                Err(error) => responder.respond_with_error(agent_error(error)),
+            }
+        })
+        .await;
+        result.map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
+    })?;
+    Ok(())
 }
 
 pub(super) async fn cancel(
@@ -413,8 +424,8 @@ pub(super) async fn generate(
                                     request_id: request_id.clone(),
                                     stage: stage.into(),
                                     percent: p.percent,
-                                    queue_position: None,
-                                    queue_estimated_wait_seconds: None,
+                                    queue_position: p.queue.map(|q| q.position),
+                                    queue_estimated_wait_seconds: p.queue.and_then(|q| q.estimated_wait_seconds),
                                 });
                             }
                             None => rx_open = false,

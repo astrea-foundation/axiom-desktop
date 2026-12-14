@@ -138,6 +138,14 @@ fn thinking_level(effort: axiom_inference::ReasoningEffort) -> ThinkingLevel {
 /// Explicit controls for this offering. `ProviderDefault` is only a compatibility
 /// sentinel for models without controls, never a selectable preference.
 pub fn supported_thinking_levels(model: &axiom_inference::ModelInfo) -> Vec<ThinkingLevel> {
+    if model.supported_reasoning_efforts.len() > 1 {
+        return model
+            .supported_reasoning_efforts
+            .iter()
+            .copied()
+            .map(thinking_level)
+            .collect();
+    }
     if !model.supported_thinking_modes.is_empty() {
         let mut levels = Vec::new();
         for mode in &model.supported_thinking_modes {
@@ -1516,6 +1524,23 @@ impl AgentEngine {
             .insert(session_id.clone());
     }
 
+    async fn persist_interrupted_history(
+        &self,
+        session_id: &SessionId,
+        model: &axiom_inference::ModelInfo,
+        messages: Vec<ChatMessage>,
+    ) {
+        let mut repaired = repair_tool_history(messages);
+        repaired.push(interrupted_turn_context());
+        let retained_tokens = model_context_tokens(model, &repaired);
+        self.histories
+            .lock()
+            .await
+            .insert(session_id.clone(), repaired);
+        self.update_estimated_context_tokens(session_id, retained_tokens)
+            .await;
+    }
+
     async fn publish_reported_usage(
         &self,
         model: &axiom_inference::ModelInfo,
@@ -2029,11 +2054,15 @@ impl AgentEngine {
         let mut usage = None;
         let mut drafting_reported = false;
         let mut finish_reason = None;
+        let mut provider_open = true;
         let result = loop {
             tokio::select! {
                 result = &mut future => break result,
-                event = provider_rx.recv() => {
-                    let Some(event) = event else { continue };
+                event = provider_rx.recv(), if provider_open => {
+                    let Some(event) = event else {
+                        provider_open = false;
+                        continue;
+                    };
                     response_verified |= matches!(event, ProviderEvent::ResponseVerified);
                     capture_provider_usage(&event, &mut usage);
                     if let ProviderEvent::Finished(reason) = &event { finish_reason = Some(reason.clone()); }
@@ -2470,6 +2499,12 @@ impl TurnRunner for AgentEngine {
             Vec::new(),
             thinking,
         );
+        if can_disable {
+            request.thinking_mode = ThinkingMode::Disabled;
+        }
+        if let Some(effort) = effort {
+            request.reasoning_effort = effort;
+        }
         let budget = if can_disable { 1024 } else { 4096 };
         request.max_output_tokens = Some(if model.max_output_tokens > 0 {
             model.max_output_tokens.min(budget)
@@ -2830,6 +2865,9 @@ impl TurnRunner for AgentEngine {
                 }
                 AppEvent::TurnCompleted { turn_id } => {
                     active_turns.remove(&turn_id.to_string());
+                    if active_turns.is_empty() {
+                        active_tools.clear();
+                    }
                 }
                 AppEvent::TurnCancelled { turn_id }
                 | AppEvent::ErrorRaised {
@@ -2837,6 +2875,9 @@ impl TurnRunner for AgentEngine {
                     ..
                 } => {
                     active_turns.remove(&turn_id.to_string());
+                    if active_turns.is_empty() {
+                        active_tools.clear();
+                    }
                     messages.push(interrupted_turn_context());
                 }
                 AppEvent::ToolStarted { call_id, .. } => {
@@ -2863,7 +2904,14 @@ impl TurnRunner for AgentEngine {
                 AppEvent::WorkspaceChanged { paths } => {
                     changed_paths.extend(paths.iter().cloned());
                 }
-                AppEvent::ModelChanged { model } => active_model.clone_from(model),
+                AppEvent::ModelChanged { model } => {
+                    active_model.clone_from(model);
+                    if last_used_model.as_deref() == Some("auto")
+                        && !model.eq_ignore_ascii_case("auto")
+                    {
+                        last_used_model = Some(model.clone());
+                    }
+                }
                 AppEvent::ThinkingLevelChanged { level } => settings.thinking = *level,
                 AppEvent::ModelHistoryCheckpoint {
                     version,
@@ -3232,21 +3280,50 @@ impl TurnRunner for AgentEngine {
         cancellation: CancellationToken,
     ) -> Result<()> {
         let extra = if let Some(mcp) = &context.mcp {
-            let discovered = tokio::select! {
+            let discovered = match tokio::select! {
                 () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
-                result = tokio::time::timeout(Duration::from_secs(30), crate::mcp::connect_tools(&mcp.servers, self.limits.max_tool_output_bytes)) => result.map_err(|_| AxiomError::Tool("Local MCP server initialization timed out. Test the connections in Settings.".into()))?.map_err(|_| AxiomError::Tool("Could not initialize the selected local MCP servers. Test the connections in Settings before retrying.".into()))?,
+                result = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    crate::mcp::connect_tools_cancellable(
+                        &mcp.servers,
+                        self.limits.max_tool_output_bytes,
+                        &cancellation,
+                    ),
+                ) => result,
+            } {
+                Ok(Ok(tools)) => tools,
+                Ok(Err(AxiomError::Cancelled)) => return Err(AxiomError::Cancelled),
+                Ok(Err(error)) => {
+                    return Err(AxiomError::Tool(crate::mcp::describe_turn_connect_error(
+                        &mcp.servers,
+                        &error,
+                        false,
+                    )));
+                }
+                Err(_elapsed) => {
+                    return Err(AxiomError::Tool(crate::mcp::describe_turn_connect_error(
+                        &mcp.servers,
+                        &AxiomError::Cancelled,
+                        true,
+                    )));
+                }
             };
-            let selected: Vec<_> = discovered
-                .into_iter()
-                .filter(|tool| mcp.tools.contains(tool.name()))
-                .collect();
+            let mut selected = Vec::new();
+            let mut unselected = Vec::new();
+            for tool in discovered {
+                if mcp.tools.contains(tool.name()) {
+                    selected.push(tool);
+                } else {
+                    unselected.push(tool);
+                }
+            }
             if selected.len() != mcp.tools.len()
                 || selected.iter().any(|tool| {
                     mcp.schemas.get(tool.name())
                         != Some(&crate::desktop_mcp::schema_hash(&tool.parameters()))
                 })
             {
-                for tool in selected {
+                for tool in selected.into_iter().chain(unselected) {
                     tool.shutdown().await;
                 }
                 return Err(AxiomError::Tool("MCP tool discovery changed. Test the connection and review this thread's selection.".into()));
@@ -3629,6 +3706,8 @@ impl TurnRunner for AgentEngine {
         let mut continued_output = false;
 
         let mut step = 0_usize;
+        let mut history_persisted = false;
+        let turn_result: Result<()> = async {
         loop {
             if let Some(max_steps) = self.limits.max_steps
                 && step >= max_steps
@@ -3776,14 +3855,6 @@ impl TurnRunner for AgentEngine {
                 Ok(Err(error)) | Err(error) => {
                     // Provisional text is retained in the local timeline only.
                     // A later Retry/Continue must not treat it as model history.
-                    messages.push(interrupted_turn_context());
-                    let retained_tokens = model_context_tokens(&model, &messages);
-                    self.histories
-                        .lock()
-                        .await
-                        .insert(context.session_id.clone(), messages);
-                    self.update_estimated_context_tokens(&context.session_id, retained_tokens)
-                        .await;
                     return Err(error);
                 }
             };
@@ -3927,10 +3998,11 @@ impl TurnRunner for AgentEngine {
                     })
                     .await
                     .map_err(|_| AxiomError::Cancelled)?;
+                history_persisted = true;
                 self.histories
                     .lock()
                     .await
-                    .insert(context.session_id.clone(), messages);
+                    .insert(context.session_id.clone(), std::mem::take(&mut messages));
                 if all_responses_verified {
                     events
                         .send(AppEvent::ResponseVerified {
@@ -4051,10 +4123,11 @@ impl TurnRunner for AgentEngine {
                             model_context_tokens(&model, &messages),
                         )
                         .await;
+                        history_persisted = true;
                         self.histories
                             .lock()
                             .await
-                            .insert(context.session_id.clone(), messages);
+                            .insert(context.session_id.clone(), std::mem::take(&mut messages));
                         return Err(AxiomError::Cancelled);
                     }
                     events
@@ -4135,10 +4208,11 @@ impl TurnRunner for AgentEngine {
                         model_context_tokens(&model, &messages),
                     )
                     .await;
+                    history_persisted = true;
                     self.histories
                         .lock()
                         .await
-                        .insert(context.session_id.clone(), messages);
+                        .insert(context.session_id.clone(), std::mem::take(&mut messages));
                     return Err(AxiomError::Cancelled);
                 }
                 let mut tool_result = match result {
@@ -4353,6 +4427,16 @@ impl TurnRunner for AgentEngine {
                     .await;
             }
         }
+        }
+        .await;
+        if let Err(error) = turn_result {
+            if !history_persisted {
+                self.persist_interrupted_history(&context.session_id, &model, messages)
+                    .await;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     async fn set_model(&self, session_id: &SessionId, model: String) -> Result<()> {
@@ -5208,6 +5292,9 @@ fn title_request(model: &axiom_inference::ModelInfo, first_prompt: &str) -> Infe
         thinking,
     );
     // Honor each independent capability. Some models expose both a toggle and effort.
+    if can_disable {
+        request.thinking_mode = ThinkingMode::Disabled;
+    }
     if let Some(effort) = effort {
         request.reasoning_effort = effort;
     }
@@ -5394,6 +5481,17 @@ fn inference_request_for_model_with_context(
         request.thinking_mode = match thinking {
             ThinkingLevel::Enabled => axiom_inference::ThinkingMode::Enabled,
             ThinkingLevel::Disabled => axiom_inference::ThinkingMode::Disabled,
+            ThinkingLevel::Minimal
+            | ThinkingLevel::Low
+            | ThinkingLevel::Medium
+            | ThinkingLevel::High
+            | ThinkingLevel::ExtraHigh
+                if model
+                    .supported_thinking_modes
+                    .contains(&axiom_inference::ThinkingMode::Enabled) =>
+            {
+                axiom_inference::ThinkingMode::Enabled
+            }
             _ => axiom_inference::ThinkingMode::ProviderDefault,
         };
     }
@@ -6144,19 +6242,32 @@ mod engine_tests {
                 let model = ModelInfo {
                     id: "model".into(),
                     supported_thinking_modes: modes.clone(),
-                    supported_reasoning_efforts: efforts,
+                    supported_reasoning_efforts: efforts.clone(),
                     ..ModelInfo::default()
                 };
                 let levels = supported_thinking_levels(&model);
                 assert!(!levels.contains(&ThinkingLevel::ProviderDefault));
-                assert_eq!(
-                    levels.contains(&ThinkingLevel::Enabled),
-                    modes.contains(&ThinkingMode::Enabled)
-                );
-                assert_eq!(
-                    levels.contains(&ThinkingLevel::Disabled),
-                    modes.contains(&ThinkingMode::Disabled)
-                );
+                if efforts.len() > 1 {
+                    assert_eq!(
+                        levels,
+                        efforts
+                            .iter()
+                            .copied()
+                            .map(thinking_level)
+                            .collect::<Vec<_>>()
+                    );
+                    assert!(!levels.contains(&ThinkingLevel::Enabled));
+                    assert!(!levels.contains(&ThinkingLevel::Disabled));
+                } else {
+                    assert_eq!(
+                        levels.contains(&ThinkingLevel::Enabled),
+                        modes.contains(&ThinkingMode::Enabled)
+                    );
+                    assert_eq!(
+                        levels.contains(&ThinkingLevel::Disabled),
+                        modes.contains(&ThinkingMode::Disabled)
+                    );
+                }
                 for preferred in preferences {
                     let normalized = reconcile_model_settings(&model, preferred).thinking;
                     if levels.is_empty() {
@@ -6210,6 +6321,73 @@ mod engine_tests {
             )
             .thinking_mode,
             ThinkingMode::Enabled
+        );
+
+        let tinfoil_deepseek = ModelInfo {
+            id: "tinfoil-deepseek-v4-1-flash".into(),
+            supported_thinking_modes: vec![ThinkingMode::Enabled, ThinkingMode::Disabled],
+            supported_reasoning_efforts: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+            ..ModelInfo::default()
+        };
+        assert_eq!(
+            supported_thinking_levels(&tinfoil_deepseek),
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
+        );
+        for stale in [
+            ThinkingLevel::ProviderDefault,
+            ThinkingLevel::Enabled,
+            ThinkingLevel::Disabled,
+        ] {
+            assert_eq!(
+                reconcile_model_settings(&tinfoil_deepseek, stale).thinking,
+                ThinkingLevel::Medium
+            );
+        }
+        for (level, effort) in [
+            (ThinkingLevel::Low, ReasoningEffort::Low),
+            (ThinkingLevel::Medium, ReasoningEffort::Medium),
+            (ThinkingLevel::High, ReasoningEffort::High),
+        ] {
+            assert_eq!(
+                reconcile_model_settings(&tinfoil_deepseek, level).thinking,
+                level
+            );
+            let request = inference_request_for_model(
+                &tinfoil_deepseek,
+                tinfoil_deepseek.id.clone(),
+                vec![],
+                vec![],
+                level,
+            );
+            assert_eq!(request.thinking_mode, ThinkingMode::Enabled);
+            assert_eq!(request.reasoning_effort, effort);
+        }
+
+        let pool_model = ModelInfo {
+            id: "pool:test".into(),
+            supported_thinking_modes: vec![ThinkingMode::ProviderDefault, ThinkingMode::Enabled],
+            supported_reasoning_efforts: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+            ..ModelInfo::default()
+        };
+        assert_eq!(
+            supported_thinking_levels(&pool_model),
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
         );
     }
 
@@ -6886,7 +7064,11 @@ mod engine_tests {
                     (ImageGenerationStage::Finishing, 99),
                 ] {
                     progress
-                        .send(ImageGenerationProgress { stage, percent })
+                        .send(ImageGenerationProgress {
+                            stage,
+                            percent,
+                            queue: None,
+                        })
                         .await
                         .map_err(|_| AxiomError::Cancelled)?;
                 }
