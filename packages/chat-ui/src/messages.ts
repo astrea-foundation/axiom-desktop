@@ -652,6 +652,8 @@ const messages = {
   "privacy.group.directFreshnessDesc": { en: "A CPU-bound TLS certificate and bounded lease keep the verified worker connection fresh.", ja: "CPU に紐付いた TLS 証明書と有効期限付きリースにより、検証済みワーカー接続の鮮度を維持します。" },
   "privacy.group.chutesHardwareDesc": { en: "The verified gateway checked the worker’s Intel TDX CPU and NVIDIA GPU evidence.", ja: "検証済みゲートウェイがワーカーの Intel TDX CPU と NVIDIA GPU の証明を検証しました。" },
   "privacy.group.chutesWorkload": { en: "Guest measurements", ja: "ゲストの計測値" },
+  "privacy.chutesRelease": { en: "Repository release authorization", ja: "リポジトリのリリース承認" },
+  "privacy.chutesProvenance": { en: "Application provenance", ja: "アプリケーションの来歴" },
   "privacy.chutesScope": { en: "Chutes manages the serving software and model weights. Verification covers hardware and the encryption key.", ja: "推論ソフトウェアとモデルの重みは Chutes が管理します。検証対象はハードウェアと暗号鍵です。" },
   "privacy.group.nearGatewayDesc": { en: "This device checked the gateway’s Intel TDX evidence and the bindings to its TLS key and workload manifest.", ja: "この端末でゲートウェイの Intel TDX 証明と TLS 鍵およびワークロードマニフェストとの結び付きを検証しました。" },
   "vault.sessionExpired": { en: "Your session expired. Sign in again.", ja: "セッションが切れました。再度ログインしてください。" },

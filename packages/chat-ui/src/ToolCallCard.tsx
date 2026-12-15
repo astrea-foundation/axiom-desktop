@@ -133,6 +133,7 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
       <span>{image.providerId === "chutes" ? "Chutes" : "AstreaAI"}</span>{source ? <a href={source.url} download={downloadName}
         onClick={event => { event.currentTarget.download = `${crypto.randomUUID()}.png`; }} className="hover:underline">{t("tool.saveImage")}</a> : null}
     </figcaption>
+    {image.providerId === "chutes" && <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">{t("privacy.chutesScope")}</p>}
     {source && preview === source.url ? <ImagePreviewDialog name={t("tool.generatedImage")} src={source.url} onClose={() => setPreview(null)} /> : null}
   </figure>;
 }

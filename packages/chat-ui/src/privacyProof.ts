@@ -115,6 +115,16 @@ export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chat
       passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
     }));
   }
+  const chutesRelease = evidence.attestationProtocol === "chutes-tdx-nvidia-release-v1";
+  if (chutesRelease || evidence.attestationProtocol === "chutes-hardware-development-v1") {
+    return [
+      { id: "hardware" as const, title: t("privacy.group.hardware"), explanation: t("privacy.group.nearHardwareDesc"), names: ["Intel TDX", "NVIDIA GPU"] },
+      { id: "keyFreshness" as const, title: t("privacy.group.keyFreshness"), explanation: t("privacy.group.chutesFreshnessDesc"), names: ["Chutes encryption key and fresh challenge"] },
+      { id: "workload" as const, title: t(chutesRelease ? "privacy.chutesRelease" : "privacy.chutesProvenance"),
+        explanation: t("privacy.chutesScope"), names: [chutesRelease ? "Repository release authorization" : "Application provenance"] },
+    ].map(group => ({ ...group, checks: evidence.checks.filter(check => group.names.includes(check.name)),
+      passed: group.names.every(name => evidence.checks.some(check => check.name === name && check.passed)) }));
+  }
   if (evidence.attestationProtocol === "chutes-intel-tdx-nvidia-v1") {
     return [
       { id: "hardware" as ProofGroupId, title: t("privacy.group.hardware"), explanation: t("privacy.group.chutesHardwareDesc"), names: ["Intel TDX", "NVIDIA GPU evidence"] },
