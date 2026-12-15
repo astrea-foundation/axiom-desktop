@@ -231,6 +231,24 @@ impl SecureClient {
         .await
     }
 
+    /// Prepare NEAR images using the first user message of the active turn.
+    pub async fn prepare_turn_vision_request(
+        &self,
+        model: &ModelInfo,
+        request: axiom_inference::InferenceRequest,
+        start: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<axiom_inference::InferenceRequest> {
+        crate::vision::prepare_near_turn(
+            model,
+            request,
+            Arc::clone(&self.vision_cache),
+            cancellation,
+            start,
+        )
+        .await
+    }
+
     pub async fn request_accounting(
         &self,
         ids: &[String],

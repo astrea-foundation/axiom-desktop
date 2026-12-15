@@ -260,3 +260,18 @@ export function presentTimeline(items: ClientTimelineItem[]): TimelinePresentati
   return rows.filter((row) => row.kind !== "message" || !row.message.continues
     || row.message.content || row.message.reasoningContent);
 }
+
+/** Only fixed categories may leave the conversation in opt-in feedback. */
+export function summaryFeedbackCode(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== "object" || !("metadata" in raw)) return;
+  const metadata = raw.metadata;
+  if (!metadata || typeof metadata !== "object" || !("code" in metadata)) return;
+  switch (metadata.code) {
+    case "summary_output_limit":
+    case "summary_too_large":
+    case "summary_recovery_exhausted":
+      return metadata.code;
+    default:
+      return undefined;
+  }
+}

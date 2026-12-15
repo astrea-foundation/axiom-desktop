@@ -12,7 +12,7 @@ import { InteractionCard } from "./InteractionCard";
 import { DismissibleNotice } from "./DismissibleNotice";
 import { useChatLocale } from "./ChatLocale";
 import { FreeLimitHistory } from "./FreeLimitNotice";
-import { hasActiveResponse, messageRevisionSources, presentTimeline } from "./timelinePresentation";
+import { hasActiveResponse, messageRevisionSources, presentTimeline, summaryFeedbackCode } from "./timelinePresentation";
 
 function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
   item: ClientTimelineItem;
@@ -51,7 +51,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
         {onRetry || onReportProblem ? (
           <div className="mt-2 flex flex-wrap gap-2">
             {onRetry ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
-            {onReportProblem ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: failure.interrupted ? "reply_interrupted" : "reply_failed" })}>{t("feedback.reportError")}</button> : null}
+            {onReportProblem ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: summaryFeedbackCode(item.raw) ?? (failure.interrupted ? "reply_interrupted" : "reply_failed") })}>{t("feedback.reportError")}</button> : null}
           </div>
         ) : null}
         <details data-preserve-follow className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
@@ -66,7 +66,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
     <span className="min-w-0 break-words">
       <span>{item.text}</span>
       {onRetry ? <button type="button" data-preserve-follow className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
-      {onReportProblem ? <button type="button" data-preserve-follow className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: "activity_error" })}>{t("feedback.reportError")}</button> : null}
+      {onReportProblem ? <button type="button" data-preserve-follow className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: summaryFeedbackCode(item.raw) ?? "activity_error" })}>{t("feedback.reportError")}</button> : null}
     </span>
   </DismissibleNotice>;
   return (
