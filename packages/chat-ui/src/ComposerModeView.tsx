@@ -114,6 +114,7 @@ export interface MediaGenerationResult {
 }
 
 export interface MediaHistoryItem {
+  providerId?: string;
   id: string;
   kind: MediaKind;
   prompt: string;
@@ -771,7 +772,9 @@ function HistoryTile({
         ) : null}
       </div>
       <div className="cm-tile-foot">
-        <p className="cm-tile-prompt" title={item.prompt}>{item.prompt}</p>
+        <p className="cm-tile-prompt" title={item.prompt}>
+          {item.providerId === "chutes" && <strong title={t("privacy.chutesScope")}>Chutes · </strong>}{item.prompt}
+        </p>
         <div className="cm-tile-actions">
           <ActionTooltip label={t("composerMode.reusePrompt")}>
             {(tooltipProps) => (

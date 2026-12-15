@@ -12,11 +12,15 @@ const ORIGIN_LABELS: Record<string, string> = { uploaded: "Uploaded image", gene
 // Resolved images are immutable for a thread-local ID, so expanding the same
 // card again (or another card showing the same reference) reuses the bytes.
 const MAX_CACHED_IMAGES = 12;
-const cache = new Map<string, Promise<ResolvedImage>>();
+const retirePreviews = new Set<() => void>();
+let cache = new Map<string, Promise<ResolvedImage>>();
 
 /** Forget decrypted previews, e.g. when a web vault locks or changes account. */
 export function clearConversationImages(): void {
   cache.clear();
+  cache = new Map();
+  for (const retire of retirePreviews) retire();
+  retirePreviews.clear();
 }
 
 function resolveCached(host: ChatHost, threadId: string, imageId: string): Promise<ResolvedImage> {
@@ -27,7 +31,9 @@ function resolveCached(host: ChatHost, threadId: string, imageId: string): Promi
     cache.set(key, cached);
     return cached;
   }
+  const owner = cache;
   const pending = host.resolveImage!(threadId, imageId).then((image) => {
+    if (owner !== cache) throw new Error("Conversation image owner changed");
     if (image.imageId !== imageId || !MIME.test(image.mimeType) || typeof image.data !== "string") {
       throw new Error("Conversation image identity differs");
     }
@@ -50,11 +56,16 @@ function useConversationImage(threadId: string | undefined, imageId: string) {
       setState({ image: null, error: "Image previews are unavailable." });
       return;
     }
+    const retire = () => {
+      active = false;
+      setState({ image: null, error: "Image previews are unavailable." });
+    };
+    retirePreviews.add(retire);
     void resolveCached(host, threadId, imageId).then(
       (image) => { if (active) setState({ image, error: "" }); },
       () => { if (active) setState({ image: null, error: "Couldn’t load this image." }); },
     );
-    return () => { active = false; };
+    return () => { active = false; retirePreviews.delete(retire); };
   }, [threadId, imageId, attempt, host.resolveImage]);
   return { ...state, retry: () => setAttempt((value) => value + 1) };
 }

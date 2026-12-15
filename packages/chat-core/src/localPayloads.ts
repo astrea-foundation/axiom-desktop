@@ -11,14 +11,27 @@ export interface PayloadStore {
 export class LocalPayloadStore implements PayloadStore {
   private database?: Promise<IDBDatabase>;
   private open(): Promise<IDBDatabase> {
-    return this.database ??= new Promise((resolve, reject) => {
+    if (this.database) return this.database;
+    const opening = new Promise<IDBDatabase>((resolve, reject) => {
       if (typeof indexedDB === "undefined") { reject(new Error("Local file storage is unavailable.")); return; }
       const request = indexedDB.open("axiom.local-payloads", 1);
       request.onupgradeneeded = () => request.result.createObjectStore("payloads");
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        // A blocked request may still succeed after its caller retried.
+        if (this.database !== opening) { db.close(); return; }
+        db.onversionchange = () => {
+          if (this.database === opening) this.database = undefined;
+          db.close();
+        };
+        resolve(db);
+      };
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error("Close other Axiom windows to update local storage."));
     });
+    this.database = opening;
+    void opening.catch(() => { if (this.database === opening) this.database = undefined; });
+    return opening;
   }
   private async transact<T>(account: string, id: string, mode: IDBTransactionMode, operation: (store: IDBObjectStore, key: string) => IDBRequest<T>): Promise<T> {
     const db = await this.open();
