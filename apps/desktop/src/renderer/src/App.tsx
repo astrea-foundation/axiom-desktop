@@ -709,7 +709,7 @@ export function App() {
                   onLoadHistoryMedia={composer.onLoadHistoryMedia}
                   onCancelPendingItem={composer.onCancelPendingItem}
                   hostManagesPending
-                  visible={composerMode}
+                  visible={composerMode && !accountScreenOpen}
                   onRewritePrompt={composer.onRewritePrompt}
                   onGenerate={composer.onGenerate ? async (request, options) => {
                     const result = await composer.onGenerate!(request, options);

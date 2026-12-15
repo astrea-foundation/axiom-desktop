@@ -220,7 +220,7 @@ export interface ComposerModeViewProps {
   videoDurationsSeconds?: readonly number[];
   videoPriceMicrousdPerSecond?: number;
   onKindChange?: (kind: MediaKind) => void;
-  /** Whether Composer Mode is currently visible; hiding closes portalled menus. */
+  /** Whether Composer Mode is currently visible; hiding closes portalled menus and pauses playing media. */
   visible?: boolean;
   /** True when the host manages pending/failed generation items in history. */
   hostManagesPending?: boolean;
@@ -1264,10 +1264,17 @@ export function ComposerModeView({
     ?? rewriteModels[0];
   const rewriteModel = selectRewriteModel(hasReferences);
 
+  const containerRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<"rewrite-model" | "aspect" | { kind: "tile"; itemId: string; anchor: HTMLElement } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   useEffect(() => {
-    if (!visible) setMenu(null);
+    if (visible) return;
+    setMenu(null);
+    for (const media of containerRef.current?.querySelectorAll("video, audio") ?? []) {
+      if (media instanceof HTMLMediaElement && !media.paused) {
+        media.pause();
+      }
+    }
   }, [visible]);
   const modelMenuAnchor = useRef<HTMLButtonElement>(null);
   const aspectAnchor = useRef<HTMLButtonElement>(null);
@@ -1749,8 +1756,14 @@ export function ComposerModeView({
 
   return (
     <div
+      ref={containerRef}
       className="cm-container"
       data-has-limit={limitNotice ? "true" : undefined}
+      onPlayCapture={(event) => {
+        if (!visible && event.target instanceof HTMLMediaElement) {
+          event.target.pause();
+        }
+      }}
       onDragEnterCapture={(event) => {
         if (!hasComposerFiles(event)) return;
         event.preventDefault();

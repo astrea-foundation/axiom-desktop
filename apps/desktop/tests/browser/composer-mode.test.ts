@@ -806,6 +806,118 @@ test("Fullscreen Composer video preserves aspect ratio with object-fit: contain 
   }
 });
 
+test("hiding ComposerModeView pauses playing videos, blocks hidden resume, and keeps them paused on return", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    // Generate a real playable WebM clip in Chromium so <video>.play() / .pause() execute natively.
+    const videoUrl = await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 32;
+      const ctx = canvas.getContext("2d")!;
+      let frame = 0;
+      const draw = () => {
+        ctx.fillStyle = frame++ % 2 === 0 ? "#2255aa" : "#aa5522";
+        ctx.fillRect(0, 0, 32, 32);
+      };
+      draw();
+      const timer = window.setInterval(draw, 40);
+      const stream = canvas.captureStream(25);
+      const chunks: Blob[] = [];
+      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+      const done = new Promise<string>((resolve) => {
+        recorder.onstop = () => {
+          window.clearInterval(timer);
+          for (const track of stream.getTracks()) track.stop();
+          resolve(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
+        };
+      });
+      recorder.start();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      recorder.stop();
+      return done;
+    });
+
+    await page.evaluate((url) => {
+      (window as any).__composerTest.setHistory([
+        { id: "vid-playing", kind: "video", prompt: "Ocean waves", aspectRatio: "16:9", status: "ready", url, createdAt: 2 },
+        { id: "vid-idle", kind: "video", prompt: "Quiet forest", aspectRatio: "16:9", status: "ready", url, createdAt: 1 },
+      ]);
+    }, videoUrl);
+
+    const playButtons = page.getByRole("button", { name: "Play video" });
+    await playButtons.first().waitFor();
+    assert.equal(await playButtons.count(), 2);
+
+    // Start only the first video; mute it so headless autoplay/playback policies never interfere.
+    await page.evaluate(() => {
+      const first = document.querySelectorAll("video")[0] as HTMLVideoElement;
+      first.muted = true;
+    });
+    await playButtons.first().click();
+
+    await page.waitForFunction(() => {
+      const first = document.querySelectorAll("video")[0] as HTMLVideoElement | undefined;
+      return Boolean(first && !first.paused && first.readyState >= 2);
+    });
+
+    // Track whether the idle video gets touched when hiding.
+    const hiddenCheck = await page.evaluate(async () => {
+      const [first, second] = Array.from(document.querySelectorAll("video")) as HTMLVideoElement[];
+      let idlePauseCalls = 0;
+      const origPause = second.pause.bind(second);
+      second.pause = () => {
+        idlePauseCalls += 1;
+        return origPause();
+      };
+      (window as any).__composerTest.setVisible(false);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pausedAfterHide = first.paused;
+      const timeAfterHide = first.currentTime;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const timeStillStopped = first.currentTime;
+
+      // Attempting to resume while hidden must be immediately paused again.
+      await first.play().catch(() => undefined);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pausedAfterHiddenPlay = first.paused;
+
+      return {
+        pausedAfterHide,
+        timeAfterHide,
+        timeStillStopped,
+        pausedAfterHiddenPlay,
+        idlePauseCalls,
+      };
+    });
+
+    assert.equal(hiddenCheck.pausedAfterHide, true, "playing video should pause when ComposerModeView hides");
+    assert.equal(hiddenCheck.timeStillStopped, hiddenCheck.timeAfterHide, "video playback should not advance while hidden");
+    assert.equal(hiddenCheck.pausedAfterHiddenPlay, true, "video must not stay playing if play is triggered while hidden");
+    assert.equal(hiddenCheck.idlePauseCalls, 0, "already-paused videos should not have pause() invoked unnecessarily");
+
+    // Returning to Composer Mode keeps the video paused until the user resumes it.
+    await page.evaluate(() => (window as any).__composerTest.setVisible(true));
+    await page.waitForTimeout(100);
+    const afterReturn = await page.evaluate(async () => {
+      const first = document.querySelectorAll("video")[0] as HTMLVideoElement;
+      const pausedOnReturn = first.paused;
+      await first.play();
+      const playingAfterManualResume = !first.paused;
+      first.pause();
+      return { pausedOnReturn, playingAfterManualResume };
+    });
+    assert.equal(afterReturn.pausedOnReturn, true, "video must stay paused when returning to Composer Mode");
+    assert.equal(afterReturn.playingAfterManualResume, true, "user should be able to resume playback after returning");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test("Attached Composer reference survives source file deletion/mutation without NotReadableError on Rewrite and Generate (ASTAI-70)", async () => {
   const { page, errors } = await openHarnessPage();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "axiom-composer-ref-"));
