@@ -1,9 +1,10 @@
 /** @jsxRuntime automatic */
 import { LoaderCircle } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { useChatLocale } from "./ChatLocale";
 import { useChatHost, type ChatHost } from "./ChatHost";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
-import type { ImageRequestSummary, VideoRequestSummary } from "./toolPresentation";
+import type { ImageRequestSummary, VideoRequestSummary, ViewedVideoFramesSummary } from "./toolPresentation";
 
 type ResolvedImage = { url: string; name: string; origin: string };
 
@@ -198,6 +199,49 @@ export function VideoRequestDetails({ threadId, request, output }: {
       <ul className="flex max-w-full flex-wrap gap-2">
         {request.references.map((reference) => <ReferenceImageCard key={reference.number} threadId={threadId}
           imageId={reference.id} number={reference.number} token={`<Picture ${reference.number}>`} />)}
+      </ul>
+    </Section> : null}
+  </div>;
+}
+
+/** Expanded `view_video_frames` details: verified video ID and inspected frame timestamps/indices. */
+export function ViewedVideoFramesDetails({ summary }: { summary: ViewedVideoFramesSummary }) {
+  const { t } = useChatLocale();
+  const selectionLabels: string[] = [];
+  if (summary.requestedFrameIndices?.length) {
+    selectionLabels.push(...summary.requestedFrameIndices.map((idx) => `#${idx}`));
+  } else if (summary.requestedTimestampsSeconds?.length) {
+    selectionLabels.push(...summary.requestedTimestampsSeconds.map((ts) => `${ts.toFixed(2)}s`));
+  } else if (summary.requestedCount !== null || summary.startSeconds !== null || summary.endSeconds !== null) {
+    const count = summary.requestedCount ?? 4;
+    const countLabel = count === 1 ? t("tool.videoFrameOne") : t("tool.videoFramesCount", { count });
+    const range = summary.startSeconds !== null || summary.endSeconds !== null
+      ? ` (${(summary.startSeconds ?? 0).toFixed(2)}s–${summary.endSeconds !== null ? `${summary.endSeconds.toFixed(2)}s` : "end"})`
+      : "";
+    selectionLabels.push(`${countLabel}${range}`);
+  }
+  return <div className="flex min-w-0 flex-col gap-3 py-1.5" data-viewed-video-frames={summary.videoId ?? ""}>
+    {summary.videoId ? <Section label={t("tool.videoFrameDetailsVideo")}>
+      <div className="flex flex-wrap items-center gap-2">
+        <ImageId id={summary.videoId} />
+        {summary.width && summary.height && summary.fps ? <span className="text-[11.5px] tabular-nums text-[var(--color-text-tertiary)]">
+          {summary.width} × {summary.height} · {summary.fps} fps
+        </span> : null}
+      </div>
+    </Section> : null}
+    {summary.frames.length ? <Section label={t("tool.videoFrameDetailsFrames")}>
+      <ul className="flex flex-wrap gap-1.5">
+        {summary.frames.map((frame) => <li key={frame.frameIndex}
+          className="rounded-md bg-[var(--wash-chip)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--color-text-secondary)]">
+          #{frame.frameIndex} ({frame.timestampSeconds.toFixed(2)}s)
+        </li>)}
+      </ul>
+    </Section> : selectionLabels.length ? <Section label={t("tool.videoFrameDetailsRequested")}>
+      <ul className="flex flex-wrap gap-1.5">
+        {selectionLabels.map((entry, idx) => <li key={`${idx}:${entry}`}
+          className="rounded-md bg-[var(--wash-chip)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--color-text-secondary)]">
+          {entry}
+        </li>)}
       </ul>
     </Section> : null}
   </div>;

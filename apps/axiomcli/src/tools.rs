@@ -33,6 +33,7 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     pub permission_profile: PermissionProfile,
     pub images: crate::image_tool::ImageCatalog,
+    pub videos: crate::video_tool::VideoCatalog,
     pub progress: Option<ToolProgress>,
 }
 
@@ -47,6 +48,8 @@ pub struct ToolResult {
     pub content: String,
     /// Visual observations for the next model step, separate from display text.
     pub images: Vec<axiom_inference::ImageContent>,
+    /// Optional description included inside the user-role visual observation message.
+    pub image_observation_note: Option<String>,
     pub success: bool,
     pub truncated: bool,
     pub changed_paths: Vec<PathBuf>,
@@ -62,6 +65,7 @@ impl std::fmt::Debug for ToolResult {
         f.debug_struct("ToolResult")
             .field("content", &self.content)
             .field("image_count", &self.images.len())
+            .field("image_observation_note", &self.image_observation_note)
             .field("success", &self.success)
             .field("truncated", &self.truncated)
             .field("changed_paths", &self.changed_paths)
@@ -80,6 +84,7 @@ impl ToolResult {
         Self {
             content: content.into(),
             images: Vec::new(),
+            image_observation_note: None,
             success: true,
             truncated: false,
             changed_paths: Vec::new(),
@@ -1145,6 +1150,7 @@ impl Tool for InspectGit {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&inspection)?,
             success: true,
             truncated: inspection.truncated,
@@ -1210,6 +1216,7 @@ impl Tool for ViewSessionDiff {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&json!({
                 "paths": paths,
                 "diff": diff,
@@ -1348,6 +1355,7 @@ impl Tool for ReadFile {
         )?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&read)?,
             success: true,
             truncated: read.truncated,
@@ -1483,6 +1491,7 @@ impl Tool for ApplyPatch {
             .collect();
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&outcome)?,
             success: true,
             truncated: outcome.diff_truncated,
@@ -1555,6 +1564,7 @@ impl Tool for ReplaceText {
         };
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&result)?,
             success: true,
             truncated: false,
@@ -1729,6 +1739,7 @@ impl Tool for RunCommand {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&outcome)?,
             success: outcome.exit_code == Some(0),
             truncated: outcome.truncated,
@@ -1812,6 +1823,7 @@ impl Tool for RunShell {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&outcome)?,
             success: outcome.exit_code == Some(0),
             truncated: outcome.truncated,
@@ -1868,6 +1880,7 @@ impl Tool for StartBackground {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: json!({"task_id": id, "state": "running"}).to_string(),
             success: true,
             truncated: false,
@@ -1967,6 +1980,7 @@ impl Tool for BackgroundStatus {
         let snapshot = self.processes.snapshot(&args.task_id).await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&snapshot)?,
             success: true,
             truncated: snapshot.truncated,
@@ -2030,6 +2044,7 @@ impl Tool for WaitBackground {
         };
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&snapshot)?,
             success: snapshot
                 .outcome
@@ -2155,6 +2170,7 @@ impl Tool for FetchUrl {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&result)?,
             success: true,
             truncated: result.truncated,
@@ -2199,6 +2215,7 @@ impl Tool for StopBackground {
         self.processes.stop(&args.task_id).await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: json!({"task_id": args.task_id, "state": "stopping"}).to_string(),
             success: true,
             truncated: false,
@@ -2624,6 +2641,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Confirm,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let mut registry = ToolRegistry::new();
@@ -2691,6 +2709,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Confirm,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -2782,6 +2801,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::FullAccess,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -2878,6 +2898,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Observe,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -2951,6 +2972,7 @@ mod tests {
                 cwd: root.path().into(),
                 permission_profile: profile,
                 images: crate::image_tool::ImageCatalog::default(),
+                videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
             };
             for action in [RuleAction::Deny, RuleAction::Ask] {
@@ -3043,6 +3065,7 @@ mod tests {
                 cwd: root.path().into(),
                 permission_profile: profile,
                 images: crate::image_tool::ImageCatalog::default(),
+                videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
             };
             let approval = Arc::new(FileApproval::default());
@@ -3154,6 +3177,7 @@ mod tests {
                 cwd: root.path().into(),
                 permission_profile: PermissionProfile::FullAccess,
                 images: crate::image_tool::ImageCatalog::default(),
+                videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
             };
             let approval = Arc::new(FileApproval::default());
@@ -3293,6 +3317,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Observe,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -3351,6 +3376,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::FullAccess,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");

@@ -261,7 +261,9 @@ fn session_config_options(
 fn tool_kind(name: &str) -> protocol::ToolKind {
     match name {
         "read_file" | "list_files" | "glob_files" | "inspect_metadata" | "inspect_git"
-        | "select_context" | "view_session_diff" | "view_image" => protocol::ToolKind::Read,
+        | "select_context" | "view_session_diff" | "view_image" | "view_video_frames" => {
+            protocol::ToolKind::Read
+        }
         "apply_patch" | "replace_text" | "save_image" | "plan_create" | "plan_revise" => {
             protocol::ToolKind::Edit
         }
@@ -3055,6 +3057,8 @@ mod tests {
             "view_session_diff",
             "search_text",
             "read_file",
+            "view_image",
+            "view_video_frames",
             "apply_patch",
             "replace_text",
             "save_image",

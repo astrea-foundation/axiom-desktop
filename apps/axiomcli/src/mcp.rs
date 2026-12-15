@@ -1412,6 +1412,7 @@ impl Tool for McpTool {
             let (content, truncated) = truncate(&serialized, self.max_output_bytes);
             Ok(ToolResult {
                 images: Vec::new(),
+                image_observation_note: None,
                 content,
                 success,
                 truncated,

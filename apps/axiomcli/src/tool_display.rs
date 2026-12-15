@@ -35,6 +35,13 @@ pub(crate) fn describe_tool(
             "Failed to view image",
         )
         .into(),
+        "view_video_frames" => phased(
+            phase,
+            "Inspecting video frames",
+            "Inspected video frames",
+            "Failed to inspect video frames",
+        )
+        .into(),
         "save_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::SaveImage),
         "read_file" => describe_path_action(arguments, "path", phase, cwd, PathAction::Read),
         "list_files" => describe_path_action(arguments, "path", phase, cwd, PathAction::List),
@@ -757,6 +764,33 @@ mod tests {
                 None,
             ),
             "Calling MCP github: create issue for `astrea/axiomai`"
+        );
+        assert_eq!(
+            describe_tool(
+                "view_video_frames",
+                &json!({"video_id": format!("vid_{}", "aa".repeat(16))}),
+                ToolDisplayPhase::Running,
+                None,
+            ),
+            "Inspecting video frames"
+        );
+        assert_eq!(
+            describe_tool(
+                "view_video_frames",
+                &json!({"video_id": format!("vid_{}", "aa".repeat(16))}),
+                ToolDisplayPhase::Completed,
+                None,
+            ),
+            "Inspected video frames"
+        );
+        assert_eq!(
+            describe_tool(
+                "view_video_frames",
+                &json!({"video_id": format!("vid_{}", "aa".repeat(16))}),
+                ToolDisplayPhase::Failed,
+                None,
+            ),
+            "Failed to inspect video frames"
         );
     }
 }

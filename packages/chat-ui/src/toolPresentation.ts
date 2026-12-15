@@ -1,5 +1,5 @@
 import type { MediaProgress, MediaQueueEstimate, ToolActivity } from "@axiom/chat-core/viewTypes";
-import type { ChatLocale } from "./messages";
+import { chatTranslator, type ChatLocale } from "./messages";
 import { formatQueuedToolLabel, parseQueueWaitSeconds } from "./queueWait";
 
 export function redactToolText(text: string): string {
@@ -111,6 +111,7 @@ export function toolVideoProgress(tool: ToolActivity): MediaProgress | null {
 
 const IMAGE_TOOLS = ["generate", "generate_image", "edit_image"];
 const IMAGE_ID = /^img_[0-9a-f]{32}$/;
+const VIDEO_ID = /^vid_[0-9a-f]{32}$/;
 
 export function isImageGenerationTool(tool: ToolActivity): boolean {
   return IMAGE_TOOLS.includes(toolName(tool));
@@ -120,8 +121,16 @@ export function isVideoGenerationTool(tool: ToolActivity): boolean {
   return toolName(tool) === "generate_video";
 }
 
+export function isVideoFrameInspectionTool(tool: ToolActivity): boolean {
+  return toolName(tool) === "view_video_frames";
+}
+
 export function validImageId(value: unknown): value is string {
   return typeof value === "string" && IMAGE_ID.test(value);
+}
+
+export function validVideoId(value: unknown): value is string {
+  return typeof value === "string" && VIDEO_ID.test(value);
 }
 
 /** The conversation-local image a `view_image` call inspected, if well formed. */
@@ -129,6 +138,103 @@ export function viewedImageId(tool: ToolActivity): string | null {
   if (toolName(tool) !== "view_image") return null;
   const id = object(tool.input)?.image_id;
   return validImageId(id) ? id : null;
+}
+
+export interface InspectedVideoFrame {
+  frameIndex: number;
+  timestampSeconds: number;
+}
+
+export interface ViewedVideoFramesSummary {
+  videoId: string | null;
+  requestedFrameIndices: number[] | null;
+  requestedTimestampsSeconds: number[] | null;
+  requestedCount: number | null;
+  startSeconds: number | null;
+  endSeconds: number | null;
+  frames: InspectedVideoFrame[];
+  width: number | null;
+  height: number | null;
+  totalFrames: number | null;
+  fps: number | null;
+}
+
+/** Display fields of a `view_video_frames` call; never exposes raw JSON payloads. */
+export function viewedVideoFramesSummary(tool: ToolActivity): ViewedVideoFramesSummary | null {
+  if (!isVideoFrameInspectionTool(tool)) return null;
+  const input = object(tool.input);
+  let videoId = validVideoId(input?.video_id) ? input.video_id : null;
+  const requestedFrameIndices = Array.isArray(input?.frame_indices)
+    ? input.frame_indices
+      .filter((v): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0)
+      .slice(0, 6)
+    : null;
+  const requestedTimestampsSeconds = Array.isArray(input?.timestamps_seconds)
+    ? input.timestamps_seconds
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0)
+      .slice(0, 6)
+    : null;
+  const requestedCount = typeof input?.count === "number" && Number.isSafeInteger(input.count)
+    && input.count >= 1 && input.count <= 6 ? input.count : null;
+  const startSeconds = typeof input?.start_seconds === "number" && Number.isFinite(input.start_seconds)
+    && input.start_seconds >= 0 ? input.start_seconds : null;
+  const endSeconds = typeof input?.end_seconds === "number" && Number.isFinite(input.end_seconds)
+    && input.end_seconds >= 0 ? input.end_seconds : null;
+
+  let frames: InspectedVideoFrame[] = [];
+  let width: number | null = null;
+  let height: number | null = null;
+  let totalFrames: number | null = null;
+  let fps: number | null = null;
+  if (tool.status === "completed") {
+    for (const entry of tool.content.slice(-8).reverse()) {
+      const text = contentText(entry);
+      if (!text || text.length > 1_048_576 || !text.trimStart().startsWith("{")) continue;
+      try {
+        const output = object(JSON.parse(text));
+        if (!output) continue;
+        if (!videoId && validVideoId(output.video_id)) videoId = output.video_id;
+        if (typeof output.width === "number" && Number.isSafeInteger(output.width) && output.width > 0) {
+          width = output.width;
+        }
+        if (typeof output.height === "number" && Number.isSafeInteger(output.height) && output.height > 0) {
+          height = output.height;
+        }
+        if (typeof output.total_frames === "number" && Number.isSafeInteger(output.total_frames) && output.total_frames > 0) {
+          totalFrames = output.total_frames;
+        }
+        if (typeof output.fps === "number" && Number.isSafeInteger(output.fps) && output.fps > 0) {
+          fps = output.fps;
+        }
+        if (Array.isArray(output.frames)) {
+          frames = output.frames.slice(0, 6).flatMap((raw) => {
+            const item = object(raw);
+            if (!item || typeof item.frame_index !== "number" || !Number.isSafeInteger(item.frame_index)
+              || item.frame_index < 0 || typeof item.timestamp_seconds !== "number"
+              || !Number.isFinite(item.timestamp_seconds) || item.timestamp_seconds < 0) return [];
+            return [{ frameIndex: item.frame_index, timestampSeconds: item.timestamp_seconds }];
+          });
+        }
+        break;
+      } catch { /* Ignore malformed tool output JSON. */ }
+    }
+  }
+  const hasSelection = Boolean(requestedFrameIndices?.length || requestedTimestampsSeconds?.length
+    || requestedCount !== null || startSeconds !== null || endSeconds !== null);
+  if (!videoId && !frames.length && !hasSelection) return null;
+  return {
+    videoId,
+    requestedFrameIndices: requestedFrameIndices?.length ? requestedFrameIndices : null,
+    requestedTimestampsSeconds: requestedTimestampsSeconds?.length ? requestedTimestampsSeconds : null,
+    requestedCount,
+    startSeconds,
+    endSeconds,
+    frames,
+    width,
+    height,
+    totalFrames,
+    fps,
+  };
 }
 
 export interface ImageRequestSummary {
@@ -216,12 +322,17 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   const search = toolName(tool) === "web_search";
   const image = isImageGenerationTool(tool);
   const video = isVideoGenerationTool(tool);
+  const videoFrames = isVideoFrameInspectionTool(tool);
   const media = image || video;
   // Read only bounded output text, never inputs or the whole raw object.
   const error = tool.content.slice(-8).map((entry) => contentText(entry).slice(0, 4096)).join("\n");
   if (/web is off/i.test(error)) return "Web is off";
   if (/sign in to Axiom again/i.test(error)) return "Sign in to Axiom again";
   if (/search limit reached/i.test(error)) return "Search limit reached";
+  if (videoFrames && /cannot inspect video frames|No generated video is currently available/i.test(error)) return "Inspection unavailable";
+  if (videoFrames && /Video is not available in this conversation/i.test(error)) return "Video not found";
+  if (videoFrames && /outside this video.*(?:valid range|frames)/i.test(error)) return "Frame out of range";
+  if (videoFrames && /selection mode|Select between 1 and \d+|frame_indices|timestamps_seconds|start_seconds and end_seconds|count must be/i.test(error)) return "Invalid frame selection";
   if (/up to \d+ images per (?:free account|24 hours)/i.test(error)) return "Free image limit reached";
   if (/up to \d+ videos per (?:free account|24 hours)/i.test(error)) return "Free video limit reached";
   if (/up to 2 concurrent image generations/i.test(error)) return "Concurrent image limit reached";
@@ -275,6 +386,21 @@ export function toolLabel(tool: ToolActivity, locale: ChatLocale = "en"): string
     const id = viewedImageId(tool);
     label = failed ? `Image viewing failed${reason ? `: ${reason}` : ""}`
       : `${done ? "Viewed image" : "Viewing image"}${id ? ` ${id}` : ""}`;
+  } else if (name === "view_video_frames") {
+    const t = chatTranslator(locale);
+    const summary = viewedVideoFramesSummary(tool);
+    if (failed) {
+      const base = t("tool.inspectVideoFramesFailed");
+      label = reason ? `${base}: ${reason}` : base;
+    } else if (done) {
+      const count = summary?.frames.length ?? 0;
+      const countText = count === 1 ? t("tool.videoFrameOne")
+        : count > 1 ? t("tool.videoFramesCount", { count }) : "";
+      label = [t("tool.inspectedVideoFrames"), countText, summary?.videoId ?? ""].filter(Boolean).join(" · ");
+    } else {
+      const base = t("tool.inspectingVideoFrames");
+      label = summary?.videoId ? `${base} · ${summary.videoId}` : base;
+    }
   } else if (name === "edit_image" || ((name === "generate" && Array.isArray(input?.reference_image_ids) && input.reference_image_ids.length > 0) || (name === "generate_image" && typeof input?.image_id === "string"))) {
     label = failed ? `Image editing failed${reason ? `: ${reason}` : ""}` : done ? "Edited image" : "Editing image";
   } else if ((name === "generate" || name === "generate_image")) {

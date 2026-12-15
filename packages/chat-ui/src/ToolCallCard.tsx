@@ -2,10 +2,10 @@
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
-import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId } from "./toolPresentation";
+import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoFrameInspectionTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId, viewedVideoFramesSummary } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
-import { ImageRequestDetails, VideoRequestDetails, ViewedImageDetails } from "./ImageToolDetails";
+import { ImageRequestDetails, VideoRequestDetails, ViewedImageDetails, ViewedVideoFramesDetails } from "./ImageToolDetails";
 import { decodeGeneratedPng } from "./generatedImage";
 import { McpSourceLabel, mcpHost } from "./McpPrivacy";
 import { useChatHost } from "./ChatHost";
@@ -326,7 +326,7 @@ function processFailureDetail(tool: ToolActivity, t: ChatTranslator): string {
 function toolIcon(tool: ToolActivity) {
   if (toolFailed(tool)) return <X size={14} className="text-[var(--color-danger)]" />;
   if (tool.status !== "completed") return <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" />;
-  if (isVideoGenerationTool(tool)) return <Film size={14} />;
+  if (isVideoGenerationTool(tool) || isVideoFrameInspectionTool(tool)) return <Film size={14} />;
   if (isImageGenerationTool(tool) || toolName(tool) === "view_image") return <ImageIcon size={14} />;
   if (toolName(tool) === "fetch_url" || tool.kind === "fetch" || tool.kind === "web") return <Globe2 size={14} />;
   if (toolName(tool) === "web_search" || tool.kind === "search") return <Search size={14} />;
@@ -356,8 +356,9 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
   const imageRequest = useMemo(() => imageRequestSummary(tool), [tool]);
   const videoRequest = useMemo(() => videoRequestSummary(tool), [tool]);
   const viewedImage = toolFailed(tool) ? null : viewedImageId(tool);
-  const mediaDetails = imageRequest !== null || videoRequest !== null || viewedImage !== null;
-  const rawDetails = !isImageGenerationTool(tool) && !isVideoGenerationTool(tool) && toolName(tool) !== "view_image";
+  const viewedVideoFrames = toolFailed(tool) ? null : viewedVideoFramesSummary(tool);
+  const mediaDetails = imageRequest !== null || videoRequest !== null || viewedImage !== null || viewedVideoFrames !== null;
+  const rawDetails = !isImageGenerationTool(tool) && !isVideoGenerationTool(tool) && !isVideoFrameInspectionTool(tool) && toolName(tool) !== "view_image";
   const failedProcess = toolFailed(tool) && isLocalProcessTool(tool);
   const hasDetails = mediaDetails || (failedProcess && tool.content.length > 0)
     || (rawDetails && !isFetchTool(tool) && (!toolFailed(tool) || !!remoteHost)
@@ -413,7 +414,8 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
             : videoRequest ? <VideoRequestDetails threadId={threadId} request={videoRequest}
               output={outputVideo ? { width: outputVideo.width!, height: outputVideo.height!,
                 lengthSeconds: videoLengthSeconds(outputVideo.frames, outputVideo.fps) } : null} />
-            : viewedImage ? <ViewedImageDetails threadId={threadId} imageId={viewedImage} /> : null}
+            : viewedImage ? <ViewedImageDetails threadId={threadId} imageId={viewedImage} />
+            : viewedVideoFrames ? <ViewedVideoFramesDetails summary={viewedVideoFrames} /> : null}
         </div>
       ) : null}
       {images.map((image,index)=><GeneratedToolImage key={index} image={image}

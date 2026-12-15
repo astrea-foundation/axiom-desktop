@@ -812,6 +812,7 @@ async fn build_runner(
         tools.register(Arc::new(axiomcli::video_tool::VideoGenerationTool {
             provider: Arc::clone(&provider),
         }))?;
+        tools.register(Arc::new(axiomcli::video_tool::ViewVideoFramesTool))?;
         tools.register(Arc::new(axiomcli::image_tool::ViewImageTool))?;
     }
     if frontend == FrontendKind::Cli {

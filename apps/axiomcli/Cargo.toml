@@ -41,6 +41,7 @@ keyring-core = "1.0.0"
 open = "5.3.6"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 ratatui = "0.30.2"
+rust_h264 = "0.6.1"
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "query", "rustls", "stream"] }
 rmcp = { version = "3.9.0", default-features = false, features = ["client", "server", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "reqwest", "auth"] }
 # 0.42.0 pins SQLCipher 4.20.0 / SQLite 3.54.1; the 0.41 SQLCipher

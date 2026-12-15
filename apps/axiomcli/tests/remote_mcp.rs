@@ -491,6 +491,7 @@ fn context(temp: &tempfile::TempDir) -> ToolContext {
         cwd: temp.path().to_owned(),
         permission_profile: PermissionProfile::Confirm,
         images: axiomcli::image_tool::ImageCatalog::default(),
+        videos: axiomcli::video_tool::VideoCatalog::default(),
         progress: None,
     }
 }

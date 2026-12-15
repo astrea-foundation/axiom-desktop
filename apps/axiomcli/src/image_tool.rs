@@ -1230,6 +1230,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("."),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let generated = generated_fixture();
@@ -1259,6 +1260,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("."),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let source = png(64, 32);
@@ -1333,6 +1335,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("."),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let foreign = ImageCatalog::default();
@@ -1529,6 +1532,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("."),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         for i in 0..6 {
@@ -1642,6 +1646,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("/tmp"),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         context
@@ -1718,6 +1723,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("/tmp"),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         for arguments in [
@@ -1845,6 +1851,7 @@ pub(crate) mod tests {
             cwd: dir.path().to_path_buf(),
             permission_profile: PermissionProfile::Web,
             images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: Some(crate::tools::ToolProgress {
                 call_id: call_id.clone(),
                 events: events_tx,

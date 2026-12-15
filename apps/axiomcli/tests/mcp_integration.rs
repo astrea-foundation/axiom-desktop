@@ -241,6 +241,7 @@ fn context(temp: &TempDir) -> ToolContext {
     ToolContext {
         model_id: "test-model".into(),
         images: axiomcli::image_tool::ImageCatalog::default(),
+        videos: axiomcli::video_tool::VideoCatalog::default(),
         progress: None,
         session_id: axiomcli::app::SessionId::new(),
         cwd: temp.path().to_path_buf(),

@@ -35,6 +35,7 @@ mod storage_progress;
 pub mod tools;
 pub mod tui;
 pub mod updates;
+pub(crate) mod video_frames;
 pub mod video_tool;
 pub mod web;
 pub mod workspace;
