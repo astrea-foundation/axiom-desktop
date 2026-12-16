@@ -1522,8 +1522,7 @@ fn image_progress(
 pub(crate) fn image_ultra_allowed(cfg: &DirectConfig) -> bool {
     cfg.image_ultra_enabled
         || std::env::var("AXIOM_IMAGE_ULTRA_ENABLED")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+            .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
 }
 
 pub(crate) fn installed_image_policy_for(
