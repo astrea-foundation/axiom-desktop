@@ -261,17 +261,205 @@ export function presentTimeline(items: ClientTimelineItem[]): TimelinePresentati
     || row.message.content || row.message.reasoningContent);
 }
 
-/** Only fixed categories may leave the conversation in opt-in feedback. */
-export function summaryFeedbackCode(raw: unknown): string | undefined {
-  if (!raw || typeof raw !== "object" || !("metadata" in raw)) return;
+/** Fixed allowlist of privacy-safe diagnostic error codes that may leave a chat in opt-in feedback. */
+export const FEEDBACK_ERROR_CODES = new Set<string>([
+  // Context compaction
+  "summary_output_limit",
+  "summary_too_large",
+  "summary_recovery_exhausted",
+  // Gateway request errors (closed set from @axiom/web-gateway)
+  "gateway_request_failed",
+  "gateway_configuration_error",
+  "gateway_authentication_failed",
+  "gateway_insufficient_credit",
+  "gateway_rate_limited",
+  "gateway_trial_capacity",
+  "gateway_free_lifetime_image_limit",
+  "gateway_free_lifetime_video_limit",
+  "gateway_free_daily_image_limit",
+  "gateway_free_daily_video_limit",
+  "gateway_free_concurrent_chat_limit",
+  "gateway_free_concurrent_image_limit",
+  "gateway_free_concurrent_video_limit",
+  "gateway_concurrent_chat_limit",
+  "gateway_concurrent_image_limit",
+  "gateway_concurrent_video_limit",
+  "gateway_model_unavailable",
+  "gateway_capability_mismatch",
+  "gateway_attestation_unavailable",
+  "gateway_attestation_rejected",
+  "gateway_attestation_expired",
+  "gateway_attestation_key_changed",
+  "gateway_protocol_unsupported",
+  "gateway_session_not_accepted",
+  "gateway_receipt_unavailable",
+  "gateway_context_length_exceeded",
+  "gateway_invalid_request",
+  "gateway_invalid_response",
+  "gateway_cancelled",
+  "gateway_transient_failure",
+  "gateway_stream_timeout",
+  "gateway_stream_interrupted",
+  "gateway_response_too_large",
+  "gateway_provider_disconnected",
+  // Gateway session, transport, and media preparation errors
+  "gateway_session_capacity",
+  "gateway_session_rejected",
+  "gateway_session_expired",
+  "gateway_session_closed",
+  "gateway_restarted",
+  "gateway_account_error",
+  "gateway_bad_request",
+  "gateway_connection_error",
+  "gateway_media_preparation_failed",
+  // Reply, verification, and tool-runtime errors
+  "reply_interrupted",
+  "reply_failed",
+  "reply_verification_failed",
+  "reply_incomplete",
+  "invalid_tool_batch",
+  "tool_unavailable",
+  "tool_batch_limit",
+  "tool_image_limit",
+  "tool_video_limit",
+  "tool_execution_failed",
+  // Attachment, vault, durable-job, and provider-status errors
+  "attachment_unreadable",
+  "image_request_too_large",
+  "vault_sync_conflict",
+  "vault_storage_full",
+  "vault_lease_fenced",
+  "vault_api_error",
+  "vault_boundary_error",
+  "vault_error",
+  "durable_job_failed",
+  "durable_job_invalid_artifact",
+  "provider_request_failed",
+  "provider_output_rejected",
+  "provider_status_failed",
+  "client_interrupted",
+  "insufficient_credit",
+  "rate_limited",
+  "context_length_exceeded",
+  "attestation_failed",
+]);
+
+const REQUEST_USAGE_ERROR_MAP: Readonly<Record<string, string>> = {
+  REQUEST_FAILED: "gateway_request_failed",
+  CONFIGURATION_ERROR: "gateway_configuration_error",
+  AUTHENTICATION_FAILED: "gateway_authentication_failed",
+  INSUFFICIENT_CREDIT: "gateway_insufficient_credit",
+  RATE_LIMITED: "gateway_rate_limited",
+  TRIAL_CAPACITY: "gateway_trial_capacity",
+  FREE_LIFETIME_IMAGE_LIMIT: "gateway_free_lifetime_image_limit",
+  FREE_LIFETIME_VIDEO_LIMIT: "gateway_free_lifetime_video_limit",
+  FREE_DAILY_IMAGE_LIMIT: "gateway_free_daily_image_limit",
+  FREE_DAILY_VIDEO_LIMIT: "gateway_free_daily_video_limit",
+  FREE_CONCURRENT_CHAT_LIMIT: "gateway_free_concurrent_chat_limit",
+  FREE_CONCURRENT_IMAGE_LIMIT: "gateway_free_concurrent_image_limit",
+  FREE_CONCURRENT_VIDEO_LIMIT: "gateway_free_concurrent_video_limit",
+  CONCURRENT_CHAT_LIMIT: "gateway_concurrent_chat_limit",
+  CONCURRENT_IMAGE_LIMIT: "gateway_concurrent_image_limit",
+  CONCURRENT_VIDEO_LIMIT: "gateway_concurrent_video_limit",
+  MODEL_UNAVAILABLE: "gateway_model_unavailable",
+  CAPABILITY_MISMATCH: "gateway_capability_mismatch",
+  ATTESTATION_UNAVAILABLE: "gateway_attestation_unavailable",
+  ATTESTATION_REJECTED: "gateway_attestation_rejected",
+  ATTESTATION_EXPIRED: "gateway_attestation_expired",
+  ATTESTATION_KEY_CHANGED: "gateway_attestation_key_changed",
+  PROTOCOL_UNSUPPORTED: "gateway_protocol_unsupported",
+  SESSION_NOT_ACCEPTED: "gateway_session_not_accepted",
+  RECEIPT_UNAVAILABLE: "gateway_receipt_unavailable",
+  CONTEXT_LENGTH_EXCEEDED: "gateway_context_length_exceeded",
+  INVALID_REQUEST: "gateway_invalid_request",
+  INVALID_RESPONSE: "gateway_invalid_response",
+  CANCELLED: "gateway_cancelled",
+  TRANSIENT_FAILURE: "gateway_transient_failure",
+  STREAM_TIMEOUT: "gateway_stream_timeout",
+  STREAM_INTERRUPTED: "gateway_stream_interrupted",
+  RESPONSE_TOO_LARGE: "gateway_response_too_large",
+  PROVIDER_DISCONNECTED: "gateway_provider_disconnected",
+  PROVIDER_REQUEST_FAILED: "provider_request_failed",
+  PROVIDER_OUTPUT_REJECTED: "provider_output_rejected",
+  STREAM_INTERRUPTED_USAGE_WAIVED: "gateway_stream_interrupted",
+  CLIENT_INTERRUPTED: "client_interrupted",
+};
+
+function rawMetadataCode(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || !("metadata" in raw)) return undefined;
   const metadata = raw.metadata;
-  if (!metadata || typeof metadata !== "object" || !("code" in metadata)) return;
-  switch (metadata.code) {
+  if (!metadata || typeof metadata !== "object" || !("code" in metadata)) return undefined;
+  return metadata.code;
+}
+
+/** Only fixed summary categories may leave the conversation via this narrow helper. */
+export function summaryFeedbackCode(raw: unknown): string | undefined {
+  switch (rawMetadataCode(raw)) {
     case "summary_output_limit":
     case "summary_too_large":
     case "summary_recovery_exhausted":
-      return metadata.code;
+      return rawMetadataCode(raw) as string;
     default:
       return undefined;
   }
+}
+
+/** Only fixed allowlisted diagnostic codes may leave the conversation in opt-in feedback. */
+export function feedbackErrorCode(raw: unknown): string | undefined {
+  const code = rawMetadataCode(raw);
+  return typeof code === "string" && FEEDBACK_ERROR_CODES.has(code) ? code : undefined;
+}
+
+/** Map a known provider/gateway requestUsage errorCode into the closed feedback allowlist. */
+export function requestUsageFeedbackCode(code: unknown): string | undefined {
+  if (typeof code !== "string") return undefined;
+  return Object.prototype.hasOwnProperty.call(REQUEST_USAGE_ERROR_MAP, code)
+    ? REQUEST_USAGE_ERROR_MAP[code]
+    : undefined;
+}
+
+function classifyErrorBannerText(text: string): string | undefined {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower.includes("changed on another device") || lower.includes("not synced")) return "vault_sync_conflict";
+  if (lower.includes("storage full") || lower.includes("could not be saved")) return "vault_storage_full";
+  if (lower.includes("insufficient balance") || lower.includes("insufficient credit")) return "insufficient_credit";
+  if (lower.includes("provider is busy") || lower.includes("rate limit")) return "rate_limited";
+  if (lower.includes("reply verification failed") || lower.includes("response authentication was not verified")) return "reply_verification_failed";
+  if (lower.includes("invalid model tool batch")) return "invalid_tool_batch";
+  if (lower.includes("at most") && lower.includes("video") && lower.includes("per message")) return "tool_video_limit";
+  if (lower.includes("at most") && lower.includes("image") && lower.includes("per message")) return "tool_image_limit";
+  if (lower.includes("tool that is unavailable") || lower.includes("invalid or unavailable tool")) return "tool_unavailable";
+  if (lower.includes("model did not complete its answer")) return "reply_incomplete";
+  if (lower.includes("exceed the encrypted request size limit") || lower.includes("context length")) return "context_length_exceeded";
+  if (lower.includes("attachment could not be read")) return "attachment_unreadable";
+  if (lower.includes("attestation")) return "attestation_failed";
+  return undefined;
+}
+
+/**
+ * Resolve a privacy-safe, allowlisted error code for a timeline error banner.
+ * Falls back to `activity_error` only when no typed metadata, failed turn usage
+ * code, or known fixed banner category applies.
+ */
+export function resolveTimelineErrorCode(
+  item: Pick<ClientTimelineItem, "kind" | "turnId" | "raw" | "text">,
+  requestUsage?: readonly { turnId?: string | null; state?: string; errorCode?: string | null }[],
+  failure?: { interrupted: boolean } | null,
+): string {
+  const explicit = feedbackErrorCode(item.raw);
+  if (explicit) return explicit;
+  if (item.kind === "error" && rawMetadataCode(item.raw) === "provider_status") {
+    return "provider_status_failed";
+  }
+  if (item.turnId && requestUsage?.length) {
+    for (let index = requestUsage.length - 1; index >= 0; index -= 1) {
+      const record = requestUsage[index];
+      if (!record || record.turnId !== item.turnId || record.state !== "failed") continue;
+      const mapped = requestUsageFeedbackCode(record.errorCode);
+      if (mapped) return mapped;
+    }
+  }
+  if (failure) return failure.interrupted ? "reply_interrupted" : "reply_failed";
+  return classifyErrorBannerText(item.text) ?? "activity_error";
 }
