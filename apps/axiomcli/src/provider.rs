@@ -1133,7 +1133,8 @@ fn map_secure_error(error: axiom_secure_client::SecureClientError) -> AxiomError
         | SecureErrorCode::FreeLifetimeVideoLimit
         | SecureErrorCode::FreeConcurrentChatLimit
         | SecureErrorCode::FreeConcurrentImageLimit
-        | SecureErrorCode::FreeConcurrentVideoLimit) => {
+        | SecureErrorCode::FreeConcurrentVideoLimit
+        | SecureErrorCode::FreeMediaTierRequired) => {
             AxiomError::FreeTierLimit(free_tier_limit_message(code, error.safe_detail()))
         }
         _ => match error.kind() {

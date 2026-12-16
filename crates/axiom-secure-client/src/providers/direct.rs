@@ -80,6 +80,9 @@ fn exchange_error(
             axiom_pool_client::FreeTierLimitKind::ConcurrentVideo => {
                 crate::error::SecureErrorCode::FreeConcurrentVideoLimit
             }
+            axiom_pool_client::FreeTierLimitKind::MediaTier => {
+                crate::error::SecureErrorCode::FreeMediaTierRequired
+            }
         };
         return SecureClientError::free_tier_limit(code);
     }
@@ -2644,6 +2647,10 @@ mod tests {
             (
                 axiom_pool_client::FreeTierLimitKind::ConcurrentVideo,
                 crate::error::SecureErrorCode::FreeConcurrentVideoLimit,
+            ),
+            (
+                axiom_pool_client::FreeTierLimitKind::MediaTier,
+                crate::error::SecureErrorCode::FreeMediaTierRequired,
             ),
         ] {
             let error = anyhow::Error::new(axiom_pool_client::FreeTierLimit {

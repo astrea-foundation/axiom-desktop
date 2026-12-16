@@ -25,6 +25,7 @@ pub enum SecureErrorCode {
     FreeConcurrentChatLimit,
     FreeConcurrentImageLimit,
     FreeConcurrentVideoLimit,
+    FreeMediaTierRequired,
     ConcurrentChatLimit,
     ConcurrentImageLimit,
     ConcurrentVideoLimit,
@@ -64,6 +65,7 @@ impl SecureErrorCode {
             Self::FreeConcurrentChatLimit => "FREE_CONCURRENT_CHAT_LIMIT",
             Self::FreeConcurrentImageLimit => "FREE_CONCURRENT_IMAGE_LIMIT",
             Self::FreeConcurrentVideoLimit => "FREE_CONCURRENT_VIDEO_LIMIT",
+            Self::FreeMediaTierRequired => "FREE_MEDIA_TIER_REQUIRED",
             Self::ConcurrentChatLimit => "CONCURRENT_CHAT_LIMIT",
             Self::ConcurrentImageLimit => "CONCURRENT_IMAGE_LIMIT",
             Self::ConcurrentVideoLimit => "CONCURRENT_VIDEO_LIMIT",
@@ -146,6 +148,9 @@ impl SecureClientError {
             }
             SecureErrorCode::FreeConcurrentVideoLimit => {
                 "Free plan concurrency limit reached: up to 1 concurrent video generation at a time. Wait for it to finish or upgrade your plan."
+            }
+            SecureErrorCode::FreeMediaTierRequired => {
+                "Free accounts are limited to Fast image generation and up to 5-second videos. Upgrade your plan to continue."
             }
             _ => "Free plan limit reached. Upgrade your plan to continue.",
         };

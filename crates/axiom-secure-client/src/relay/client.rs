@@ -419,7 +419,8 @@ pub(crate) fn error_for_status_body(status: StatusCode, body: &[u8]) -> SecureCl
             | "free_daily_video_limit"
             | "free_concurrent_chat_limit"
             | "free_concurrent_image_limit"
-            | "free_concurrent_video_limit"),
+            | "free_concurrent_video_limit"
+            | "free_media_tier_required"),
         ) if status == StatusCode::TOO_MANY_REQUESTS => {
             let code = match wire {
                 "free_lifetime_image_limit" | "free_daily_image_limit" => {
@@ -430,6 +431,7 @@ pub(crate) fn error_for_status_body(status: StatusCode, body: &[u8]) -> SecureCl
                 }
                 "free_concurrent_chat_limit" => crate::SecureErrorCode::FreeConcurrentChatLimit,
                 "free_concurrent_image_limit" => crate::SecureErrorCode::FreeConcurrentImageLimit,
+                "free_media_tier_required" => crate::SecureErrorCode::FreeMediaTierRequired,
                 _ => crate::SecureErrorCode::FreeConcurrentVideoLimit,
             };
             SecureClientError::free_tier_limit(code)
@@ -628,6 +630,10 @@ mod tests {
             (
                 "free_concurrent_video_limit",
                 crate::SecureErrorCode::FreeConcurrentVideoLimit,
+            ),
+            (
+                "free_media_tier_required",
+                crate::SecureErrorCode::FreeMediaTierRequired,
             ),
         ] {
             let body = format!(
