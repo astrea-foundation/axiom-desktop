@@ -58,9 +58,9 @@ pub(crate) fn configure_runtime_definition(
             .map(|q| q.as_str())
             .collect();
         let quality_desc = if runtime.ultra_enabled() {
-            "Image quality profile: fast (8-step 1280² default), quality (25-step 1280² high detail), or ultra (25-step 2048²)."
+            "Image quality profile. Default to 'fast' (8-step 1280², lowest cost and fastest). Use 'quality' (25-step 1280², ~3x cost and slower) only when the user explicitly requests higher quality/detail, fine text rendering, or a complex multi-reference edit, and 'ultra' (25-step 2048²) only when explicitly asked for ultra/high-resolution output."
         } else {
-            "Image quality profile: fast (8-step 1280² default) or quality (25-step 1280² high detail)."
+            "Image quality profile. Default to 'fast' (8-step 1280², lowest cost and fastest). Use 'quality' (25-step 1280², ~3x cost and slower) only when the user explicitly requests higher quality/detail, fine text rendering, or a complex multi-reference edit."
         };
         tool.function.parameters["properties"]["quality"] = json!({
             "type": "string",
