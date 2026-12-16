@@ -1,13 +1,38 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, symlinkSync, readlinkSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, symlinkSync, readlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import packageLicenses from '../../../scripts/package-licenses.cjs';
+import { writeSetupNotices } from '../../../scripts/setup-notices.mjs';
 
 const desktop = fileURLToPath(new URL('..', import.meta.url));
 const posix = process.platform !== 'win32';
+
+test('Desktop, CLI and Windows Setup carry the project attribution verbatim', async t => {
+  const workspace = mkdtempSync(path.join(os.tmpdir(), 'axiom notices '));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  for (const file of ['LICENSE', 'NOTICE', 'THIRD_PARTY.md', 'apps/axiom-setup/resources/licenses']) {
+    cpSync(path.resolve(desktop, '../..', file), path.join(workspace, file), { recursive: true });
+  }
+  // Exercise the real packager without fetching dependencies for every Rust target.
+  mkdirSync(path.join(workspace, 'src'));
+  writeFileSync(path.join(workspace, 'src/lib.rs'), '');
+  writeFileSync(path.join(workspace, 'Cargo.toml'), '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n');
+  execFileSync('cargo', ['generate-lockfile', '--offline'], { cwd: workspace });
+
+  const notice = readFileSync(path.join(workspace, 'NOTICE'), 'utf8');
+  assert.match(notice, /^Copyright \d{4} Astrea Foundation$/m);
+  const licenses = path.join(workspace, 'licenses');
+  await packageLicenses(workspace, licenses);
+  assert.equal(readFileSync(path.join(licenses, 'NOTICE'), 'utf8'), notice);
+
+  const setup = path.join(workspace, 'setup-licenses.txt');
+  await writeSetupNotices(workspace, setup);
+  assert.ok(readFileSync(setup, 'utf8').includes(`===== NOTICE =====\n\n${notice}`));
+});
 
 test('the packaged renderer can play conversation-local video blobs', () => {
   const html = readFileSync(path.join(desktop, 'src/renderer/index.html'), 'utf8');

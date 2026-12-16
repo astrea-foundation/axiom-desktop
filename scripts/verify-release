@@ -38,6 +38,7 @@ for required in \
   bin/axiomcli \
   bin/axiom-proxy \
   share/doc/axiomcli/LICENSE \
+  share/doc/axiomcli/NOTICE \
   share/doc/axiomcli/THIRD_PARTY.md \
   share/doc/axiomcli/THIRD_PARTY-LICENSES.tsv \
   share/doc/axiomcli/third-party/MANIFEST.tsv \

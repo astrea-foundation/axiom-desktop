@@ -4,13 +4,18 @@ AxiomCLI is original code built on third-party Rust crates recorded exactly in
 `Cargo.lock`. Run `cargo deny list` and `cargo deny check` for the resolved
 inventory and license policy.
 
-Release archives include `THIRD_PARTY-LICENSES.tsv`, mechanically generated
+Desktop and standalone CLI installers ship the project's [Apache-2.0 license](LICENSE)
+and [Astrea Foundation attribution](NOTICE) alongside this file in `licenses/`.
+Windows Setup embeds these files and the Rust dependency notices in its offline
+**Licenses** view.
+
+Linux developer archives include `THIRD_PARTY-LICENSES.tsv`, mechanically generated
 from the locked dependency graph by Cargo Deny. They also include the license,
 copying, and notice files shipped at the root of every resolved dependency
 package under `third-party/`, with a deterministic `MANIFEST.tsv`. Dependencies
 that publish license metadata but no corresponding file are explicitly marked
-`(metadata only)` in that manifest. These materials are packaged alongside this
-explanatory notice and the project’s Apache-2.0 license.
+`(metadata only)` in that manifest. The archive installs these materials alongside
+`LICENSE`, `NOTICE` and this file under `share/doc/axiomcli/`.
 
 Notable protocol/runtime libraries include Ratatui/Crossterm, Tokio, Reqwest,
 the official Agent Client Protocol Rust SDK, the official Rust MCP SDK,
@@ -25,10 +30,8 @@ resize, cancellation, panic unwinding, and restoration against an actual
 pseudo-terminal rather than a mocked input stream.
 
 Windows setup uses MIT-licensed `native-windows-gui` 1.0.13. Its Cargo archive
-omits the repository license; the unchanged upstream license is retained under
-`apps/axiom-setup/resources/licenses/` with
-provenance. Setup embeds the project license and the locked Rust workspace
-notices, accessible through its Licenses button without networking.
+omits the repository license. The unchanged upstream license and its provenance
+are in `apps/axiom-setup/resources/licenses/`.
 
 Desktop's Tinfoil provider mark is derived from the symbol in the official
 `tinfoilsh/tinfoil-webapp` `public/logo-white.svg`, retrieved September 21, 2026.

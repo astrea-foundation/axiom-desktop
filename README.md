@@ -52,4 +52,9 @@ Ongoing work goes to `dev`. Releases are promoted to `main` through the
 [contribution workflow](CONTRIBUTING.md); installer production and publication
 follow the [release procedure](docs/releasing.md).
 
-Licensed under [Apache-2.0](LICENSE); see [third-party notices](THIRD_PARTY.md).
+## License
+
+Copyright 2026 Astrea Foundation
+
+The code is licensed under [Apache-2.0](LICENSE). See the [project attribution](NOTICE)
+and [third-party notices](THIRD_PARTY.md) for credits and separate asset licenses.

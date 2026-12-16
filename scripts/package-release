@@ -68,6 +68,7 @@ mkdir -p "$package_root/bin" "$package_root/share/doc/axiomcli"
 install -m 0755 "$cli_binary" "$package_root/bin/axiomcli"
 install -m 0755 "$proxy_binary" "$package_root/bin/axiom-proxy"
 install -m 0644 "$workspace_root/LICENSE" "$package_root/share/doc/axiomcli/LICENSE"
+install -m 0644 "$workspace_root/NOTICE" "$package_root/share/doc/axiomcli/NOTICE"
 install -m 0644 "$workspace_root/THIRD_PARTY.md" "$package_root/share/doc/axiomcli/THIRD_PARTY.md"
 cargo deny --manifest-path "$workspace_root/Cargo.toml" list --format tsv \
   > "$package_root/share/doc/axiomcli/THIRD_PARTY-LICENSES.tsv"

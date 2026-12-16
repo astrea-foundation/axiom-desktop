@@ -11,7 +11,7 @@ rm -f -- "$prefix/bin/axiomcli"
 rm -f -- "$prefix/bin/axiom-proxy"
 rm -rf -- "$prefix/share/doc/axiomcli/third-party"
 for document in \
-  LICENSE THIRD_PARTY.md THIRD_PARTY-LICENSES.tsv README.md acp-compatibility.md configuration.md \
+  LICENSE NOTICE THIRD_PARTY.md THIRD_PARTY-LICENSES.tsv README.md acp-compatibility.md configuration.md \
   privacy.md troubleshooting.md versioning.md BUILD-METADATA; do
   rm -f -- "$prefix/share/doc/axiomcli/$document"
 done
