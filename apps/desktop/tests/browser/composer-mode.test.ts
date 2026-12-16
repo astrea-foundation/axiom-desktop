@@ -78,6 +78,7 @@ test("Enhance shows Enhancing only on the wand button and forwards attached refe
       "Generate stays disabled while enhancing",
     );
 
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.equal(rewrites[0].modelId, "near:deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", "prefers vision-capable model when references are attached");
@@ -133,6 +134,7 @@ test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rej
 
     await page.getByLabel("Prompt").fill("describe this reference");
     await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.deepEqual(rewrites[0].referenceNames, ["dropped.JPG"]);
@@ -231,6 +233,7 @@ test("History + image attaches onto Video tab without fetching blob URLs, and pa
     // Trigger Enhance to verify the pasted file received a valid filename and MIME type.
     await page.getByRole("textbox", { name: "Prompt", exact: true }).fill("animate these references");
     await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.deepEqual(rewrites[0].referenceNames, ["clipboard.png"]);
@@ -822,6 +825,7 @@ test("Attached Composer reference survives source file deletion/mutation without
     await page.getByRole("button", { name: "Enhance", exact: true }).click();
     await page.getByText("Enhancing…", { exact: true }).waitFor();
 
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.deepEqual(rewrites[0].referenceNames, ["ephemeral-ref.png"]);

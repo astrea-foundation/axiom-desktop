@@ -2,6 +2,44 @@
 use crate::{ImageDimensions, MAX_GENERATED_IMAGE_PIXELS};
 use serde::{Deserialize, Serialize};
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageQuality {
+    #[default]
+    Fast,
+    Quality,
+    Ultra,
+}
+
+impl ImageQuality {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Quality => "quality",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    #[must_use]
+    pub const fn steps(self) -> u32 {
+        match self {
+            Self::Fast => 8,
+            Self::Quality | Self::Ultra => 25,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_pixels(self) -> u64 {
+        match self {
+            Self::Fast | Self::Quality => 1280 * 1280,
+            Self::Ultra => MAX_GENERATED_IMAGE_PIXELS,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageRuntimePolicy {
@@ -78,6 +116,14 @@ impl ImageRuntimePolicy {
                 .extensions
                 .get("reference_uses_default_size")
                 .is_some_and(|v| !v.is_boolean())
+            || self
+                .extensions
+                .get("image_quality_modes")
+                .is_some_and(|v| !v.is_boolean())
+            || self
+                .extensions
+                .get("image_ultra_enabled")
+                .is_some_and(|v| !v.is_boolean())
             || !(256 * 256..=MAX_GENERATED_IMAGE_PIXELS).contains(&p.max_pixels)
             || p.max_references > 5
             || p.aspect_ratios.is_empty()
@@ -150,6 +196,37 @@ impl ImageRuntimePolicy {
             .unwrap_or(false)
     }
 
+    #[must_use]
+    pub fn quality_modes(&self) -> bool {
+        self.extensions
+            .get("image_quality_modes")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn ultra_enabled(&self) -> bool {
+        self.extensions
+            .get("image_ultra_enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn available_qualities(&self) -> &'static [ImageQuality] {
+        if !self.quality_modes() {
+            &[]
+        } else if self.ultra_enabled() {
+            &[
+                ImageQuality::Fast,
+                ImageQuality::Quality,
+                ImageQuality::Ultra,
+            ]
+        } else {
+            &[ImageQuality::Fast, ImageQuality::Quality]
+        }
+    }
+
     pub fn dimensions(&self, ratio: &str) -> Result<ImageDimensions, &'static str> {
         self.dimensions_with_limit(ratio, self.image.max_pixels)
     }
@@ -163,6 +240,16 @@ impl ImageRuntimePolicy {
         // Custom policies can admit an exact ratio whose smallest grid exceeds
         // the default generation area.
         self.dimensions_with_limit(ratio, self.generation_pixel_limit())
+            .or_else(|_| self.dimensions(ratio))
+    }
+
+    pub fn dimensions_for_quality(
+        &self,
+        ratio: &str,
+        quality: ImageQuality,
+    ) -> Result<ImageDimensions, &'static str> {
+        let limit = self.image.max_pixels.min(quality.max_pixels());
+        self.dimensions_with_limit(ratio, limit)
             .or_else(|_| self.dimensions(ratio))
     }
 
@@ -268,6 +355,20 @@ impl VideoAspectRatio {
         }
     }
 
+    /// 1.0 MP upscaled dimensions used by v3 multi-duration presets.
+    #[must_use]
+    pub const fn dimensions_v3(self) -> (u32, u32) {
+        match self {
+            Self::Square => (1024, 1024),
+            Self::Landscape => (1376, 768),
+            Self::Portrait => (768, 1376),
+            Self::FourThree => (1184, 896),
+            Self::ThreeFour => (896, 1184),
+            Self::ThreeTwo => (1248, 832),
+            Self::TwoThree => (832, 1248),
+        }
+    }
+
     #[must_use]
     pub fn available(video_enabled: bool, multi_aspect: bool) -> &'static [Self] {
         match (video_enabled, multi_aspect) {
@@ -289,8 +390,12 @@ pub struct VideoRuntimePolicy {
     pub max_references: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aspect_ratios: Vec<VideoAspectRatio>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durations_seconds: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_microusd_per_second: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_version: Option<String>,
 }
@@ -305,7 +410,9 @@ impl Default for VideoRuntimePolicy {
             fps: 24,
             max_references: 2,
             aspect_ratios: Vec::new(),
+            durations_seconds: Vec::new(),
             price_microusd: None,
+            price_microusd_per_second: None,
             price_version: None,
         }
     }
@@ -322,15 +429,52 @@ impl VideoRuntimePolicy {
     }
 
     #[must_use]
+    pub fn v3_presets() -> Self {
+        Self {
+            preset: "h3-ref2va-1x1-5s-v3".into(),
+            width: 1024,
+            height: 1024,
+            frames: 120,
+            fps: 24,
+            max_references: 2,
+            aspect_ratios: VideoAspectRatio::ALL_FIVE_SECOND.to_vec(),
+            durations_seconds: vec![3, 5, 8, 10],
+            price_microusd: None,
+            price_microusd_per_second: None,
+            price_version: None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_v3(&self) -> bool {
+        self.preset == "h3-ref2va-1x1-5s-v3"
+    }
+
+    #[must_use]
+    pub fn dimensions_for(&self, ratio: VideoAspectRatio) -> (u32, u32) {
+        if self.is_v3() {
+            ratio.dimensions_v3()
+        } else {
+            ratio.dimensions()
+        }
+    }
+
+    #[must_use]
     pub fn aspect_ratios(&self) -> &[VideoAspectRatio] {
         if self.aspect_ratios.is_empty() {
-            VideoAspectRatio::available(true, self.preset == "h3-ref2va-1x1-5s-v2")
+            VideoAspectRatio::available(
+                true,
+                matches!(
+                    self.preset.as_str(),
+                    "h3-ref2va-1x1-5s-v2" | "h3-ref2va-1x1-5s-v3"
+                ),
+            )
         } else {
             &self.aspect_ratios
         }
     }
 
-    /// Exact whole-second duration advertised by this worker, when available.
+    /// Exact whole-second default duration advertised by this worker, when available.
     #[must_use]
     pub fn duration_seconds(&self) -> Option<u32> {
         self.frames
@@ -338,14 +482,35 @@ impl VideoRuntimePolicy {
             .filter(|seconds| *seconds * self.fps == self.frames)
     }
 
+    /// Supported clip durations in seconds, in ascending order.
+    #[must_use]
+    pub fn available_durations(&self) -> Vec<u32> {
+        if self.durations_seconds.is_empty() {
+            self.duration_seconds().into_iter().collect()
+        } else {
+            self.durations_seconds.clone()
+        }
+    }
+
+    /// Price in micro-USD for a clip of `seconds` seconds, when known.
+    #[must_use]
+    pub fn price_for_duration(&self, seconds: u32) -> Option<u64> {
+        if let Some(rate) = self.price_microusd_per_second
+            && rate > 0
+        {
+            return Some(rate.saturating_mul(u64::from(seconds)));
+        }
+        self.price_microusd
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         let bad = "Unsupported video runtime policy. Update Axiom before generating.";
         if !matches!(
-            (self.preset.as_str(), self.frames),
-            ("h3-ref2va-768-v1", 124) | ("h3-ref2va-1x1-5s-v2", 120)
-        ) || self.width != 768
-            || self.height != 768
-            || self.fps != 24
+            (self.preset.as_str(), self.width, self.height, self.frames),
+            ("h3-ref2va-768-v1", 768, 768, 124)
+                | ("h3-ref2va-1x1-5s-v2", 768, 768, 120)
+                | ("h3-ref2va-1x1-5s-v3", 1024, 1024, 120)
+        ) || self.fps != 24
             || self.max_references != 2
         {
             return Err(bad);
@@ -364,22 +529,45 @@ impl VideoRuntimePolicy {
                 }
             }
         }
+        if !self.durations_seconds.is_empty() {
+            for (index, seconds) in self.durations_seconds.iter().enumerate() {
+                let valid = if self.is_v3() {
+                    matches!(seconds, 3 | 5 | 8 | 10)
+                } else {
+                    *seconds == 5
+                };
+                if !valid || self.durations_seconds[..index].contains(seconds) {
+                    return Err(bad);
+                }
+            }
+        }
         Ok(())
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct DirectMediaCapabilities {
     pub chat: bool,
     pub image_generation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_quality_modes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_ultra_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_microusd_per_megapixel_step: Option<u64>,
     pub video_generation: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_aspect_ratios: Vec<VideoAspectRatio>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_durations_seconds: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price_microusd_per_second: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_price_version: Option<String>,
 }
@@ -428,5 +616,61 @@ mod tests {
             serde_json::json!("true"),
         );
         assert!(runtime.validate().is_err());
+    }
+
+    #[test]
+    fn image_quality_profiles_and_v3_video_policy_validate_and_compute_sizes() {
+        let mut runtime = ImageRuntimePolicy::default();
+        assert_eq!(runtime.available_qualities(), &[]);
+        runtime
+            .extensions
+            .insert("image_quality_modes".into(), serde_json::json!(true));
+        runtime.validate().unwrap();
+        assert_eq!(
+            runtime.available_qualities(),
+            &[ImageQuality::Fast, ImageQuality::Quality]
+        );
+        assert_eq!(
+            runtime
+                .dimensions_for_quality("1:1", ImageQuality::Fast)
+                .unwrap(),
+            ImageDimensions {
+                width: 1280,
+                height: 1280
+            }
+        );
+        assert_eq!(
+            runtime
+                .dimensions_for_quality("1:1", ImageQuality::Ultra)
+                .unwrap(),
+            ImageDimensions {
+                width: 2048,
+                height: 2048
+            }
+        );
+        runtime
+            .extensions
+            .insert("image_ultra_enabled".into(), serde_json::json!(true));
+        runtime.validate().unwrap();
+        assert_eq!(
+            runtime.available_qualities(),
+            &[
+                ImageQuality::Fast,
+                ImageQuality::Quality,
+                ImageQuality::Ultra
+            ]
+        );
+
+        let mut video = VideoRuntimePolicy::v3_presets();
+        video.price_microusd_per_second = Some(10_000);
+        video.validate().unwrap();
+        assert!(video.is_v3());
+        assert_eq!(video.available_durations(), vec![3, 5, 8, 10]);
+        assert_eq!(
+            video.dimensions_for(VideoAspectRatio::Landscape),
+            (1376, 768)
+        );
+        assert_eq!(video.price_for_duration(3), Some(30_000));
+        assert_eq!(video.price_for_duration(10), Some(100_000));
     }
 }

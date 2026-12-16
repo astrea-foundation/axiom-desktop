@@ -57,6 +57,10 @@ pub struct DirectConfig {
     pub reference_webp: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary_exchange: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_quality_modes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_ultra_enabled: bool,
 }
 
 fn default_chat() -> bool {
@@ -139,6 +143,8 @@ impl DirectConfig {
         updated.video_presets = parsed.video_presets.clone();
         updated.reference_webp = parsed.reference_webp;
         updated.binary_exchange = parsed.binary_exchange;
+        updated.image_quality_modes = parsed.image_quality_modes;
+        updated.image_ultra_enabled = parsed.image_ultra_enabled;
         updated.account = Some(AccountAuthority {
             origin: installed_account.origin.clone(),
             issuer_key: installed_account.issuer_key.clone(),
@@ -465,6 +471,14 @@ impl DirectClient {
             !config.reference_webp || config.image_generation || config.video_generation,
             "WebP references require image or video generation"
         );
+        ensure!(
+            !config.image_quality_modes || config.image_generation,
+            "image quality modes require image generation"
+        );
+        ensure!(
+            !config.image_ultra_enabled || config.image_quality_modes,
+            "image ultra mode requires image quality modes"
+        );
         axiom_pool_protocol::origin(&config.origin, false)?;
         axiom_pool_protocol::hex_bytes(&config.model_manifest, 32)?;
         if let Some(account) = &config.account {
@@ -482,14 +496,7 @@ impl DirectClient {
                     .video_price
                     .as_ref()
                     .context("video price required")?;
-                video_price.validate()?;
-                ensure!(
-                    video_price.input_microusd_per_million == 0
-                        && video_price.cached_input_microusd_per_million == 0
-                        && video_price.output_microusd_per_million == 0
-                        && video_price.image_microusd_per_megapixel_step == 0,
-                    "fixed per-preset video price required"
-                );
+                video_price.validate_video()?;
             }
             account.image_price.validate()?;
             ensure!(
@@ -1861,6 +1868,7 @@ mod tests {
                 output_microusd_per_million: 0,
                 image_microusd_per_megapixel_step: 0,
                 request_microusd: 8000,
+                video_microusd_per_second: 0,
             },
             video_price: Some(Price {
                 version: "astreaai-video-v1".into(),
@@ -1870,6 +1878,7 @@ mod tests {
                 output_microusd_per_million: 0,
                 image_microusd_per_megapixel_step: 0,
                 request_microusd: 25000,
+                video_microusd_per_second: 0,
             }),
             maximum_charge_microusd: 150_000,
             chat: false,
@@ -1881,6 +1890,8 @@ mod tests {
             video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
             reference_webp: true,
             binary_exchange: true,
+            image_quality_modes: false,
+            image_ultra_enabled: false,
         };
         let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();

@@ -206,8 +206,8 @@ impl<'a> RelayClient<'a> {
             () = cancellation.cancelled() => return Err(SecureClientError::cancelled()),
             response = client
                 .get(endpoint)
-                .header("Axiom-Video-Presets", "3")
-                .header("Axiom-Direct-Config-Version", "3")
+                .header("Axiom-Video-Presets", "4")
+                .header("Axiom-Direct-Config-Version", "4")
                 .timeout(self.config.attestation_timeout)
                 .header(header::ACCEPT, "application/json")
                 .send() => response.map_err(|_| SecureClientError::new(

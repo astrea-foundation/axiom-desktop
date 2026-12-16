@@ -5,7 +5,8 @@ export type FreeTierLimitKind =
   | "lifetime_video"
   | "concurrent_chat"
   | "concurrent_image"
-  | "concurrent_video";
+  | "concurrent_video"
+  | "media_tier";
 
 export interface FreeTierLimitInfo {
   kind: FreeTierLimitKind;
@@ -26,6 +27,8 @@ const CODE_TO_FREE_LIMIT_KIND: Record<string, FreeTierLimitKind> = {
   free_concurrent_image_limit: "concurrent_image",
   FREE_CONCURRENT_VIDEO_LIMIT: "concurrent_video",
   free_concurrent_video_limit: "concurrent_video",
+  FREE_MEDIA_TIER_REQUIRED: "media_tier",
+  free_media_tier_required: "media_tier",
 };
 
 const MESSAGE_PATTERNS: readonly [RegExp, FreeTierLimitKind][] = [
@@ -36,6 +39,7 @@ const MESSAGE_PATTERNS: readonly [RegExp, FreeTierLimitKind][] = [
   [/^Free plan (?:concurrency )?limit reached: up to 2 concurrent chats at a time\b/s, "concurrent_chat"],
   [/^Free plan (?:concurrency )?limit reached: up to 2 concurrent image generations at a time\b/s, "concurrent_image"],
   [/^Free plan (?:concurrency )?limit reached: up to 1 concurrent video generation at a time\b/s, "concurrent_video"],
+  [/^Free accounts (?:can generate up to 5-second videos|are limited to Fast image generation)\b/s, "media_tier"],
 ];
 
 /**

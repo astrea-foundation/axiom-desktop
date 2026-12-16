@@ -2436,6 +2436,15 @@ impl TurnRunner for AgentEngine {
         let video_duration_seconds = video_policy
             .as_ref()
             .and_then(axiom_inference::VideoRuntimePolicy::duration_seconds);
+        let supported_video_durations = video_policy
+            .as_ref()
+            .map(axiom_inference::VideoRuntimePolicy::available_durations)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| direct.video_durations_seconds.clone());
+        let video_price_microusd_per_second = video_policy
+            .as_ref()
+            .and_then(|policy| policy.price_microusd_per_second)
+            .or(direct.video_price_microusd_per_second);
         let video_price_microusd = video_policy
             .as_ref()
             .and_then(|policy| policy.price_microusd)
@@ -2446,10 +2455,17 @@ impl TurnRunner for AgentEngine {
             image_price_microusd: image_generation
                 .then_some(direct.image_price_microusd)
                 .flatten(),
+            image_quality_modes: image_generation && direct.image_quality_modes,
+            image_ultra_enabled: image_generation && direct.image_ultra_enabled,
+            image_microusd_per_megapixel_step: image_generation
+                .then_some(direct.image_microusd_per_megapixel_step)
+                .flatten(),
             video_generation,
             video_aspect_ratios,
             video_duration_seconds,
+            video_durations_seconds: supported_video_durations,
             video_price_microusd,
+            video_price_microusd_per_second,
         })
     }
 
@@ -2584,9 +2600,34 @@ impl TurnRunner for AgentEngine {
                 runtime.image.max_references
             )));
         }
-        let dimensions = runtime
-            .generation_dimensions(&input.aspect_ratio)
-            .map_err(|e| AxiomError::Tool(e.to_string()))?;
+        let quality = if runtime.quality_modes() {
+            let requested = input.quality.unwrap_or(axiom_inference::ImageQuality::Fast);
+            if requested == axiom_inference::ImageQuality::Ultra && !runtime.ultra_enabled() {
+                return Err(AxiomError::Tool(
+                    "Ultra image quality is currently behind a feature flag.".into(),
+                ));
+            }
+            Some(requested)
+        } else {
+            if input
+                .quality
+                .is_some_and(|q| q != axiom_inference::ImageQuality::Fast)
+            {
+                return Err(AxiomError::Tool(
+                    "High-quality image mode is unavailable on this worker.".into(),
+                ));
+            }
+            None
+        };
+        let dimensions = if let Some(q) = quality {
+            runtime
+                .dimensions_for_quality(&input.aspect_ratio, q)
+                .map_err(|e| AxiomError::Tool(e.to_string()))?
+        } else {
+            runtime
+                .generation_dimensions(&input.aspect_ratio)
+                .map_err(|e| AxiomError::Tool(e.to_string()))?
+        };
         let refs: Vec<(&str, &axiom_inference::ImageContent)> = input
             .references
             .iter()
@@ -2599,6 +2640,7 @@ impl TurnRunner for AgentEngine {
                     prompt: &input.prompt,
                     references: &refs,
                     dimensions: Some(dimensions),
+                    quality,
                     allow_long_queue: true,
                 },
                 progress,
@@ -2631,6 +2673,18 @@ impl TurnRunner for AgentEngine {
                 runtime.max_references
             )));
         }
+        let available_durations = runtime.available_durations();
+        let duration_seconds = match input.duration_seconds {
+            Some(secs) => {
+                if !available_durations.contains(&secs) {
+                    return Err(AxiomError::Tool(
+                        "The requested video duration is unavailable on this worker.".into(),
+                    ));
+                }
+                Some(secs)
+            }
+            None => runtime.duration_seconds(),
+        };
         let refs: Vec<(&str, &axiom_inference::ImageContent)> = input
             .references
             .iter()
@@ -2640,7 +2694,7 @@ impl TurnRunner for AgentEngine {
             .video_request_with_progress(
                 axiom_inference::VideoGenerationRequest {
                     aspect_ratio: input.aspect_ratio,
-                    duration_seconds: runtime.duration_seconds(),
+                    duration_seconds,
                     chat_model_id: &input.chat_model_id,
                     prompt: &input.prompt,
                     references: &refs,

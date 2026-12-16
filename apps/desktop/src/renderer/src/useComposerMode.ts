@@ -416,6 +416,8 @@ export function useComposerMode(params: {
           aspectRatio: request.aspectRatio,
           references,
           ...(defaultModelId ? { modelId: defaultModelId } : {}),
+          ...(request.imageQuality ? { imageQuality: request.imageQuality } : {}),
+          ...(request.videoDurationSeconds !== undefined ? { videoDurationSeconds: request.videoDurationSeconds } : {}),
         },
         (progress) => {
           if (controller.signal.aborted || scopeRef.current !== expectedScope) return;
@@ -566,6 +568,11 @@ export function useComposerMode(params: {
     ...(capabilities?.imagePriceMicrousd ? { image: usdFromMicrousd(capabilities.imagePriceMicrousd) } : {}),
     ...(capabilities?.videoPriceMicrousd ? { video: usdFromMicrousd(capabilities.videoPriceMicrousd) } : {}),
   }), [capabilities]);
+  const videoDurationsSeconds = useMemo(() => {
+    const list = capabilities?.videoDurationsSeconds;
+    if (Array.isArray(list) && list.length > 0) return list;
+    return capabilities?.videoDurationSeconds ? [capabilities.videoDurationSeconds] : undefined;
+  }, [capabilities]);
 
   return {
     history,
@@ -585,5 +592,10 @@ export function useComposerMode(params: {
     supportedKinds,
     aspectRatios,
     priceLabels,
+    imageQualityModes: capabilities?.imageQualityModes === true,
+    imageUltraEnabled: capabilities?.imageUltraEnabled === true,
+    imageMicrousdPerMegapixelStep: capabilities?.imageMicrousdPerMegapixelStep ?? undefined,
+    videoDurationsSeconds,
+    videoPriceMicrousdPerSecond: capabilities?.videoPriceMicrousdPerSecond ?? undefined,
   };
 }

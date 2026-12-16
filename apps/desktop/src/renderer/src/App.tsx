@@ -721,6 +721,11 @@ export function App() {
                   supportedKinds={composer.supportedKinds}
                   aspectRatios={composer.aspectRatios}
                   priceLabels={composer.priceLabels}
+                  imageQualityModes={composer.imageQualityModes}
+                  imageUltraEnabled={composer.imageUltraEnabled}
+                  imageMicrousdPerMegapixelStep={composer.imageMicrousdPerMegapixelStep}
+                  videoDurationsSeconds={composer.videoDurationsSeconds}
+                  videoPriceMicrousdPerSecond={composer.videoPriceMicrousdPerSecond}
                   onKindChange={setComposerKind}
                 />
               </div>

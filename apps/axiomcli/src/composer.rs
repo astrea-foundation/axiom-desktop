@@ -23,6 +23,7 @@ pub struct ComposerImageInput {
     pub chat_model_id: String,
     pub prompt: String,
     pub aspect_ratio: String,
+    pub quality: Option<axiom_inference::ImageQuality>,
     pub references: Vec<(String, ImageContent)>,
 }
 
@@ -31,6 +32,7 @@ pub struct ComposerVideoInput {
     pub chat_model_id: String,
     pub prompt: String,
     pub aspect_ratio: axiom_inference::VideoAspectRatio,
+    pub duration_seconds: Option<u32>,
     pub references: Vec<(String, ImageContent)>,
 }
 

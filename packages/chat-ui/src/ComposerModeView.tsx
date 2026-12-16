@@ -38,6 +38,7 @@ import { createPortal } from "react-dom";
 import { MAX_IMAGE_BYTES } from "@axiom/chat-core/attachmentValidation";
 import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useChatLocale } from "./ChatLocale";
+import { usdFromMicrousd } from "./currency";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import type { ChatMessageKey } from "./messages";
 import { ModelBrandIcon } from "./ModelBrandIcon";
@@ -48,6 +49,13 @@ import type { ProviderModel } from "./types";
 import { COARSE_POINTER_QUERY, useMediaQuery } from "./useMediaQuery";
 
 export type MediaKind = "image" | "video";
+export type ImageQuality = "fast" | "quality" | "ultra";
+
+const IMAGE_QUALITY_CONFIG: Record<ImageQuality, { steps: number; maxPixels: number }> = {
+  fast: { steps: 8, maxPixels: 1280 * 1280 },
+  quality: { steps: 25, maxPixels: 1280 * 1280 },
+  ultra: { steps: 25, maxPixels: 2048 * 2048 },
+};
 
 /** The ratios the image tool accepts today. */
 export const COMPOSER_IMAGE_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1", "9:21", "21:9"] as const;
@@ -120,6 +128,8 @@ export interface MediaGenerationRequest {
   aspectRatio: string;
   /** In order: the prompt can refer to them as reference 1, 2, … */
   references: File[];
+  imageQuality?: ImageQuality;
+  videoDurationSeconds?: number;
 }
 
 export type { MediaGenerationProgress } from "./queueWait";
@@ -203,6 +213,11 @@ export interface ComposerModeViewProps {
   /** Exact price text from the host's pricing, such as "$0.50". Omitted when unknown. */
   priceLabels?: Partial<Record<MediaKind, string>>;
   aspectRatios?: Partial<Record<MediaKind, readonly string[]>>;
+  imageQualityModes?: boolean;
+  imageUltraEnabled?: boolean;
+  imageMicrousdPerMegapixelStep?: number;
+  videoDurationsSeconds?: readonly number[];
+  videoPriceMicrousdPerSecond?: number;
   onKindChange?: (kind: MediaKind) => void;
   /** Whether Composer Mode is currently visible; hiding closes portalled menus. */
   visible?: boolean;
@@ -226,6 +241,8 @@ interface Draft {
   prompt: string;
   references: Reference[];
   aspectRatio: string;
+  imageQuality: ImageQuality;
+  videoDurationSeconds: number;
   /** The prompt before the last rewrite, until the user edits the rewrite. */
   beforeRewrite: string | null;
   notice: ChatMessageKey | null;
@@ -244,6 +261,24 @@ function ratioParts(ratio: string): [number, number] {
 function ratioShape(ratio: string): "square" | "portrait" | "landscape" {
   const [width, height] = ratioParts(ratio);
   return width === height ? "square" : width < height ? "portrait" : "landscape";
+}
+
+function estimateImageMicrousd(aspectRatio: string, quality: ImageQuality, ratePerMpStep: number): number {
+  const [rw, rh] = ratioParts(aspectRatio);
+  let a = rw;
+  let b = rh;
+  while (b !== 0) [a, b] = [b, a % b];
+  const w = rw / a;
+  const h = rh / a;
+  const { steps, maxPixels } = IMAGE_QUALITY_CONFIG[quality];
+  const scale = Math.floor(Math.sqrt(maxPixels / (1024 * w * h)));
+  const pixels = scale > 0 ? (w * scale * 32) * (h * scale * 32) : maxPixels;
+  return Math.ceil((pixels * steps * ratePerMpStep) / 1_000_000);
+}
+
+function formatMediaPrice(microusd: number): string {
+  const digits = microusd < 10_000 ? 4 : microusd % 10_000 === 0 ? 2 : 3;
+  return usdFromMicrousd(microusd, digits);
 }
 
 function RatioGlyph({ ratio, size = 14 }: { ratio: string; size?: number }) {
@@ -1134,7 +1169,15 @@ export function BackToChatButton({ onClick, className }: { onClick: () => void; 
   );
 }
 
-const emptyDraft = (aspectRatio: string): Draft => ({ prompt: "", references: [], aspectRatio, beforeRewrite: null, notice: null });
+const emptyDraft = (aspectRatio: string): Draft => ({
+  prompt: "",
+  references: [],
+  aspectRatio,
+  imageQuality: "fast",
+  videoDurationSeconds: 5,
+  beforeRewrite: null,
+  notice: null,
+});
 
 function cleanRewriteError(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
@@ -1165,6 +1208,11 @@ export function ComposerModeView({
   supportedKinds,
   priceLabels = {},
   aspectRatios = {},
+  imageQualityModes = false,
+  imageUltraEnabled = false,
+  imageMicrousdPerMegapixelStep,
+  videoDurationsSeconds,
+  videoPriceMicrousdPerSecond,
   onKindChange,
   visible = true,
   hostManagesPending = false,
@@ -1472,7 +1520,24 @@ export function ComposerModeView({
     const references = latest.references.map((reference) => reference.file);
     if (!prompt || references.length < REFERENCE_LIMITS[target].min) return;
     const request: MediaGenerationRequest = {
-      kind: target, prompt, aspectRatio: latest.aspectRatio, references,
+      kind: target,
+      prompt,
+      aspectRatio: latest.aspectRatio,
+      references,
+      ...(target === "image" && imageQualityModes
+        ? {
+            imageQuality: latest.imageQuality === "ultra" && !imageUltraEnabled
+              ? "quality"
+              : latest.imageQuality,
+          }
+        : {}),
+      ...(target === "video" && videoDurationsSeconds?.length
+        ? {
+            videoDurationSeconds: videoDurationsSeconds.includes(latest.videoDurationSeconds)
+              ? latest.videoDurationSeconds
+              : (videoDurationsSeconds.includes(5) ? 5 : videoDurationsSeconds[0]!),
+          }
+        : {}),
     };
     updateDraft(target, { beforeRewrite: null });
     if (hostManagesPending) {
@@ -1829,15 +1894,89 @@ export function ComposerModeView({
               <AspectRatioMenu anchor={aspectAnchor} ratios={ratios[kind]} value={draft.aspectRatio}
                 onSelect={(ratio) => updateDraft(kind, { aspectRatio: ratio })} onClose={closeMenu} />
             ) : null}
+
+            {kind === "image" && imageQualityModes ? (() => {
+              const qualityOptions: readonly ImageQuality[] = imageUltraEnabled
+                ? ["fast", "quality", "ultra"]
+                : ["fast", "quality"];
+              const selectedQuality: ImageQuality =
+                draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              return (
+                <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.quality")}>
+                  <span className="cm-field-label">{t("composerMode.quality")}</span>
+                  <div className="cm-segmented">
+                    {qualityOptions.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        className="cm-segment"
+                        aria-pressed={selectedQuality === option}
+                        onClick={() => updateDraft("image", { imageQuality: option })}
+                      >
+                        {t(
+                          option === "fast"
+                            ? "composerMode.qualityFast"
+                            : option === "quality"
+                              ? "composerMode.qualityQuality"
+                              : "composerMode.qualityUltra",
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })() : null}
+
+            {kind === "video" && videoDurationsSeconds && videoDurationsSeconds.length > 1 ? (() => {
+              const selectedDuration = videoDurationsSeconds.includes(draft.videoDurationSeconds)
+                ? draft.videoDurationSeconds
+                : (videoDurationsSeconds.includes(5) ? 5 : videoDurationsSeconds[0]!);
+              return (
+                <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.duration")}>
+                  <span className="cm-field-label">{t("composerMode.duration")}</span>
+                  <div className="cm-segmented">
+                    {videoDurationsSeconds.map((seconds) => (
+                      <button
+                        key={seconds}
+                        type="button"
+                        className="cm-segment"
+                        aria-pressed={selectedDuration === seconds}
+                        onClick={() => updateDraft("video", { videoDurationSeconds: seconds })}
+                      >
+                        {t("composerMode.durationSeconds", { seconds })}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })() : null}
           </div>
 
           <div className="cm-generate-dock">
-            <button type="button" className="cm-generate" onClick={() => void generate()}
-              aria-disabled={generateBlocker ? true : undefined} title={generateBlocker ?? (shortcut ? `${t(`composerMode.generate${kind === "image" ? "Image" : "Video"}`)} (${shortcut})` : undefined)}>
-              <Sparkles size={16} aria-hidden="true" />
-              <span>{t(kind === "image" ? "composerMode.generateImage" : "composerMode.generateVideo")}</span>
-              {priceLabels[kind] ? <span className="cm-generate-price">{priceLabels[kind]}</span> : null}
-            </button>
+            {(() => {
+              const activeQuality: ImageQuality =
+                draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              const activeDuration = videoDurationsSeconds?.length
+                ? (videoDurationsSeconds.includes(draft.videoDurationSeconds)
+                    ? draft.videoDurationSeconds
+                    : (videoDurationsSeconds.includes(5) ? 5 : videoDurationsSeconds[0]!))
+                : 5;
+              const livePrice = kind === "image"
+                ? (imageMicrousdPerMegapixelStep && imageMicrousdPerMegapixelStep > 0
+                    ? formatMediaPrice(estimateImageMicrousd(draft.aspectRatio, imageQualityModes ? activeQuality : "fast", imageMicrousdPerMegapixelStep))
+                    : priceLabels.image)
+                : (videoPriceMicrousdPerSecond && videoPriceMicrousdPerSecond > 0
+                    ? formatMediaPrice(videoPriceMicrousdPerSecond * activeDuration)
+                    : priceLabels.video);
+              return (
+                <button type="button" className="cm-generate" onClick={() => void generate()}
+                  aria-disabled={generateBlocker ? true : undefined} title={generateBlocker ?? (shortcut ? `${t(`composerMode.generate${kind === "image" ? "Image" : "Video"}`)} (${shortcut})` : undefined)}>
+                  <Sparkles size={16} aria-hidden="true" />
+                  <span>{t(kind === "image" ? "composerMode.generateImage" : "composerMode.generateVideo")}</span>
+                  {livePrice ? <span className="cm-generate-price">{livePrice}</span> : null}
+                </button>
+              );
+            })()}
             {generateBlocker && (!onGenerate || !kindSupported || (!missingPrompt && (missingReference || !rewritingHere)))
               ? <p className="cm-generate-hint">{generateBlocker}</p> : null}
           </div>

@@ -906,11 +906,38 @@ impl DirectProvider {
         let retry_until = Instant::now() + IMAGE_ADMISSION_WAIT;
         let wait_until = now() + IMAGE_ADMISSION_WAIT.as_secs();
         let runtime = self.image_runtime(policy)?;
-        let size = request.dimensions.unwrap_or(
-            runtime
+        let (cfg, client) = self.active_client().await?;
+        let quality = request
+            .quality
+            .unwrap_or(axiom_inference::ImageQuality::Fast);
+        if matches!(
+            quality,
+            axiom_inference::ImageQuality::Quality | axiom_inference::ImageQuality::Ultra
+        ) && !cfg.image_quality_modes
+        {
+            return Err(SecureClientError::capability(
+                "High-quality image mode is not enabled on this worker",
+            ));
+        }
+        if quality == axiom_inference::ImageQuality::Ultra && !image_ultra_allowed(&cfg) {
+            return Err(SecureClientError::capability(
+                "Ultra image quality is currently behind a feature flag on this worker",
+            ));
+        }
+        let steps = if cfg.image_quality_modes {
+            quality.steps()
+        } else {
+            8
+        };
+        let size = match request.dimensions {
+            Some(dims) => dims,
+            None if cfg.image_quality_modes => runtime
+                .dimensions_for_quality(&runtime.image.default_aspect_ratio, quality)
+                .map_err(SecureClientError::capability)?,
+            None => runtime
                 .generation_dimensions(&runtime.image.default_aspect_ratio)
                 .map_err(SecureClientError::capability)?,
-        );
+        };
         if size.validate().is_err()
             || u64::from(size.width) * u64::from(size.height) > runtime.image.max_pixels
         {
@@ -928,7 +955,6 @@ impl DirectProvider {
             }
             source_image_ids.push((*id).to_owned());
         }
-        let (cfg, client) = self.active_client().await?;
         let reference_format = if cfg.reference_webp {
             ReferenceFormat::Webp
         } else {
@@ -937,10 +963,10 @@ impl DirectProvider {
         let mut references = Vec::with_capacity(request.references.len());
         for (_, image) in request.references {
             references.push(
-                axiom_pool_protocol::vision::InlineImage::from_reference_upload_with(
+                axiom_pool_protocol::vision::InlineImage::from_image_reference_upload(
                     &image.mime_type,
                     &image.data,
-                    axiom_pool_protocol::vision::MAX_REFERENCE_PIXELS,
+                    request.references.len(),
                     reference_format,
                 )
                 .map_err(|_| SecureClientError::capability("invalid image reference"))?,
@@ -956,7 +982,7 @@ impl DirectProvider {
             uncensored: false,
             width: size.width,
             height: size.height,
-            steps: 8,
+            steps,
             seed: rand_core::RngCore::next_u32(&mut rand_core::OsRng),
         };
         let input_bytes = request_input_budget(&input)?;
@@ -989,10 +1015,10 @@ impl DirectProvider {
                             input_bytes,
                             output_bytes: 64 * 1024 * 1024,
                             image_pixels: u64::from(size.width) * u64::from(size.height),
-                            image_steps: 8,
+                            image_steps: u64::from(steps),
                             input_image_pixels,
                             video: None,
-                            deadline: now() + 180,
+                            deadline: now() + if steps > 8 { 300 } else { 180 },
                         },
                         ExecutionOptions {
                             pinned: None,
@@ -1002,7 +1028,7 @@ impl DirectProvider {
                         },
                         move |frame| {
                             let updates = updates.clone();
-                            let update = image_progress(&frame, previous_update);
+                            let update = image_progress(&frame, u64::from(steps), previous_update);
                             if let Ok(Some(update)) = &update {
                                 previous_update = Some(*update);
                             }
@@ -1272,7 +1298,7 @@ impl DirectProvider {
                         },
                         move |frame| {
                             let updates = updates.clone();
-                            let update = video_progress(&frame, previous_update);
+                            let update = video_progress(&frame, preset.steps(), previous_update);
                             if let Ok(Some(update)) = &update {
                                 previous_update = Some(*update);
                             }
@@ -1423,6 +1449,7 @@ fn validate_generated_mp4(bytes: &[u8]) -> Result<()> {
 
 fn video_progress(
     frame: &axiom_pool_protocol::frames::Frame,
+    expected_steps: u64,
     previous: Option<axiom_inference::VideoGenerationProgress>,
 ) -> anyhow::Result<Option<axiom_inference::VideoGenerationProgress>> {
     use axiom_inference::{VideoGenerationProgress, VideoGenerationStage};
@@ -1431,9 +1458,9 @@ fn video_progress(
             let step = frame.data["step"]
                 .as_u64()
                 .ok_or_else(|| anyhow::anyhow!("missing video sampling step"))?;
-            let total = axiom_pool_protocol::video::STEPS;
+            let total = expected_steps;
             anyhow::ensure!(
-                frame.data["steps"].as_u64() == Some(total) && step <= total,
+                total > 0 && frame.data["steps"].as_u64() == Some(total) && step <= total,
                 "invalid video sampling progress"
             );
             VideoGenerationProgress {
@@ -1458,6 +1485,7 @@ fn video_progress(
 
 fn image_progress(
     frame: &axiom_pool_protocol::frames::Frame,
+    expected_steps: u64,
     previous: Option<axiom_inference::ImageGenerationProgress>,
 ) -> anyhow::Result<Option<axiom_inference::ImageGenerationProgress>> {
     use axiom_inference::{ImageGenerationProgress, ImageGenerationStage};
@@ -1467,10 +1495,13 @@ fn image_progress(
         "usage" => {
             let usage: axiom_pool_protocol::types::Usage =
                 serde_json::from_value(frame.data.clone())?;
-            anyhow::ensure!(usage.image_steps <= 8, "invalid image sampling progress");
+            anyhow::ensure!(
+                expected_steps > 0 && usage.image_steps <= expected_steps,
+                "invalid image sampling progress"
+            );
             ImageGenerationProgress {
                 stage: ImageGenerationStage::Generating,
-                percent: u8::try_from(1 + usage.image_steps * 94 / 8)?,
+                percent: u8::try_from(1 + usage.image_steps * 94 / expected_steps)?,
                 queue: None,
             }
         }
@@ -1488,6 +1519,13 @@ fn image_progress(
     Ok(Some(update))
 }
 
+pub(crate) fn image_ultra_allowed(cfg: &DirectConfig) -> bool {
+    cfg.image_ultra_enabled
+        || std::env::var("AXIOM_IMAGE_ULTRA_ENABLED")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+}
+
 pub(crate) fn installed_image_policy_for(
     cfg: &DirectConfig,
 ) -> Result<axiom_inference::ImageRuntimePolicy> {
@@ -1496,7 +1534,7 @@ pub(crate) fn installed_image_policy_for(
             "Image generation is not enabled by this installed Direct configuration",
         ));
     }
-    let runtime = direct_image_runtime();
+    let runtime = direct_image_runtime_for(cfg);
     runtime.validate().map_err(SecureClientError::capability)?;
     Ok(runtime)
 }
@@ -1522,25 +1560,42 @@ pub(crate) fn aspect_ratio_for_preset(
     preset: axiom_pool_protocol::video::VideoPreset,
 ) -> axiom_inference::VideoAspectRatio {
     use axiom_inference::VideoAspectRatio;
-    use axiom_pool_protocol::video::VideoPreset;
-    match preset {
-        VideoPreset::H3Ref2va768V1 | VideoPreset::Square5s => VideoAspectRatio::Square,
-        VideoPreset::Landscape5s => VideoAspectRatio::Landscape,
-        VideoPreset::Portrait5s => VideoAspectRatio::Portrait,
-        VideoPreset::FourThree5s => VideoAspectRatio::FourThree,
-        VideoPreset::ThreeFour5s => VideoAspectRatio::ThreeFour,
-        VideoPreset::ThreeTwo5s => VideoAspectRatio::ThreeTwo,
-        VideoPreset::TwoThree5s => VideoAspectRatio::TwoThree,
+    match preset.aspect_ratio() {
+        "16:9" => VideoAspectRatio::Landscape,
+        "9:16" => VideoAspectRatio::Portrait,
+        "4:3" => VideoAspectRatio::FourThree,
+        "3:4" => VideoAspectRatio::ThreeFour,
+        "3:2" => VideoAspectRatio::ThreeTwo,
+        "2:3" => VideoAspectRatio::TwoThree,
+        _ => VideoAspectRatio::Square,
     }
 }
 
 pub(crate) fn video_aspect_ratios_for_config(
     cfg: &DirectConfig,
 ) -> Vec<axiom_inference::VideoAspectRatio> {
-    cfg.effective_video_presets()
-        .into_iter()
-        .map(aspect_ratio_for_preset)
-        .collect()
+    let mut ratios = Vec::new();
+    for preset in cfg.effective_video_presets() {
+        let ratio = aspect_ratio_for_preset(preset);
+        if !ratios.contains(&ratio) {
+            ratios.push(ratio);
+        }
+    }
+    ratios
+}
+
+pub(crate) fn video_durations_for_config(cfg: &DirectConfig) -> Vec<u32> {
+    let mut durations = Vec::new();
+    for preset in cfg.effective_video_presets() {
+        if preset.is_exact_duration() {
+            let secs = preset.duration_seconds();
+            if !durations.contains(&secs) {
+                durations.push(secs);
+            }
+        }
+    }
+    durations.sort_unstable();
+    durations
 }
 
 fn video_preset(
@@ -1552,6 +1607,26 @@ fn video_preset(
         FourThree, Landscape, Portrait, Square, ThreeFour, ThreeTwo, TwoThree,
     };
     use axiom_pool_protocol::video::VideoPreset;
+    let has_v3 = allowed_presets.iter().any(|preset| preset.is_v3());
+    if has_v3 {
+        let requested_secs = duration_seconds.unwrap_or(5);
+        let candidate = allowed_presets.iter().copied().find(|preset| {
+            preset.is_v3()
+                && aspect_ratio_for_preset(*preset) == ratio
+                && preset.duration_seconds() == requested_secs
+        });
+        if let Some(preset) = candidate {
+            return Ok(preset);
+        }
+        let has_ratio = allowed_presets
+            .iter()
+            .any(|preset| preset.is_v3() && aspect_ratio_for_preset(*preset) == ratio);
+        return Err(SecureClientError::capability(if has_ratio {
+            "The requested video duration is unavailable on this worker."
+        } else {
+            "The requested video aspect ratio is unavailable on this worker."
+        }));
+    }
     let five_second = allowed_presets.iter().any(|preset| preset.is_five_second());
     let preset = match (five_second, ratio) {
         (true, Square) => VideoPreset::Square5s,
@@ -1591,12 +1666,25 @@ pub(crate) fn installed_video_policy_for(
         ));
     }
     let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
+    let presets = cfg.effective_video_presets();
+    let has_v3 = presets.iter().any(|p| p.is_v3());
     let aspect_ratios = video_aspect_ratios_for_config(cfg);
+    let durations_seconds = video_durations_for_config(cfg);
+    let per_second = video_price
+        .filter(|p| p.video_microusd_per_second > 0)
+        .map(|p| p.video_microusd_per_second);
+    let default_price = per_second
+        .map(|rate| rate.saturating_mul(5))
+        .or_else(|| video_price.map(|p| p.request_microusd));
     let runtime = axiom_inference::VideoRuntimePolicy {
         aspect_ratios,
-        price_microusd: video_price.map(|p| p.request_microusd),
+        durations_seconds,
+        price_microusd: default_price,
+        price_microusd_per_second: per_second,
         price_version: video_price.map(|p| p.version.clone()),
-        ..if cfg.video_multi_aspect {
+        ..if has_v3 {
+            axiom_inference::VideoRuntimePolicy::v3_presets()
+        } else if cfg.video_multi_aspect {
             axiom_inference::VideoRuntimePolicy::five_second_presets()
         } else {
             axiom_inference::VideoRuntimePolicy::default()
@@ -1630,6 +1718,21 @@ fn direct_image_runtime() -> axiom_inference::ImageRuntimePolicy {
         "reference_uses_default_size".into(),
         serde_json::json!(true),
     );
+    runtime
+}
+
+fn direct_image_runtime_for(cfg: &DirectConfig) -> axiom_inference::ImageRuntimePolicy {
+    let mut runtime = direct_image_runtime();
+    if cfg.image_quality_modes {
+        runtime
+            .extensions
+            .insert("image_quality_modes".into(), serde_json::json!(true));
+        if image_ultra_allowed(cfg) {
+            runtime
+                .extensions
+                .insert("image_ultra_enabled".into(), serde_json::json!(true));
+        }
+    }
     runtime
 }
 impl sealed::Provider for DirectProvider {}
@@ -2261,17 +2364,17 @@ mod tests {
         for (step, expected) in [(0, 1), (1, 12), (4, 48), (8, 95)] {
             let mut frame = progress_frame("video_progress", 0);
             frame.data = serde_json::json!({"provisional":true,"step":step,"steps":8});
-            let update = video_progress(&frame, previous).unwrap().unwrap();
+            let update = video_progress(&frame, 8, previous).unwrap().unwrap();
             assert_eq!(update.stage, VideoGenerationStage::Generating);
             assert_eq!(update.percent, expected);
             previous = Some(update);
         }
         assert!(
-            video_progress(&progress_frame("usage", 0), previous)
+            video_progress(&progress_frame("usage", 0), 8, previous)
                 .unwrap()
                 .is_none()
         );
-        let finishing = video_progress(&progress_frame("video_manifest", 0), previous)
+        let finishing = video_progress(&progress_frame("video_manifest", 0), 8, previous)
             .unwrap()
             .unwrap();
         assert_eq!(finishing.stage, VideoGenerationStage::Finishing);
@@ -2279,7 +2382,16 @@ mod tests {
         for (step, total) in [(5, 8), (9, 8), (8, 3)] {
             let mut frame = progress_frame("video_progress", 0);
             frame.data = serde_json::json!({"provisional":true,"step":step,"steps":total});
-            assert!(video_progress(&frame, previous).is_err());
+            assert!(video_progress(&frame, 8, previous).is_err());
+        }
+        // v3 2-pass video uses 11 total steps (8 base + 3 upscale).
+        let mut prev_v3 = Some(VideoGenerationProgress::queued(None));
+        for (step, expected) in [(0, 1), (8, 69), (11, 95)] {
+            let mut frame = progress_frame("video_progress", 0);
+            frame.data = serde_json::json!({"provisional":true,"step":step,"steps":11});
+            let update = video_progress(&frame, 11, prev_v3).unwrap().unwrap();
+            assert_eq!(update.percent, expected);
+            prev_v3 = Some(update);
         }
     }
 
@@ -2292,7 +2404,7 @@ mod tests {
         })));
         for kind in ["accepted", "heartbeat"] {
             assert!(
-                image_progress(&progress_frame(kind, 0), previous)
+                image_progress(&progress_frame(kind, 0), 8, previous)
                     .unwrap()
                     .is_none()
             );
@@ -2305,7 +2417,7 @@ mod tests {
             ("usage", 8, 95),
             ("image_manifest", 0, 99),
         ] {
-            let update = image_progress(&progress_frame(kind, steps), previous)
+            let update = image_progress(&progress_frame(kind, steps), 8, previous)
                 .unwrap()
                 .unwrap();
             assert_eq!(update.percent, expected);
@@ -2321,21 +2433,31 @@ mod tests {
             previous = Some(update);
         }
         assert!(
-            image_progress(&progress_frame("heartbeat", 0), previous)
+            image_progress(&progress_frame("heartbeat", 0), 8, previous)
                 .unwrap()
                 .is_none()
         );
-        assert!(image_progress(&progress_frame("usage", 8), previous).is_err());
+        assert!(image_progress(&progress_frame("usage", 8), 8, previous).is_err());
+        // 25-step Quality/Ultra image progress reaches 95% at step 25.
+        let mut prev_hq = None;
+        for (step, expected) in [(0, 1), (12, 46), (25, 95)] {
+            let update = image_progress(&progress_frame("usage", step), 25, prev_hq)
+                .unwrap()
+                .unwrap();
+            assert_eq!(update.percent, expected);
+            prev_hq = Some(update);
+        }
+        assert!(image_progress(&progress_frame("usage", 26), 25, None).is_err());
     }
 
     #[test]
     fn image_step_usage_rejects_invalid_or_reversed_counters() {
-        let previous = image_progress(&progress_frame("usage", 4), None).unwrap();
-        assert!(image_progress(&progress_frame("usage", 2), previous).is_err());
-        assert!(image_progress(&progress_frame("usage", 9), None).is_err());
+        let previous = image_progress(&progress_frame("usage", 4), 8, None).unwrap();
+        assert!(image_progress(&progress_frame("usage", 2), 8, previous).is_err());
+        assert!(image_progress(&progress_frame("usage", 9), 8, None).is_err());
         let mut frame = progress_frame("usage", 0);
         frame.data["image_steps"] = serde_json::json!(1.5);
-        assert!(image_progress(&frame, None).is_err());
+        assert!(image_progress(&frame, 8, None).is_err());
     }
 
     fn text_input(text: &str) -> Input {
@@ -2874,6 +2996,7 @@ mod tests {
                         prompt: "A dog in a garden",
                         references: &[],
                         dimensions: None,
+                        quality: None,
                         allow_long_queue: true,
                     },
                     false,
@@ -2903,6 +3026,7 @@ mod tests {
                         prompt: "A dog",
                         references: &[],
                         dimensions: None,
+                        quality: None,
                         allow_long_queue: true,
                     },
                     false,
@@ -2979,5 +3103,43 @@ mod tests {
                     .contains("strict direct attestation policy")
             );
         }
+    }
+
+    #[test]
+    fn v3_video_preset_selection_and_capability_deduplication() {
+        use axiom_inference::VideoAspectRatio;
+        use axiom_pool_protocol::video::VideoPreset;
+        let all_v3 = VideoPreset::ALL_V3;
+        assert_eq!(
+            video_preset(all_v3, VideoAspectRatio::Square, None).unwrap(),
+            VideoPreset::Square5sV3
+        );
+        assert_eq!(
+            video_preset(all_v3, VideoAspectRatio::Landscape, Some(3)).unwrap(),
+            VideoPreset::Landscape3sV3
+        );
+        assert_eq!(
+            video_preset(all_v3, VideoAspectRatio::Portrait, Some(8)).unwrap(),
+            VideoPreset::Portrait8sV3
+        );
+        assert_eq!(
+            video_preset(all_v3, VideoAspectRatio::FourThree, Some(10)).unwrap(),
+            VideoPreset::FourThree10sV3
+        );
+        assert!(video_preset(all_v3, VideoAspectRatio::Square, Some(7)).is_err());
+
+        let mut cfg = installed().direct.unwrap();
+        cfg.video_generation = true;
+        cfg.video_presets = all_v3.to_vec();
+        assert_eq!(
+            video_aspect_ratios_for_config(&cfg),
+            VideoAspectRatio::ALL_FIVE_SECOND.to_vec()
+        );
+        assert_eq!(video_durations_for_config(&cfg), vec![3, 5, 8, 10]);
+        let policy = installed_video_policy_for(&cfg).unwrap();
+        assert!(policy.is_v3());
+        assert_eq!(policy.width, 1024);
+        assert_eq!(policy.height, 1024);
+        assert_eq!(policy.durations_seconds, vec![3, 5, 8, 10]);
     }
 }

@@ -44,6 +44,8 @@ pub enum Operation {
     Video,
 }
 
+pub const MAX_IMAGE_STEPS: u64 = 25;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -84,7 +86,7 @@ impl Limits {
         );
         ensure!(
             self.image_pixels <= crate::vision::MAX_GENERATED_PIXELS
-                && self.image_steps <= 8
+                && self.image_steps <= MAX_IMAGE_STEPS
                 && self.deadline > now
                 && self.deadline <= now.saturating_add(600),
             "invalid execution budget"

@@ -319,6 +319,16 @@ function installAgentIpc(): void {
     const request = value as Record<string, unknown>;
     if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
     const references = parseComposerReferences(request.references);
+    const imageQuality = request.imageQuality === undefined ? undefined
+      : request.imageQuality === "fast" || request.imageQuality === "quality" || request.imageQuality === "ultra"
+        ? request.imageQuality
+        : (() => { throw new Error("Invalid image quality"); })();
+    const videoDurationSeconds = request.videoDurationSeconds === undefined ? undefined
+      : typeof request.videoDurationSeconds === "number"
+        && Number.isInteger(request.videoDurationSeconds)
+        && [3, 5, 8, 10].includes(request.videoDurationSeconds)
+        ? request.videoDurationSeconds
+        : (() => { throw new Error("Invalid video duration"); })();
     return sidecar.generateComposerMedia(event.sender, {
       requestId: boundedString(request.requestId, "request ID", 128),
       kind: request.kind,
@@ -326,6 +336,8 @@ function installAgentIpc(): void {
       aspectRatio: boundedString(request.aspectRatio, "aspect ratio", 16),
       references,
       ...(request.modelId !== undefined ? { modelId: boundedString(request.modelId, "model ID", 256) } : {}),
+      ...(imageQuality !== undefined ? { imageQuality } : {}),
+      ...(videoDurationSeconds !== undefined ? { videoDurationSeconds } : {}),
     });
   });
   agentHandle("agent:composer-cancel", (_event, requestId: unknown) =>
