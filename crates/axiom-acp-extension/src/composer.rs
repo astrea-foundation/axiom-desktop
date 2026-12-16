@@ -37,6 +37,7 @@ pub enum ComposerImageQuality {
     Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse,
 )]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ComposerCapabilitiesResponse {
     pub image_generation: bool,
     #[serde(default)]

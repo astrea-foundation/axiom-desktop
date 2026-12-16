@@ -2436,7 +2436,7 @@ impl TurnRunner for AgentEngine {
         let video_duration_seconds = video_policy
             .as_ref()
             .and_then(axiom_inference::VideoRuntimePolicy::duration_seconds);
-        let video_durations_seconds = video_policy
+        let supported_video_durations = video_policy
             .as_ref()
             .map(axiom_inference::VideoRuntimePolicy::available_durations)
             .filter(|v| !v.is_empty())
@@ -2463,7 +2463,7 @@ impl TurnRunner for AgentEngine {
             video_generation,
             video_aspect_ratios,
             video_duration_seconds,
-            video_durations_seconds,
+            video_durations_seconds: supported_video_durations,
             video_price_microusd,
             video_price_microusd_per_second,
         })

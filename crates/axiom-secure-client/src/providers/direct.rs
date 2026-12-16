@@ -1561,7 +1561,6 @@ pub(crate) fn aspect_ratio_for_preset(
 ) -> axiom_inference::VideoAspectRatio {
     use axiom_inference::VideoAspectRatio;
     match preset.aspect_ratio() {
-        "1:1" => VideoAspectRatio::Square,
         "16:9" => VideoAspectRatio::Landscape,
         "9:16" => VideoAspectRatio::Portrait,
         "4:3" => VideoAspectRatio::FourThree,

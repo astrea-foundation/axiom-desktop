@@ -720,9 +720,10 @@ impl Tool for ImageGenerationTool {
             }
             None
         };
-        let pixel_limit = quality
-            .map(|q| runtime.image.max_pixels.min(q.max_pixels()))
-            .unwrap_or_else(|| runtime.generation_pixel_limit());
+        let pixel_limit = quality.map_or_else(
+            || runtime.generation_pixel_limit(),
+            |q| runtime.image.max_pixels.min(q.max_pixels()),
+        );
         let dimensions = if let Some(ratio) = args.aspect_ratio.as_deref() {
             Some(
                 if let Some(q) = quality {

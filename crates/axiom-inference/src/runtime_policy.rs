@@ -485,10 +485,10 @@ impl VideoRuntimePolicy {
     /// Supported clip durations in seconds, in ascending order.
     #[must_use]
     pub fn available_durations(&self) -> Vec<u32> {
-        if !self.durations_seconds.is_empty() {
-            self.durations_seconds.clone()
-        } else {
+        if self.durations_seconds.is_empty() {
             self.duration_seconds().into_iter().collect()
+        } else {
+            self.durations_seconds.clone()
         }
     }
 
@@ -547,6 +547,7 @@ impl VideoRuntimePolicy {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct DirectMediaCapabilities {
     pub chat: bool,
     pub image_generation: bool,
