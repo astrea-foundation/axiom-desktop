@@ -57,6 +57,12 @@ pub struct DirectClientConfigDocument {
     /// The publisher qualified raw binary (`application/octet-stream`) `/v1/exchange` uploads on this worker.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary_exchange: bool,
+    /// The publisher qualified Fast (8-step) and Quality (25-step) image modes on this worker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_quality_modes: bool,
+    /// Feature flag enabling experimental Ultra (2048², 25-step) image generation on this worker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_ultra_enabled: bool,
 }
 
 impl DirectClientConfigDocument {
@@ -127,16 +133,17 @@ impl DirectClientConfigDocument {
             !self.reference_webp || self.image_generation || self.video_generation,
             "WebP references require image or video generation"
         );
+        ensure!(
+            !self.image_quality_modes || self.image_generation,
+            "image quality modes require image generation"
+        );
+        ensure!(
+            !self.image_ultra_enabled || self.image_quality_modes,
+            "image ultra mode requires image quality modes"
+        );
         if self.video_generation {
             let price = self.video_price.as_ref().context("video price required")?;
-            price.validate()?;
-            ensure!(
-                price.input_microusd_per_million == 0
-                    && price.cached_input_microusd_per_million == 0
-                    && price.output_microusd_per_million == 0
-                    && price.image_microusd_per_megapixel_step == 0,
-                "fixed per-preset video price required"
-            );
+            price.validate_video()?;
         } else if let Some(price) = &self.video_price {
             price.validate()?;
         }
@@ -179,6 +186,7 @@ mod tests {
             output_microusd_per_million: 0,
             image_microusd_per_megapixel_step: 0,
             request_microusd,
+            video_microusd_per_second: 0,
         }
     }
 
@@ -211,6 +219,8 @@ mod tests {
             video_presets: Vec::new(),
             reference_webp: false,
             binary_exchange: false,
+            image_quality_modes: false,
+            image_ultra_enabled: false,
         }
     }
 
@@ -319,5 +329,36 @@ mod tests {
         bad_caps.tools = true;
         let bad_caps_signed = sign(&bad_caps, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         assert!(verify_direct_client_config(&bad_caps_signed, &pub_hex, 1, now, false).is_err());
+
+        // v4 media config with v3 1.0 MP presets, per-second video pricing, and feature-flagged ultra
+        let mut v4 = media_doc(4, now - 10, Some(now + 3600));
+        v4.video_multi_aspect = true;
+        v4.video_presets = VideoPreset::ALL_V3.to_vec();
+        v4.reference_webp = true;
+        v4.binary_exchange = true;
+        v4.image_quality_modes = true;
+        v4.image_ultra_enabled = false;
+        v4.maximum_charge_microusd = 250_000;
+        v4.video_price = Some(Price {
+            version: "astreaai-video-20261216-v3".into(),
+            currency: "USD".into(),
+            input_microusd_per_million: 0,
+            cached_input_microusd_per_million: 0,
+            output_microusd_per_million: 0,
+            image_microusd_per_megapixel_step: 0,
+            request_microusd: 0,
+            video_microusd_per_second: 10_000,
+        });
+        let signed_v4 = sign(&v4, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert_eq!(
+            verify_direct_client_config(&signed_v4, &pub_hex, 4, now, false).unwrap(),
+            v4
+        );
+        // Ultra without quality modes rejected
+        let mut bad_ultra = v4;
+        bad_ultra.image_quality_modes = false;
+        bad_ultra.image_ultra_enabled = true;
+        let signed_bad_ultra = sign(&bad_ultra, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+        assert!(verify_direct_client_config(&signed_bad_ultra, &pub_hex, 4, now, false).is_err());
     }
 }

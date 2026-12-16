@@ -252,23 +252,47 @@ impl SharedDirectConfig {
 
 #[must_use]
 pub fn capabilities_of(cfg: &DirectConfig) -> DirectMediaCapabilities {
-    let image_price = cfg.account.as_ref().map(|a| &a.image_price).filter(|p| {
-        p.currency == "USD" && p.image_microusd_per_megapixel_step == 0 && p.request_microusd > 0
-    });
+    let image_price_obj = cfg
+        .account
+        .as_ref()
+        .map(|a| &a.image_price)
+        .filter(|p| p.currency == "USD");
+    let flat_image_price = image_price_obj
+        .filter(|p| p.image_microusd_per_megapixel_step == 0 && p.request_microusd > 0)
+        .map(|p| p.request_microusd);
+    let image_mp_step_rate = image_price_obj
+        .filter(|p| p.image_microusd_per_megapixel_step > 0)
+        .map(|p| p.image_microusd_per_megapixel_step);
     let video_price = cfg.account.as_ref().and_then(|a| a.video_price.as_ref());
+    let video_per_second = video_price
+        .filter(|p| p.video_microusd_per_second > 0)
+        .map(|p| p.video_microusd_per_second);
+    let video_default_price = video_per_second
+        .map(|rate| rate.saturating_mul(5))
+        .or_else(|| {
+            video_price
+                .filter(|p| p.request_microusd > 0)
+                .map(|p| p.request_microusd)
+        });
+    let ultra_enabled = cfg.image_quality_modes && super::direct::image_ultra_allowed(cfg);
     DirectMediaCapabilities {
         chat: cfg.chat,
         image_generation: cfg.image_generation,
-        image_price_microusd: cfg
+        image_price_microusd: cfg.image_generation.then_some(flat_image_price).flatten(),
+        image_quality_modes: cfg.image_generation && cfg.image_quality_modes,
+        image_ultra_enabled: cfg.image_generation && ultra_enabled,
+        image_microusd_per_megapixel_step: cfg
             .image_generation
-            .then(|| image_price.map(|p| p.request_microusd))
+            .then_some(image_mp_step_rate)
             .flatten(),
         video_generation: cfg.video_generation,
         video_aspect_ratios: super::direct::video_aspect_ratios_for_config(cfg),
+        video_durations_seconds: super::direct::video_durations_for_config(cfg),
         video_price_microusd: cfg
             .video_generation
-            .then(|| video_price.map(|p| p.request_microusd))
+            .then_some(video_default_price)
             .flatten(),
+        video_price_microusd_per_second: cfg.video_generation.then_some(video_per_second).flatten(),
         video_price_version: cfg
             .video_generation
             .then(|| video_price.map(|p| p.version.clone()))
@@ -573,6 +597,7 @@ mod tests {
                 output_microusd_per_million: 0,
                 image_microusd_per_megapixel_step: 1500,
                 request_microusd: 0,
+                video_microusd_per_second: 0,
             },
             video_price: Some(Price {
                 version: "vid-v1".into(),
@@ -582,12 +607,15 @@ mod tests {
                 output_microusd_per_million: 0,
                 image_microusd_per_megapixel_step: 0,
                 request_microusd: 250_000,
+                video_microusd_per_second: 0,
             }),
             maximum_charge_microusd: 5_000_000,
             chat: false,
             vision: false,
             tools: false,
             image_generation: true,
+            image_quality_modes: false,
+            image_ultra_enabled: false,
             video_generation: true,
             video_multi_aspect: true,
             video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
@@ -629,9 +657,9 @@ mod tests {
                     let (status, body) = if req.starts_with("GET /api/v1/pool/direct-config ") {
                         let lower = req.to_ascii_lowercase();
                         assert!(
-                            lower.contains("axiom-video-presets: 3")
-                                && lower.contains("axiom-direct-config-version: 3"),
-                            "expected v3 video preset and v3 direct config headers, got: {req}"
+                            lower.contains("axiom-video-presets: 4")
+                                && lower.contains("axiom-direct-config-version: 4"),
+                            "expected v4 video preset and v4 direct config headers, got: {req}"
                         );
                         direct_response
                             .lock()

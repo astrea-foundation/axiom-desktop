@@ -25,6 +25,14 @@ pub enum ComposerAssetVariant {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ComposerCapabilitiesRequest {}
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ComposerImageQuality {
+    Fast,
+    Quality,
+    Ultra,
+}
+
 #[derive(
     Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse,
 )]
@@ -35,13 +43,23 @@ pub struct ComposerCapabilitiesResponse {
     pub image_aspect_ratios: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_quality_modes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_ultra_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_microusd_per_megapixel_step: Option<u64>,
     pub video_generation: bool,
     #[serde(default)]
     pub video_aspect_ratios: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_duration_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_durations_seconds: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_price_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_price_microusd_per_second: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -194,6 +212,10 @@ pub struct ComposerGenerateRequest {
     pub references: Vec<ComposerReferenceImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_quality: Option<ComposerImageQuality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_duration_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]

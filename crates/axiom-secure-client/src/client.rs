@@ -300,6 +300,7 @@ impl SecureClient {
                 prompt,
                 references: &references,
                 dimensions,
+                quality: None,
                 allow_long_queue: true,
             },
             progress,

@@ -15,14 +15,15 @@ export interface FreeLimitNoticeProps {
 }
 
 const KIND_COPY_KEY: Record<FreeTierLimitKind, {
-  long: "freeLimit.lifetimeImage" | "freeLimit.lifetimeVideo" | "freeLimit.concurrentChat" | "freeLimit.concurrentImage" | "freeLimit.concurrentVideo";
-  short: "freeLimit.lifetimeImageShort" | "freeLimit.lifetimeVideoShort" | "freeLimit.concurrentChatShort" | "freeLimit.concurrentImageShort" | "freeLimit.concurrentVideoShort";
+  long: "freeLimit.lifetimeImage" | "freeLimit.lifetimeVideo" | "freeLimit.concurrentChat" | "freeLimit.concurrentImage" | "freeLimit.concurrentVideo" | "freeLimit.mediaTier";
+  short: "freeLimit.lifetimeImageShort" | "freeLimit.lifetimeVideoShort" | "freeLimit.concurrentChatShort" | "freeLimit.concurrentImageShort" | "freeLimit.concurrentVideoShort" | "freeLimit.mediaTierShort";
 }> = {
   lifetime_image: { long: "freeLimit.lifetimeImage", short: "freeLimit.lifetimeImageShort" },
   lifetime_video: { long: "freeLimit.lifetimeVideo", short: "freeLimit.lifetimeVideoShort" },
   concurrent_chat: { long: "freeLimit.concurrentChat", short: "freeLimit.concurrentChatShort" },
   concurrent_image: { long: "freeLimit.concurrentImage", short: "freeLimit.concurrentImageShort" },
   concurrent_video: { long: "freeLimit.concurrentVideo", short: "freeLimit.concurrentVideoShort" },
+  media_tier: { long: "freeLimit.mediaTier", short: "freeLimit.mediaTierShort" },
 };
 
 export function FreeLimitHistory({ limit }: { limit: FreeTierLimitInfo }) {
@@ -36,7 +37,7 @@ export function FreeLimitNotice({
   limit, variant = "composer", onSeePlans, onTopUp, onDismiss,
 }: FreeLimitNoticeProps) {
   const { t } = useChatLocale();
-  const lifetime = limit.kind === "lifetime_image" || limit.kind === "lifetime_video";
+  const lifetime = limit.kind === "lifetime_image" || limit.kind === "lifetime_video" || limit.kind === "media_tier";
   const Icon = lifetime ? Lock : Layers;
   const keys = KIND_COPY_KEY[limit.kind];
   const banner = variant === "banner";

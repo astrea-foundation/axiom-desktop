@@ -379,6 +379,14 @@ pub(super) async fn generate(
     let aspect_ratio = request.aspect_ratio.clone();
     let kind = request.kind;
     let raw_refs = request.references;
+    let image_quality = request.image_quality.map(|q| match q {
+        axiom_acp_extension::ComposerImageQuality::Fast => axiom_inference::ImageQuality::Fast,
+        axiom_acp_extension::ComposerImageQuality::Quality => {
+            axiom_inference::ImageQuality::Quality
+        }
+        axiom_acp_extension::ComposerImageQuality::Ultra => axiom_inference::ImageQuality::Ultra,
+    });
+    let video_duration_seconds = request.video_duration_seconds;
 
     connection.spawn(async move {
         let _guard = guard;
@@ -397,6 +405,7 @@ pub(super) async fn generate(
                         chat_model_id,
                         prompt: prompt.clone(),
                         aspect_ratio: aspect_ratio.clone(),
+                        quality: image_quality,
                         references,
                     },
                     prog_tx,
@@ -471,6 +480,7 @@ pub(super) async fn generate(
                         chat_model_id,
                         prompt: prompt.clone(),
                         aspect_ratio: video_ratio,
+                        duration_seconds: video_duration_seconds,
                         references,
                     },
                     prog_tx,

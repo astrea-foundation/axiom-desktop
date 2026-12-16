@@ -13,7 +13,21 @@ pub const MAX_IMAGE_PIXELS: u64 = 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_REFERENCES: usize = 5;
 pub const MAX_REFERENCE_PIXELS: u64 = 2048 * 2048;
+pub const MAX_IMAGE_REFERENCE_TOTAL_PIXELS: u64 = 1_350_000;
 pub const MAX_VIDEO_REFERENCE_PIXELS: u64 = 768 * 768;
+
+/// Dynamic per-reference pixel budget for multi-reference image edits so joint
+/// DiT attention stays within ~1.35 MP of total reference pixels while single
+/// references retain full 1024² fidelity via linear-light premultiplied Lanczos3.
+pub fn image_reference_pixel_budget(reference_count: usize) -> u64 {
+    match reference_count {
+        0 | 1 => 1024 * 1024,
+        2 => 768 * 768,
+        3 => 640 * 640,
+        4 => 576 * 576,
+        _ => 512 * 512,
+    }
+}
 pub const MAX_REFERENCE_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_GENERATED_PIXELS: u64 = 2048 * 2048;
 pub const MAX_GENERATED_BYTES: usize = 20 * 1024 * 1024;
@@ -206,6 +220,22 @@ impl InlineImage {
             data,
             MAX_REFERENCE_PIXELS,
             ReferenceFormat::Png,
+        )
+    }
+
+    /// Normalize an image generation/edit reference using the dynamic multi-reference
+    /// pixel budget and linear-light premultiplied-alpha Lanczos3 resampling.
+    pub fn from_image_reference_upload(
+        mime_type: &str,
+        data: &str,
+        reference_count: usize,
+        output_format: ReferenceFormat,
+    ) -> Result<Self> {
+        Self::from_reference_upload_with(
+            mime_type,
+            data,
+            image_reference_pixel_budget(reference_count),
+            output_format,
         )
     }
 
@@ -697,5 +727,33 @@ mod tests {
         let bad_riff = (bad_vp8x.len() - 8) as u32;
         bad_vp8x[4..8].copy_from_slice(&bad_riff.to_le_bytes());
         assert!(!clean_webp(&bad_vp8x));
+    }
+
+    #[test]
+    fn dynamic_image_reference_budget_scales_total_pixels_under_cap_on_32px_grid() {
+        let large = png(2048, 2048);
+        for count in 1..=5 {
+            let normalized = InlineImage::from_image_reference_upload(
+                "image/png",
+                &large,
+                count,
+                ReferenceFormat::Webp,
+            )
+            .unwrap();
+            assert_eq!(normalized.width % 32, 0);
+            assert_eq!(normalized.height % 32, 0);
+            assert!(normalized.pixels() <= image_reference_pixel_budget(count));
+            assert!(normalized.pixels() * count as u64 <= MAX_IMAGE_REFERENCE_TOTAL_PIXELS);
+        }
+        // Single reference keeps full 1024x1024 detail.
+        let one =
+            InlineImage::from_image_reference_upload("image/png", &large, 1, ReferenceFormat::Png)
+                .unwrap();
+        assert_eq!((one.width, one.height), (1024, 1024));
+        // Five references cap each to 512x512 (1.31 MP total).
+        let five =
+            InlineImage::from_image_reference_upload("image/png", &large, 5, ReferenceFormat::Png)
+                .unwrap();
+        assert_eq!((five.width, five.height), (512, 512));
     }
 }

@@ -21,7 +21,7 @@ pub use attachments::{
     validate_stored_prompt,
 };
 pub use runtime_policy::{
-    DirectMediaCapabilities, ImageRuntimePolicy, ImageRuntimeSettings, RuntimeLora,
+    DirectMediaCapabilities, ImageQuality, ImageRuntimePolicy, ImageRuntimeSettings, RuntimeLora,
     VideoAspectRatio, VideoRuntimePolicy,
 };
 pub use security::{EvidenceCheck, EvidenceClaim, SecurityEvidence, SecurityState};
@@ -31,6 +31,8 @@ pub struct ImageGenerationRequest<'a> {
     pub prompt: &'a str,
     pub references: &'a [(&'a str, &'a ImageContent)],
     pub dimensions: Option<ImageDimensions>,
+    /// Optional image quality tier (Fast = 8-step 1280², Quality = 25-step 1280², Ultra = 25-step 2048²).
+    pub quality: Option<ImageQuality>,
     /// The caller can wait through the controller queue and the generation deadline.
     pub allow_long_queue: bool,
 }

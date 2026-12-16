@@ -1871,6 +1871,21 @@ input {
 .cm-field-button[aria-expanded="true"] .cm-field-button-chevron { transform: rotate(90deg); }
 .cm-ratio-glyph-box { display: inline-grid; flex-shrink: 0; place-items: center; }
 .cm-ratio-glyph { display: block; border: 1.6px solid currentColor; border-radius: 3px; }
+.cm-segmented-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px 14px; }
+.cm-segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.cm-segment {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 32px; padding: 0 10px;
+  border: 0; border-radius: 9px; background: var(--wash-chip); color: var(--color-text-secondary);
+  font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
+  transition: background-color 150ms, color 150ms, box-shadow 150ms;
+}
+.cm-segment:hover:not([aria-pressed="true"]) { background: var(--wash-chip-hover); color: var(--color-text-primary); }
+.cm-segment[aria-pressed="true"] {
+  background: var(--color-brand); color: var(--color-on-brand); font-weight: 600;
+}
+:root[data-theme="dark"] .cm-segment[aria-pressed="true"] {
+  background: var(--color-cherry); color: var(--color-on-accent);
+}
 
 .cm-generate {
   display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 48px;

@@ -265,6 +265,7 @@ export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
 export type ComposerMediaKind = "image" | "video";
 export type ComposerAssetVariant = "full" | "thumbnail";
+export type ComposerImageQuality = "fast" | "quality" | "ultra";
 export type FeedbackCategory = "bug" | "broken_feature" | "performance" | "ui_ux" | "other";
 export type ActivityEvent =
   | {
@@ -1690,10 +1691,15 @@ export interface ComposerCapabilitiesResponse {
   imageGeneration: boolean;
   imageAspectRatios?: string[];
   imagePriceMicrousd?: number | null;
+  imageQualityModes?: boolean;
+  imageUltraEnabled?: boolean;
+  imageMicrousdPerMegapixelStep?: number | null;
   videoGeneration: boolean;
   videoAspectRatios?: string[];
   videoDurationSeconds?: number | null;
+  videoDurationsSeconds?: number[];
   videoPriceMicrousd?: number | null;
+  videoPriceMicrousdPerSecond?: number | null;
   [k: string]: unknown;
 }
 export interface ListComposerHistoryRequest {
@@ -1773,6 +1779,8 @@ export interface ComposerGenerateRequest {
   aspectRatio: string;
   references?: ComposerReferenceImage[];
   modelId?: string | null;
+  imageQuality?: ComposerImageQuality | null;
+  videoDurationSeconds?: number | null;
 }
 export interface ComposerGenerateResponse {
   item: ComposerHistoryItem;

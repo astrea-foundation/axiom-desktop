@@ -29,28 +29,38 @@ pub(crate) fn configure_runtime_definition(
     tool.function.parameters["properties"]["reference_image_ids"]["maxItems"] =
         json!(runtime.max_references);
     tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(runtime.aspect_ratios());
-    if let Some(seconds) = runtime.duration_seconds() {
+    let durations = runtime.available_durations();
+    if !durations.is_empty() {
+        let default_duration = runtime
+            .duration_seconds()
+            .filter(|secs| durations.contains(secs))
+            .unwrap_or(durations[0]);
         tool.function.parameters["properties"]["duration_seconds"] = json!({
-            "type": "integer", "enum": [seconds], "default": seconds,
+            "type": "integer", "enum": durations, "default": default_duration,
             "description": "Length of the video in seconds."
         });
     } else if let Some(properties) = tool.function.parameters["properties"].as_object_mut() {
         properties.remove("duration_seconds");
     }
-    let price_note = runtime.price_microusd.map_or_else(String::new, |microusd| {
-        let cents = microusd / 10_000;
-        format!(
-            " Fixed price: ${}.{:02} per clip.",
-            cents / 100,
-            cents % 100
-        )
-    });
+    let price_note = if let Some(rate) = runtime.price_microusd_per_second.filter(|&r| r > 0) {
+        let cents = rate / 10_000;
+        format!(" Price: ${}.{:02} per second.", cents / 100, cents % 100)
+    } else {
+        runtime.price_microusd.map_or_else(String::new, |microusd| {
+            let cents = microusd / 10_000;
+            format!(
+                " Fixed price: ${}.{:02} per clip.",
+                cents / 100,
+                cents % 100
+            )
+        })
+    };
     let ratios = runtime.aspect_ratios();
     let format = if ratios.len() > 1 {
         let choices = ratios
             .iter()
             .map(|ratio| {
-                let (w, h) = ratio.dimensions();
+                let (w, h) = runtime.dimensions_for(*ratio);
                 format!("{} ({w}×{h})", ratio.as_str())
             })
             .collect::<Vec<_>>();
@@ -59,8 +69,18 @@ pub(crate) fn configure_runtime_definition(
             [init @ .., last] => format!("{}, or {last}", init.join(", ")),
             _ => choices.join(", "),
         };
+        let duration_label = if durations.len() > 1 {
+            let list = durations
+                .iter()
+                .map(|s| format!("{s}s"))
+                .collect::<Vec<_>>()
+                .join("/");
+            format!("{list} video")
+        } else {
+            "5-second video".into()
+        };
         format!(
-            "5-second video with synchronized audio. Choose {joined} to match the user's request. The default is square"
+            "{duration_label} with synchronized audio. Choose {joined} to match the user's request. The default is square"
         )
     } else {
         "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)".into()
@@ -247,12 +267,18 @@ impl Tool for VideoGenerationTool {
                 "Unsupported video aspect ratio. This worker supports: {supported}."
             )));
         }
-        let duration_seconds = runtime.duration_seconds();
-        if args.duration_seconds.is_some() && args.duration_seconds != duration_seconds {
-            return Err(AxiomError::Tool(
-                "The requested video duration is unavailable on this worker.".into(),
-            ));
-        }
+        let available_durations = runtime.available_durations();
+        let duration_seconds = match args.duration_seconds {
+            Some(secs) => {
+                if !available_durations.contains(&secs) {
+                    return Err(AxiomError::Tool(
+                        "The requested video duration is unavailable on this worker.".into(),
+                    ));
+                }
+                Some(secs)
+            }
+            None => runtime.duration_seconds(),
+        };
         if args.reference_image_ids.is_empty()
             || args.reference_image_ids.len() > runtime.max_references
         {

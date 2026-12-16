@@ -42,9 +42,35 @@ pub(crate) fn configure_runtime_definition(
     tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(p.aspect_ratios);
     tool.function.parameters["properties"]["aspect_ratio"]["default"] =
         json!(p.default_aspect_ratio);
-    let size = runtime
-        .generation_dimensions(&p.default_aspect_ratio)
-        .expect("validated runtime default");
+    let size = if runtime.quality_modes() {
+        runtime
+            .dimensions_for_quality(&p.default_aspect_ratio, axiom_inference::ImageQuality::Fast)
+            .expect("validated runtime default")
+    } else {
+        runtime
+            .generation_dimensions(&p.default_aspect_ratio)
+            .expect("validated runtime default")
+    };
+    if runtime.quality_modes() {
+        let qualities: Vec<&str> = runtime
+            .available_qualities()
+            .iter()
+            .map(|q| q.as_str())
+            .collect();
+        let quality_desc = if runtime.ultra_enabled() {
+            "Image quality profile: fast (8-step 1280² default), quality (25-step 1280² high detail), or ultra (25-step 2048²)."
+        } else {
+            "Image quality profile: fast (8-step 1280² default) or quality (25-step 1280² high detail)."
+        };
+        tool.function.parameters["properties"]["quality"] = json!({
+            "type": "string",
+            "enum": qualities,
+            "default": "fast",
+            "description": quality_desc,
+        });
+    } else if let Some(properties) = tool.function.parameters["properties"].as_object_mut() {
+        properties.remove("quality");
+    }
     if p.max_references == 0 {
         tool.function.parameters["properties"]["reference_image_ids"]["description"] =
             json!("Reference editing is unavailable in this installation; omit this argument.");
@@ -612,6 +638,7 @@ impl Tool for ImageGenerationTool {
             #[serde(default)]
             reference_image_ids: Vec<String>,
             aspect_ratio: Option<String>,
+            quality: Option<axiom_inference::ImageQuality>,
             width: Option<u32>,
             height: Option<u32>,
         }
@@ -674,27 +701,50 @@ impl Tool for ImageGenerationTool {
                 "Provide aspect_ratio or legacy width and height, not both.".into(),
             ));
         }
+        let quality = if runtime.quality_modes() {
+            let requested = args.quality.unwrap_or(axiom_inference::ImageQuality::Fast);
+            if requested == axiom_inference::ImageQuality::Ultra && !runtime.ultra_enabled() {
+                return Err(AxiomError::Tool(
+                    "Ultra image quality is currently behind a feature flag.".into(),
+                ));
+            }
+            Some(requested)
+        } else {
+            if args
+                .quality
+                .is_some_and(|q| q != axiom_inference::ImageQuality::Fast)
+            {
+                return Err(AxiomError::Tool(
+                    "High-quality image mode is unavailable on this worker.".into(),
+                ));
+            }
+            None
+        };
+        let pixel_limit = quality
+            .map(|q| runtime.image.max_pixels.min(q.max_pixels()))
+            .unwrap_or_else(|| runtime.generation_pixel_limit());
         let dimensions = if let Some(ratio) = args.aspect_ratio.as_deref() {
             Some(
-                runtime
-                    .generation_dimensions(ratio)
-                    .map_err(|e| AxiomError::Tool(e.into()))?,
+                if let Some(q) = quality {
+                    runtime.dimensions_for_quality(ratio, q)
+                } else {
+                    runtime.generation_dimensions(ratio)
+                }
+                .map_err(|e| AxiomError::Tool(e.into()))?,
             )
         } else {
             match (args.width, args.height) {
                 (None, None) if runtime.references_use_default_size() => Some(
-                    runtime
-                        .generation_dimensions(&runtime.image.default_aspect_ratio)
-                        .map_err(|e| AxiomError::Tool(e.into()))?,
+                    if let Some(q) = quality {
+                        runtime.dimensions_for_quality(&runtime.image.default_aspect_ratio, q)
+                    } else {
+                        runtime.generation_dimensions(&runtime.image.default_aspect_ratio)
+                    }
+                    .map_err(|e| AxiomError::Tool(e.into()))?,
                 ),
                 (None, None) => sources
                     .first()
-                    .map(|source| {
-                        reference_output_dimensions_with_limit(
-                            source,
-                            runtime.generation_pixel_limit(),
-                        )
-                    })
+                    .map(|source| reference_output_dimensions_with_limit(source, pixel_limit))
                     .transpose()?
                     .flatten(),
                 (Some(width), Some(height)) => {
@@ -727,6 +777,7 @@ impl Tool for ImageGenerationTool {
             prompt: &args.prompt,
             references: &references,
             dimensions,
+            quality,
             allow_long_queue: true,
         };
         let operation =
