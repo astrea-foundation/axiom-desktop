@@ -1915,6 +1915,9 @@ input {
 }
 .cm-tile-media { position: relative; width: 100%; overflow: hidden; background: var(--wash-chip); }
 .cm-tile-media img, .cm-tile-media video { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Author-level object-fit: cover overrides the UA :fullscreen rule; preserve full frame with letterboxing in fullscreen. */
+.cm-tile-media video:fullscreen { object-fit: contain; background: #000; }
+.cm-tile-media video:-webkit-full-screen { object-fit: contain; background: #000; }
 .cm-tile-play { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; background: linear-gradient(to top, rgba(0, 0, 0, 0.28), transparent 45%); }
 .cm-tile-play-icon {
   display: grid; place-items: center; width: 46px; height: 46px; padding-left: 3px; border-radius: 999px;

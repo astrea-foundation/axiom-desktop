@@ -35,6 +35,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { MAX_IMAGE_BYTES } from "@axiom/chat-core/attachmentValidation";
 import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useChatLocale } from "./ChatLocale";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
@@ -66,17 +67,39 @@ const REFERENCE_EXTENSIONS = new Map<string, "image/png" | "image/jpeg">([
   ["jpeg", "image/jpeg"],
 ]);
 
-function normalizeReferenceFile(file: File): File | null {
+function inferReferenceType(file: File): "image/png" | "image/jpeg" | null {
   const rawType = file.type.toLowerCase();
   const inferred: "image/png" | "image/jpeg" | undefined =
     rawType === "image/png" ? "image/png"
       : rawType === "image/jpeg" || rawType === "image/jpg" ? "image/jpeg"
       : rawType === "" ? REFERENCE_EXTENSIONS.get(file.name.toLowerCase().split(".").at(-1) ?? "")
       : undefined;
-  if (!inferred) return null;
-  if (file.name && file.type === inferred) return file;
+  return inferred ?? null;
+}
+
+/**
+ * Eagerly copy an attached File's bytes into memory at selection/drop/paste time so
+ * later Rewrite or Generate calls cannot fail with NotReadableError if the browser/OS
+ * revokes temporary picker permissions or the underlying file changes on disk.
+ */
+async function snapshotReferenceFile(
+  file: File,
+  inferred: "image/png" | "image/jpeg",
+): Promise<{ ok: true; file: File } | { ok: false; reason: "tooLarge" | "unreadable" }> {
+  if (file.size > MAX_IMAGE_BYTES) return { ok: false, reason: "tooLarge" };
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await file.arrayBuffer();
+  } catch {
+    return { ok: false, reason: "unreadable" };
+  }
+  if (buffer.byteLength === 0) return { ok: false, reason: "unreadable" };
+  if (buffer.byteLength > MAX_IMAGE_BYTES) return { ok: false, reason: "tooLarge" };
   const fallbackName = inferred === "image/jpeg" ? "pasted-image.jpg" : "pasted-image.png";
-  return new File([file], file.name || fallbackName, { type: inferred, lastModified: file.lastModified });
+  return {
+    ok: true,
+    file: new File([buffer], file.name || fallbackName, { type: inferred, lastModified: file.lastModified }),
+  };
 }
 
 function clipboardFiles(data: DataTransfer | null): File[] {
@@ -579,7 +602,7 @@ function ReferencePicker({ kind, references, dragging, onAdd, onRemove, notice }
   kind: MediaKind;
   references: Reference[];
   dragging: boolean;
-  onAdd: (files: File[]) => void;
+  onAdd: (files: File[]) => void | Promise<void>;
   onRemove: (id: string) => void;
   notice: ChatMessageKey | null;
 }) {
@@ -592,7 +615,13 @@ function ReferencePicker({ kind, references, dragging, onAdd, onRemove, notice }
     <section className="cm-card cm-references" data-dragging={dragging && room ? "true" : undefined}
       aria-label={t("composerMode.references")}>
       <input ref={input} type="file" hidden multiple accept={REFERENCE_TYPES.join(",")} aria-label={t("composerMode.chooseReferences")}
-        onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; onAdd(files); }} />
+        onChange={(event) => {
+          const inputEl = event.currentTarget;
+          const files = Array.from(inputEl.files ?? []);
+          void Promise.resolve(onAdd(files)).finally(() => {
+            inputEl.value = "";
+          });
+        }} />
       {references.length === 0 ? (
         <button type="button" className="cm-dropzone" onClick={() => input.current?.click()}>
           <span className="cm-dropzone-plus" aria-hidden="true"><Plus size={18} strokeWidth={2.2} /></span>
@@ -1174,12 +1203,14 @@ export function ComposerModeView({
   const [chosenRewriteModelId, setChosenRewriteModelId] = useState<string | null>(null);
   const hasReferences = draft.references.length > 0;
   const preferredRewriteDefault = rewriteModels.find((model) => model.id === defaultRewriteModelId);
-  const rewriteModel = rewriteModels.find((model) => model.id === chosenRewriteModelId)
-    ?? (hasReferences
+  const selectRewriteModel = (withReferences: boolean) =>
+    rewriteModels.find((model) => model.id === chosenRewriteModelId)
+    ?? (withReferences
       ? (preferredRewriteDefault?.supportsImages ? preferredRewriteDefault : rewriteModels.find((model) => model.supportsImages))
       : preferredRewriteDefault)
     ?? preferredRewriteDefault
     ?? rewriteModels[0];
+  const rewriteModel = selectRewriteModel(hasReferences);
 
   const [menu, setMenu] = useState<"rewrite-model" | "aspect" | { kind: "tile"; itemId: string; anchor: HTMLElement } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -1298,24 +1329,69 @@ export function ComposerModeView({
     generationControllers.current.clear();
   }, []);
 
-  const addReferences = (target: MediaKind, files: File[]) => {
+  const pendingReferenceReads = useRef<Record<MediaKind, Set<Promise<void>>>>({
+    image: new Set(),
+    video: new Set(),
+  });
+  const waitForPendingReferences = async (target: MediaKind) => {
+    while (pendingReferenceReads.current[target].size > 0) {
+      await Promise.allSettled([...pendingReferenceReads.current[target]]);
+    }
+  };
+
+  const addReferences = (target: MediaKind, files: File[]): Promise<void> => {
+    if (files.length === 0) return Promise.resolve();
     const limits = REFERENCE_LIMITS[target];
-    const current = latestDrafts.current[target].references;
-    const images = files.map(normalizeReferenceFile).filter((file): file is File => file !== null);
-    const accepted = images.slice(0, Math.max(0, limits.max - current.length));
-    const notice: ChatMessageKey | null = images.length < files.length ? "composerMode.unsupportedFile"
-      : accepted.length < images.length ? "composerMode.tooManyReferences" : null;
-    const added = accepted.map((file) => {
-      const url = URL.createObjectURL(file);
-      objectUrls.current.add(url);
-      return { id: localId(), file, url };
-    });
-    const references = [...current, ...added];
-    latestDrafts.current = {
-      ...latestDrafts.current,
-      [target]: { ...latestDrafts.current[target], references, notice },
-    };
-    updateDraft(target, { references, notice });
+    const candidates: Array<{ file: File; type: "image/png" | "image/jpeg" }> = [];
+    let hadUnsupported = false;
+    for (const file of files) {
+      const inferred = inferReferenceType(file);
+      if (!inferred) {
+        hadUnsupported = true;
+        continue;
+      }
+      candidates.push({ file, type: inferred });
+    }
+    const currentRoom = Math.max(0, limits.max - latestDrafts.current[target].references.length);
+    const toRead = candidates.slice(0, currentRoom);
+    let hadTooMany = toRead.length < candidates.length;
+
+    const task = (async () => {
+      const results = await Promise.all(toRead.map(({ file, type }) => snapshotReferenceFile(file, type)));
+      if (!mounted.current) return;
+      let hadUnreadable = false;
+      let hadTooLarge = false;
+      const readyFiles: File[] = [];
+      for (const result of results) {
+        if (result.ok) readyFiles.push(result.file);
+        else if (result.reason === "tooLarge") hadTooLarge = true;
+        else hadUnreadable = true;
+      }
+      const current = latestDrafts.current[target].references;
+      const accepted = readyFiles.slice(0, Math.max(0, limits.max - current.length));
+      if (accepted.length < readyFiles.length) hadTooMany = true;
+      const notice: ChatMessageKey | null = hadUnreadable ? "composerMode.unreadableFile"
+        : hadTooLarge ? "composerMode.referenceTooLarge"
+        : hadUnsupported ? "composerMode.unsupportedFile"
+        : hadTooMany ? "composerMode.tooManyReferences"
+        : null;
+      const added = accepted.map((file) => {
+        const url = URL.createObjectURL(file);
+        objectUrls.current.add(url);
+        return { id: localId(), file, url };
+      });
+      const references = [...current, ...added];
+      latestDrafts.current = {
+        ...latestDrafts.current,
+        [target]: { ...latestDrafts.current[target], references, notice },
+      };
+      updateDraft(target, { references, notice });
+    })();
+
+    const bucket = pendingReferenceReads.current[target];
+    bucket.add(task);
+    void task.finally(() => { bucket.delete(task); });
+    return task;
   };
 
   const removeReference = (id: string) => {
@@ -1351,10 +1427,15 @@ export function ComposerModeView({
     setRewriteError(null);
     setMenu(null);
     try {
-      const references = drafts[target].references.map((reference) => reference.file);
+      await waitForPendingReferences(target);
+      if (controller.signal.aborted) return;
+      const latest = latestDrafts.current[target];
+      const references = latest.references.map((reference) => reference.file);
+      const selectedModel = selectRewriteModel(references.length > 0);
+      if (!selectedModel) return;
       const result = await onRewritePrompt(
         {
-          kind: target, prompt: original, modelId: rewriteModel.id, aspectRatio: drafts[target].aspectRatio,
+          kind: target, prompt: original, modelId: selectedModel.id, aspectRatio: latest.aspectRatio,
           referenceCount: references.length, references,
         },
         { signal: controller.signal, onText: (text) => { if (!controller.signal.aborted) updateDraft(target, { prompt: text }); } },
@@ -1383,10 +1464,17 @@ export function ComposerModeView({
 
   const generate = async () => {
     if (generateBlocker || !onGenerate) return;
+    const target = kind;
+    await waitForPendingReferences(target);
+    if (!mounted.current) return;
+    const latest = latestDrafts.current[target];
+    const prompt = latest.prompt.trim();
+    const references = latest.references.map((reference) => reference.file);
+    if (!prompt || references.length < REFERENCE_LIMITS[target].min) return;
     const request: MediaGenerationRequest = {
-      kind, prompt: draft.prompt.trim(), aspectRatio: draft.aspectRatio, references: draft.references.map((reference) => reference.file),
+      kind: target, prompt, aspectRatio: latest.aspectRatio, references,
     };
-    updateDraft(kind, { beforeRewrite: null });
+    updateDraft(target, { beforeRewrite: null });
     if (hostManagesPending) {
       try {
         await onGenerate(request);
@@ -1400,7 +1488,7 @@ export function ComposerModeView({
     const id = localId();
     const controller = new AbortController();
     generationControllers.current.set(id, controller);
-    setSessionItems((current) => [{ id, kind, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
+    setSessionItems((current) => [{ id, kind: target, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
     try {
       const result = await onGenerate(request, {
         signal: controller.signal,

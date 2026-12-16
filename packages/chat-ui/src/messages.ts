@@ -137,6 +137,8 @@ const messages = {
   "composerMode.removeReference": { en: "Remove reference {index}", ja: "参考画像 {index} を削除" },
   "composerMode.addMore": { en: "Add another reference", ja: "参考画像をさらに追加" },
   "composerMode.unsupportedFile": { en: "Use PNG or JPEG images.", ja: "PNG または JPEG 画像を使用してください。" },
+  "composerMode.unreadableFile": { en: "Couldn’t read that image. Please select it again.", ja: "画像を読み込めませんでした。もう一度選択してください。" },
+  "composerMode.referenceTooLarge": { en: "Reference images must be 20 MB or smaller.", ja: "参考画像は20MB以下にしてください。" },
   "composerMode.tooManyReferences": { en: "Up to {count} reference images.", ja: "参考画像は最大{count}枚です。" },
   "composerMode.prompt": { en: "Prompt", ja: "プロンプト" },
   "composerMode.imagePlaceholder": { en: "Describe the image, e.g. “a lighthouse on a sea cliff at golden hour, shot on 35mm film”", ja: "画像を説明してください。例：「夕暮れの海辺の崖に立つ灯台、35mmフィルムで撮影」" },

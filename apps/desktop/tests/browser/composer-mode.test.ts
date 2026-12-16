@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser } from "playwright";
@@ -742,6 +745,139 @@ test("Delete all button hides when empty, confirms before clearing history, and 
     assert.equal(await page.locator('.cm-tile[data-status="ready"]').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
+    await page.close();
+  }
+});
+
+test("Fullscreen Composer video preserves aspect ratio with object-fit: contain instead of cropping (ASTAI-69)", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    await page.evaluate(() => {
+      // Minimal valid MP4 header is unnecessary for CSS fullscreen styling checks; a ready video tile mounts <video>.
+      (window as any).__composerTest.setHistory([
+        {
+          id: "vid-fullscreen-1",
+          kind: "video",
+          prompt: "Portrait clip in widescreen viewport",
+          aspectRatio: "9:16",
+          status: "ready",
+          url: "data:video/mp4;base64,",
+          createdAt: Date.now(),
+        },
+      ]);
+    });
+
+    const video = page.locator(".cm-tile-media video").first();
+    await video.waitFor();
+
+    // Inline tile keeps object-fit: cover.
+    assert.equal(await video.evaluate((el) => getComputedStyle(el).objectFit), "cover");
+
+    // Click the play overlay (provides user activation), then enter fullscreen on the <video>.
+    await page.getByRole("button", { name: "Play video", exact: true }).click();
+    const entered = await video.evaluate(async (el) => {
+      await el.requestFullscreen();
+      return {
+        isFullscreen: document.fullscreenElement === el,
+        objectFit: getComputedStyle(el).objectFit,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+      };
+    });
+    assert.equal(entered.isFullscreen, true, "video should enter fullscreen");
+    assert.equal(entered.objectFit, "contain", "fullscreen video must preserve aspect ratio instead of cropping");
+    assert.equal(entered.backgroundColor, "rgb(0, 0, 0)", "fullscreen video should letterbox against black");
+
+    // Exiting fullscreen restores inline object-fit: cover.
+    const exited = await video.evaluate(async (el) => {
+      await document.exitFullscreen();
+      return {
+        isFullscreen: document.fullscreenElement === el,
+        objectFit: getComputedStyle(el).objectFit,
+      };
+    });
+    assert.equal(exited.isFullscreen, false);
+    assert.equal(exited.objectFit, "cover");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("Attached Composer reference survives source file deletion/mutation without NotReadableError on Rewrite and Generate (ASTAI-70)", async () => {
+  const { page, errors } = await openHarnessPage();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "axiom-composer-ref-"));
+  const tempFile = path.join(tempDir, "ephemeral-ref.png");
+  fs.writeFileSync(tempFile, TINY_PNG);
+
+  try {
+    // Attach a real disk-backed file via the file picker input.
+    await page.locator('input[type="file"]').setInputFiles(tempFile);
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+
+    // Delete the underlying file on disk to invalidate any lazy OS File handle (reproduces NotReadableError).
+    fs.unlinkSync(tempFile);
+
+    // Rewrite must still read the exact snapshotted bytes without NotReadableError.
+    await page.getByLabel("Prompt").fill("turn this into a painted scene");
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.getByText("Enhancing…", { exact: true }).waitFor();
+
+    const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
+    assert.equal(rewrites.length, 1);
+    assert.deepEqual(rewrites[0].referenceNames, ["ephemeral-ref.png"]);
+    assert.deepEqual(rewrites[0].referenceTypes, ["image/png"]);
+    assert.deepEqual(rewrites[0].referenceByteLengths, [TINY_PNG.length]);
+
+    await page.evaluate(() => (window as any).__composerTest.finishRewrite("A rich painted scene referencing <image1>."));
+    assert.equal(await page.getByText(/Couldn’t rewrite the prompt/).count(), 0);
+
+    // Generate must also read the snapshotted bytes cleanly after the source file is gone.
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.generateRefByteLengths().length === 1);
+    assert.deepEqual(
+      await page.evaluate(() => (window as any).__composerTest.generateRefByteLengths()),
+      [[TINY_PNG.length]],
+    );
+
+    // Unreadable file at attach time is rejected immediately with a clear notice instead of breaking later.
+    await page.evaluate(() => {
+      const dropzone = document.querySelector(".cm-references")!;
+      const broken = new File([new Uint8Array([1, 2, 3])], "revoked.png", { type: "image/png" });
+      Object.defineProperty(broken, "arrayBuffer", {
+        value: () => Promise.reject(new DOMException(
+          "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+          "NotReadableError",
+        )),
+      });
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { types: ["Files"], files: [broken] },
+      });
+      dropzone.dispatchEvent(event);
+    });
+    await page.getByText("Couldn’t read that image. Please select it again.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("img", { name: "Reference 2" }).count(), 0);
+
+    // Oversized (>20 MB) file is rejected at attach time without reading it into memory.
+    await page.evaluate(() => {
+      const dropzone = document.querySelector(".cm-references")!;
+      const huge = new File([new Uint8Array([1])], "huge.png", { type: "image/png" });
+      Object.defineProperty(huge, "size", { value: 25 * 1024 * 1024 });
+      Object.defineProperty(huge, "arrayBuffer", {
+        value: () => { throw new Error("should not read oversized file into memory"); },
+      });
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { types: ["Files"], files: [huge] },
+      });
+      dropzone.dispatchEvent(event);
+    });
+    await page.getByText("Reference images must be 20 MB or smaller.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("img", { name: "Reference 2" }).count(), 0);
+
+    assert.deepEqual(errors, []);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
     await page.close();
   }
 });
