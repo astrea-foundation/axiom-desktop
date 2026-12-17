@@ -21,7 +21,8 @@ checkout launcher; it is a development convenience, not a release package.
 CLI alternatives are in [the CLI guide](cli.md).
 
 On macOS, `pnpm desktop` uses the AstreaAI image runtime from the signed
-`/Applications/Axiom.app` when the debug sidecar has no adjacent runtime bundle.
+`/Applications/Astrea.app` (or the previous `/Applications/Axiom.app`)
+when the debug sidecar has no adjacent runtime bundle.
 Install the signed Desktop app once to supply that runtime for new checkouts.
 The debug sidecar checks the app's Astrea Labs Developer ID signature before
 loading its verifier and public configuration. Worker attestation and account
@@ -46,7 +47,7 @@ keep private previews outside the public update feed. Qualify the Windows change
 locally before preparing its actual public version, promotion and signed release;
 see [release previews](releasing.md#development-previews).
 
-Electron main launches `axiomcli acp --frontend desktop-chat`. Packaged builds
+Electron main launches `astrea acp --frontend desktop-chat`. Packaged builds
 resolve a fixed binary under `resources/bin`; `AXIOMCLI_SIDECAR` overrides that
 path only in development. Production service origins are pinned. Development
 accepts a matching production pair, matching staging pair, or a loopback pair;
@@ -86,7 +87,7 @@ pnpm --filter axiom-desktop test:browser
 ```
 
 `pnpm test:rust` runs workspace tests and the pinned ACP SDK's deep-chain stack
-regression. ACP client tests need the debug AxiomCLI binary built first. Protocol
+regression. ACP client tests need the debug Astrea CLI binary built first. Protocol
 generation must leave the committed schema and TypeScript DTOs unchanged unless
 an intentional contract change is part of the patch.
 Browser checks give each test file its own Vite dependency cache directory under

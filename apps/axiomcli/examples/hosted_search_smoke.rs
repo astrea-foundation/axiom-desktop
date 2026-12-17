@@ -14,7 +14,7 @@ async fn main() -> anyhow::Result<()> {
     let auth = AuthManager::new(&origin, Duration::from_secs(20))?;
     anyhow::ensure!(
         matches!(auth.validate().await, ValidationStatus::Valid(_)),
-        "Sign in to this Axiom environment first"
+        "Sign in to this Astrea environment first"
     );
     let search = HostedSearchClient::new(auth)?;
     let report = search

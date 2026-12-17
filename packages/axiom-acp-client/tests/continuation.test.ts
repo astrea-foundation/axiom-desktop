@@ -50,7 +50,7 @@ test("older sidecars cannot turn Retry into a visible prompt", async t => {
   const client = fixture(t);
   Object.assign(client, { supportsSessionContinuation: false });
   const request = t.mock.method(client.process, "request", async () => {});
-  await assert.rejects(client.continueSession("thread"), /Restart Axiom/);
+  await assert.rejects(client.continueSession("thread"), /Restart Astrea/);
   assert.equal(request.mock.callCount(), 0);
 });
 

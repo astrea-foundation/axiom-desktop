@@ -2,13 +2,13 @@
 
 Production installers include the frozen AstreaAI verifier and public account
 configuration. Desktop and CLI discover it from their installation resources
-when signed in to `https://api.axiom.stream`; customers do not install Python or
+when signed in to `https://api.ai.astrea.systems`; customers do not install Python or
 provide an environment file. Each platform bundles its native verifier. macOS
 ships separate signed ARM64 and x64 runtimes; Windows ARM64 uses the signed x64
 verifier. Packaging validates the complete runtime inventory, executable digest
 and platform signatures before including it. The native client still verifies
 fresh CPU, GPU, workload, key and response evidence before accepting inference.
-On Windows, AxiomCLI supplies the Windows installation directory as `SystemRoot`
+On Windows, Astrea CLI supplies the Windows installation directory as `SystemRoot`
 so the isolated verifier can resolve NVIDIA’s attestation service.
 
 The 0.1.21 installer configuration pins policy sequence 22 as its minimum.
@@ -40,7 +40,7 @@ profile. Inference connects directly to the independently verified confidential
 worker; the account service never receives conversation plaintext or the
 operator issuer key.
 
-The account-authorized production mode uses `https://api.axiom.stream` and
+The account-authorized production mode uses `https://api.ai.astrea.systems` and
 service-issued grants. Its public installed `account` configuration binds the exact
 account API origin, issuer public key, immutable chat/image prices and a native
 spending ceiling. `issuer_key_file` must be empty in this mode. The client obtains
@@ -58,7 +58,7 @@ verification remain required.
 
 The approved guest loads `munekazu/Huihui-Qwen3.8-27B-abliterated-FP8`, pinned by
 the signed model inventory. Its exact native model ID adds the Qwen3.8
-Uncensored identity line to Axiom's uncensored system prompt, including after a
+Uncensored identity line to Astrea's uncensored system prompt, including after a
 model switch. The compact
 model label retains “Uncensored” so the checkpoint is identifiable in the composer.
 
@@ -176,7 +176,7 @@ signed-OS interactive flows; retain the
 
 ## Install and launch
 
-Production customers install [Desktop or AxiomCLI 0.1.18](https://axiom.stream/downloads)
+Production customers install [Desktop or Astrea CLI](installing-desktop.md)
 and sign in to their normal production account. The signed package supplies the
 verifier and public trust configuration automatically. Select **Qwen3.8
 Uncensored** under **AstreaAI**. The source/operator commands below are for an

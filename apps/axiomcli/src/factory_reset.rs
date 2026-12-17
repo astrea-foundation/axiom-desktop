@@ -29,7 +29,7 @@ pub enum Profile {
 
 #[derive(Debug, clap::Args)]
 pub struct Arguments {
-    /// Permanently erase all local Axiom accounts, settings and saved credentials.
+    /// Permanently erase all local Astrea accounts, settings and saved credentials.
     #[arg(long)]
     pub confirm: bool,
     #[arg(long, value_enum, default_value_t = Profile::System, hide = true)]
@@ -58,7 +58,7 @@ fn open_lease(paths: &AxiomPaths) -> anyhow::Result<File> {
     if let Ok(metadata) = fs::symlink_metadata(&path) {
         ensure!(
             metadata.is_file() && !metadata.is_symlink(),
-            "Invalid Axiom reset lock"
+            "Invalid Astrea reset lock"
         );
     }
     Ok(OpenOptions::new()
@@ -178,7 +178,7 @@ impl ResetPlan {
             ensure!(
                 valid_user_data.contains(path)
                     && (directories.contains(path) || marked.contains_key(path)),
-                "The Desktop data path is not a standard Axiom profile; no data was deleted."
+                "The Desktop data path is not a standard Astrea profile; no data was deleted."
             );
         }
         if profile == Profile::System {
@@ -317,13 +317,13 @@ fn erase_matching_credentials(
             .map(|(key, value)| (*key, value.as_str()))
             .collect();
         for entry in search(&spec).context(
-            "Could not find Axiom credentials. Unlock your system credential store and retry.",
+            "Could not find Astrea credentials. Unlock your system credential store and retry.",
         )? {
             if include(service, &entry)? {
                 match entry.delete_credential() {
                     Ok(()) | Err(keyring_core::Error::NoEntry) => {}
                     Err(_) => anyhow::bail!(
-                        "Could not remove all Axiom credentials. Unlock your system credential store and retry."
+                        "Could not remove all Astrea credentials. Unlock your system credential store and retry."
                     ),
                 }
             }
@@ -460,7 +460,7 @@ fn credential_scopes(plan: &ResetPlan) -> anyhow::Result<(BTreeSet<String>, BTre
 pub fn command(arguments: &Arguments) -> anyhow::Result<()> {
     ensure!(
         arguments.confirm,
-        "Refusing factory reset without --confirm. This permanently deletes all local Axiom chats, credentials and settings."
+        "Refusing factory reset without --confirm. This permanently deletes all local Astrea chats, credentials and settings."
     );
     // Validate relaunch before changing anything. Only Desktop's trusted main
     // process supplies these arguments; renderer input never selects a path.
@@ -495,10 +495,10 @@ pub fn command(arguments: &Arguments) -> anyhow::Result<()> {
         }
         restart
             .spawn()
-            .context("Could not reopen Axiom. Start it manually.")?;
+            .context("Could not reopen Astrea. Start it manually.")?;
     }
     result?;
-    println!("Factory reset complete. All local Axiom data and saved credentials were deleted.");
+    println!("Factory reset complete. All local Astrea data and saved credentials were deleted.");
     Ok(())
 }
 

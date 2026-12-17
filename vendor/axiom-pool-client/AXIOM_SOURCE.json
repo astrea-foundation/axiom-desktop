@@ -13,6 +13,6 @@
     "examples/smoke.rs": "26e998768dfd544a6ae8353485e9843cc3f6a0847d8f3afcbfc205491a093fdd",
     "src/attestation.rs": "0a287524c878503e34705d4c095c6d82a009459dc4b822f0f22df04b4fd54337",
     "src/direct.rs": "2dc78dd18cadd70faf5c7a8191e00565d99d6637407a8fa561605ef32eddc876",
-    "src/lib.rs": "5ac85bb223702f090071aaa086aaaffb68787cd09ae908f92a7f68d48b4eeb6f"
+    "src/lib.rs": "ef3790b251f228b7a3664a547ce6450f78c56de007bba4cd86a307a10b23ae90"
   }
 }

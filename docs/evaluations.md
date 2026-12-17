@@ -48,7 +48,7 @@ or attestation availability. Linux process fixtures require Bubblewrap.
 
 ## Live provider lane
 
-Choose an Axiom relay and a model whose registered E2EE protocol is supported:
+Choose an Astrea relay and a model whose registered E2EE protocol is supported:
 
 ```sh
 AXIOM_LIVE_BASE_URL=https://your-axiom-relay.example \

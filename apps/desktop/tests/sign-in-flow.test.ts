@@ -14,7 +14,7 @@ test("account presentation distinguishes startup, sign-in, revocation, and outag
     }),
     {
       kind: "expired",
-      title: "Reconnect your Axiom account",
+      title: "Reconnect your Astrea account",
       detail: "This session was revoked.",
     },
   );
@@ -36,7 +36,7 @@ test("a signed-in sidebar shows the display name or a generic account label", ()
     revision: 1,
     state: "valid",
     account,
-  }), { kind: "valid", title: "Axiom account", detail: "" });
+  }), { kind: "valid", title: "Astrea account", detail: "" });
 });
 
 test("native preparation shows the actual operation without an outage or sign-in prompt", () => {
@@ -94,7 +94,7 @@ test("other sign-in failures retain their reason without assuming invalid TLS or
     "authorization expired",
     "could not start login: operation timed out",
     "could not start login: invalid peer certificate: UnknownIssuer",
-    "Axiom rejected the login request with HTTP 503 Service Unavailable",
+    "Astrea rejected the login request with HTTP 503 Service Unavailable",
     "could not complete login: received corrupt message of type InvalidContentType",
     "could not start login: invalid HTTP Content-Type",
   ]) {

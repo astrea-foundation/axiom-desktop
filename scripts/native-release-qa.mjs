@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const service = 'stream.axiom.axiomcli';
-const apiOrigin = 'https://api.axiom.stream';
+const apiOrigin = 'https://api.ai.astrea.systems';
 
 // Mirrors DeploymentScope::Isolated for the two XDG roots used by the
 // installed-image acceptance runner. macOS paths are encoded as UTF-8.

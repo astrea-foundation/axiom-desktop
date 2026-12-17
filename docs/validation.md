@@ -1,5 +1,12 @@
 # Release acceptance
 
+Before publishing the [Bridge and Astrea updates](updates.md#bridge-upgrades),
+record signed Axiom → Bridge → Astrea upgrades on each supported platform.
+Include a standard-user macOS install, Windows namespaced legacy uninstaller,
+managed and portable AppImages, both login startup orders and the two live
+release channels. Keep the measured `worker.axiom.stream:8443` endpoint in
+the Direct bundle until ASTAI-8 supplies and verifies its replacement.
+
 The 0.1.21 installed-image proof explicitly selected AstreaAI/Qwen and did not
 establish the normal fresh-profile default or NEAR catalog availability. During
 production catalog discovery failures, NEAR offerings can disappear and the
@@ -68,7 +75,7 @@ The workspace locks `url` to 2.5.9 to pick up the patched origin handling.
 The workspace locks the 5.x line of `curve25519-dalek` to 5.1.0 for
 [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
 The legacy 4.1.3 dependency remains in Ed25519, X25519 and HPKE. Its affected
-AVX-512 backend requires a nightly compiler. Axiom's stable CI and release
+AVX-512 backend requires a nightly compiler. Astrea's stable CI and release
 toolchains use the upstream workaround, and the audit bans the affected 5.x
 range. Remove the advisory exception when the legacy dependencies migrate.
 
@@ -79,7 +86,7 @@ Chrono 0.4.45 also has an
 [informational unmaintained advisory](https://github.com/RustSec/advisory-db/blob/main/crates/chrono/RUSTSEC-2026-0543.md),
 following its maintainer's [maintenance announcement](https://github.com/chronotope/chrono/issues/1768).
 The current DCAP verifier, MCP/OAuth dependencies, SQL storage and ACP schemas
-still require Chrono alongside Axiom's timestamps. A scoped exception records
+still require Chrono alongside Astrea's timestamps. A scoped exception records
 only that maintenance advisory; timestamp parsing, expiry, fresh attestation and
 authenticated completion checks remain required. Remove it when direct and
 transitive users migrate to maintained datetime implementations. This exception
@@ -501,7 +508,7 @@ credential in `AXIOM_API_KEY`; it never opens the OS credential store, refreshes
 Desktop sign-in, or opens conversation storage. Real provider usage is charged.
 
 Run `cargo run -p axiom-secure-client --example model_canary` with the credential
-already configured. `AXIOM_RELAY_URL` defaults to `https://api.axiom.stream`.
+already configured. `AXIOM_RELAY_URL` defaults to `https://api.ai.astrea.systems`.
 `AXIOM_CANARY_LIST_ONLY=1` lists the catalog without inference;
 `AXIOM_CANARY_MODEL` or `AXIOM_CANARY_PROVIDER` selects a subset. Installed
 AstreaAI configuration must retain its original public trust pins and frozen

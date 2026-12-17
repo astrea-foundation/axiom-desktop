@@ -1,7 +1,7 @@
 # ACP and the Axiom extension
 
 This is the current compatibility, extension and frontend-parity reference.
-AxiomCLI targets **ACP protocol v1**, using the pinned `agent-client-protocol`
+Astrea CLI targets **ACP protocol v1**, using the pinned `agent-client-protocol`
 **2.0.0** runtime and its **1.5.0** schema. The local vendor patch fixes deep-handler
 stack growth; these version numbers are independent of Axiom extension **0.2**.
 No claim about the latest upstream release is needed to implement this contract.
@@ -37,7 +37,7 @@ Prompt images are supported and advertised. Image inputs require a model/protoco
 with encrypted image support. File inputs use direct file metadata and original
 bytes rather than extracted content. Audio, binary
 embedded documents, client-owned terminals/filesystems and per-session MCP
-injection are not advertised. Tools execute behind AxiomCLI policy. Unknown
+injection are not advertised. Tools execute behind Astrea CLI policy. Unknown
 standard methods receive normal JSON-RPC method errors.
 
 ACP clients invoke deliberately selected slash commands through
@@ -80,7 +80,7 @@ the same normalization/archive acknowledgement without creating a destination.
 Both client and native gate this action on version 2. Older sidecars retain normal
 get/put/remove behavior and cannot acknowledge legacy source cleanup.
 
-Clients advertise `clientCapabilities._meta.axiom`. AxiomCLI advertises its
+Clients advertise `clientCapabilities._meta.axiom`. Astrea CLI advertises its
 extension at initialization but sends custom notifications and accepts custom
 calls only after compatible negotiation. `protocolVersion` shares a leading-number
 family; each named feature negotiates its own version. Missing/zero versions
@@ -494,7 +494,7 @@ renewals with the owned subscription UUID. Both the SDK and native sidecar
 gate these actions on version 9. Version 7 and 8 billing actions stay available.
 
 Billing status can include shared `trial_capacity` metadata. Trial admission
-errors are typed `TRIAL_CAPACITY` with a retry timestamp; AxiomCLI reports them
+errors are typed `TRIAL_CAPACITY` with a retry timestamp; Astrea CLI reports them
 without an internal error prefix and formats the retry time in the local time zone.
 Clients show the capacity message and retry time, and Desktop offers an upgrade
 action that opens Balance. Existing work finishes normally and paid funding stays

@@ -1,6 +1,6 @@
 # Encrypted local storage
 
-Desktop and AxiomCLI keep each account/frontend's chat store on the device.
+Desktop and Astrea CLI keep each account/frontend's chat store on the device.
 `state.sqlite3` uses SQLCipher. Managed image and document bytes are stored once
 in authenticated encrypted files under `state.sqlite3.assets/`, beside the
 database. The database contains asset metadata, ownership and references, never
@@ -232,7 +232,7 @@ Close Desktop, CLI and local proxy processes before offline maintenance. Back up
 one account/frontend store with:
 
 ```sh
-axiomcli local-data backup --account ACCOUNT_ID --frontend desktop-chat --output chats.axbackup
+astrea local-data backup --account ACCOUNT_ID --frontend desktop-chat --output chats.axbackup
 ```
 
 The archive contains a consistent encrypted database snapshot and encrypted asset
@@ -244,7 +244,7 @@ password manager. The raw storage secret is never exported.
 To restore on another installation, pipe that recovery key through standard input:
 
 ```sh
-axiomcli local-data restore --input chats.axbackup --recovery-key-stdin
+astrea local-data restore --input chats.axbackup --recovery-key-stdin
 ```
 
 The command accepts the recovery key from a pipe, not a command argument or an
@@ -258,7 +258,7 @@ If the encrypted database and assets are already present but their OS credential
 entry was lost, recover only the key:
 
 ```sh
-axiomcli local-data recover-key --input chats.axbackup --recovery-key-stdin
+astrea local-data recover-key --input chats.axbackup --recovery-key-stdin
 ```
 
 The existing database must unlock with the recovered key. A different credential

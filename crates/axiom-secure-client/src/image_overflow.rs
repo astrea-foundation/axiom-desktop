@@ -444,11 +444,11 @@ impl Session {
             return Ok(None);
         };
         image.evidence.provider_claims.push(EvidenceClaim {
-            name: "Axiom gateway source revision".into(),
+            name: "Astrea gateway source revision".into(),
             value: self.proof.source_revision.clone(),
         });
         image.evidence.provider_claims.push(EvidenceClaim {
-            name: "Axiom gateway measured configuration".into(),
+            name: "Astrea gateway measured configuration".into(),
             value: self.proof.config_digest.clone(),
         });
         Ok(Some(image))

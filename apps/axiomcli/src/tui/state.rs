@@ -143,6 +143,7 @@ pub struct TuiOptions {
 }
 
 pub struct TuiLaunch {
+    pub origin_notice: Option<String>,
     pub options: TuiOptions,
     pub store: Option<SessionStore>,
     pub resume: Option<SessionId>,
@@ -376,7 +377,7 @@ impl TuiState {
     pub(super) fn open_login(&mut self, message: Option<String>) {
         self.overlay = Some(Overlay::Auth(AuthOverlay::Menu { message }));
         self.overlay_scroll = 0;
-        self.status = "Sign in to Axiom".into();
+        self.status = "Sign in to Astrea".into();
         self.status_tone = StatusTone::Waiting;
     }
 
@@ -573,6 +574,10 @@ impl TuiState {
                 self.status_tone = StatusTone::Error;
             }
         }
+    }
+
+    pub(super) fn show_origin_notice(&mut self, text: String) {
+        self.push_entry(EntryKind::System, text, false);
     }
 
     pub(super) fn push_entry(&mut self, kind: EntryKind, text: String, collapsed: bool) {

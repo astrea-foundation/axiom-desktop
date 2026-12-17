@@ -1,9 +1,9 @@
-# Axiom native documentation
+# Astrea native documentation
 
-These guides describe Desktop, AxiomCLI and the local proxy. Release acceptance
+These guides describe Desktop, Astrea CLI and the local proxy. Release acceptance
 must be recorded against the actual source revision and signed installers.
 
-## Use Axiom
+## Use Astrea
 
 | Guide | Covers |
 |---|---|

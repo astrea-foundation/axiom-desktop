@@ -100,11 +100,14 @@ test('AppImage install updates in place, registers CLI, and keeps account data',
     const env = { ...process.env, HOME: home, APPIMAGE: source, APPDIR: '' };
     const run = () => spawnSync('/bin/sh', [path.join(desktop, 'scripts/install-appimage.sh')], { env, encoding: 'utf8' });
     assert.equal(run().status, 0);
+    const astreaCli = path.join(home, '.local/bin/astrea');
     const cli = path.join(home, '.local/bin/axiomcli');
-    assert.equal(spawnSync(cli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v1 --axiom-cli --version\n');
+    assert.equal(spawnSync(astreaCli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v1 --astrea-cli --version\n');
+    assert.equal(spawnSync(cli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v1 --astrea-cli --version\n');
     writeFileSync(source, '#!/bin/sh\nprintf "v2 %s\\n" "$*"\n');
     assert.equal(run().status, 0);
-    assert.equal(spawnSync(cli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v2 --axiom-cli --version\n');
+    assert.equal(spawnSync(astreaCli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v2 --astrea-cli --version\n');
+    assert.equal(spawnSync(cli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v2 --astrea-cli --version\n');
     assert.equal(readFileSync(path.join(data, 'state.sqlite3'), 'utf8'), 'preserved');
     assert.equal(readFileSync(path.join(home, '.bashrc'), 'utf8').split('# Axiom CLI PATH').length, 2);
     rmSync(cli);

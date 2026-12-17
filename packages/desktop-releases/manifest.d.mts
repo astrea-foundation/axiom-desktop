@@ -6,6 +6,7 @@ export type CliDownload = Omit<ReleaseDownload, 'product' | 'format'> & { produc
 export type Release = { schemaVersion: 2 | 3; version: string; revision: string; sequence: number; signing: 'signed' | 'unsigned'; downloads: ReleaseDownload[]; cliDownloads: CliDownload[]; signature?: {keyId: string; value: string} };
 export const RELEASE_API: string;
 export const ASTREA_RELEASE_API: string;
+export const LEGACY_RELEASE_API: string;
 export const GITHUB_RELEASES: string;
 export const VERSION_PATTERN: RegExp;
 export const FORMATS: Record<ReleasePlatform, PackageFormat[]>;

@@ -219,7 +219,7 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
 
         {host ? (
           <p className="border-b border-[var(--color-border)] bg-[var(--surface-track)] px-3.5 py-2 text-[11.5px] leading-4 text-[var(--color-text-secondary)]">
-            Tool inputs are shared with this service outside Axiom’s attested environment.
+            Tool inputs are shared with this service outside Astrea’s attested environment.
           </p>
         ) : null}
 

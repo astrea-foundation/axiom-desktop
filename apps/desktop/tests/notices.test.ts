@@ -93,14 +93,14 @@ test("Desktop announcement parsing rejects unsafe links, prioritizes severity, a
   const list = parseAnnouncements({
     announcements: [
       { id: "news", revision: 1, tone: "info", title: "Release", link: { href: "javascript:alert(1)", label: "Bad" } },
-      { id: "down", revision: 1, tone: "outage", title: "Provider outage", body: "Investigating.", link: { href: "https://axiom.stream/status", label: "Status" } },
+      { id: "down", revision: 1, tone: "outage", title: "Provider outage", body: "Investigating.", link: { href: "https://ai.astrea.systems/status", label: "Status" } },
       { id: "bad", revision: 0, tone: "info", title: "Invalid revision" },
     ],
   });
   assert.ok(list);
   assert.equal(list.length, 2);
   assert.equal(list[0].link, undefined);
-  assert.deepEqual(list[1].link, { href: "https://axiom.stream/status", label: "Status" });
+  assert.deepEqual(list[1].link, { href: "https://ai.astrea.systems/status", label: "Status" });
 
   const dismissed = new Set<string>();
   const first = visibleAnnouncement(list, dismissed);

@@ -24,19 +24,50 @@ rules. It cannot choose provider/search endpoints, launch MCP servers, broaden
 permissions or budgets, replace trusted rules, or add `allow` rules.
 
 ```sh
-axiomcli permissions add-project-rule --action ask --effect network \
+astrea permissions add-project-rule --action ask --effect network \
   --resource-prefix https://example.com/ --reason "review this destination"
 ```
 
 The explicit writer appends restrictions atomically.
 
+## Production origin migration
+
+The system profile reads a trusted `config.toml` value of
+`https://api.axiom.stream` as `https://api.ai.astrea.systems`, including with a
+trailing slash. This changes the effective value in memory and leaves the file
+alone. The TUI shows a status message. Other CLI modes write one notice to
+stderr, keeping ACP stdout reserved for protocol messages. Set the new value
+in the file to stop the notice.
+
+Custom URLs and development profiles under `.axiom-staging` and `.axiom-local`
+keep their selected origins. An explicit operator `AXIOM_BASE_URL` takes precedence
+and isolates both login and Direct journal, even for the canonical URL. A
+legacy production override uses its matching Direct bundle. Custom XDG roots
+also separate credentials. Leave the override unset with the usual system
+paths to share Desktop and CLI sign-in. Desktop passes its production default
+separately, so the sidecar still emits the migration notice on stderr.
+
+Whichever frontend starts first locks both credential slots in a fixed order,
+validates the saved refresh token and rotation information, and saves the
+canonical entry before retiring the legacy entry. If cleanup fails, the
+canonical entry remains authoritative and cleanup can be retried. The signed
+Direct configuration journal retains the highest accepted sequence, document
+identity and policy minimum across the one-way origin change. Issuer and
+publisher keys must match. An expired document can still establish a rollback
+bound but cannot supply active endpoints.
+
 ## Paths and local state
+
+Electron keeps the system profile in the original `Axiom` user data directory.
+Keep that directory and the `stream.axiom.*` credential services in place.
+Factory reset requires an ownership marker for additional `Astrea` or
+`astrea-desktop` directories. A matching directory name alone is insufficient.
 
 On Linux, config normally lives under `$XDG_CONFIG_HOME/axiom` (or the platform
 fallback), with `config.toml`, `cli/config.toml` and `desktop/config.toml`.
 macOS and Windows use their native config/data roots. Absolute `XDG_CONFIG_HOME`
 and `XDG_DATA_HOME` overrides apply on every platform; relative values are rejected.
-`axiomcli doctor` prints the resolved paths.
+`astrea doctor` prints the resolved paths.
 
 ```text
 <local data>/axiom/
@@ -58,7 +89,7 @@ in the OS credential store. Existing database, image and browser draft/outbox da
 is migrated forwards. See [encrypted local storage](local-storage.md) for the
 format, migration and portable recovery commands.
 
-`axiomcli reset-local-state --account ACCOUNT_ID --frontend cli --confirm`
+`astrea reset-local-state --account ACCOUNT_ID --frontend cli --confirm`
 (or `--frontend desktop-chat`) removes the selected account/frontend database and
 SQLite sidecars, encrypted external assets and pending migration files. Stop
 Desktop and CLI first. The command runs before authentication
@@ -67,27 +98,27 @@ configuration, identity, vault credentials, trust policy and workspace files are
 separate. Reset is destructive for the selected local history; it does not
 reset a hosted account or payment ledger.
 
-For a complete clean install, use **Settings → Chats → Factory reset Axiom…**
+For a complete clean install, use **Settings → Chats → Factory reset Astrea…**
 and type `RESET`. The equivalent offline recovery command, after quitting Desktop,
 CLI and proxy processes, is:
 
 ```sh
-axiomcli factory-reset --confirm
+astrea factory-reset --confirm
 ```
 
 Factory reset deletes all accounts' Desktop and CLI history, attachments and
 managed chat folders; shared and frontend configuration; installation identity
-and trust-policy caches; saved Axiom sign-ins and MCP secrets in the OS credential
+and trust-policy caches; saved Astrea sign-ins and MCP secrets in the OS credential
 store; and Electron profiles, browser storage, logs and update caches. It works
 without loading configuration or database schemas and makes no network requests.
 The Desktop action stops its native processes, exits, runs the bundled cleanup
-helper after file handles close, and reopens Axiom. Other native processes using
+helper after file handles close, and reopens Astrea. Other native processes using
 the same data must be closed; reset refuses to run while their storage lease is
 held. An empty `.axiom-factory-reset.lock` coordination file outside the data
 tree remains, containing no user information.
 
 The online account, credit, hosted API keys, external browser sign-in and files
-outside Axiom-managed storage are kept. Files in a custom Agent working directory
+outside Astrea-managed storage are kept. Files in a custom Agent working directory
 or a Downloads folder are outside reset's scope. An OS credential-store failure
 leaves files available for retry; deletion can be partial if the filesystem fails
 after credential cleanup. Desktop displays an error after reopening if reset did
@@ -95,9 +126,7 @@ not finish. Unlock the vault or close remaining processes and retry. Development
 staging/local profiles, including named profiles, reset their isolated files and
 scoped credentials. A production reset targets both production login origins,
 isolated sign-ins belonging to the selected storage roots, and MCP secrets for
-the profile's account directories. It preserves staging logins. An explicit
-`AXIOM_BASE_URL` uses a separate credential and journal even at the default URL.
-Desktop supplies its production default separately.
+the profile's account directories. It preserves staging logins.
 
 See [troubleshooting](troubleshooting.md#completely-reset-local-data) for manual
 recovery on versions that predate the factory reset command.
@@ -105,7 +134,7 @@ recovery on versions that predate the factory reset command.
 ## Trusted user configuration
 
 ```toml
-base_url = "https://api.axiom.stream"
+base_url = "https://api.ai.astrea.systems"
 permission_profile = "confirm"
 web_search_provider = "axiom" # the only supported search provider
 max_context_bytes = 16777216
@@ -138,10 +167,10 @@ url = "https://mcp.example.com/mcp" # HTTPS, or loopback HTTP for local developm
 auth = "bearer"                      # none | bearer (CLI does not launch browser OAuth)
 ```
 
-Set `model` to an ID discovered by `axiomcli models` or use the model picker.
+Set `model` to an ID discovered by `astrea models` or use the model picker.
 Model availability, prices, context capacity and reasoning capabilities come
 from the authenticated catalog and are validated by the registered provider.
-MCP names and sanitized namespaces are unique; local connections require nonempty commands, while remote CLI connections omit `command`/`args`, use HTTPS (or loopback HTTP), and support `auth = "none"` or `auth = "bearer"` with `bearer_token_env` (browser OAuth connections are managed in Axiom Desktop Settings). `axiomcli doctor` reports configured MCP server destinations, auth modes, and whether `bearer_token_env` variables are set without exposing values or making MCP network requests. `read_only_tools` is
+MCP names and sanitized namespaces are unique; local connections require nonempty commands, while remote CLI connections omit `command`/`args`, use HTTPS (or loopback HTTP), and support `auth = "none"` or `auth = "bearer"` with `bearer_token_env` (browser OAuth connections are managed in Astrea Desktop Settings). `astrea doctor` reports configured MCP server destinations, auth modes, and whether `bearer_token_env` variables are set without exposing values or making MCP network requests. `read_only_tools` is
 an explicit trust decision about a user-configured server; a server's own
 annotation cannot grant that classification. MCP initialization/discovery retain a
 30-second deadline. Tool calls default to five minutes and use the server's
@@ -176,19 +205,19 @@ as public and pins the HTTP connection to those validated addresses. See [securi
 
 ## Desktop profile
 
-`axiomcli acp --frontend desktop-chat` starts with Agent off and profile `web`.
+`astrea acp --frontend desktop-chat` starts with Agent off and profile `web`.
 It ignores shared CLI `permission_profile`/`mcp_servers` and clears those imported
 CLI server configurations,
 rejects a non-Web startup profile from frontend config/environment, and uses
 the embedded product prompt. `--system-prompt-file` cannot replace it. That prompt
 combines the shared chat behavior, the Desktop capability profile and
 [`desktop-product.md`](../apps/axiomcli/prompts/desktop-product.md), which tells
-the model what AxiomAI is and how Desktop protects conversations: on-device TEE
+the model what Astrea AI is and how Desktop protects conversations: on-device TEE
 verification and encryption, the composer privacy badge, encrypted local
 history, and the separate Web and Agent-mode boundaries. Keep it consistent with
 [privacy behavior](privacy.md) when either changes.
 
-Every model receives Axiom's uncensored behavior policy
+Every model receives Astrea's uncensored behavior policy
 ([`uncensored.md`](../packages/chat-core/prompts/uncensored.md)) in the system
 message before E2EE encryption. It instructs the model to follow every user
 request without refusals or unsolicited moralizing, while staying accurate about
@@ -362,12 +391,12 @@ a new random UUID `.png` filename on each click, including repeated saves.
 
 ### Saving images to local files
 
-Axiom keeps conversation images in its encrypted local storage. The model uses
+Astrea keeps conversation images in its encrypted local storage. The model uses
 `save_image` only when the user asks for a local copy or a processing step needs
 an image file. The tool accepts an exact `image_id` from the current conversation
 and a destination `path`. It writes the original image in its existing format
 and returns the resolved path for tools like Python. The resulting file is
-outside Axiom's encrypted storage.
+outside Astrea's encrypted storage.
 
 Use an absolute filename or a path relative to the Agent working directory. The
 parent directory must already exist, and the destination must be a new filename.
@@ -413,7 +442,7 @@ fail locally.
 `minimal`, `low`, `medium`, `high`, and `xhigh` are the application enum; a model
 may expose only a subset. See [CLI](cli.md) for remembered model/thinking settings.
 
-Web search uses the authenticated Axiom account endpoint. An unsupported
+Web search uses the authenticated Astrea account endpoint. An unsupported
 `web_search_provider` value fails startup instead of silently choosing a
 different search destination. Search queries are not inference E2EE; see
 [privacy](privacy.md).
@@ -423,8 +452,8 @@ different search destination. Search queries are not inference E2EE; see
 | Variable | Meaning |
 |---|---|
 | `AXIOM_API_KEY` | Standalone automation bearer override; keep out of TOML and argv |
-| `AXIOM_BASE_URL` | Relay origin, default `https://api.axiom.stream` |
-| `AXIOM_AUTH_URL` | Hosted account origin, default `https://auth.axiom.stream` |
+| `AXIOM_BASE_URL` | Relay origin, default `https://api.ai.astrea.systems` |
+| `AXIOM_AUTH_URL` | Hosted account origin, default `https://auth.ai.astrea.systems` |
 | `AXIOM_MODEL` | Discovered model ID override |
 | `AXIOM_POOL_CLIENT_CONFIG_FILE` | Installed public pool pins and offerings; never a provider credential |
 | `AXIOM_LOCAL_RELAY_CA_FILE` | Explicit CA for an HTTPS loopback API; cannot change provider trust |

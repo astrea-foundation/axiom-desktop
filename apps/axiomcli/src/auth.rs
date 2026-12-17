@@ -128,7 +128,7 @@ impl VersionedValidationStatus {
             {
                 Self {
                     status: ValidationStatus::Unavailable(
-                        "Axiom authorization changed while local chat storage was being prepared; refresh account status"
+                        "Astrea authorization changed while local chat storage was being prepared; refresh account status"
                             .into(),
                     ),
                     revision: self.revision,
@@ -623,7 +623,7 @@ mod local_development_tests {
     #[test]
     fn local_credential_mode_requires_opt_in_and_both_loopback_origins() {
         let local = Url::parse("https://127.0.0.1:9443").unwrap();
-        let remote = Url::parse("https://api.axiom.stream").unwrap();
+        let remote = Url::parse("https://api.ai.astrea.systems").unwrap();
         assert!(!local_development_credentials(&remote, &remote, None).unwrap());
         assert!(
             local_development_credentials(&local, &local, Some(std::ffi::OsStr::new("1"))).unwrap()
@@ -1308,7 +1308,7 @@ impl AuthManager {
     ) -> Result<AccountAccessTokenLease> {
         if self.credential_source() == CredentialSource::Environment {
             return Err(AxiomError::InvalidTransition(
-                "this operation requires a native Axiom account session; AXIOM_API_KEY is automation-only"
+                "this operation requires a native Astrea account session; AXIOM_API_KEY is automation-only"
                     .into(),
             ));
         }
@@ -1419,7 +1419,7 @@ impl AuthManager {
                 Err(error) => {
                     return VersionedValidationStatus {
                         status: ValidationStatus::Unavailable(format!(
-                            "could not reach Axiom to validate this session: {error}"
+                            "could not reach Astrea to validate this session: {error}"
                         )),
                         revision,
                     };
@@ -1472,7 +1472,7 @@ impl AuthManager {
         if !response.status().is_success() {
             return VersionedValidationStatus {
                 status: ValidationStatus::Unavailable(format!(
-                    "Axiom session validation returned HTTP {}",
+                    "Astrea session validation returned HTTP {}",
                     response.status()
                 )),
                 revision,
@@ -1483,7 +1483,7 @@ impl AuthManager {
             _ => {
                 return VersionedValidationStatus {
                     status: ValidationStatus::Unavailable(
-                        "Axiom returned an invalid session-validation response".into(),
+                        "Astrea returned an invalid session-validation response".into(),
                     ),
                     revision,
                 };
@@ -1492,7 +1492,7 @@ impl AuthManager {
         let Some(account) = value.account else {
             return VersionedValidationStatus {
                 status: ValidationStatus::Unavailable(
-                    "Axiom omitted the account from an authenticated session".into(),
+                    "Astrea omitted the account from an authenticated session".into(),
                 ),
                 revision,
             };
@@ -1527,7 +1527,7 @@ impl AuthManager {
             if state.generation != generation {
                 return VersionedValidationStatus {
                     status: ValidationStatus::Unavailable(
-                        "Axiom account changed while validation was in progress; retry validation"
+                        "Astrea account changed while validation was in progress; retry validation"
                             .into(),
                     ),
                     revision,
@@ -1600,7 +1600,8 @@ impl AuthManager {
         }
         if self.has_credential() {
             return Err(AxiomError::InvalidTransition(
-                "sign out of the current Axiom account before starting another native login".into(),
+                "sign out of the current Astrea account before starting another native login"
+                    .into(),
             ));
         }
         let auth_generation = self.generation();
@@ -1635,17 +1636,16 @@ impl AuthManager {
         })?;
         if !response.status().is_success() {
             return Err(AxiomError::Provider(format!(
-                "Axiom rejected the login request with HTTP {}",
+                "Astrea rejected the login request with HTTP {}",
                 response.status()
             )));
         }
-        let created = response
-            .json::<CreatedAuthorization>()
-            .await
-            .map_err(|_| AxiomError::Protocol("invalid native login response from Axiom".into()))?;
+        let created = response.json::<CreatedAuthorization>().await.map_err(|_| {
+            AxiomError::Protocol("invalid native login response from Astrea".into())
+        })?;
         validate_created_authorization(&created, &self.auth_base_url, &callback_uri)?;
         let authorization_url = Url::parse(&created.authorization_url)
-            .map_err(|_| AxiomError::Protocol("invalid authorization URL from Axiom".into()))?;
+            .map_err(|_| AxiomError::Protocol("invalid authorization URL from Astrea".into()))?;
         let browser_opened =
             self.launch_browser && open::that_detached(authorization_url.as_str()).is_ok();
         Ok(NativeLogin {
@@ -1915,7 +1915,7 @@ impl AuthManager {
                 )));
             }
             let error = AxiomError::Provider(format!(
-                "Axiom rejected the one-time login with HTTP {status}"
+                "Astrea rejected the one-time login with HTTP {status}"
             ));
             return Err(
                 if status == StatusCode::REQUEST_TIMEOUT
@@ -1965,7 +1965,7 @@ impl AuthManager {
                 .send()
                 .await;
             return Err(AxiomError::InvalidTransition(
-                "Axiom authorization changed while browser sign-in was pending; start sign-in again"
+                "Astrea authorization changed while browser sign-in was pending; start sign-in again"
                     .into(),
             ));
         }
@@ -2041,7 +2041,7 @@ impl AuthManager {
                 )
                 .await;
             return Err(AxiomError::Protocol(
-                "Axiom changed accounts during native-session rotation".into(),
+                "Astrea changed accounts during native-session rotation".into(),
             ));
         }
         // This exact value was read with the same lock held continuously
@@ -2270,7 +2270,7 @@ impl AuthManager {
         if !response.status().is_success() {
             let status = response.status();
             return Err(AccessTokenFailure::other(AxiomError::Provider(format!(
-                "Axiom session refresh returned HTTP {status}; your saved session was kept for retry"
+                "Astrea session refresh returned HTTP {status}; your saved session was kept for retry"
             ))));
         }
         let response = response.json::<RefreshResponse>().await.map_err(|_| {
@@ -2656,7 +2656,7 @@ impl NativeLogin {
             Ok(())
         } else {
             Err(AxiomError::Provider(format!(
-                "Axiom rejected login cancellation with HTTP {}",
+                "Astrea rejected login cancellation with HTTP {}",
                 response.status()
             )))
         }
@@ -2784,14 +2784,14 @@ async fn write_loopback_response(
     let (title, message, instruction) = if status.is_success() {
         (
             "Back to your space.",
-            "Axiom received your approval. Return to the application to finish connecting.",
+            "Astrea received your approval. Return to the application to finish connecting.",
             "You can close this browser tab.",
         )
     } else {
         (
             "That didn’t connect.",
-            "This Axiom callback was rejected.",
-            "Return to Axiom and start a new sign-in.",
+            "This Astrea callback was rejected.",
+            "Return to Astrea and start a new sign-in.",
         )
     };
     // Static brand template; no credential, callback query, or user input is rendered.
@@ -2816,10 +2816,19 @@ async fn write_loopback_response(
     Ok(())
 }
 
+pub(crate) fn default_auth_origin(api_base_url: &Url) -> &'static str {
+    match api_base_url.origin().ascii_serialization().as_str() {
+        "https://api-staging.ai.astrea.systems" => "https://auth-staging.ai.astrea.systems",
+        "https://api.axiom.stream" => "https://auth.axiom.stream",
+        "https://api-staging.axiom.stream" => "https://auth-staging.axiom.stream",
+        _ => "https://auth.ai.astrea.systems",
+    }
+}
+
 fn build_client(api_base_url: &str, timeout: Duration) -> Result<(Client, Url, Url)> {
     let api_base_url = parse_service_url(api_base_url, "API")?;
-    let auth_url =
-        std::env::var("AXIOM_AUTH_URL").unwrap_or_else(|_| "https://auth.axiom.stream".to_owned());
+    let auth_url = std::env::var("AXIOM_AUTH_URL")
+        .unwrap_or_else(|_| default_auth_origin(&api_base_url).to_owned());
     let auth_base_url = parse_service_url(&auth_url, "authentication website")?;
     let effective_timeout = effective_auth_timeout(timeout);
     let mut builder = Client::builder()
@@ -3053,7 +3062,7 @@ fn load_or_create_client_id(path: &Path) -> Result<String> {
         Err(error) => return Err(error),
     }
     let directory = path.parent().ok_or_else(|| {
-        AxiomError::Storage("local Axiom installation identity path is invalid".into())
+        AxiomError::Storage("local Astrea installation identity path is invalid".into())
     })?;
     fs::create_dir_all(directory)?;
     set_directory_permissions(directory)?;
@@ -3113,7 +3122,7 @@ fn read_client_id(path: &Path) -> Result<String> {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     {
         return Err(AxiomError::Storage(format!(
-            "local Axiom installation identity at {} is invalid",
+            "local Astrea installation identity at {} is invalid",
             path.display()
         )));
     }
@@ -3201,7 +3210,7 @@ fn validate_token_shape(value: &str, label: &str) -> Result<()> {
         || !value.bytes().all(|byte| byte.is_ascii_graphic())
     {
         return Err(AxiomError::Protocol(format!(
-            "Axiom returned an invalid {label}"
+            "Astrea returned an invalid {label}"
         )));
     }
     Ok(())
@@ -3217,7 +3226,7 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
         || account.linked_methods.len() > 16
     {
         return Err(AxiomError::Protocol(
-            "Axiom returned an invalid account profile".into(),
+            "Astrea returned an invalid account profile".into(),
         ));
     }
     for value in [
@@ -3229,13 +3238,13 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
     {
         if value.len() > 320 || value.chars().any(char::is_control) {
             return Err(AxiomError::Protocol(
-                "Axiom returned invalid account metadata".into(),
+                "Astrea returned invalid account metadata".into(),
             ));
         }
     }
     if let Some(avatar_url) = &account.avatar_url {
         let url = Url::parse(avatar_url)
-            .map_err(|_| AxiomError::Protocol("Axiom returned an invalid avatar URL".into()))?;
+            .map_err(|_| AxiomError::Protocol("Astrea returned an invalid avatar URL".into()))?;
         let loopback_http = url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
         if avatar_url.len() > 2_048
@@ -3245,7 +3254,7 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
             || url.password().is_some()
         {
             return Err(AxiomError::Protocol(
-                "Axiom returned an untrusted avatar URL".into(),
+                "Astrea returned an untrusted avatar URL".into(),
             ));
         }
     }
@@ -3261,15 +3270,17 @@ fn validate_native_session(session: &NativeSessionStatus) -> Result<()> {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     }) {
         return Err(AxiomError::Protocol(
-            "Axiom returned an invalid session identifier".into(),
+            "Astrea returned an invalid session identifier".into(),
         ));
     }
     let expires_at = DateTime::parse_from_rfc3339(&session.expires_at)
-        .map_err(|_| AxiomError::Protocol("Axiom returned invalid session expiry metadata".into()))?
+        .map_err(|_| {
+            AxiomError::Protocol("Astrea returned invalid session expiry metadata".into())
+        })?
         .with_timezone(&Utc);
     if expires_at <= Utc::now() {
         return Err(AxiomError::Protocol(
-            "Axiom returned an expired native session".into(),
+            "Astrea returned an expired native session".into(),
         ));
     }
     Ok(())
@@ -3282,7 +3293,7 @@ fn validate_bundle(bundle: &SessionBundle) -> Result<()> {
     validate_native_session(&bundle.session)?;
     if bundle.access_expires_at <= Utc::now() {
         return Err(AxiomError::Protocol(
-            "Axiom returned invalid session expiry metadata".into(),
+            "Astrea returned invalid session expiry metadata".into(),
         ));
     }
     Ok(())
@@ -3312,11 +3323,11 @@ fn validate_created_authorization(
             .is_ok_and(|expires_at| expires_at.with_timezone(&Utc) > Utc::now())
     {
         return Err(AxiomError::Protocol(
-            "Axiom returned invalid authorization metadata".into(),
+            "Astrea returned invalid authorization metadata".into(),
         ));
     }
     let url = Url::parse(&created.authorization_url)
-        .map_err(|_| AxiomError::Protocol("Axiom returned an invalid authorization URL".into()))?;
+        .map_err(|_| AxiomError::Protocol("Astrea returned an invalid authorization URL".into()))?;
     if created.authorization_url.len() > 4_096
         || url.origin() != auth_base_url.origin()
         || !url.username().is_empty()
@@ -3328,7 +3339,7 @@ fn validate_created_authorization(
         || !query_value_occurs_once(&url, "state", &created.state)
     {
         return Err(AxiomError::Protocol(
-            "Axiom returned an untrusted authorization URL".into(),
+            "Astrea returned an untrusted authorization URL".into(),
         ));
     }
     Ok(())
@@ -3358,7 +3369,7 @@ fn account_changed() -> AxiomError {
     AxiomError::SecureProvider {
         kind: axiom_inference::ProviderFailureKind::LocalAuthentication,
         code: "ACCOUNT_CHANGED",
-        message: "the native account changed in another Axiom process; refresh account status",
+        message: "the native account changed in another Astrea process; refresh account status",
     }
 }
 
@@ -3366,7 +3377,7 @@ fn authentication_required() -> AxiomError {
     AxiomError::SecureProvider {
         kind: axiom_inference::ProviderFailureKind::LocalAuthentication,
         code: "AUTHENTICATION_REQUIRED",
-        message: "authentication required; sign in to your Axiom account",
+        message: "authentication required; sign in to your Astrea account",
     }
 }
 
@@ -4742,7 +4753,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("sign out of the current Axiom account")
+                .contains("sign out of the current Astrea account")
         );
         assert_eq!(store.loads.load(Ordering::Acquire), 1);
         assert_eq!(store.saves.load(Ordering::Acquire), 0);
@@ -4898,7 +4909,7 @@ mod tests {
 
     #[test]
     fn named_staging_profiles_never_use_the_default_keychain_entry() {
-        let api = Url::parse("https://api-staging.axiom.stream").unwrap();
+        let api = Url::parse("https://api-staging.ai.astrea.systems").unwrap();
         let first = Path::new(
             "/home/test/.axiom-staging/profiles/qa-a/data/axiom/shared/identity/client-id",
         );
@@ -4912,7 +4923,7 @@ mod tests {
         assert_ne!(a, b);
         assert_ne!(a, original);
         assert_ne!(b, original);
-        let production = Url::parse("https://api.axiom.stream").unwrap();
+        let production = Url::parse("https://api.ai.astrea.systems").unwrap();
         assert_ne!(
             credential_scope(&production, first).0,
             credential_scope(&production, default).0
@@ -5603,7 +5614,7 @@ mod tests {
         let (mut socket, _) = listener.accept().await.expect("accept");
         let accepted = handle_loopback_request(
             &mut socket,
-            "https://auth.axiom.stream",
+            "https://auth.ai.astrea.systems",
             &expected_host,
             "authorization-123",
             "expected-state-with-enough-entropy",
@@ -5618,8 +5629,10 @@ mod tests {
         assert!(!response.contains("expected-state-with-enough-entropy"));
         if accepted {
             assert!(response.contains("Back to your space."));
+            assert!(response.contains("Astrea received your approval."));
         } else {
-            assert!(response.contains("This Axiom callback was rejected."));
+            assert!(response.contains("This Astrea callback was rejected."));
+            assert!(response.contains("Return to Astrea and start a new sign-in."));
         }
         accepted
     }
@@ -5629,26 +5642,28 @@ mod tests {
         let valid = concat!(
             "GET /callback?authorization_id=authorization-123&state=expected-state-with-enough-entropy HTTP/1.1\r\n",
             "Host: EXPECTED_HOST\r\n",
-            "Origin: https://auth.axiom.stream\r\n\r\n",
+            "Origin: https://auth.ai.astrea.systems\r\n\r\n",
         );
         assert!(send_loopback_request(valid).await);
         assert!(
-            send_loopback_request(&valid.replace("Origin: https://auth.axiom.stream\r\n", "",))
-                .await,
+            send_loopback_request(
+                &valid.replace("Origin: https://auth.ai.astrea.systems\r\n", "",)
+            )
+            .await,
             "top-level system-browser navigation may omit Origin"
         );
         for invalid in [
             valid.replacen("GET", "POST", 1),
             valid.replace("EXPECTED_HOST", "127.0.0.1:1"),
-            valid.replace("auth.axiom.stream", "evil.example"),
+            valid.replace("auth.ai.astrea.systems", "evil.example"),
             valid.replace("expected-state-with-enough-entropy", "wrong-state"),
             valid.replace(
                 "state=expected-state-with-enough-entropy",
                 "state=expected-state-with-enough-entropy&state=expected-state-with-enough-entropy",
             ),
             valid.replace(
-                "Origin: https://auth.axiom.stream\r\n",
-                "Origin: https://evil.example\r\nOrigin: https://auth.axiom.stream\r\n",
+                "Origin: https://auth.ai.astrea.systems\r\n",
+                "Origin: https://evil.example\r\nOrigin: https://auth.ai.astrea.systems\r\n",
             ),
         ] {
             assert!(!send_loopback_request(&invalid).await);
@@ -5785,15 +5800,16 @@ mod tests {
     fn service_urls_and_automation_keys_are_bounded() {
         assert!(validate_api_key_shape("axm_1234567890123456").is_ok());
         assert!(validate_api_key_shape("not-a-key").is_err());
+        assert!(parse_service_url("https://api.ai.astrea.systems", "API").is_ok());
         assert!(parse_service_url("https://api.axiom.stream", "API").is_ok());
         assert!(parse_service_url("http://127.0.0.1:8000", "API").is_ok());
         assert!(parse_service_url("http://example.com", "API").is_err());
         for unsafe_url in [
-            "https://api.axiom.stream/v1",
-            "https://api.axiom.stream/?query=value",
-            "https://api.axiom.stream/#fragment",
-            "https://user@api.axiom.stream",
-            "https://user:password@api.axiom.stream",
+            "https://api.ai.astrea.systems/v1",
+            "https://api.ai.astrea.systems/?query=value",
+            "https://api.ai.astrea.systems/#fragment",
+            "https://user@api.ai.astrea.systems",
+            "https://user:password@api.ai.astrea.systems",
         ] {
             assert!(parse_service_url(unsafe_url, "API").is_err());
         }
@@ -5822,7 +5838,7 @@ mod tests {
             user_code: "AXIOM-12".into(),
             state: "state-with-enough-entropy-123456789012345".into(),
             authorization_url: concat!(
-                "https://auth.axiom.stream/native/authorize?authorization_id=authorization-123&",
+                "https://auth.ai.astrea.systems/native/authorize?authorization_id=authorization-123&",
                 "state=state-with-enough-entropy-123456789012345"
             )
             .into(),
@@ -5830,7 +5846,7 @@ mod tests {
             expires_at: expiry,
             interval_seconds: 1,
         };
-        let auth_origin = Url::parse("https://auth.axiom.stream").expect("URL");
+        let auth_origin = Url::parse("https://auth.ai.astrea.systems").expect("URL");
         assert!(
             validate_created_authorization(
                 &valid,
@@ -5843,7 +5859,7 @@ mod tests {
         let mut invalid_id = valid.clone();
         invalid_id.id = "../session".into();
         invalid_id.authorization_url = concat!(
-            "https://auth.axiom.stream/native/authorize?authorization_id=../session&",
+            "https://auth.ai.astrea.systems/native/authorize?authorization_id=../session&",
             "state=state-with-enough-entropy-123456789012345"
         )
         .into();
@@ -5858,27 +5874,27 @@ mod tests {
 
         for unsafe_url in [
             concat!(
-                "https://auth.axiom.stream/native/other?authorization_id=authorization-123&",
+                "https://auth.ai.astrea.systems/native/other?authorization_id=authorization-123&",
                 "state=state-with-enough-entropy-123456789012345"
             ),
             concat!(
-                "https://auth.axiom.stream:444/native/authorize?authorization_id=authorization-123&",
+                "https://auth.ai.astrea.systems:444/native/authorize?authorization_id=authorization-123&",
                 "state=state-with-enough-entropy-123456789012345"
             ),
             concat!(
-                "https://user@auth.axiom.stream/native/authorize?authorization_id=authorization-123&",
+                "https://user@auth.ai.astrea.systems/native/authorize?authorization_id=authorization-123&",
                 "state=state-with-enough-entropy-123456789012345"
             ),
             concat!(
-                "https://auth.axiom.stream/native/authorize?authorization_id=authorization-123&",
+                "https://auth.ai.astrea.systems/native/authorize?authorization_id=authorization-123&",
                 "state=state-with-enough-entropy-123456789012345#fragment"
             ),
             concat!(
-                "https://auth.axiom.stream/native/authorize?authorization_id=authorization-123&",
+                "https://auth.ai.astrea.systems/native/authorize?authorization_id=authorization-123&",
                 "state=state-with-enough-entropy-123456789012345&next=https://evil.example"
             ),
             concat!(
-                "https://auth.axiom.stream/native/authorize?authorization_id=authorization-123&",
+                "https://auth.ai.astrea.systems/native/authorize?authorization_id=authorization-123&",
                 "authorization_id=authorization-123&state=state-with-enough-entropy-123456789012345"
             ),
         ] {
@@ -5916,7 +5932,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_default_url_does_not_own_the_shared_profile() {
+    fn explicit_overrides_are_separate_from_both_system_credential_slots() {
         let base = directories::BaseDirs::new().unwrap();
         #[cfg(target_os = "linux")]
         let (config, data) = (
@@ -5929,20 +5945,37 @@ mod tests {
             base.data_local_dir().to_owned(),
         );
         let paths = crate::paths::AxiomPaths::from_roots(config.join("axiom"), data.join("axiom"));
-        let api = Url::parse(&crate::config::Config::default().base_url).unwrap();
-        let shared = DeploymentScope::select(&api, &paths, None, false);
-        let explicit = DeploymentScope::select(&api, &paths, Some(api.as_str()), false);
-        assert_eq!(shared, DeploymentScope::System);
+        let canonical = Url::parse("https://api.ai.astrea.systems").unwrap();
+        let legacy = Url::parse("https://api.axiom.stream").unwrap();
+        let system = DeploymentScope::select(&canonical, &paths, None, false);
+        assert_eq!(system, DeploymentScope::System);
+        let explicit = DeploymentScope::select(&canonical, &paths, Some(canonical.as_str()), false);
         assert!(matches!(explicit, DeploymentScope::Isolated(_)));
         assert_ne!(
-            shared.credential(&api, &paths.identity_path()),
-            explicit.credential(&api, &paths.identity_path())
+            explicit.credential(&canonical, &paths.identity_path()),
+            system.credential(&canonical, &paths.identity_path())
         );
         assert_ne!(
-            shared.journal("direct-config.json".into()),
-            explicit.journal("direct-config.json".into())
+            explicit.journal("direct-config.json".into()),
+            system.journal("direct-config.json".into())
         );
-        assert!(explicit.legacy(&api, &paths.identity_path()).is_none());
+        assert!(
+            explicit
+                .legacy(&canonical, &paths.identity_path())
+                .is_none()
+        );
+        let isolated = DeploymentScope::select(&legacy, &paths, Some(legacy.as_str()), false);
+        assert!(matches!(isolated, DeploymentScope::Isolated(_)));
+        assert_ne!(isolated, explicit);
+        let id = paths.identity_path();
+        assert!(isolated.legacy(&legacy, &id).is_none());
+        let alternate = isolated.credential(&legacy, &id);
+        assert_ne!(alternate, system.credential(&canonical, &id));
+        assert_ne!(alternate, system.legacy(&canonical, &id).unwrap());
+        assert_ne!(
+            isolated.journal("direct-config.json".into()),
+            system.journal("direct-config.json".into())
+        );
     }
 
     #[test]
@@ -6225,6 +6258,195 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn default_auth_origin_pairs_with_astrea_and_legacy_api_origins() {
+        for (api, expected_auth) in [
+            (
+                "https://api.ai.astrea.systems",
+                "https://auth.ai.astrea.systems",
+            ),
+            (
+                "https://api-staging.ai.astrea.systems",
+                "https://auth-staging.ai.astrea.systems",
+            ),
+            ("https://api.axiom.stream", "https://auth.axiom.stream"),
+            (
+                "https://api-staging.axiom.stream",
+                "https://auth-staging.axiom.stream",
+            ),
+        ] {
+            let api_url = Url::parse(api).unwrap();
+            assert_eq!(default_auth_origin(&api_url), expected_auth);
+        }
+    }
+
+    #[tokio::test]
+    async fn m25_desktop_and_cli_share_canonicalized_origin_keychain_direct_config_and_logout_in_both_orders()
+     {
+        use crate::{
+            config::Config,
+            paths::{AxiomPaths, FrontendKind},
+        };
+        use axiom_secure_client::SecureClientConfig;
+
+        for desktop_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = AxiomPaths::from_roots(
+                dir.path().join("config/axiom"),
+                dir.path().join("data/axiom"),
+            );
+            paths.prepare().unwrap();
+            std::fs::write(
+                paths.shared_config_path(),
+                "base_url = \"https://api.axiom.stream\"\n",
+            )
+            .unwrap();
+
+            let order = if desktop_first {
+                [FrontendKind::DesktopChat, FrontendKind::Cli]
+            } else {
+                [FrontendKind::Cli, FrontendKind::DesktopChat]
+            };
+
+            let (base_auth, state, _) = manager().await;
+            let client_id_path = paths.identity_path();
+            let (_, new_lock) = credential_scope(
+                &Url::parse("https://api.ai.astrea.systems").unwrap(),
+                &client_id_path,
+            );
+            let (_, old_lock) = credential_scope(
+                &Url::parse("https://api.axiom.stream").unwrap(),
+                &client_id_path,
+            );
+            let shared_store = Arc::new(MemoryStore {
+                credential: Mutex::new(None),
+                legacy_credential: Some(Mutex::new(Some(
+                    "legacy-origin-refresh-token-with-enough-entropy".into(),
+                ))),
+                client_id_path: client_id_path.clone(),
+                refresh_lock_path: new_lock,
+                legacy_refresh_lock_path: Some(old_lock),
+                loads: AtomicUsize::new(0),
+                saves: AtomicUsize::new(0),
+                deletes: AtomicUsize::new(0),
+                fail_load: AtomicBool::new(false),
+                fail_save: AtomicBool::new(false),
+                fail_delete: AtomicBool::new(false),
+                load_delay_ms: AtomicU64::new(0),
+                save_delay_ms: AtomicU64::new(0),
+                delete_delay_ms: AtomicU64::new(0),
+            });
+            let auth_origin = Url::parse(&state.auth_origin.lock().unwrap()).unwrap();
+            let make_auth = |kind: FrontendKind| {
+                AuthManager::from_parts(
+                    shared_store.clone(),
+                    base_auth.client.clone(),
+                    auth_origin.clone(),
+                    auth_origin.clone(),
+                    AuthState {
+                        automation_key: None,
+                        refresh_token: None,
+                        refresh_token_pending: true,
+                        access_token: None,
+                        account: None,
+                        session: None,
+                        source: CredentialSource::SystemKeyring,
+                        generation: 0,
+                        revision: 0,
+                        unavailable_detail: None,
+                        external_change_pending: false,
+                    },
+                )
+                .with_client_kind(match kind {
+                    FrontendKind::DesktopChat => axiom_secure_client::NativeClientKind::Desktop,
+                    FrontendKind::Cli => axiom_secure_client::NativeClientKind::Cli,
+                })
+            };
+
+            let build_journal = |base_url: &str| {
+                let mut sec_cfg = SecureClientConfig::new(base_url).unwrap();
+                sec_cfg.direct = Some(
+                    serde_json::from_str(include_str!("../../../deploy/astreaai-production.json"))
+                        .unwrap(),
+                );
+                sec_cfg.direct_config_cache_path = Some(paths.direct_config_cache_path());
+                sec_cfg.build_shared_direct_config().unwrap().unwrap()
+            };
+
+            // First frontend loads canonicalized origin, migrates shared Keychain slot, and opens shared direct-config journal.
+            let first_cfg = Config::load_for_with_env(order[0], &paths, |_| None).unwrap();
+            assert_eq!(first_cfg.base_url, "https://api.ai.astrea.systems");
+            assert!(first_cfg.legacy_origin_notice.is_some());
+            assert_eq!(
+                default_auth_origin(&Url::parse(&first_cfg.base_url).unwrap()),
+                "https://auth.ai.astrea.systems"
+            );
+            let first_auth = make_auth(order[0]);
+            assert!(matches!(
+                first_auth.validate().await,
+                ValidationStatus::Valid(_)
+            ));
+            assert!(shared_store.credential.lock().unwrap().is_some());
+            assert!(
+                shared_store
+                    .legacy_credential
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+            let first_journal = build_journal(&first_cfg.base_url);
+            assert_eq!(
+                first_journal.current().unwrap().account.unwrap().origin,
+                "https://api.ai.astrea.systems"
+            );
+
+            // Second frontend sees the same canonicalized origin, shared Keychain slot, and shared direct-config journal.
+            let second_cfg = Config::load_for_with_env(order[1], &paths, |_| None).unwrap();
+            assert_eq!(second_cfg.base_url, "https://api.ai.astrea.systems");
+            assert!(second_cfg.legacy_origin_notice.is_some());
+            let second_auth = make_auth(order[1]);
+            assert!(matches!(
+                second_auth.validate().await,
+                ValidationStatus::Valid(_)
+            ));
+            let second_journal = build_journal(&second_cfg.base_url);
+            assert_eq!(second_journal.sequence(), first_journal.sequence());
+
+            // Logout from second frontend removes shared credential and legacy slot for both frontends.
+            *shared_store
+                .legacy_credential
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap() = Some("stale-legacy-refresh-token-with-enough-entropy".into());
+            second_auth.logout_async().await.unwrap();
+            assert!(shared_store.credential.lock().unwrap().is_none());
+            assert!(
+                shared_store
+                    .legacy_credential
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+            // A fresh relaunch of the first frontend sees no remaining Keychain session,
+            // and an already-running process expires cleanly once its cached access token rejects.
+            assert!(matches!(
+                make_auth(order[0]).validate().await,
+                ValidationStatus::Missing
+            ));
+            state.session_unauthorized.store(true, Ordering::Release);
+            assert!(matches!(
+                first_auth.validate().await,
+                ValidationStatus::Expired
+            ));
+            state.session_unauthorized.store(false, Ordering::Release);
+        }
     }
     include!("auth/gift_code_tests.rs");
 }

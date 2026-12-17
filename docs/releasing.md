@@ -2,7 +2,7 @@
 
 Development lands on `dev`. A public release requires the explicit promotion
 workflow in [CONTRIBUTING](../CONTRIBUTING.md), a stable `vMAJOR.MINOR.PATCH` tag
-on promoted `main`, and matching Desktop/AxiomCLI versions. A version bump or
+on promoted `main`, and matching Desktop/Astrea CLI versions. A version bump or
 push to `dev` does not publish installers or activate the update feed.
 
 Compile and test Windows development changes in the Windows VM from `dev`, using
@@ -126,7 +126,7 @@ ARM64 qualification runs that same x64 setup
 through emulation. No new scheduled workflow or duplicate platform build is added.
 
 Setup is retained separately from the app inventory. Its immutable name is
-`AxiomSetup-SETUP_VERSION-REVISION_PREFIX.exe`; signed `windows-setup.json` binds
+`AstreaSetup-SETUP_VERSION-REVISION_PREFIX.exe`; signed `windows-setup.json` binds
 its full source revision, associated app release, publisher, length, hash and
 exact CDN/GitHub URLs. A new app release gets its own immutable setup path even
 when the setup component version stays unchanged. Keep the schema-3 eight-target
@@ -140,6 +140,7 @@ carry the setup EXE and `windows-setup.json` beside the app installers. The
 platform publisher verifies both metadata records and every byte before activating
 `/download/windows` and `/api/installers/windows`; it keeps the offline download.
 The optional CDN aliases follow mirror verification and website activation.
+The setup revision prefix is the first 12 characters of the native revision.
 
 For signed-package qualification before public activation, set repository
 variable `AXIOM_RELEASE_BUILD_ONLY=true` before tagging. The complete build,
@@ -262,11 +263,15 @@ available to the generator. `revision` defaults to `git rev-parse HEAD`.
 Equal version or sequence with changed metadata is rejected by clients. Use a
 new version for any artifact correction; never rebuild over an existing release.
 
-Both products consume `https://axiom.stream/api/releases/latest`. The schema-3
+Both products consume `https://ai.astrea.systems/api/releases/latest`. The schema-3
 manifest uses `downloads` for Desktop and `cliDownloads` for standalone installers.
 Mac and Windows records use `arch: "universal"`; Linux uses `arch: "x64"`.
 The current updater selects a universal installer on either supported native
-architecture. There is one feed, with no bridge release or compatibility aliases.
+architecture. The [Bridge](updates.md#bridge-upgrades) also understands the
+legacy feed. Publish the Bridge to that channel independently before activating
+Astrea on the canonical one. Verify the live inventory and Setup metadata for
+the selected channel. The mutable Windows aliases for Astrea are
+`downloads/windows/AstreaSetup.exe` and `downloads/windows/astrea-setup.json`.
 Schema-2 parsing remains solely for already-published signed release records.
 See [update architecture](updates.md).
 Each record contains product, platform, architecture, format, name, length,
@@ -448,7 +453,7 @@ The Desktop NSIS include is compiled separately for installer and uninstaller
 by electron-builder's bundled compiler. Guard installer-only global variables
 with `!ifndef BUILD_UNINSTALLER`; unused variables fail packaging because warnings
 are errors. Check both compilation modes when changing this include.
-Standalone macOS and Desktop both register `axiomcli`; an unrelated existing
+Standalone macOS and Desktop both register `astrea` and `axiomcli`; an unrelated existing
 command is preserved and must be resolved before switching owners.
 
 ## Acceptance and recovery

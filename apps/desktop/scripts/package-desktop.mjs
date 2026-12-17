@@ -35,7 +35,7 @@ if (combined) {
 const sidecar = path.join(nativeInput, ...(combined ? [process.arch] : []), name);
 assertArchitecture(sidecar, platform.slice(2), combined ? process.arch : architecture.slice(2));
 const reported = spawnSync(sidecar, ['--version'], { encoding: 'utf8' });
-if (reported.status !== 0 || reported.stdout.trim() !== `axiomcli ${cliVersion}`) throw new Error('Build the matching release AxiomCLI before packaging Desktop.');
+if (reported.status !== 0 || (reported.stdout.trim() !== `astrea ${cliVersion}` && reported.stdout.trim() !== `axiomcli ${cliVersion}`)) throw new Error('Build the matching release Astrea CLI before packaging Desktop.');
 if (!unsigned) {
   const keys = spawnSync(sidecar, ['update', '--trust-keys'], {encoding: 'utf8'});
   if (keys.status !== 0 || !process.env.AXIOM_UPDATE_PUBLIC_KEYS || keys.stdout.trim() !== process.env.AXIOM_UPDATE_PUBLIC_KEYS) throw new Error('Compile the release with its trusted AXIOM_UPDATE_PUBLIC_KEYS before packaging');
@@ -51,7 +51,7 @@ if (platform === '--win' && !unsigned) {
 run(process.execPath, ['scripts/set-release-version.mjs', cliVersion]);
 run('pnpm', ['build']);
 const builder = [platform, ...(combined && platform === '--win' ? ['--x64','--arm64'] : [architecture]), '--publish', 'never', `--config.extraMetadata.axiomUpdateChannel=${process.env.AXIOM_UPDATE_PUBLIC_KEYS ? 'stable' : 'preview'}`];
-if (combined && platform === '--win') builder.push('--config.artifactName=Axiom-${version}-win-universal.${ext}');
+if (combined && platform === '--win') builder.push('--config.artifactName=Astrea-${version}-win-universal.${ext}');
 if (platform === '--win' && !unsigned) builder.push('--config', 'electron-builder.windows-signing.cjs');
 // Notarize the outer PKG below, including its signed app payload. Submitting the
 // app separately first adds a redundant Apple queue wait for each architecture.
@@ -79,11 +79,11 @@ for (const target of targets) {
   run('pnpm', ['exec', 'electron-builder', builder[0], target, ...builder.slice(1), `--config.extraMetadata.axiomUpdateFormat=${format}`], env);
   if (platform === '--win') {
     for (const arch of combined ? ['x64','arm64'] : [architecture.slice(2)]) {
-      run('pwsh', ['-NoProfile','-NonInteractive','-File','scripts/verify-windows-package.ps1', '-Unpacked',`dist/${arch === 'x64' ? 'win-unpacked' : 'win-arm64-unpacked'}`, '-Arch',arch,'-Version',cliVersion,'-Installer',`dist/Axiom-${cliVersion}-win-${architecture.slice(2)}.exe`, ...(combined ? ['-Combined'] : []), ...(!unsigned ? ['-Publisher',env.AXIOM_SIGNING_PUBLISHER] : [])],env);
+      run('pwsh', ['-NoProfile','-NonInteractive','-File','scripts/verify-windows-package.ps1', '-Unpacked',`dist/${arch === 'x64' ? 'win-unpacked' : 'win-arm64-unpacked'}`, '-Arch',arch,'-Version',cliVersion,'-Installer',`dist/Astrea-${cliVersion}-win-${architecture.slice(2)}.exe`, ...(combined ? ['-Combined'] : []), ...(!unsigned ? ['-Publisher',env.AXIOM_SIGNING_PUBLISHER] : [])],env);
     }
   }
   if (platform === '--mac' && !unsigned && !deferNotarize) {
-    const installer = path.join(desktop,'dist',`Axiom-${cliVersion}-mac-${architecture.slice(2)}.pkg`);
+    const installer = path.join(desktop,'dist',`Astrea-${cliVersion}-mac-${architecture.slice(2)}.pkg`);
     run('xcrun',['notarytool','submit',installer,'--apple-id',env.APPLE_ID,'--password',env.APPLE_APP_SPECIFIC_PASSWORD,'--team-id',env.APPLE_TEAM_ID,'--wait'],env);
     run('xcrun',['stapler','staple',installer],env);
   }

@@ -1,4 +1,4 @@
-# Axiom chat presentation
+# Astrea chat presentation
 
 Portable Desktop presentation components and styles. Native account, storage,
 provider security and tool execution remain outside this package.

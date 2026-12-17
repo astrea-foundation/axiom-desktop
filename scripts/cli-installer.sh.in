@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
-prefix="${XDG_DATA_HOME:-$HOME/.local/share}/axiom-cli"
+legacy_prefix="${XDG_DATA_HOME:-$HOME/.local/share}/axiom-cli"
+prefix="${XDG_DATA_HOME:-$HOME/.local/share}/astrea-cli"
 if [ "${1:-}" = --prefix ] && [ "$#" = 2 ]; then prefix=$2
 elif [ "$#" != 0 ]; then echo 'usage: installer [--prefix DIRECTORY]' >&2; exit 1; fi
 case "$prefix" in /*) ;; *) echo 'Installation prefix must be absolute' >&2; exit 1;; esac
@@ -13,28 +14,54 @@ mkdir -p "$prefix/versions" "$prefix/bin"
 stage=$(mktemp -d "$prefix/versions/.install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 sed '1,/^__AXIOM_PAYLOAD__$/d' "$0" | base64 -d | tar -xz -C "$stage"
-test "$("$stage/bin/axiomcli" --version)" = "axiomcli $version"
+if [ -x "$stage/bin/astrea" ]; then
+  reported="$("$stage/bin/astrea" --version)"
+  test "$reported" = "astrea $version" || test "$reported" = "axiomcli $version"
+else
+  reported="$("$stage/bin/axiomcli" --version)"
+  test "$reported" = "astrea $version" || test "$reported" = "axiomcli $version"
+fi
 if [ -e "$prefix/versions/$version" ]; then
   diff -qr "$stage" "$prefix/versions/$version" >/dev/null || { echo 'An installed version cannot be replaced with different bytes' >&2; exit 1; }
 else mv "$stage" "$prefix/versions/$version"; fi
 link="$prefix/.current.$$"
 ln -s "versions/$version" "$link"
 mv -Tf "$link" "$prefix/current"
-for program in axiomcli axiom-proxy; do
-  ln -sfn "../current/bin/$program" "$prefix/bin/$program"
+for program in astrea astrea-proxy; do
+  if [ -x "$prefix/current/bin/$program" ]; then
+    ln -sfn "../current/bin/$program" "$prefix/bin/$program"
+  fi
 done
+if [ -e "$prefix/bin/astrea" ]; then
+  ln -sfn "../current/bin/astrea" "$prefix/bin/axiomcli"
+elif [ -e "$prefix/current/bin/axiomcli" ]; then
+  ln -sfn "../current/bin/axiomcli" "$prefix/bin/axiomcli"
+fi
+if [ -e "$prefix/bin/astrea-proxy" ]; then
+  ln -sfn "../current/bin/astrea-proxy" "$prefix/bin/axiom-proxy"
+elif [ -e "$prefix/current/bin/axiom-proxy" ]; then
+  ln -sfn "../current/bin/axiom-proxy" "$prefix/bin/axiom-proxy"
+fi
 bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
 mkdir -p "$bin_dir"
-for program in axiomcli axiom-proxy; do
+for program in astrea axiomcli astrea-proxy axiom-proxy; do
+  [ -e "$prefix/bin/$program" ] || continue
   target="$bin_dir/$program"
   if [ -e "$target" ] || [ -L "$target" ]; then
-    if [ ! -L "$target" ] || [ "$(readlink "$target")" != "$prefix/bin/$program" ]; then
+    if [ ! -L "$target" ]; then
       echo "A different $program already exists at $target; the installed binary is at $prefix/bin/$program" >&2
       continue
     fi
+    case "$(readlink "$target" 2>/dev/null || true)" in
+      "$prefix/bin/$program"|"$legacy_prefix/bin/$program") ;;
+      *)
+        echo "A different $program already exists at $target; the installed binary is at $prefix/bin/$program" >&2
+        continue
+        ;;
+    esac
   fi
   ln -sfn "$prefix/bin/$program" "$target"
 done
-printf 'Installed AxiomCLI %s. Run %s/axiomcli (add that directory to PATH if necessary).\n' "$version" "$bin_dir"
+printf 'Installed Astrea CLI %s. Run %s/astrea (add that directory to PATH if necessary).\n' "$version" "$bin_dir"
 exit 0
 __AXIOM_PAYLOAD__

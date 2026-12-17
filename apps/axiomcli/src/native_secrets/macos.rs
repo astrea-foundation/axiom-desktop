@@ -89,7 +89,7 @@ impl Backend for Keychain {
             });
             add.set_service(KEYRING_SERVICE)
                 .set_account_name(&self.account)
-                .set_label("Axiom unlock")
+                .set_label("Astrea unlock")
                 .set_comment(revision)
                 .set_location(Location::FileKeychain(self.keychain.clone()));
             add.add()

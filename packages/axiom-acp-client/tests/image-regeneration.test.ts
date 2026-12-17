@@ -44,7 +44,7 @@ test("an old account's image result cannot refresh the newly active account",asy
 
 test("an older native client fails before any generation or prompt is sent",async t=>{
   const f=fixture(t);Object.assign(f.client,{supportsImageRegeneration:false});
-  await assert.rejects(f.client.regenerateImage("thread","original-image"),/Restart Axiom/);
+  await assert.rejects(f.client.regenerateImage("thread","original-image"),/Restart Astrea/);
   assert.deepEqual(f.requests,[]);
 });
 

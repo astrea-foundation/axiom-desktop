@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let relay = env::var("AXIOM_RELAY_URL").unwrap_or_else(|_| "https://api.axiom.stream".into());
+    let relay =
+        env::var("AXIOM_RELAY_URL").unwrap_or_else(|_| "https://api.ai.astrea.systems".into());
     let local = relay.starts_with("http://");
     let mut config = if local {
         let url = url::Url::parse(&relay)?;

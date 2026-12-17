@@ -91,7 +91,7 @@ pub fn handoff(path: &Path) -> anyhow::Result<()> {
         // The installed .cmd/PowerShell launcher holds the console open while
         // the old executable exits. Its temporary helper can then replace it.
         let handoff = std::env::var_os("AXIOM_UPDATE_HANDOFF").context(
-            "Start the TUI using the installed axiomcli command to update in this terminal",
+            "Start the TUI using the installed astrea command to update in this terminal",
         )?;
         std::fs::write(handoff, path.to_string_lossy().as_bytes())?;
         std::process::exit(85);
@@ -111,7 +111,7 @@ fn wait_parent(parent: Option<u32>) -> anyhow::Result<()> {
         while nix::sys::signal::kill(pid, None).is_ok() {
             ensure!(
                 Instant::now() < deadline,
-                "Axiom did not close for the update"
+                "Astrea did not close for the update"
             );
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -128,7 +128,7 @@ fn wait_parent(parent: Option<u32>) -> anyhow::Result<()> {
                 .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
                 .status()?
                 .success(),
-            "Axiom did not close for the update"
+            "Astrea did not close for the update"
         );
     }
     Ok(())
@@ -137,7 +137,7 @@ fn wait_parent(parent: Option<u32>) -> anyhow::Result<()> {
 fn exclusive(job: &Job) -> anyhow::Result<File> {
     let file = installation::lock(&job.installation)?;
     eprintln!(
-        "Waiting for other AxiomCLI sessions, Desktop, and proxies to close before installation…"
+        "Waiting for other Astrea CLI sessions, Desktop, and proxies to close before installation…"
     );
     let deadline = Instant::now() + Duration::from_secs(180);
     loop {
@@ -146,7 +146,7 @@ fn exclusive(job: &Job) -> anyhow::Result<File> {
         }
         ensure!(
             Instant::now() < deadline,
-            "Other AxiomCLI or proxy sessions are still running. Close them and retry."
+            "Other Astrea CLI or proxy sessions are still running. Close them and retry."
         );
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -325,7 +325,7 @@ pub fn run(path: &Path, parent: Option<u32>, ready_file: bool) -> anyhow::Result
         eprintln!("Could not record update outcome: {error}");
     }
     if let Err(error) = &result {
-        eprintln!("Axiom update failed: {error}");
+        eprintln!("Astrea update failed: {error}");
     }
     // A failed install also returns the user to their app where possible. The
     // persistent outcome explains failure; it never claims the target ran.
@@ -333,7 +333,7 @@ pub fn run(path: &Path, parent: Option<u32>, ready_file: bool) -> anyhow::Result
         job.installation = updated;
     }
     if let Err(error) = relaunch(&job) {
-        let failed = Err(error.context("Axiom could not restart"));
+        let failed = Err(error.context("Astrea could not restart"));
         record_outcome_across(
             &previous_installation,
             Some(&job.installation),

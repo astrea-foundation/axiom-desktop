@@ -38,7 +38,7 @@ static PROCESS_JOB: std::sync::OnceLock<Result<win32job::Job, String>> = std::sy
 /// Keep this process and every inheriting child in a kill-on-close Job Object.
 ///
 /// Windows closes the retained handle even after an abrupt process exit, which
-/// prevents tool and MCP descendants from surviving their owning AxiomCLI.
+/// prevents tool and MCP descendants from surviving their owning Astrea CLI.
 #[cfg(windows)]
 fn install_descendant_cleanup() {
     let job = PROCESS_JOB.get_or_init(|| {
@@ -48,14 +48,14 @@ fn install_descendant_cleanup() {
         let job = win32job::Job::create_with_limit_info(&limits)
             .map_err(|error| format!("could not create a Windows Job Object: {error:?}"))?;
         job.assign_current_process().map_err(|error| {
-            format!("could not assign AxiomCLI to its Windows Job Object: {error:?}")
+            format!("could not assign Astrea CLI to its Windows Job Object: {error:?}")
         })?;
         Ok(job)
     });
 
     if let Err(error) = job {
         eprintln!(
-            "axiomcli: warning: descendant cleanup is unavailable; child processes may outlive AxiomCLI: {error}"
+            "astrea: warning: descendant cleanup is unavailable; child processes may outlive Astrea CLI: {error}"
         );
     }
 }
@@ -64,7 +64,7 @@ fn install_descendant_cleanup() {
 fn install_descendant_cleanup() {}
 
 #[derive(Debug, Parser)]
-#[command(name = "axiomcli", version, about = "Early AxiomAI coding-agent TUI")]
+#[command(name = "astrea", version, about = "Astrea AI coding-agent TUI")]
 struct Cli {
     /// Load agent instructions from a UTF-8 file for this process.
     #[arg(long, global = true, value_name = "PATH")]
@@ -77,9 +77,9 @@ struct Cli {
 enum Command {
     /// Manage account credits, subscriptions, card payments and automatic top-up.
     Billing(axiomcli::billing::command::Arguments),
-    /// Download, verify, install and restart an installed Axiom release.
+    /// Download, verify, install and restart an installed Astrea release.
     Update(axiomcli::updates::Arguments),
-    /// Permanently delete all local Axiom data and saved credentials. Stop Axiom first.
+    /// Permanently delete all local Astrea data and saved credentials. Stop Astrea first.
     FactoryReset(axiomcli::factory_reset::Arguments),
     /// Back up or recover an encrypted local store without starting account or inference services.
     LocalData(axiomcli::storage_backup::Arguments),
@@ -115,7 +115,7 @@ enum Command {
     },
     /// Check configuration and local dependencies.
     Doctor,
-    /// List models exposed by the configured secure Axiom service.
+    /// List models exposed by the configured secure Astrea service.
     Models,
     /// Delete one account/frontend state database. Stop Desktop and CLI first.
     ResetLocalState {
@@ -275,7 +275,7 @@ async fn main() -> anyhow::Result<()> {
     };
     if let Some(Command::Update(arguments)) = cli.command {
         // Update helpers must survive shutdown of the process being replaced.
-        let paths = AxiomPaths::discover().context("failed to resolve Axiom platform paths")?;
+        let paths = AxiomPaths::discover().context("failed to resolve Astrea platform paths")?;
         let _reset_lease = axiomcli::factory_reset::runtime_lease(&paths)?;
         return axiomcli::updates::command(arguments).await;
     }
@@ -296,7 +296,7 @@ async fn main() -> anyhow::Result<()> {
     }
     install_descendant_cleanup();
     let _installation_lease = axiomcli::updates::lease()?;
-    let paths = AxiomPaths::discover().context("failed to resolve Axiom platform paths")?;
+    let paths = AxiomPaths::discover().context("failed to resolve Astrea platform paths")?;
     let _reset_lease = axiomcli::factory_reset::runtime_lease(&paths)?;
     // The proxy owns no chat store, tools, agent configuration or system prompt.
     if let Some(Command::DesktopProxy {
@@ -312,7 +312,7 @@ async fn main() -> anyhow::Result<()> {
     };
     anyhow::ensure!(
         frontend != FrontendKind::DesktopChat || cli.system_prompt_file.is_none(),
-        "--system-prompt-file cannot replace the Axiom Desktop product prompt"
+        "--system-prompt-file cannot replace the Astrea Desktop product prompt"
     );
     let system_prompt = cli
         .system_prompt_file
@@ -321,13 +321,19 @@ async fn main() -> anyhow::Result<()> {
         .transpose()?;
     paths
         .prepare()
-        .context("failed to prepare Axiom platform paths")?;
+        .context("failed to prepare Astrea platform paths")?;
     #[cfg(debug_assertions)]
     if std::env::var_os("AXIOMCLI_TEST_RUNNER").is_some() {
         validate_synthetic_storage_roots(&paths)?;
     }
     let config =
-        Config::load_for(frontend, &paths).context("failed to load AxiomCLI configuration")?;
+        Config::load_for(frontend, &paths).context("failed to load Astrea CLI configuration")?;
+    let tui_mode = matches!(cli.command, None | Some(Command::Tui { .. }));
+    let origin_notice = route_origin_notice(
+        tui_mode,
+        config.legacy_origin_notice.as_deref(),
+        std::io::stderr(),
+    )?;
     let auth = {
         #[cfg(debug_assertions)]
         {
@@ -350,7 +356,7 @@ async fn main() -> anyhow::Result<()> {
                 .await
         }
     }
-    .context("failed to initialize Axiom authentication")?
+    .context("failed to initialize Astrea authentication")?
     .with_client_kind(match frontend {
         FrontendKind::DesktopChat => axiom_secure_client::NativeClientKind::Desktop,
         FrontendKind::Cli => axiom_secure_client::NativeClientKind::Cli,
@@ -374,7 +380,6 @@ async fn main() -> anyhow::Result<()> {
             .context("failed to open account-scoped local state")?;
     }
     let account_store = account_store_router.store();
-    let tui_mode = matches!(cli.command, None | Some(Command::Tui { .. }));
     init_tracing(tui_mode);
 
     match cli.command.unwrap_or(Command::Tui {
@@ -453,6 +458,7 @@ async fn main() -> anyhow::Result<()> {
                 workspace_config.model.clone(),
                 profile,
                 axiomcli::tui::TuiLaunch {
+                    origin_notice,
                     options: axiomcli::tui::TuiOptions::from_environment(
                         workspace_config.animation,
                     ),
@@ -559,6 +565,46 @@ fn manage_plans(cwd: &std::path::Path, action: PlanAction) -> anyhow::Result<()>
     Ok(())
 }
 
+// ACP reserves stdout for framed protocol messages. The alternate screen
+// owns the entire terminal, so its status travels with the launch request.
+fn route_origin_notice(
+    tui: bool,
+    notice: Option<&str>,
+    mut stderr: impl std::io::Write,
+) -> std::io::Result<Option<String>> {
+    if tui {
+        return Ok(notice.map(str::to_owned));
+    }
+    if let Some(text) = notice {
+        writeln!(stderr, "{text}")?;
+    }
+    Ok(None)
+}
+
+#[test]
+fn origin_notice_has_one_destination() {
+    let mut stderr = Vec::new();
+    let notice = Some("Using canonical API");
+    assert_eq!(
+        route_origin_notice(true, notice, &mut stderr)
+            .unwrap()
+            .as_deref(),
+        notice
+    );
+    assert!(stderr.is_empty());
+    assert!(
+        route_origin_notice(false, notice, &mut stderr)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        route_origin_notice(false, None, &mut stderr)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(stderr, b"Using canonical API\n");
+}
+
 fn init_tracing(tui_mode: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
@@ -574,7 +620,7 @@ fn init_tracing(tui_mode: bool) {
 }
 
 async fn doctor(config: &Config, auth: &AuthManager, paths: &AxiomPaths) {
-    println!("AxiomCLI diagnostics");
+    println!("Astrea CLI diagnostics");
     println!("model: {}", config.model);
     println!("base URL: {}", config.base_url);
     println!("security: local attestation and E2EE required per inference request");
@@ -594,13 +640,13 @@ async fn doctor(config: &Config, auth: &AuthManager, paths: &AxiomPaths) {
         ValidationStatus::Expired => "expired or revoked".to_owned(),
         ValidationStatus::Unavailable(message) => format!("not checked ({message})"),
     };
-    println!("Axiom authorization: {auth_status}");
-    println!("web search: authenticated Axiom API (Decodo); no paid search issued by diagnostics");
+    println!("Astrea authorization: {auth_status}");
+    println!("web search: authenticated Astrea API (Decodo); no paid search issued by diagnostics");
     if let Some(path) = Config::user_path() {
         println!("user config: {}", path.display());
     }
     println!("shared config: {}", paths.shared_config_path().display());
-    println!("Axiom data root: {}", paths.data_root().display());
+    println!("Astrea data root: {}", paths.data_root().display());
     println!(
         "CLI data: {}",
         paths

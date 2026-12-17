@@ -25,9 +25,9 @@ test('universal packaging preserves pre-signed runtime libraries in hidden vendo
 
 test('runtime preservation does not exempt the app or Rust sidecars from universal merging', () => {
   for (const file of [
-    'Contents/MacOS/Axiom',
-    'Contents/Resources/bin/axiomcli',
-    'Contents/Resources/bin/axiom-proxy',
+    'Contents/MacOS/Astrea',
+    'Contents/Resources/bin/astrea',
+    'Contents/Resources/bin/astrea-proxy',
     'Contents/Resources/app.asar.unpacked/native.dylib',
     'Contents/Frameworks/Electron Framework.framework/Electron Framework',
   ]) assert.equal(matches(file), false, file);

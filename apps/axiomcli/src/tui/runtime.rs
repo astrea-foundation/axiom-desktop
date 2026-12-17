@@ -173,6 +173,7 @@ pub(super) fn account_status_text(account: &AccountStatus) -> String {
 }
 
 pub(super) enum UiMessage {
+    OriginNotice(String),
     UpdateAvailable(String),
     TitleFinished {
         session_id: SessionId,
@@ -713,7 +714,7 @@ pub(super) fn activate_tui_account_store(store: &SessionStore, account_id: &str)
         // account after this one restores the terminal.
         store.deactivate_account()?;
         return Err(AxiomError::InvalidTransition(
-            "the Axiom account changed in another process; restart AxiomCLI to open the new account"
+            "the Astrea account changed in another process; restart Astrea CLI to open the new account"
                 .into(),
         ));
     }
@@ -774,6 +775,7 @@ pub async fn run(
     launch: TuiLaunch,
 ) -> Result<()> {
     let TuiLaunch {
+        origin_notice,
         options,
         store,
         resume,
@@ -913,6 +915,11 @@ pub async fn run(
 
     let mut input_events = EventStream::new();
     let (ui_tx, mut ui_rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    if let Some(notice) = origin_notice {
+        ui_tx
+            .try_send(UiMessage::OriginNotice(notice))
+            .map_err(|_| AxiomError::Protocol("TUI status queue unavailable".into()))?;
+    }
     if !uses_deterministic_test_runner() {
         let update_tx = ui_tx.clone();
         tokio::spawn(async move {
@@ -964,7 +971,7 @@ pub async fn run(
         }
     } else if auth.has_credential() {
         startup_auth_pending = true;
-        state.status = "Checking Axiom account…".into();
+        state.status = "Checking Astrea account…".into();
         let validation_auth = auth.clone();
         let validation_tx = ui_tx.clone();
         tokio::spawn(async move {
@@ -1928,10 +1935,10 @@ pub async fn run(
                                                     security_generation.wrapping_add(1);
                                                 state.overlay = Some(Overlay::Auth(
                                                     AuthOverlay::Checking {
-                                                        label: "Signing out of Axiom…",
+                                                        label: "Signing out of Astrea…",
                                                     },
                                                 ));
-                                                state.status = "Removing saved Axiom authorization…".into();
+                                                state.status = "Removing saved Astrea authorization…".into();
                                                 state.status_tone = StatusTone::Waiting;
                                                 let logout_auth = auth.clone();
                                                 let logout_tx = ui_tx.clone();
@@ -1945,7 +1952,7 @@ pub async fn run(
                                             Ok(SlashCommand::Account) => {
                                                 state.overlay = Some(Overlay::Auth(
                                                     AuthOverlay::Checking {
-                                                        label: "Checking Axiom authorization…",
+                                                        label: "Checking Astrea authorization…",
                                                     },
                                                 ));
                                                 let validation_auth = auth.clone();
@@ -2046,7 +2053,7 @@ pub async fn run(
                                     }
                                     if startup_auth_pending {
                                         state.input.set_text(prompt);
-                                        state.status = "Checking Axiom authorization…".into();
+                                        state.status = "Checking Astrea authorization…".into();
                                         state.status_tone = StatusTone::Waiting;
                                         continue;
                                     }
@@ -2259,6 +2266,7 @@ pub async fn run(
             message = ui_rx.recv() => {
                 let Some(message) = message else { break };
                 match message {
+                    UiMessage::OriginNotice(text) => state.show_origin_notice(text),
                     UiMessage::UpdateAvailable(notice) => {
                         // UI-only information: never model input or persisted conversation history.
                         state.push_entry(EntryKind::System, notice, false);
@@ -2600,7 +2608,7 @@ pub async fn run(
                                 state.status_tone = StatusTone::Success;
                                 state.push_entry(
                                     EntryKind::System,
-                                    "AXIOM ACCOUNT\nSigned in to Axiom.".into(),
+                                    "ASTREA ACCOUNT\nSigned in to Astrea.".into(),
                                     false,
                                 );
                                 // Composing starts verification; opening a thread/account does not.
@@ -2616,11 +2624,11 @@ pub async fn run(
                             }
                             state.overlay = None;
                             state.reset_security();
-                            state.status = "Signed out of Axiom".into();
+                            state.status = "Signed out of Astrea".into();
                             state.status_tone = StatusTone::Neutral;
                             state.push_entry(
                                 EntryKind::System,
-                                "AXIOM ACCOUNT\nSigned out. The native refresh token was removed from this computer."
+                                "ASTREA ACCOUNT\nSigned out. The native refresh token was removed from this computer."
                                     .into(),
                                 false,
                             );
@@ -2679,9 +2687,9 @@ pub async fn run(
                                     }
                                     state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                         status: if purpose == ValidationPurpose::Login {
-                                            format!("Axiom account connected.\n\n{detail}")
+                                            format!("Astrea account connected.\n\n{detail}")
                                         } else {
-                                            format!("Connected to Axiom.\n\n{detail}")
+                                            format!("Connected to Astrea.\n\n{detail}")
                                         },
                                     }));
                                     state.status = "Ready".into();
@@ -2691,7 +2699,7 @@ pub async fn run(
                             (ValidationPurpose::Account, ValidationStatus::Missing) => {
                                 state.reset_security();
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
-                                    status: "Not signed in. Use /login to connect an Axiom account."
+                                    status: "Not signed in. Use /login to connect an Astrea account."
                                         .into(),
                                 }));
                                 state.status = "Not signed in".into();
@@ -2699,7 +2707,7 @@ pub async fn run(
                             (_, ValidationStatus::Missing) => {
                                 state.reset_security();
                                 state.open_login(Some(
-                                    "Connect an Axiom account before starting a task.".into(),
+                                    "Connect an Astrea account before starting a task.".into(),
                                 ));
                             }
                             (ValidationPurpose::Account, ValidationStatus::Expired) => {
@@ -2712,10 +2720,10 @@ pub async fn run(
                                 state.reset_security();
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                     status:
-                                        "The saved Axiom account session expired or was revoked. Use /login to reconnect."
+                                        "The saved Astrea account session expired or was revoked. Use /login to reconnect."
                                             .into(),
                                 }));
-                                state.status = "Axiom account session expired".into();
+                                state.status = "Astrea account session expired".into();
                                 state.status_tone = StatusTone::Error;
                                 if had_account {
                                     break 'ui;
@@ -2730,7 +2738,7 @@ pub async fn run(
                                 }
                                 state.reset_security();
                                 state.open_login(Some(
-                                    "The saved Axiom account session expired or was revoked. Sign in again."
+                                    "The saved Astrea account session expired or was revoked. Sign in again."
                                         .into(),
                                 ));
                                 if had_account {
@@ -2741,13 +2749,13 @@ pub async fn run(
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                     status: message,
                                 }));
-                                state.status = "Could not validate Axiom authorization".into();
+                                state.status = "Could not validate Astrea authorization".into();
                                 state.status_tone = StatusTone::Waiting;
                             }
                             (ValidationPurpose::Login, ValidationStatus::Unavailable(message)) => {
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                     status: format!(
-                                        "The account session was saved, but Axiom could not be reached to validate it.\n\n{message}"
+                                        "The account session was saved, but Astrea could not be reached to validate it.\n\n{message}"
                                     ),
                                 }));
                                 state.status = "Account session saved · validation unavailable".into();

@@ -4,10 +4,14 @@ set -eu
 payload=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 [ -f "$payload/axiom-install.json" ] || { echo 'Missing installation identity' >&2; exit 1; }
 case "$payload" in
-  /usr/local/lib/axiom-cli)
-    for name in axiomcli axiom-proxy; do
+  /usr/local/lib/astrea-cli|/usr/local/lib/axiom-cli)
+    for name in astrea axiomcli astrea-proxy axiom-proxy; do
       link="/usr/local/bin/$name"
-      if [ -L "$link" ] && [ "$(readlink "$link")" = "$payload/bin/$name" ]; then rm -- "$link"; fi
+      if [ -L "$link" ]; then
+        case "$(readlink "$link" 2>/dev/null || true)" in
+          "$payload/bin/"*) rm -- "$link" ;;
+        esac
+      fi
     done
     # The legacy runtime directory remains after upgrades from releases through 0.1.20.
     rm -rf -- "$payload/bin" "$payload/licenses" "$payload/chutes" "$payload/direct"
@@ -19,7 +23,7 @@ case "$payload" in
     prefix=$(dirname -- "$(dirname -- "$payload")")
     [ "$(readlink -f "$prefix/current")" = "$payload" ] || { echo 'Run the current installation uninstaller' >&2; exit 1; }
     bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
-    for name in axiomcli axiom-proxy; do
+    for name in astrea axiomcli astrea-proxy axiom-proxy; do
       link="$bin_dir/$name"
       if [ -L "$link" ]; then
         target=$(readlink "$link")
@@ -36,9 +40,9 @@ case "$payload" in
       rm -f -- "$version/axiom-install.json" "$version/uninstall.sh"
       rmdir -- "$version"
     done
-    rm -- "$prefix/bin/axiomcli" "$prefix/bin/axiom-proxy" "$prefix/current"
+    rm -f -- "$prefix/bin/astrea" "$prefix/bin/axiomcli" "$prefix/bin/astrea-proxy" "$prefix/bin/axiom-proxy" "$prefix/current"
     rmdir -- "$prefix/bin" "$prefix/versions" "$prefix"
     ;;
   *) echo 'Unknown installation root' >&2; exit 1;;
 esac
-printf 'Removed AxiomCLI and its proxy. Account data was kept.\n'
+printf 'Removed Astrea CLI and its proxy. Account data was kept.\n'

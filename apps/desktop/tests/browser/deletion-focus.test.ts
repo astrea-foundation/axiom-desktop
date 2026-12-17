@@ -287,7 +287,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         const loginId = `test-login-${++loginCount}`;
         calls.push({ method: "nativeLoginStart", id: loginId, text: JSON.stringify(hints) });
         await waitForSetup("loginStart");
-        return { login: { loginId, userCode: "ABCD-1234", authorizationUrl: "https://auth.axiom.stream/native/authorize?test=1", browserOpened: true } };
+        return { login: { loginId, userCode: "ABCD-1234", authorizationUrl: "https://auth.ai.astrea.systems/native/authorize?test=1", browserOpened: true } };
       },
       nativeLoginComplete: async (id: string) => {
         calls.push({ method: "nativeLoginComplete", id });
@@ -1820,7 +1820,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.equal(await page.getByRole("button", { name: "Web", exact: true }).getAttribute("aria-pressed"), "false");
       await page.locator("textarea").fill("Search the web for the latest news");
       await page.locator("textarea").press("Enter");
-      await page.getByText("Restart Axiom to apply the Web privacy controls. No message was sent.", { exact: true }).waitFor();
+      await page.getByText("Restart Astrea to apply the Web privacy controls. No message was sent.", { exact: true }).waitFor();
       assert.equal(await page.locator("textarea").inputValue(), "Search the web for the latest news");
       assert.deepEqual((await calls(page)).filter((call) => call.method === "prompt" || call.method === "new"), []);
       assert.deepEqual(errors, []);
@@ -1836,7 +1836,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await web.click();
       const warning = page.getByRole("alertdialog", { name: "Turn on Web?" });
       await warning.waitFor();
-      assert.match(await warning.innerText(), /Web searches run outside Axiom’s verified private environment/);
+      assert.match(await warning.innerText(), /Web searches run outside Astrea’s verified private environment/);
       assert.doesNotMatch(await warning.innerText(), /Decodo/i);
       if (platform === "linux") {
         await page.emulateMedia({ colorScheme: "dark" });
@@ -2673,7 +2673,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await account.press("ArrowDown");
       const chats = settings.getByRole("tab", { name: "Chats", exact: true });
       assert.equal(await chats.getAttribute("aria-selected"), "true");
-      await settings.getByRole("tabpanel", { name: "Chats", exact: true }).getByRole("button", { name: "Factory reset Axiom…", exact: true }).waitFor();
+      await settings.getByRole("tabpanel", { name: "Chats", exact: true }).getByRole("button", { name: "Factory reset Astrea…", exact: true }).waitFor();
       await chats.press("ArrowDown");
       assert.equal(await usage.getAttribute("aria-selected"), "true");
       await usage.press("ArrowDown");
@@ -2985,7 +2985,7 @@ test("sign in opens browser authorization directly and leaves the composer usabl
     await status.getByText("ABCD-1234", { exact: true }).waitFor();
     assert.equal(await page.getByRole("dialog").count(), 0);
     assert.deepEqual(await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "nativeLoginStart").map((call: any) => call.text)), ["[]"]);
-    assert.equal(await status.getByRole("link", { name: "Reopen browser" }).getAttribute("href"), "https://auth.axiom.stream/native/authorize?test=1");
+    assert.equal(await status.getByRole("link", { name: "Reopen browser" }).getAttribute("href"), "https://auth.ai.astrea.systems/native/authorize?test=1");
     await page.locator("textarea").fill("Keep this draft while I sign in");
     await page.setViewportSize({ width: 751, height: 791 });
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -5018,7 +5018,7 @@ test("generated and edited images open the local viewer with keyboard and backdr
       const gradient = context.createLinearGradient(0, 0, 1024, 1024);
       gradient.addColorStop(0, "#164e63"); gradient.addColorStop(1, "#fb923c");
       context.fillStyle = gradient; context.fillRect(0, 0, 1024, 1024);
-      context.fillStyle = "white"; context.font = "64px sans-serif"; context.fillText("Axiom image preview", 120, 510);
+      context.fillStyle = "white"; context.font = "64px sans-serif"; context.fillText("Astrea image preview", 120, 510);
       const data = canvas.toDataURL("image/png").split(",")[1]!;
       (window as any).__deletionTest.setTimeline([{
         id: "generated", kind: "tool", text: "generate_image", status: "completed", tool: {
@@ -5091,7 +5091,7 @@ test("image tool details show the viewed image, request cards above the result, 
       const images: Record<string, { origin: string; name: string; mimeType: string; data: string }> = {
         [viewed]: { origin: "uploaded", name: "cat.png", mimeType: "image/png", data: await base64("#0e7490", "Uploaded cat") },
         [first]: { origin: "uploaded", name: "cat.png", mimeType: "image/png", data: await base64("#7c3aed", "Reference one") },
-        [second]: { origin: "generated", name: "Axiom image", mimeType: "image/png", data: await base64("#db2777", "Reference two") },
+        [second]: { origin: "generated", name: "Astrea image", mimeType: "image/png", data: await base64("#db2777", "Reference two") },
       };
       (window as any).__resolveCalls = [];
       (window as any).axiomDesktop.agent.resolveImage = async (threadId: string, imageId: string) => {

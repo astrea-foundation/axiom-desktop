@@ -190,7 +190,7 @@ impl SecureClient {
     pub fn new(config: SecureClientConfig, credential: ApiCredential) -> Result<Self> {
         if credential.is_empty() {
             return Err(crate::SecureClientError::configuration(
-                "Axiom credential must not be empty",
+                "Astrea credential must not be empty",
             ));
         }
         let credential = Arc::new(credential);
@@ -1066,17 +1066,17 @@ mod tests {
             (
                 "401 Unauthorized",
                 serde_json::json!({"detail":"invalid session"}),
-                "Axiom authentication failed",
+                "Astrea authentication failed",
             ),
             (
                 "403 Forbidden",
                 serde_json::json!({"detail":{"code":"consent_required","consent_url":"https://untrusted.invalid/private"}}),
-                "Review the current policies on your Axiom account page to restore model access",
+                "Review the current policies on your Astrea account page to restore model access",
             ),
             (
                 "403 Forbidden",
                 serde_json::json!({"detail":"private authorization failure"}),
-                "Axiom authentication failed",
+                "Astrea authentication failed",
             ),
         ] {
             let (relay, server) = catalog_server(status, body).await;

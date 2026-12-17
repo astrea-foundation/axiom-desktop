@@ -240,7 +240,7 @@ export class UpdateService {
         const ready = this.hasValidPreparedJob(this.state.release?.version);
         return this.set({status: ready ? 'ready' : this.state.release ? 'available' : 'idle', download: null, error: null});
       }
-      const message = error instanceof Error ? error.message : 'Could not update Axiom. Your installation has not been replaced.';
+      const message = error instanceof Error ? error.message : 'Could not update Astrea. Your installation has not been replaced.';
       if (wasReady && this.hasValidPreparedJob(this.state.release?.version)) {
         return this.set({status: 'ready', download: null, error: message});
       }

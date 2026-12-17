@@ -28,7 +28,7 @@ chunks and retains it across transcript reloads.
 `packages/chat-core` owns structural runtime views, host capabilities/ports,
 attachment validation and original-file reading, the existing durable message
 queue, thread ordering/loading, reasoning reconciliation, payload interfaces and the canonical chat prompt assets.
-AxiomCLI embeds the shared base and Web-off rules with its native capability
+Astrea CLI embeds the shared base and Web-off rules with its native capability
 profile. Browser hosts consume the same packaged Markdown and add current model,
 provider, thinking, fixed conversation start time and web-only tool context.
 Prompts are built by the owning client before attested E2EE; the backend does
@@ -103,7 +103,7 @@ Desktop behavior. The provider proof dialog distinguishes gateway evidence from
 upstream verification when a gateway adapter supplies that scope.
 
 The light theme uses the Daylight palette: warm paper surfaces, ink text and
-Axiom coral for primary actions; tertiary text stays at least 4.5:1 on paper and
+Astrea coral for primary actions; tertiary text stays at least 4.5:1 on paper and
 white. Sent messages are ink bubbles in light mode, and their Markdown, code and
 syntax colours switch to dark-surface values inside the bubble. Dark mode keeps
 its existing palette.

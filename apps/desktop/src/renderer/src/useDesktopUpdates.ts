@@ -16,7 +16,7 @@ export function useDesktopUpdates() {
     const beforeRestart = api.onBeforeRestart?.(flushForUpdate);
     const unsubscribe = api.onStateChange(next => { if (active) accept(next); });
     void api.getState().then(next => { if (active) accept(next); }).catch(() => {
-      if (active) setError('Update controls are unavailable. Restart Axiom to try again.');
+      if (active) setError('Update controls are unavailable. Restart Astrea to try again.');
     });
     void api.ready?.().then(next => { if (active) accept(next); }).catch(() => {
       if (active) setError('Couldn’t start the update. You can use the installed version.');

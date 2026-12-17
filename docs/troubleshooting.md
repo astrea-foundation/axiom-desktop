@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with `axiomcli doctor` for configuration, selected model, account/provider
+Start with `astrea doctor` for configuration, selected model, account/provider
 and search diagnostics. It can make network requests; `--help` and `--version`
 are offline checks. See [CLI](cli.md), [configuration](configuration.md) and
 [installation](installing-desktop.md) for normal setup.
@@ -23,7 +23,7 @@ An ad hoc development helper has a different code identity after rebuilding;
 certificate-signed previews must use a consistent signing identity. Do not
 delete login credentials or grant all applications access to work around this.
 
-Background ACP hosts must use `axiomcli acp --no-keychain-ui`. On macOS this
+Background ACP hosts must use `astrea acp --no-keychain-ui`. On macOS this
 disables Keychain interaction before authentication initializes, for that
 process only. A locked or unapproved item returns unavailable instead of opening
 a dialog that can survive the host's probe timeout. Explicit user sign-in and
@@ -45,7 +45,7 @@ another network (for example, a phone hotspot). On macOS, run the bundled native
 client from Terminal to check the same updater without installing anything:
 
 ```sh
-/Applications/Axiom.app/Contents/Resources/bin/axiomcli update --check
+/Applications/Astrea.app/Contents/Resources/bin/astrea update --check
 ```
 
 `InvalidContentType` in the TLS error means the client encountered an invalid TLS
@@ -55,7 +55,7 @@ the invalid data. Keep certificate verification enabled.
 
 `AXIOM_API_KEY` selects automation credentials in CLI/proxy modes and prevents
 native `/login` until unset. Desktop removes this override from its sidecar.
-`axiomcli models` checks model discovery separately from inference.
+`astrea models` checks model discovery separately from inference.
 
 Attestation, nonce, model/key, TLS-binding or response-authentication failures
 must fail closed. A truncated stream is incomplete even if some text appeared.
@@ -64,13 +64,13 @@ Do not disable verification to work around a failure. The
 failures from ambiguous or security failures.
 
 For insufficient credit, inspect the native account's billing status. Current
-Axiom payment mode uses a mainnet ZEC deposit address and indicative valuation.
+Astrea payment mode uses a mainnet ZEC deposit address and indicative valuation.
 See [Desktop credit and usage](desktop.md). Payment state never substitutes for
 local response verification.
 
 A rate-limit error can mean temporary service throttling or too many active
 requests for the account. Wait for a running reply to finish, or stop it before
-trying again. Axiom does not automatically replay the inference request. A
+trying again. Astrea does not automatically replay the inference request. A
 rate-limit rejection recorded before any reply shows **No reply received**;
 response-authentication failures still show **Reply check failed**.
 
@@ -90,11 +90,11 @@ be saved. Repeating the same oversized request does not resolve the limit.
 
 ## Completely reset local data
 
-Reinstalling keeps Axiom's account data. To erase it, open **Settings → Chats →
-Factory reset Axiom…**, type `RESET`, and choose **Delete everything and restart**.
-The control works while signed out or disconnected. Close other AxiomCLI windows
+Reinstalling keeps Astrea's account data. To erase it, open **Settings → Chats →
+Factory reset Astrea…**, type `RESET`, and choose **Delete everything and restart**.
+The control works while signed out or disconnected. Close other Astrea CLI windows
 first. See [configuration](configuration.md#paths-and-local-state) for the full
-deletion scope and the offline `axiomcli factory-reset --confirm` command.
+deletion scope and the offline `astrea factory-reset --confirm` command.
 
 In a source development build, reset restarts the development launcher as well
 as Electron. If an older build reopens to a blank window, restart `pnpm desktop`
@@ -118,12 +118,12 @@ explicit XDG overrides change native config/data locations.
 
 On a case-insensitive filesystem, `Axiom` and `axiom` refer to the same directory.
 In **Credential Manager → Windows Credentials**, **Keychain Access** on macOS,
-or the system **Passwords and Keys** app on Linux, remove Axiom entries with
+or the system **Passwords and Keys** app on Linux, remove Astrea entries with
 service names `stream.axiom.axiomcli` and `stream.axiom.desktop.mcp`. Windows
 generic credentials include these service names after the account name in their
-target. Leave other applications' credentials alone, then reopen Axiom and sign
+target. Leave other applications' credentials alone, then reopen Astrea and sign
 in. The online account, balance and hosted API keys remain available; external
-browser sessions and files saved outside Axiom-managed folders are kept.
+browser sessions and files saved outside Astrea-managed folders are kept.
 
 If a TLS error such as `InvalidContentType` persists after a clean reset, compare
 the native client's update check on another network and inspect VPN, proxy and
@@ -164,7 +164,7 @@ restrictive repository rule; it cannot grant authority.
 
 ## Search and MCP
 
-Hosted Axiom search requires a native account session, not an automation key.
+Hosted Astrea search requires a native account session, not an automation key.
 A 429 means the rolling account quota was reached; honor `Retry-After`. A 502/503
 indicates service/provider failure. There is no automatic provider fallback.
 Search queries leave the device outside inference E2EE; see [privacy](privacy.md).
@@ -184,7 +184,7 @@ is never replayed. Keep server logs off ACP stdout.
 
 ## Session recovery
 
-Use `axiomcli sessions list` and `axiomcli tui --resume SESSION_ID`. The canonical
+Use `astrea sessions list` and `astrea tui --resume SESSION_ID`. The canonical
 workspace must still exist and match any `--cwd`, and the active account must own
 the session. Signing out closes the account store; switching accounts does not
 expose another account's threads. Desktop drafts and account data persist locally.
@@ -238,8 +238,8 @@ or cancelled invoice if a transfer was already sent; do not resend to stale rate
 
 ## Updates
 
-Use `axiomcli update --check` or Settings → Updates to inspect a failure. Close
-other installed AxiomCLI/ACP sessions and proxies before applying; a bundled TUI
+Use `astrea update --check` or Settings → Updates to inspect a failure. Close
+other installed Astrea CLI/ACP sessions and proxies before applying; a bundled TUI
 also needs Desktop to close. The helper waits at most three minutes and does not
 kill those processes. Keep using the installed Windows launcher for TUI updates.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Protected Lane C/D smoke test for the real proxy and live Axiom service.
+# Protected Lane C/D smoke test for the real proxy and live Astrea service.
 # Credentials are inherited only by the proxy child and are never written to
 # argv, request files, logs, or the external client environment.
 
@@ -22,7 +22,7 @@ unset AXIOM_API_KEY
 
 repository="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 proxy_bin="${AXIOM_PROXY_BIN:-$repository/target/debug/axiom-proxy}"
-axiom_base_url="${AXIOM_BASE_URL:-https://api.axiom.stream}"
+axiom_base_url="${AXIOM_BASE_URL:-https://api.ai.astrea.systems}"
 requested_model="${AXIOM_LIVE_MODEL:-}"
 reasoning_effort="${AXIOM_LIVE_REASONING_EFFORT:-medium}"
 keep_artifacts="${KEEP_LIVE_ARTIFACTS:-0}"
@@ -191,7 +191,7 @@ if grep -Fq -- "$sentinel" "$proxy_log"; then
   fail "prompt sentinel appeared in proxy operational logs"
 fi
 if grep -Fq -- "$upstream_key" "$proxy_stdout" "$proxy_log" "$models_file" "$result_file" 2>/dev/null; then
-  fail "Axiom credential appeared in a captured artifact"
+  fail "Astrea credential appeared in a captured artifact"
 fi
 if grep -Fq -- "$local_token" "$proxy_stdout" "$proxy_log" "$models_file" "$result_file" 2>/dev/null; then
   fail "local proxy token appeared in a captured artifact"

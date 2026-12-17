@@ -142,7 +142,7 @@ impl BillingView {
             if credits.payment_review_required {
                 body.push_str("Spending is paused while a payment is reviewed.\n");
             }
-            body.push_str("\nManage plans: axiomcli billing plans\nCard top-up: axiomcli billing top-up --help\nSaved cards and automatic top-up: axiomcli billing --help\n");
+            body.push_str("\nManage plans: astrea billing plans\nCard top-up: astrea billing top-up --help\nSaved cards and automatic top-up: astrea billing --help\n");
         }
         if let Some(status) = &self.status {
             if self.credits.is_none() {

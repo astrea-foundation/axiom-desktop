@@ -114,7 +114,7 @@ pub(crate) fn models(config: &SecureClientConfig) -> Vec<ModelInfo> {
                         label: offering.label.clone(),
                         short_label: offering.label.clone(),
                         provider_id: ID.into(),
-                        provider_label: "Axiom confidential pool".into(),
+                        provider_label: "Astrea confidential pool".into(),
                         upstream_model: offering.model_manifest.clone(),
                         provider_base_url: config
                             .relay_base_url

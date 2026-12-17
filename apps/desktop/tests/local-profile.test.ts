@@ -17,7 +17,7 @@ const environment = {
 
 test("named hosted staging profiles isolate all storage and forward public account pins only", () => {
   const staging = { AXIOM_DESKTOP_STAGING_PROFILE: "1", AXIOM_DESKTOP_STAGING_PROFILE_NAME: "astreaai-qa-20261104",
-    AXIOM_BASE_URL: "https://api-staging.axiom.stream", AXIOM_AUTH_URL: "https://auth-staging.axiom.stream",
+    AXIOM_BASE_URL: "https://api-staging.ai.astrea.systems", AXIOM_AUTH_URL: "https://auth-staging.ai.astrea.systems",
     AXIOM_DIRECT_CLIENT_CONFIG_FILE: join(home, "astreaai-public.json"),
     AXIOM_IMAGE_OVERFLOW_CONFIG_FILE: join(home, "image-overflow.json"),
     AXIOM_LOCAL_RELAY_CA_FILE: join(home, "must-not-pass.pem"),
@@ -35,7 +35,7 @@ test("named hosted staging profiles isolate all storage and forward public accou
     { AXIOM_DESKTOP_STAGING_PROFILE_NAME: "../existing" },
     { AXIOM_DIRECT_CLIENT_CONFIG_FILE: "relative.json" },
     { AXIOM_IMAGE_OVERFLOW_CONFIG_FILE: "relative.json" },
-    { AXIOM_BASE_URL: "https://api.axiom.stream", AXIOM_AUTH_URL: "https://auth.axiom.stream" },
+    { AXIOM_BASE_URL: "https://api.ai.astrea.systems", AXIOM_AUTH_URL: "https://auth.ai.astrea.systems" },
   ]) assert.throws(() => localProfile({ packaged: false, environment: { ...staging, ...replacement }, home }));
   const defaultProfile = localProfile({ packaged: false, environment: { ...staging, AXIOM_DESKTOP_STAGING_PROFILE_NAME: undefined }, home });
   assert.equal(defaultProfile.userDataName, "Axiom Staging");
@@ -82,7 +82,7 @@ test("local credentials are an explicit override and never inherited by packaged
 
 test("local profile rejects remote audiences, mixed profiles and relative trust paths", () => {
   for (const replacement of [
-    { AXIOM_BASE_URL: "https://api.axiom.stream", AXIOM_AUTH_URL: "https://auth.axiom.stream" },
+    { AXIOM_BASE_URL: "https://api.ai.astrea.systems", AXIOM_AUTH_URL: "https://auth.ai.astrea.systems" },
     { AXIOM_DESKTOP_STAGING_PROFILE: "1" },
     { AXIOM_POOL_CLIENT_CONFIG_FILE: "relative.json" },
     { AXIOM_DIRECT_CLIENT_CONFIG_FILE: "relative.json" },

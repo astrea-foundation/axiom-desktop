@@ -12,9 +12,9 @@ export function OutdatedTeeNotice({ state, disabled, onContinue }: {
     <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
     <div className="min-w-0">
       <p className="font-medium">The provider’s private environment is missing security updates.</p>
-      {state === "degraded" ? <p className="mt-1">You chose to continue with this provider until Axiom restarts.</p> : <>
+      {state === "degraded" ? <p className="mt-1">You chose to continue with this provider until Astrea restarts.</p> : <>
         <p className="mt-1">Messages remain encrypted, but the outdated environment may be vulnerable. Continue anyway?</p>
-        <p className="mt-1">Your choice applies to this provider until Axiom restarts.</p>
+        <p className="mt-1">Your choice applies to this provider until Astrea restarts.</p>
         <button type="button" disabled={busy || disabled} className="mt-2 rounded-lg border border-current/30 px-3 py-1.5 font-medium hover:bg-amber-500/10 disabled:opacity-50"
           onClick={async () => {
             setBusy(true); setError(null);

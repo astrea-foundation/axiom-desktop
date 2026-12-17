@@ -155,7 +155,7 @@ pub(crate) async fn fetch_models(
         {
             return Err(SecureClientError::new(
                 axiom_inference::ProviderFailureKind::Authentication,
-                "Review the current policies on your Axiom account page to restore model access",
+                "Review the current policies on your Astrea account page to restore model access",
             ));
         }
         return Err(error_for_status(status));
@@ -524,7 +524,7 @@ pub(crate) fn error_for_status(status: StatusCode) -> SecureClientError {
     let (kind, detail) = match status.as_u16() {
         401 | 403 => (
             ProviderFailureKind::Authentication,
-            "Axiom authentication failed",
+            "Astrea authentication failed",
         ),
         402 => (
             ProviderFailureKind::InsufficientCredit,
@@ -540,19 +540,19 @@ pub(crate) fn error_for_status(status: StatusCode) -> SecureClientError {
         ),
         408 | 425 | 500..=504 => (
             ProviderFailureKind::Transient,
-            "Axiom service is temporarily unavailable",
+            "Astrea service is temporarily unavailable",
         ),
         429 => (
             ProviderFailureKind::RateLimited,
-            "Axiom is rate limited. Wait before trying again.",
+            "Astrea is rate limited. Wait before trying again.",
         ),
         400 | 409 | 415 | 422 => (
             ProviderFailureKind::InvalidRequest,
-            "Axiom rejected the request contract",
+            "Astrea rejected the request contract",
         ),
         _ => (
             ProviderFailureKind::InvalidResponse,
-            "Axiom returned an unexpected status",
+            "Astrea returned an unexpected status",
         ),
     };
     SecureClientError::new(kind, detail)
@@ -966,7 +966,7 @@ mod tests {
         let limited = error_for_status(StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
             limited.safe_detail(),
-            "Axiom is rate limited. Wait before trying again."
+            "Astrea is rate limited. Wait before trying again."
         );
         assert!(limited.retryable());
         assert!(!limited.requires_reattest_and_reencrypt());

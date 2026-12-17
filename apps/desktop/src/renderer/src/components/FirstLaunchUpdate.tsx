@@ -7,9 +7,9 @@ export function FirstLaunchUpdate({updates}: {updates: DesktopUpdates}) {
   const failed = state.status === 'error' || !!updates.error;
   const retry = failed || state.status === 'available';
   const progress = state.download ? Math.floor(state.download.received / state.download.total * 100) : null;
-  const heading = failed ? 'Couldn’t update Axiom' : applying ? 'Restarting into the latest Axiom…' : 'Getting the latest Axiom…';
-  const detail = applying ? 'Axiom will reopen when installation finishes.'
-    : state.status === 'waiting' ? 'Waiting for other Axiom activity to finish before restarting.'
+  const heading = failed ? 'Couldn’t update Astrea' : applying ? 'Restarting into the latest Astrea…' : 'Getting the latest Astrea…';
+  const detail = applying ? 'Astrea will reopen when installation finishes.'
+    : state.status === 'waiting' ? 'Waiting for other Astrea activity to finish before restarting.'
     : progress !== null ? `Downloading version ${state.release?.version} (${progress}%)`
     : retry ? 'You can retry or continue with the installed version.' : 'Checking for a newer version before you get started.';
   return <section aria-label="First launch update" className="flex h-full min-h-0 flex-1 items-center justify-center p-6">

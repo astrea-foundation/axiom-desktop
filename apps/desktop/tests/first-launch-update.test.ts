@@ -85,9 +85,9 @@ test('offline startup offers retry/continue, and continuing during a check canno
   assert.deepEqual(b.lifecycle,[]);await b.service.dispose();
 });
 
-test('installer marks fresh installs before registry replacement and keeps silent setup from launching Axiom',async()=>{
+test('installer marks fresh installs before registry replacement and keeps silent setup from launching either brand',async()=>{
   const source=await readFile(new URL('../build/installer.nsh',import.meta.url),'utf8');
   assert.match(source,/!macro customInit[\s\S]*ReadRegStr.*INSTALL_REGISTRY_KEY/);
   assert.match(source,/axiomFreshInstall == "1"[\s\S]*axiom-first-launch\.json/);
-  assert.doesNotMatch(source,/Exec.*Axiom\.exe/);
+  assert.doesNotMatch(source,/Exec.*(?:Axiom|Astrea)\.exe/i);
 });

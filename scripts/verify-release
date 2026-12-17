@@ -34,6 +34,21 @@ inspection=$(mktemp -d "${TMPDIR:-/tmp}/axiomcli-verify.XXXXXX")
 trap 'rm -rf -- "$inspection"' EXIT
 tar -xzf "$archive" -C "$inspection"
 package_root="$inspection/$(head -n1 <<<"$entries" | cut -d/ -f1)"
+# Legacy archives contain the two original executables. New archives
+# always carry both canonical programs and exact relative aliases.
+if [[ $package_root != "$inspection"/axiomai-* ]]; then
+  for program in astrea astrea-proxy; do
+    if [[ ! -f $package_root/bin/$program || ! -x $package_root/bin/$program || -L $package_root/bin/$program ]]; then
+      echo "release artifact is missing executable $program" >&2
+      exit 1
+    fi
+  done
+  if [[ $(readlink "$package_root/bin/axiomcli") != astrea ||
+        $(readlink "$package_root/bin/axiom-proxy") != astrea-proxy ]]; then
+    echo "release artifact has invalid compatibility aliases" >&2
+    exit 1
+  fi
+fi
 for required in \
   bin/axiomcli \
   bin/axiom-proxy \
@@ -53,7 +68,7 @@ if [[ $(find "$package_root/share/doc/axiomcli/third-party" -mindepth 2 -type f 
   exit 1
 fi
 if grep -aREq 'axm_[A-Za-z0-9_-]{20,}' "$package_root"; then
-  echo "release artifact contains a value shaped like an Axiom credential" >&2
+  echo "release artifact contains a value shaped like an Astrea credential" >&2
   exit 1
 fi
 "$package_root/bin/axiomcli" --version >/dev/null

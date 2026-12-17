@@ -30,14 +30,14 @@ fn main() {
         }
     } else if let Err(error) = gui::run(false) {
         native_windows_gui::simple_message(
-            "Axiom Setup",
+            "Astrea Setup",
             &format!("Couldn’t start setup: {error}"),
         );
         std::process::exit(1);
     }
     #[cfg(not(windows))]
     {
-        eprintln!("Axiom Setup is available for Windows only.");
+        eprintln!("Astrea Setup is available for Windows only.");
         std::process::exit(1);
     }
 }

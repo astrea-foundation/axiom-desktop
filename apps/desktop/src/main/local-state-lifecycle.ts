@@ -33,7 +33,7 @@ export class LocalStateLifecycle<Window> {
     }));
   }
   async trackCancellable<T>(operation: () => Promise<T>, cancel: () => Promise<unknown>): Promise<T> {
-    if (this.quitting || this.windows.size) throw new Error("Account change cancelled while closing Axiom.");
+    if (this.quitting || this.windows.size) throw new Error("Account change cancelled while closing Astrea.");
     this.cancellables.add(cancel);
     try { return await operation(); }
     finally { this.cancellables.delete(cancel); }
@@ -64,11 +64,11 @@ export class LocalStateLifecycle<Window> {
     return work;
   }
   async account<T>(operation: () => Promise<T>, cancel?: () => Promise<unknown>): Promise<T> {
-    if (this.pending) throw new Error("Axiom is saving local data. Wait for it to finish, then retry.");
+    if (this.pending) throw new Error("Astrea is saving local data. Wait for it to finish, then retry.");
     const work = Promise.resolve().then(async () => {
       await this.host.flush("account");
       // If closing won while the flush was in progress, never start a login.
-      if (this.quitting || this.windows.size) throw new Error("Account change cancelled while closing Axiom.");
+      if (this.quitting || this.windows.size) throw new Error("Account change cancelled while closing Astrea.");
       this.cancelAccount = cancel;
       return operation();
     });

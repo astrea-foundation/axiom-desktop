@@ -198,7 +198,7 @@ test("SDK prompt text remains literal and application commands require an explic
     // Older sidecars still interpret leading slashes in session/prompt. Fail
     // before dispatch rather than letting a version mismatch run a command.
     (client as unknown as { supportsCommandInvocation: boolean }).supportsCommandInvocation = false;
-    await assert.rejects(client.prompt(created.sessionId, "/logout", "legacy-sidecar"), /Restart Axiom/);
+    await assert.rejects(client.prompt(created.sessionId, "/logout", "legacy-sidecar"), /Restart Astrea/);
     assert.equal(sent.length, 2);
   } finally { await client.close(); }
 });
@@ -1297,7 +1297,7 @@ test("gift redemption updates billing and discards a receipt after an account sw
   complete(receipt);
   await assert.rejects(stale, /account changed/i);
   assert.equal(client.getState().billing, null);
-  await assert.rejects(client.redeemGiftCode("x".repeat(65)), /valid Axiom gift code/);
+  await assert.rejects(client.redeemGiftCode("x".repeat(65)), /valid Astrea gift code/);
 });
 
 

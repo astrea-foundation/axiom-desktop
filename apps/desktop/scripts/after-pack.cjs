@@ -35,7 +35,7 @@ module.exports = async function afterPack(context) {
   }
   if (context.electronPlatformName === 'win32') {
     await mkdir(path.join(resources, 'launchers'), {recursive: true});
-    for (const file of ['axiomcli.cmd', 'axiomcli.ps1']) await copyFile(path.join(root, 'build/cli', file), path.join(resources, 'launchers', file));
+    for (const file of ['astrea.cmd', 'astrea.ps1', 'axiomcli.cmd', 'axiomcli.ps1']) await copyFile(path.join(root, 'build/cli', file), path.join(resources, 'launchers', file));
     // The NSIS decoder bundled with electron-builder 26.15 cannot read modern
     // 7-Zip's automatic BCJ2/ARM64 filters and silently skips executable files.
     // https://github.com/electron-userland/electron-builder/issues/9983
@@ -45,7 +45,7 @@ module.exports = async function afterPack(context) {
     if (context.packager.config.forceCodeSigning) {
       // Batch-sign root Electron DLLs/modules plus our copied native payload,
       // scripts, and unpacked native modules in one Artifact Signing session.
-      // Leave Axiom.exe to electron-builder (which edits its resources after
+      // Leave Astrea.exe to electron-builder (which edits its resources after
       // afterPack) and leave resources/direct untouched (already signed and
       // digest-pinned by bundle.json).
       const {readdir} = require('node:fs/promises');

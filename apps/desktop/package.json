@@ -1,14 +1,14 @@
 {
   "name": "axiom-desktop",
-  "productName": "Axiom",
+  "productName": "Astrea",
   "desktopName": "stream.axiom.desktop.desktop",
   "version": "0.1.38",
   "private": true,
-  "description": "Axiom private desktop chat driven by AxiomCLI over ACP",
-  "homepage": "https://axiom.stream",
+  "description": "Astrea private desktop chat driven by Astrea CLI over ACP",
+  "homepage": "https://ai.astrea.systems",
   "author": {
     "name": "Astrea Foundation",
-    "email": "support@axiom.stream"
+    "email": "ai@astrea.systems"
   },
   "license": "Apache-2.0",
   "type": "module",

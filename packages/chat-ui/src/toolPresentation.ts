@@ -220,7 +220,7 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   // Read only bounded output text, never inputs or the whole raw object.
   const error = tool.content.slice(-8).map((entry) => contentText(entry).slice(0, 4096)).join("\n");
   if (/web is off/i.test(error)) return "Web is off";
-  if (/sign in to Axiom again/i.test(error)) return "Sign in to Axiom again";
+  if (/sign in to (?:Astrea|Axiom) again/i.test(error)) return "Sign in to Astrea again";
   if (/search limit reached/i.test(error)) return "Search limit reached";
   if (/up to \d+ images per (?:free account|24 hours)/i.test(error)) return "Free image limit reached";
   if (/up to \d+ videos per (?:free account|24 hours)/i.test(error)) return "Free video limit reached";
@@ -229,7 +229,7 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   if (/up to 2 concurrent chats/i.test(error)) return "Concurrent chat limit reached";
   if (media && /AstreaAI is (?:temporarily busy|busy(?: preparing a secure connection)?|overloaded)/i.test(error)) return `${video ? "Video" : "Image"} service busy`;
   if (media && /Gateway completion failed|The gateway could not complete the (?:image|video) request/i.test(error)) return "Gateway did not confirm completion";
-  if (media && /Axiom could not verify the final gateway response for this (?:image|video)/i.test(error)) return "Response verification failed";
+  if (media && /(?:Astrea|Axiom) could not verify the final gateway response for this (?:image|video)/i.test(error)) return "Response verification failed";
   if (video && /requested video duration is unavailable/i.test(error)) return "Duration unavailable";
   if (video && /unsupported aspect ratio|supports only square clips/i.test(error)) return "Aspect ratio unavailable";
   if (video && /Reference image is not in this conversation|Use distinct valid image IDs|Provide 1 to \d+ reference images|must refer to the supplied reference_image_ids|opening_reference_id must/i.test(error)) return "Invalid reference images";

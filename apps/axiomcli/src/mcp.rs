@@ -1177,7 +1177,7 @@ fn verify_reconnected_tool(
     };
     if &tool.schema != expected_schema {
         return Err(AxiomError::Protocol(format!(
-            "MCP server `{server_name}` changed the schema for tool `{expected_name}`; restart AxiomCLI to review it"
+            "MCP server `{server_name}` changed the schema for tool `{expected_name}`; restart Astrea CLI to review it"
         )));
     }
     Ok(())
@@ -1552,7 +1552,7 @@ async fn call_with_limits(
     // timeout never authorizes replay of an operation with an unknown outcome.
     let _ = tokio::time::timeout(
         Duration::from_secs(1),
-        handle.cancel(Some("Axiom stopped waiting for this tool call".into())),
+        handle.cancel(Some("Astrea stopped waiting for this tool call".into())),
     )
     .await;
     result

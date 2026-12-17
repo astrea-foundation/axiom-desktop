@@ -39,7 +39,7 @@ When a provider's backend catalog has been failing past that limit, the backend
 keeps listing the provider's last-known models as temporarily unavailable for up
 to a day. The native client requests them with `include_unavailable=true`, validates
 them like any other entry and keeps them apart from the selectable catalog: they
-are never a default, a saved preference or an inference target. AxiomCLI returns
+are never a default, a saved preference or an inference target. Astrea CLI returns
 them as `unavailableModels` from `_axiom/models/list`. When another provider
 still serves the same model, the picker keeps offering that model through it.
 A model with no available provider is shown below the selectable models, greyed
@@ -61,7 +61,7 @@ Image and file icons replace capability words in Desktop. The model picker and
 composer name the model only; they do not show who serves it. The privacy proof
 still names the provider that verified a conversation. `ProviderBrandIcon` keeps
 the provider symbols (Tinfoil's official symbol, AstreaAI's blue Astrea symbol
-from `astrea.systems` without the wordmark, Axiom's colored symbol) for hosts
+from `astrea.systems` without the wordmark, Astrea's colored symbol) for hosts
 that need them; the picker and composer do not use it. Qwen3.8 Uncensored
 uses the Qwen family icon; Qwen names with an attached version number resolve
 to the same family artwork in the model picker and composer.

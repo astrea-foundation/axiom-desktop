@@ -80,7 +80,7 @@ impl SearchProvider for HostedSearchClient {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web using Axiom's hosted Decodo search. The search query is shared with Axiom and Decodo, not E2EE. Send only a concise search query, never conversation history. Free, limited to 60 searches per minute per account; do not immediately retry rate-limit errors."
+        "Search the web using Astrea's hosted Decodo search. The search query is shared with Astrea and Decodo, not E2EE. Send only a concise search query, never conversation history. Free, limited to 60 searches per minute per account; do not immediately retry rate-limit errors."
     }
 
     async fn search(&self, query: &str, cancellation: CancellationToken) -> Result<SearchReport> {
@@ -106,7 +106,7 @@ impl SearchProvider for HostedSearchClient {
             response = self.client.post(self.endpoint.clone())
                 .bearer_auth(lease.expose_for_authorization())
                 .json(&serde_json::json!({ "query": query })).send() => {
-                    response.map_err(|_| AxiomError::Provider("Axiom web search is unavailable".into()))?
+                    response.map_err(|_| AxiomError::Provider("Astrea web search is unavailable".into()))?
                 },
         };
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
@@ -126,12 +126,12 @@ impl SearchProvider for HostedSearchClient {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ) {
             return Err(AxiomError::Tool(
-                "Sign in to Axiom again to use web search.".into(),
+                "Sign in to Astrea again to use web search.".into(),
             ));
         }
         if response.status() != StatusCode::OK {
             return Err(AxiomError::Provider(
-                "Axiom web search is temporarily unavailable".into(),
+                "Astrea web search is temporarily unavailable".into(),
             ));
         }
         let bytes = read_bounded_response(
@@ -278,7 +278,7 @@ impl FetchTransport for PinnedHttpTransport {
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .user_agent(concat!("AxiomCLI/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("AstreaCLI/", env!("CARGO_PKG_VERSION")))
             .resolve_to_addrs(host, &resolved)
             .build()
             .map_err(|error| AxiomError::Tool(error.to_string()))?;
