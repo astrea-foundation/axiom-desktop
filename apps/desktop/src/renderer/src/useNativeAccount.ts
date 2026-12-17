@@ -41,18 +41,6 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     })();
   }, [clearModels, setUiError]);
 
-  const refreshAfterAccountPortal = useRef(false);
-
-  useEffect(() => {
-    const refreshOnReturn = () => {
-      if (!refreshAfterAccountPortal.current || !agentState.connected) return;
-      refreshAfterAccountPortal.current = false;
-      void refreshAccount();
-    };
-    window.addEventListener("focus", refreshOnReturn);
-    return () => window.removeEventListener("focus", refreshOnReturn);
-  }, [agentState.connected, refreshAccount]);
-
   const refreshBilling = useCallback(async () => {
     const api = window.axiomDesktop?.agent;
     if (!api || !agentState.connected || agentState.account?.state !== "valid") {
@@ -60,6 +48,19 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     }
     await api.billingStatus();
   }, [agentState.account?.state, agentState.connected]);
+
+  const refreshAfterAccountPortal = useRef(false);
+
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (!refreshAfterAccountPortal.current || !agentState.connected) return;
+      refreshAfterAccountPortal.current = false;
+      void refreshAccount();
+      void refreshBilling().catch(() => {});
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    return () => window.removeEventListener("focus", refreshOnReturn);
+  }, [agentState.connected, refreshAccount, refreshBilling]);
 
   const cancelLogin = useCallback((loginId: string) => {
     const cancel = window.axiomDesktop?.agent.nativeLoginCancel(loginId)
