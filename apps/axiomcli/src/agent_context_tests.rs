@@ -1778,3 +1778,296 @@ async fn near_byte_pressure_compacts_old_images_before_adding_the_current_upload
             .any(|message| message.content.contains("Native image references"))
     );
 }
+
+#[tokio::test]
+async fn large_plain_text_file_attachment_is_rejected_preflight_without_poisoning_history() {
+    use base64::Engine as _;
+
+    let mut provider = ContextProvider::new("tinfoil-test");
+    provider.model.provider_id = "tinfoil".into();
+    provider.model.file_mime_types = vec!["text/markdown".into()];
+    let provider = Arc::new(provider);
+    let engine = AgentEngine::new(
+        provider.clone(),
+        Arc::new(ToolRegistry::new()),
+        &provider.model.id,
+        4,
+    );
+    let session_id = SessionId::new();
+    let baseline = vec![
+        ChatMessage::text(ChatRole::System, "system"),
+        ChatMessage::text(ChatRole::User, "Earlier question"),
+        ChatMessage::text(ChatRole::Assistant, "Earlier answer"),
+    ];
+    engine
+        .histories
+        .lock()
+        .await
+        .insert(session_id.clone(), baseline.clone());
+
+    // 160 KiB of UTF-8 markdown (~40,960 estimated tokens) exceeds the 32,768-token window.
+    let huge_md = base64::engine::general_purpose::STANDARD.encode(vec![b'a'; 160 * 1024]);
+    let mut ctx = context();
+    ctx.session_id = session_id.clone();
+    ctx.attachments = vec![PromptAttachment::File {
+        name: "huge.md".into(),
+        file: axiom_inference::FileContent {
+            name: "huge.md".into(),
+            mime_type: "text/markdown".into(),
+            data: huge_md,
+        },
+    }];
+    let (tx, mut rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    let err = engine
+        .run(ctx, "Read huge.md".into(), tx, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("exceeds the model or provider request budget limit"),
+        "unexpected error: {err}"
+    );
+    assert!(provider.requests.lock().await.is_empty());
+    let retained = engine.histories.lock().await[&session_id].clone();
+    assert_eq!(retained.len(), 3);
+    assert!(
+        retained
+            .iter()
+            .all(|m| m.files.is_empty() && m.content != "Read huge.md")
+    );
+    while rx.try_recv().is_ok() {}
+
+    let mut followup = context();
+    followup.session_id = session_id.clone();
+    let (tx2, _rx2) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    engine
+        .run(
+            followup,
+            "Small follow-up".into(),
+            tx2,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = provider.requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].messages.iter().all(|m| m.files.is_empty()));
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .all(|m| m.content != "Read huge.md")
+    );
+    assert_eq!(
+        requests[0].messages.last().unwrap().content,
+        "Small follow-up"
+    );
+}
+
+#[tokio::test]
+async fn step_one_provider_too_large_rejection_rolls_back_history_and_checkpoint() {
+    use base64::Engine as _;
+
+    struct RejectFirstOversizedProvider {
+        requests: Mutex<Vec<InferenceRequest>>,
+    }
+
+    #[async_trait]
+    impl InferenceProvider for RejectFirstOversizedProvider {
+        async fn models(&self, _: CancellationToken) -> Result<Vec<ModelInfo>> {
+            Ok(vec![ModelInfo {
+                id: "tinfoil-test".into(),
+                provider_id: "tinfoil".into(),
+                file_mime_types: vec!["application/pdf".into()],
+                context_window_tokens: 131_072,
+                max_output_tokens: 4096,
+                ..Default::default()
+            }])
+        }
+
+        async fn stream(
+            &self,
+            request: InferenceRequest,
+            events: mpsc::Sender<ProviderEvent>,
+            _: CancellationToken,
+        ) -> Result<AssistantTurn> {
+            let mut requests = self.requests.lock().await;
+            requests.push(request.clone());
+            if request.messages.iter().any(|m| !m.files.is_empty()) {
+                return Err(AxiomError::SecureProvider {
+                    kind: axiom_inference::ProviderFailureKind::InvalidRequest,
+                    code: "INVALID_REQUEST",
+                    message: "This encrypted request exceeds the provider upload limit. Reduce its attachments or start a new conversation and try again.",
+                });
+            }
+            events
+                .send(ProviderEvent::TextDelta("Clean reply".into()))
+                .await
+                .unwrap();
+            events
+                .send(ProviderEvent::Finished(axiom_inference::FinishReason::Stop))
+                .await
+                .unwrap();
+            events.send(ProviderEvent::ResponseVerified).await.unwrap();
+            Ok(AssistantTurn {
+                text: "Clean reply".into(),
+                ..Default::default()
+            })
+        }
+    }
+
+    let provider = Arc::new(RejectFirstOversizedProvider {
+        requests: Mutex::new(Vec::new()),
+    });
+    let engine = AgentEngine::new(
+        provider.clone(),
+        Arc::new(ToolRegistry::new()),
+        "tinfoil-test",
+        4,
+    );
+    let session_id = SessionId::new();
+    let baseline = vec![
+        ChatMessage::text(ChatRole::System, "system"),
+        ChatMessage::text(ChatRole::User, "Earlier message"),
+        ChatMessage::text(ChatRole::Assistant, "Earlier reply"),
+    ];
+    engine
+        .histories
+        .lock()
+        .await
+        .insert(session_id.clone(), baseline);
+
+    let pdf = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\nfake-large-doc");
+    let mut ctx = context();
+    ctx.session_id = session_id.clone();
+    ctx.attachments = vec![PromptAttachment::File {
+        name: "master.pdf".into(),
+        file: axiom_inference::FileContent {
+            name: "master.pdf".into(),
+            mime_type: "application/pdf".into(),
+            data: pdf,
+        },
+    }];
+    let (tx, mut rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    let err = engine
+        .run(
+            ctx,
+            "Analyze master.pdf".into(),
+            tx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("upload limit"),
+        "unexpected error: {err}"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+
+    // In-memory history must exclude the rejected oversized prompt and attachment.
+    let retained = engine.histories.lock().await[&session_id].clone();
+    assert_eq!(retained.len(), 3);
+    assert!(
+        retained
+            .iter()
+            .all(|m| m.files.is_empty() && m.content != "Analyze master.pdf")
+    );
+
+    // Latest ModelHistoryCheckpoint must also exclude the rejected oversized prompt,
+    // so a session restore never re-injects it.
+    let last_checkpoint = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AppEvent::ModelHistoryCheckpoint { messages, .. } => Some(messages),
+            _ => None,
+        })
+        .expect("rollback checkpoint emitted");
+    let checkpoint_messages: Vec<ChatMessage> =
+        serde_json::from_value(last_checkpoint.clone()).unwrap();
+    assert_eq!(checkpoint_messages.len(), 3);
+    assert!(
+        checkpoint_messages
+            .iter()
+            .all(|m| m.files.is_empty() && m.content != "Analyze master.pdf")
+    );
+
+    // Follow-up message in the same conversation succeeds without re-sending the failed upload.
+    let mut followup = context();
+    followup.session_id = session_id.clone();
+    let (tx2, _rx2) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    engine
+        .run(
+            followup,
+            "Try a normal message".into(),
+            tx2,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = provider.requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().all(|m| m.files.is_empty()));
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .all(|m| m.content != "Analyze master.pdf")
+    );
+    assert_eq!(
+        requests[1].messages.last().unwrap().content,
+        "Try a normal message"
+    );
+    drop(requests);
+
+    // Restoring a fresh engine from the emitted journal also never re-sends the rejected upload.
+    let journal = events
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| EventEnvelope {
+            schema_version: 1,
+            sequence: index as u64 + 1,
+            turn_id: event.turn_id().cloned(),
+            occurred_at: chrono::Utc::now(),
+            correlation_id: crate::app::CorrelationId::new(),
+            origin: crate::app::Origin::Test,
+            session_id: session_id.clone(),
+            event,
+        })
+        .collect::<Vec<_>>();
+    let restored = AgentEngine::new(
+        provider.clone(),
+        Arc::new(ToolRegistry::new()),
+        "tinfoil-test",
+        4,
+    );
+    restored
+        .restore_session(&session_id, &journal)
+        .await
+        .unwrap();
+    let mut after_restore = context();
+    after_restore.session_id = session_id.clone();
+    let (tx3, _rx3) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    restored
+        .run(
+            after_restore,
+            "After restart".into(),
+            tx3,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = provider.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2].messages.iter().all(|m| m.files.is_empty()));
+    assert!(
+        requests[2]
+            .messages
+            .iter()
+            .all(|m| m.content != "Analyze master.pdf")
+    );
+}
