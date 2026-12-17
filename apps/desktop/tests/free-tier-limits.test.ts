@@ -110,13 +110,28 @@ test("FreeLimitNotice renders both composer and banner variants in English and J
       assert.match(composerHtml, /data-usage-nudge="limit"/);
       assert.match(composerHtml, new RegExp(`data-free-limit="${kind}"`));
       assert.match(composerHtml, locale === "ja" ? /プランを見る/ : /See plans/);
-      assert.match(composerHtml, locale === "ja" ? /プランに登録するか、残高をチャージ/ : /Subscribe or top up your credits/);
-      assert.match(composerHtml, locale === "ja" ? />チャージ</ : />Top up</);
+      assert.match(composerHtml, locale === "ja" ? /プラン登録または有料クレジットの購入/ : /Subscribe or purchase paid credits/);
+      assert.match(composerHtml, locale === "ja" ? />クレジット購入</ : />Buy credits</);
       assert.match(composerHtml, kind === "lifetime_image" ? /10/ : /4/);
       for (const forbidden of [/per day/i, /per 24 hours/i, /Resets/i, /Try again/i, /1日/, /リセット/]) {
         assert.doesNotMatch(composerHtml, forbidden);
       }
     }
+
+    const mediaTierHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "media_tier" },
+          variant: "banner",
+          onSeePlans: () => {},
+          onTopUp: () => {},
+          onDismiss: () => {},
+        }),
+      ),
+    );
+    assert.match(mediaTierHtml, /data-free-limit="media_tier"/);
+    assert.match(mediaTierHtml, locale === "ja" ? /有料プランまたは有料クレジットの購入/ : /paid plan or paid credits/);
+    assert.match(mediaTierHtml, locale === "ja" ? />クレジット購入</ : />Buy credits</);
 
     const bannerHtml = renderToStaticMarkup(
       createElement(ChatLocaleProvider, { locale, onChange: () => {} },
@@ -129,7 +144,7 @@ test("FreeLimitNotice renders both composer and banner variants in English and J
         }),
       ),
     );
-    assert.doesNotMatch(bannerHtml, /Top up|チャージ/);
+    assert.doesNotMatch(bannerHtml, /Buy credits|クレジット購入|Top up|チャージ/);
     assert.match(bannerHtml, /data-announcement="limit"/);
     assert.match(bannerHtml, /data-free-limit="concurrent_video"/);
     assert.match(bannerHtml, locale === "ja" ? /プランを見る/ : /See plans/);
