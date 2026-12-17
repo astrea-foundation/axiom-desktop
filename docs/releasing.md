@@ -109,7 +109,10 @@ The tag-triggered [release workflow](../.github/workflows/release.yml):
    and the existing budgeted live E2EE gate.
 2. Builds Linux Desktop/CLI and native macOS/Windows x64/ARM64 inputs. One
    signing job per OS combines the two architectures into Desktop and CLI installers.
-3. Collects the complete 8-installer matrix. `download-manifest.mjs` hashes
+3. Collects the complete 8-installer matrix. Before signing an Astrea inventory,
+   the generator verifies the signed Bridge at the legacy release API and requires
+   both a higher version and a higher sequence. Unsigned package previews remain offline.
+   `download-manifest.mjs` hashes
    final signed/notarized bytes, writes `SHA256SUMS`, and signs `manifest.json`.
 4. Publishes signed installers and checksums in `axiom-desktop`’s Releases tab using
    the workflow token, then creates or verifies the public distribution draft.

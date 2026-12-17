@@ -158,3 +158,48 @@ outside the installation. Never start an older binary against incompatible data.
 
 See [release publication](releasing.md), [installation](installing-desktop.md)
 and [CLI/TUI updates](cli.md#updates).
+
+## Bridge upgrades
+
+Existing Axiom installations obtain the Bridge from
+`https://axiom.stream/api/releases/latest`. The Bridge checks the signed feed
+at `https://ai.astrea.systems/api/releases/latest` and the legacy feed.
+Setup and the updater select the higher signed version and sequence in either
+order. Conflicting heads fail closed. Connection failures and non-200 statuses
+permit fallback. A 200 response with an oversized, incomplete, malformed or
+incorrectly signed inventory stops the check. Each published step must advance the application version and sequence.
+The two development snapshots at 0.1.38 cannot update one another.
+
+Before signing Astrea, qualify the signed Axiom Bridge by testing an upgrade
+from the shipped 0.1.38 and subsequent discovery of the Astrea channel.
+Record the SHA-256 of the complete signed inventory encoded with
+`canonicalJson` as the release variable `AXIOM_QUALIFIED_BRIDGE_SHA256`.
+Use the same approved digest for the platform cutover. Derive it from the
+tested inventory independently of the live feed. The Bridge must exceed
+0.1.38 and sequence 1797215051 and have a new native revision.
+
+The Windows installer checks the final installation scope before replacing
+program files. If both scopes exist, silent updaters select the registered
+installation by its exact destination before elevation. Interactive upgrades
+retain the registered directory across a rename. Every upgrade stages the
+new payload without running the old uninstaller, checks any recorded
+uninstaller hash, and verifies every staged file against the sizes and SHA-256
+digests embedded for the selected architecture. It checks the copied files
+again before removing the old program or discarding rollback copies. Machine
+upgrades leave separate user installs alone. Move a conflicting shortcut or
+use the registered install directory if the installer reports a conflict.
+
+A signed release has five Desktop installers and three standalone CLI installers.
+The pacman files use `.pkg.tar.xz` or `.pkg.tar.zst`. Windows Setup is separate.
+For an offline archive replay, set `AXIOM_RELEASE_ARCHIVE` to a directory of
+versioned JSON inventories before running the release parser tests in Rust
+and Node. The normal tests use the native repository's own release fixtures.
+
+The updater checks the destination selected by the installer. Managed AppImages
+move to `Astrea.AppImage` only when the launchers and desktop entry match the
+installation. Portable images keep their filename. On macOS a rename goes
+through Installer with administrator authorization. Updates retain signed
+`accepted.json` history across renamed roots and record `last-update.json` in
+both locations. NSIS and shell prefix installs update in place and never
+consult a sibling installation's cache. Unreadable history or conflicting version and sequence floors stop the update. If migration of the cache
+fails after installation, the helper still restarts the verified destination.

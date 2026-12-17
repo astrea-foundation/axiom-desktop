@@ -60,7 +60,7 @@ const check=JSON.parse(selfTest.stdout);
 if(check.passed!==true || check.native!==true) throw new Error('Native AstreaAI self test failed');
 const invalid=spawnSync(executable,[],{env:clean,input:'{}',encoding:'utf8'});
 if(invalid.status===0 || invalid.stdout || invalid.stderr.trim()!=='direct workload attestation rejected') throw new Error('Native verifier rejection protocol failed');
-await fs.writeFile(path.join(output,'native.json'),JSON.stringify(config,null,2)+'\n');
+await bundle.writeConfigs(output, config);
 await fs.copyFile(path.join(source,'LICENSE'),path.join(output,'LICENSE'));
 await fs.copyFile(path.join(source,'AXIOM_SOURCE.json'),path.join(output,'AXIOM_SOURCE.json'));
 // Record the exact locked native dependency licenses in the distributable.

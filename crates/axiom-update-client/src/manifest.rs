@@ -109,7 +109,10 @@ pub fn parse_release(bytes: &[u8]) -> anyhow::Result<Release> {
                 if file.name.ends_with(".pkg.tar.xz") || file.name.ends_with(".pkg.tar.zst") {
                     "pacman"
                 } else {
-                    file.name.rsplit('.').next().unwrap_or_default()
+                    match file.name.rsplit_once('.') {
+                        Some((_, ext @ ("AppImage" | "deb" | "pkg" | "exe" | "sh"))) => ext,
+                        _ => "",
+                    }
                 };
             let marker = |a: &str| {
                 file.name.contains(&format!("-{a}.")) || file.name.contains(&format!("-{a}-"))
@@ -123,8 +126,30 @@ pub fn parse_release(bytes: &[u8]) -> anyhow::Result<Release> {
             } else {
                 ""
             };
+            let valid_prefix = match product {
+                "desktop" => {
+                    file.name.starts_with("Axiom-")
+                        || file.name.starts_with("Astrea-")
+                        || (format == "pacman"
+                            && (file.name.starts_with("axiom-desktop-")
+                                || file.name.starts_with("astrea-desktop-")))
+                }
+                "cli" => file.name.starts_with("AxiomCLI-") || file.name.starts_with("AstreaCLI-"),
+                _ => false,
+            };
+            let valid_url = file.url
+                == format!(
+                    "https://cdn.ai.astrea.systems/downloads/{}/{}",
+                    release.version, file.name
+                )
+                || file.url
+                    == format!(
+                        "https://cdn.axiom.stream/downloads/{}/{}",
+                        release.version, file.name
+                    );
             ensure!(
                 file.product == product
+                    && valid_prefix
                     && file.name.len() <= 200
                     && file
                         .name
@@ -147,11 +172,7 @@ pub fn parse_release(bytes: &[u8]) -> anyhow::Result<Release> {
                     && file.bytes > 0
                     && file.bytes <= MAX_ARTIFACT_BYTES
                     && lower_hex(&file.sha256, 64)
-                    && file.url
-                        == format!(
-                            "https://cdn.axiom.stream/downloads/{}/{}",
-                            release.version, file.name
-                        )
+                    && valid_url
                     && file.github_url
                         == format!(
                             "https://github.com/astrea-foundation/axiom-releases/releases/download/v{}/{}",
@@ -230,4 +251,49 @@ pub fn canonical_json(value: &serde_json::Value) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     write(value, &mut out)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archived_linux_inventory_and_complete_bridge_flip() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packages/desktop-releases/universal-fixture.json"
+        ))
+        .unwrap();
+        let template = fixture["release"].to_string();
+        for (prefix, host, pacman) in [
+            ("Axiom", "cdn.axiom.stream", "axiom-desktop"),
+            ("Astrea", "cdn.ai.astrea.systems", "axiom-desktop"),
+            ("Astrea", "cdn.ai.astrea.systems", "astrea-desktop"),
+        ] {
+            let inventory = template
+                .replace(
+                    "Axiom-0.2.0-linux-x64.pkg.tar.xz",
+                    &format!("{pacman}-0.2.0-x64.pkg.tar.xz"),
+                )
+                .replace("Axiom", prefix)
+                .replace("cdn.axiom.stream", host);
+            let parsed = parse_release(inventory.as_bytes()).unwrap();
+            assert_eq!((parsed.downloads.len(), parsed.cli_downloads.len()), (5, 3));
+            assert!(parse_release(inventory.replace(".pkg.tar.xz", ".pacman").as_bytes()).is_err());
+        }
+        // Additional operator-supplied signed/unsigned archive. Normal builds
+        // and CI depend only on the native fixtures above.
+        if let Some(directory) = std::env::var_os("AXIOM_RELEASE_ARCHIVE") {
+            let mut count = 0;
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "json") {
+                    let parsed = parse_release(&std::fs::read(&path).unwrap()).unwrap();
+                    assert_eq!(path.file_stem().unwrap(), parsed.version.as_str());
+                    count += 1;
+                }
+            }
+            assert!(count >= 29);
+            println!("{count}/{count} archived releases parsed");
+        }
+    }
 }

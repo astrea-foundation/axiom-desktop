@@ -321,6 +321,11 @@ impl Config {
                 "AXIOM_PERMISSION_PROFILE cannot override desktop chat; use web".into(),
             ));
         }
+        if frontend == FrontendKind::DesktopChat
+            && std::env::var("AXIOM_DESKTOP_PRODUCTION").as_deref() == Ok("1")
+        {
+            config.base_url = Self::default().base_url;
+        }
         apply_environment(&mut config)?;
         if frontend == FrontendKind::DesktopChat {
             // This is a product invariant, not a mutable user preference.

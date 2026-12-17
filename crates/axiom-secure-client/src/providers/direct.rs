@@ -13,7 +13,7 @@ use axiom_pool_client::{
     attestation::VerifiedWorker,
     direct::{
         CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions,
-        UploadExpired,
+        QueueStatus, UploadExpired,
     },
 };
 use axiom_pool_protocol::{
@@ -200,38 +200,104 @@ fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
         .unwrap_or_else(|error| exchange_error(&error, false, DirectOperation::Video))
 }
 
-async fn wait_for_image_capacity<T, F, Fut>(
-    retry_until: Instant,
-    cancel: &CancellationToken,
-    attempt: F,
-) -> anyhow::Result<T>
-where
-    F: FnMut() -> Fut + Send,
-    Fut: std::future::Future<Output = anyhow::Result<T>> + Send,
-{
-    wait_for_media_capacity(false, retry_until, cancel, attempt).await
+#[derive(Clone, Copy)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
+impl MediaKind {
+    fn queued(self) -> CapacityUnavailable {
+        match self {
+            Self::Image => CapacityUnavailable::QueuedImage,
+            Self::Video => CapacityUnavailable::QueuedVideo,
+        }
+    }
+}
+
+// Queue offers, request limits and worker proofs belong to the original
+// client. Never transfer them to a newly authorized origin or policy floor.
+struct MediaAdmission<'a> {
+    kind: MediaKind,
+    shared: &'a crate::SharedDirectConfig,
+    cfg: &'a DirectConfig,
+    policy: &'a TrustPolicy,
+}
+
+impl MediaAdmission<'_> {
+    fn check(&self) -> Result<()> {
+        if self.shared.current()? != *self.cfg {
+            return Err(SecureClientError::attestation(
+                "direct configuration changed during media admission",
+            ));
+        }
+        if !self.policy.is_valid_at(now()) {
+            return Err(SecureClientError::attestation(
+                "trust policy expired during media admission",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn run<T, W, Q, P, E>(
+        &self,
+        deadline: Option<Instant>,
+        cancel: &CancellationToken,
+        queue: impl Fn() -> Q,
+        prepare: impl Fn() -> P,
+        execute: impl Fn(Option<Instant>) -> E,
+    ) -> anyhow::Result<T>
+    where
+        Q: Future<Output = anyhow::Result<QueueStatus>>,
+        P: Future<Output = anyhow::Result<W>>,
+        E: Future<Output = anyhow::Result<T>>,
+    {
+        let dispatch = |offer| {
+            let prepare = &prepare;
+            let execute = &execute;
+            async move {
+                self.check()?;
+                let _worker = match offer {
+                    Some(until) => tokio::time::timeout_at(until, prepare())
+                        .await
+                        .map_err(|_| self.kind.queued())??,
+                    None => prepare().await?,
+                };
+                self.check()?;
+                execute(offer).await
+            }
+        };
+        let Some(until) = deadline else {
+            return dispatch(None).await;
+        };
+        wait_for_media_capacity(self.kind, until, cancel, || async {
+            self.check()?;
+            match queue().await? {
+                QueueStatus::Waiting { .. } => Err(self.kind.queued().into()),
+                QueueStatus::Ready => dispatch(Some(until)).await.map(Ok),
+                // No long-queue offer. Preserve the worker's single short wait.
+                QueueStatus::Disabled => Ok(dispatch(None).await),
+            }
+        })
+        .await?
+    }
 }
 
 async fn wait_for_media_capacity<T, F, Fut>(
-    video: bool,
+    kind: MediaKind,
     retry_until: Instant,
     cancel: &CancellationToken,
     mut attempt: F,
 ) -> anyhow::Result<T>
 where
-    F: FnMut() -> Fut + Send,
-    Fut: std::future::Future<Output = anyhow::Result<T>> + Send,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
 {
     let mut backoff = Duration::from_secs(2);
     loop {
         anyhow::ensure!(!cancel.is_cancelled(), "cancelled");
         if Instant::now() >= retry_until {
-            return Err(if video {
-                CapacityUnavailable::QueuedVideo
-            } else {
-                CapacityUnavailable::QueuedImage
-            }
-            .into());
+            return Err(kind.queued().into());
         }
         let error = match attempt().await {
             Ok(value) => return Ok(value),
@@ -319,7 +385,7 @@ pub(crate) fn installed_config(relay: &url::Url) -> Result<Option<DirectConfig>>
     let executable = std::env::current_exe()
         .map_err(|_| SecureClientError::configuration("native executable location unavailable"))?;
     if let Some(path) = bundled_config(&executable)? {
-        return load_config(&path, true, relay).map(Some);
+        return load_bundled_config(&path, relay).map(Some);
     }
     #[cfg(all(target_os = "macos", debug_assertions))]
     if std::env::var("AXIOMCLI_USE_INSTALLED_IMAGE_RUNTIME").as_deref() == Ok("1") {
@@ -359,7 +425,7 @@ fn macos_dev_image_config(app: &std::path::Path, relay: &url::Url) -> Result<Opt
             "the installed Axiom Desktop signature did not verify",
         ));
     }
-    let config = load_config(&path, true, relay)?;
+    let config = load_bundled_config(&path, relay)?;
     Ok(config.image_generation.then_some(config))
 }
 
@@ -414,6 +480,27 @@ fn bundled_config_in(directory: &std::path::Path) -> Result<Option<PathBuf>> {
         ));
     }
     Ok(Some(path))
+}
+
+// The secondary bundle is an explicit legacy production deployment, never
+// an exception to account equality for user-supplied operator files.
+fn load_bundled_config(path: &std::path::Path, relay: &url::Url) -> Result<DirectConfig> {
+    let legacy = path.with_file_name("native-legacy.json");
+    if relay.as_str().trim_end_matches('/') == "https://api.axiom.stream" && legacy.exists() {
+        let selected = load_config(&legacy, true, relay)?;
+        let canonical = url::Url::parse("https://api.ai.astrea.systems").expect("static origin");
+        let mut expected = load_config(path, true, &canonical)?;
+        if let Some(account) = expected.account.as_mut() {
+            account.origin = "https://api.axiom.stream".into();
+        }
+        if expected != selected {
+            return Err(SecureClientError::configuration(
+                "legacy Direct bundle does not match installed pins",
+            ));
+        }
+        return Ok(selected);
+    }
+    load_config(path, true, relay)
 }
 
 fn load_config(path: &std::path::Path, bundled: bool, relay: &url::Url) -> Result<DirectConfig> {
@@ -523,6 +610,33 @@ mod installed_bundle_tests {
         let path = directory.join("native.json");
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         path
+    }
+
+    #[test]
+    fn legacy_override_requires_a_matching_pinned_bundle() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = installed_config(directory.path());
+        let legacy = path.with_file_name("native-legacy.json");
+        let relay = url::Url::parse("https://api.axiom.stream").unwrap();
+        let mut cfg: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["account"]["origin"] = "https://api.ai.astrea.systems".into();
+        std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert!(load_bundled_config(&path, &relay).is_err());
+        cfg["account"]["origin"] = "https://api.axiom.stream".into();
+        std::fs::write(&legacy, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            load_bundled_config(&path, &relay)
+                .unwrap()
+                .account
+                .unwrap()
+                .origin,
+            "https://api.axiom.stream"
+        );
+        cfg["account"]["issuer_key"] = "ab".repeat(32).into();
+        std::fs::write(&legacy, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert!(load_bundled_config(&path, &relay).is_err());
+        assert!(load_config(&path, true, &relay).is_err());
     }
 
     #[test]
@@ -704,23 +818,29 @@ pub(crate) fn provider(
     let Some(shared) = shared else {
         return Ok(None);
     };
-    let initial_cfg = shared.current()?;
-    let client = build_direct_client(&initial_cfg, credential, client_kind)?;
+    // A verified but expired journal still carries the rollback floor. Keep
+    // Direct registered so the normal catalog refresh can reissue it.
+    let initial = shared
+        .current_if_fresh()?
+        .map(|cfg| build_direct_client(&cfg, credential, client_kind).map(|client| (cfg, client)))
+        .transpose()?;
     Ok(Some(Arc::new(DirectProvider {
         shared,
         credential: Arc::clone(credential),
         client_kind,
-        active: Arc::new(tokio::sync::RwLock::new((initial_cfg, client))),
+        active: Arc::new(tokio::sync::Mutex::new(initial)),
         warm_started: std::sync::atomic::AtomicBool::new(false),
         warm_cancel: CancellationToken::new(),
     })))
 }
 
+type ActiveClient = tokio::sync::Mutex<Option<(DirectConfig, Arc<DirectClient>)>>;
+
 struct DirectProvider {
     shared: Arc<crate::SharedDirectConfig>,
     credential: Arc<ApiCredential>,
     client_kind: Option<crate::NativeClientKind>,
-    active: Arc<tokio::sync::RwLock<(DirectConfig, Arc<DirectClient>)>>,
+    active: Arc<ActiveClient>,
     warm_started: std::sync::atomic::AtomicBool,
     warm_cancel: CancellationToken,
 }
@@ -730,21 +850,53 @@ impl Drop for DirectProvider {
     }
 }
 impl DirectProvider {
+    fn require_model(cfg: &DirectConfig, model: &ModelInfo) -> Result<()> {
+        if !models_for_direct(cfg).iter().any(|m| {
+            m.id == model.id
+                && m.provider_id == model.provider_id
+                && m.upstream_model == model.upstream_model
+                && m.provider_base_url == model.provider_base_url
+                && m.attestation_protocol == model.attestation_protocol
+                && m.e2ee_protocol == model.e2ee_protocol
+                && m.e2ee_encryption_version == model.e2ee_encryption_version
+                && m.context_window_tokens == model.context_window_tokens
+                && m.max_output_tokens == model.max_output_tokens
+                && m.supports_images == model.supports_images
+                && m.supports_tools == model.supports_tools
+        }) {
+            return Err(SecureClientError::capability(
+                "unconfigured direct worker contract",
+            ));
+        }
+        Ok(())
+    }
+
     async fn active_client(&self) -> Result<(DirectConfig, Arc<DirectClient>)> {
-        let cfg = self.shared.current()?;
+        Self::resolve_client(
+            &self.active,
+            &self.shared,
+            &self.credential,
+            self.client_kind,
+        )
+        .await
+    }
+
+    async fn resolve_client(
+        active: &ActiveClient,
+        shared: &crate::SharedDirectConfig,
+        credential: &ApiCredential,
+        client_kind: Option<crate::NativeClientKind>,
+    ) -> Result<(DirectConfig, Arc<DirectClient>)> {
+        let mut guard = active.lock().await;
+        let cfg = shared.current()?;
+        if let Some((cached, client)) = guard.as_ref()
+            && *cached == cfg
         {
-            let guard = self.active.read().await;
-            if guard.0 == cfg {
-                return Ok((cfg, Arc::clone(&guard.1)));
-            }
+            return Ok((cfg, Arc::clone(client)));
         }
-        let mut guard = self.active.write().await;
-        if guard.0 != cfg {
-            let client = build_direct_client(&cfg, &self.credential, self.client_kind)?;
-            *guard = (cfg.clone(), Arc::clone(&client));
-            return Ok((cfg, client));
-        }
-        Ok((cfg, Arc::clone(&guard.1)))
+        let client = build_direct_client(&cfg, credential, client_kind)?;
+        *guard = Some((cfg.clone(), Arc::clone(&client)));
+        Ok((cfg, client))
     }
 
     fn keep_warm(&self) {
@@ -773,36 +925,14 @@ impl DirectProvider {
                 else {
                     break;
                 };
-                if let Ok(cfg) = shared.current() {
-                    let client = {
-                        let guard = active.read().await;
-                        if guard.0 == cfg {
-                            Some(Arc::clone(&guard.1))
-                        } else {
-                            None
-                        }
-                    };
-                    let client = if let Some(existing) = client {
-                        Some(existing)
-                    } else {
-                        let mut guard = active.write().await;
-                        if guard.0 == cfg {
-                            Some(Arc::clone(&guard.1))
-                        } else if let Ok(fresh) = build_direct_client(&cfg, &credential, client_kind) {
-                            *guard = (cfg, Arc::clone(&fresh));
-                            Some(fresh)
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(client) = client
-                        && let Err(error) = client.prewarm(&cancel).await
-                    {
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-                        tracing::warn!(detail=%error,"direct background verification renewal failed");
+                if let Ok((_, client)) =
+                    Self::resolve_client(&active, &shared, &credential, client_kind).await
+                    && let Err(error) = client.prewarm(&cancel).await
+                {
+                    if cancel.is_cancelled() {
+                        break;
                     }
+                    tracing::warn!(detail=%error,"direct background verification renewal failed");
                 }
                 drop(active);
                 drop(shared);
@@ -908,8 +1038,8 @@ impl DirectProvider {
         }
         let retry_until = Instant::now() + IMAGE_ADMISSION_WAIT;
         let wait_until = now() + IMAGE_ADMISSION_WAIT.as_secs();
-        let runtime = self.image_runtime(policy)?;
         let (cfg, client) = self.active_client().await?;
+        let runtime = image_runtime_with_policy_for(&cfg, policy)?;
         let quality = request
             .quality
             .unwrap_or(axiom_inference::ImageQuality::Fast);
@@ -990,24 +1120,43 @@ impl DirectProvider {
         };
         let input_bytes = request_input_budget(&input)?;
         let logical_request_id = axiom_pool_protocol::random_id();
-        let execute = |image_queue_deadline: Option<Instant>| {
-            let cancel = &cancel;
-            let input = &input;
-            let client = Arc::clone(&client);
-            let request_id = logical_request_id.as_str();
-            let updates = progress.clone();
-            async move {
-                let prepare = self.prepare_image_worker(&client, cancel);
-                let _worker = match image_queue_deadline {
-                    Some(until) => tokio::time::timeout_at(until, prepare)
-                        .await
-                        .map_err(|_| CapacityUnavailable::QueuedImage)??,
-                    None => prepare.await?,
+        let admission = MediaAdmission {
+            kind: MediaKind::Image,
+            shared: &self.shared,
+            cfg: &cfg,
+            policy,
+        };
+        let request_id = logical_request_id.as_str();
+        let queue = || async {
+            let status = tokio::time::timeout_at(
+                retry_until,
+                client.image_queue_status(request_id, wait_until, &cancel),
+            )
+            .await
+            .map_err(|_| CapacityUnavailable::QueuedImage)?;
+            if let Some(tx) = &progress {
+                let queue = match &status {
+                    Ok(QueueStatus::Waiting {
+                        position: Some(position),
+                        estimated_wait_seconds,
+                    }) => Some(axiom_inference::VideoQueueEstimate {
+                        position: *position,
+                        estimated_wait_seconds: *estimated_wait_seconds,
+                    }),
+                    _ => None,
                 };
-                anyhow::ensure!(
-                    policy.is_valid_at(now()),
-                    "trust policy expired before image dispatch"
-                );
+                let _ = tx
+                    .send(axiom_inference::ImageGenerationProgress::queued(queue))
+                    .await;
+            }
+            status
+        };
+        let execute = |image_queue_deadline| {
+            let updates = progress.clone();
+            let client = &client;
+            let input = &input;
+            let cancel = &cancel;
+            async move {
                 let mut previous_update = None;
                 client
                     .execute_with_options(
@@ -1049,52 +1198,18 @@ impl DirectProvider {
                     .await
             }
         };
-        let result = if request.allow_long_queue {
-            let result = wait_for_image_capacity(retry_until, &cancel, || {
-                let client = Arc::clone(&client);
-                let request_id = logical_request_id.as_str();
-                let cancel = cancel.clone();
-                let progress = progress.as_ref();
-                async move {
-                    use axiom_pool_client::direct::QueueStatus;
-                    let status = tokio::time::timeout_at(
-                        retry_until,
-                        client.image_queue_status(request_id, wait_until, &cancel),
-                    )
-                    .await
-                    .map_err(|_| CapacityUnavailable::QueuedImage)?;
-                    if let Some(tx) = progress {
-                        let queue = match &status {
-                            Ok(QueueStatus::Waiting {
-                                position: Some(position),
-                                estimated_wait_seconds,
-                            }) => Some(axiom_inference::VideoQueueEstimate {
-                                position: *position,
-                                estimated_wait_seconds: *estimated_wait_seconds,
-                            }),
-                            _ => None,
-                        };
-                        let _ = tx
-                            .send(axiom_inference::ImageGenerationProgress::queued(queue))
-                            .await;
-                    }
-                    match status? {
-                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedImage.into()),
-                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
-                        // An account outside the rollout gets the worker's short wait.
-                        QueueStatus::Disabled => Ok(execute(None).await),
-                    }
-                }
-            })
-            .await
-            .and_then(std::convert::identity);
-            if result.is_err() {
-                client.cancel_image_queue(&logical_request_id).await;
-            }
-            result
-        } else {
-            execute(None).await
-        };
+        let result = admission
+            .run(
+                request.allow_long_queue.then_some(retry_until),
+                &cancel,
+                queue,
+                || self.prepare_image_worker(&client, &cancel),
+                execute,
+            )
+            .await;
+        if request.allow_long_queue && result.is_err() {
+            client.cancel_image_queue(request_id).await;
+        }
         let (worker, output) = result.map_err(|e| {
             tracing::warn!(detail=%e,"direct image exchange failed");
             image_error(e, cancel.is_cancelled())
@@ -1260,24 +1375,43 @@ impl DirectProvider {
         let retry_until = Instant::now() + VIDEO_ADMISSION_WAIT;
         let wait_until = now() + VIDEO_ADMISSION_WAIT.as_secs();
         let logical_request_id = axiom_pool_protocol::random_id();
-        let execute = |video_queue_deadline: Option<Instant>| {
-            let cancel = &cancel;
-            let input = &input;
-            let client = Arc::clone(&client);
-            let request_id = logical_request_id.as_str();
-            let updates = progress.clone();
-            async move {
-                let prepare = self.prepare_video_worker(&client, cancel);
-                let _worker = match video_queue_deadline {
-                    Some(until) => tokio::time::timeout_at(until, prepare)
-                        .await
-                        .map_err(|_| CapacityUnavailable::QueuedVideo)??,
-                    None => prepare.await?,
+        let admission = MediaAdmission {
+            kind: MediaKind::Video,
+            shared: &self.shared,
+            cfg: &cfg,
+            policy,
+        };
+        let request_id = logical_request_id.as_str();
+        let queue = || async {
+            let status = tokio::time::timeout_at(
+                retry_until,
+                client.video_queue_status(request_id, wait_until, &cancel),
+            )
+            .await
+            .map_err(|_| CapacityUnavailable::QueuedVideo)?;
+            if let Some(tx) = &progress {
+                let queue = match &status {
+                    Ok(QueueStatus::Waiting {
+                        position: Some(position),
+                        estimated_wait_seconds,
+                    }) => Some(axiom_inference::VideoQueueEstimate {
+                        position: *position,
+                        estimated_wait_seconds: *estimated_wait_seconds,
+                    }),
+                    _ => None,
                 };
-                anyhow::ensure!(
-                    policy.is_valid_at(now()),
-                    "trust policy expired before video dispatch"
-                );
+                let _ = tx
+                    .send(axiom_inference::VideoGenerationProgress::queued(queue))
+                    .await;
+            }
+            status
+        };
+        let execute = |video_queue_deadline| {
+            let updates = progress.clone();
+            let client = &client;
+            let input = &input;
+            let cancel = &cancel;
+            async move {
                 let mut previous_update = None;
                 client
                     .execute_with_options(
@@ -1319,51 +1453,18 @@ impl DirectProvider {
                     .await
             }
         };
-        let result = if request.allow_long_queue {
-            let result = wait_for_media_capacity(true, retry_until, &cancel, || {
-                let client = Arc::clone(&client);
-                let request_id = logical_request_id.as_str();
-                let cancel = cancel.clone();
-                let progress = progress.as_ref();
-                async move {
-                    use axiom_pool_client::direct::QueueStatus;
-                    let status = tokio::time::timeout_at(
-                        retry_until,
-                        client.video_queue_status(request_id, wait_until, &cancel),
-                    )
-                    .await
-                    .map_err(|_| CapacityUnavailable::QueuedVideo)?;
-                    if let Some(tx) = progress {
-                        let queue = match &status {
-                            Ok(QueueStatus::Waiting {
-                                position: Some(position),
-                                estimated_wait_seconds,
-                            }) => Some(axiom_inference::VideoQueueEstimate {
-                                position: *position,
-                                estimated_wait_seconds: *estimated_wait_seconds,
-                            }),
-                            _ => None,
-                        };
-                        let _ = tx
-                            .send(axiom_inference::VideoGenerationProgress::queued(queue))
-                            .await;
-                    }
-                    match status? {
-                        QueueStatus::Waiting { .. } => Err(CapacityUnavailable::QueuedVideo.into()),
-                        QueueStatus::Ready => execute(Some(retry_until)).await.map(Ok),
-                        QueueStatus::Disabled => Ok(execute(None).await),
-                    }
-                }
-            })
-            .await
-            .and_then(std::convert::identity);
-            if result.is_err() {
-                client.cancel_video_queue(&logical_request_id).await;
-            }
-            result
-        } else {
-            execute(None).await
-        };
+        let result = admission
+            .run(
+                request.allow_long_queue.then_some(retry_until),
+                &cancel,
+                queue,
+                || self.prepare_video_worker(&client, &cancel),
+                execute,
+            )
+            .await;
+        if request.allow_long_queue && result.is_err() {
+            client.cancel_video_queue(request_id).await;
+        }
         let (worker, output) = result.map_err(|e| {
             tracing::warn!(detail=%e,"direct video exchange failed");
             video_error(e, cancel.is_cancelled())
@@ -1745,8 +1846,15 @@ impl SecureProvider for DirectProvider {
     }
 
     async fn invalidate(&self, _model: &str) {
-        let client = Arc::clone(&self.active.read().await.1);
-        client.invalidate().await;
+        let client = self
+            .active
+            .lock()
+            .await
+            .as_ref()
+            .map(|(_, client)| Arc::clone(client));
+        if let Some(client) = client {
+            client.invalidate().await;
+        }
     }
     async fn image_capabilities(
         &self,
@@ -1834,25 +1942,7 @@ impl SecureProvider for DirectProvider {
         ID
     }
     fn supports(&self, model: &ModelInfo) -> Result<()> {
-        let cfg = self.shared.current()?;
-        if !models_for_direct(&cfg).iter().any(|m| {
-            m.id == model.id
-                && m.provider_id == model.provider_id
-                && m.upstream_model == model.upstream_model
-                && m.provider_base_url == model.provider_base_url
-                && m.attestation_protocol == model.attestation_protocol
-                && m.e2ee_protocol == model.e2ee_protocol
-                && m.e2ee_encryption_version == model.e2ee_encryption_version
-                && m.context_window_tokens == model.context_window_tokens
-                && m.max_output_tokens == model.max_output_tokens
-                && m.supports_images == model.supports_images
-                && m.supports_tools == model.supports_tools
-        }) {
-            return Err(SecureClientError::capability(
-                "unconfigured direct worker contract",
-            ));
-        }
-        Ok(())
+        Self::require_model(&self.shared.current()?, model)
     }
     fn supports_contract(&self, protocol: &str, version: u16, profile: &str) -> bool {
         protocol == axiom_pool_protocol::PROTOCOL && version == 1 && profile == PROFILE
@@ -1877,7 +1967,8 @@ impl SecureProvider for DirectProvider {
                 "strict direct attestation policy required",
             ));
         }
-        let (_, client) = self.active_client().await?;
+        let (cfg, client) = self.active_client().await?;
+        Self::require_model(&cfg, model)?;
         let started = std::time::Instant::now();
         let worker = client.prepare(&cancel).await.map_err(|error| {
             tracing::warn!(detail = %error, "direct attestation preflight failed");
@@ -1901,6 +1992,8 @@ impl SecureProvider for DirectProvider {
         );
         let evidence = evidence(model, policy, &worker, worker.public_evidence());
         Ok(Box::new(Session {
+            shared: Arc::clone(&self.shared),
+            cfg,
             client,
             worker,
             evidence,
@@ -1910,6 +2003,8 @@ impl SecureProvider for DirectProvider {
     }
 }
 struct Session {
+    shared: Arc<crate::SharedDirectConfig>,
+    cfg: DirectConfig,
     client: Arc<DirectClient>,
     worker: VerifiedWorker,
     evidence: SecurityEvidence,
@@ -2070,6 +2165,11 @@ impl Session {
         };
         let subscribers = events.clone();
         let request_id = request.request_id.clone();
+        if self.shared.current()? != self.cfg {
+            return Err(SecureClientError::attestation(
+                "direct configuration changed since attestation",
+            ));
+        }
         let (worker, output) = self
             .client
             .execute_with_options(
@@ -2728,18 +2828,23 @@ mod tests {
         let cancel = CancellationToken::new();
         let start = Instant::now();
         let mut attempts = 0;
-        let result = wait_for_image_capacity(start + IMAGE_ADMISSION_WAIT, &cancel, || {
-            attempts += 1;
-            std::future::ready(match attempts {
-                1 => Err(CapacityUnavailable::Preparation.into()),
-                2 => Err(Rejection {
-                    code: "QUEUE_TIMEOUT".into(),
-                    retry_after_secs: 3,
-                }
-                .into()),
-                _ => Ok("completed"),
-            })
-        })
+        let result = wait_for_media_capacity(
+            MediaKind::Image,
+            start + IMAGE_ADMISSION_WAIT,
+            &cancel,
+            || {
+                attempts += 1;
+                std::future::ready(match attempts {
+                    1 => Err(CapacityUnavailable::Preparation.into()),
+                    2 => Err(Rejection {
+                        code: "QUEUE_TIMEOUT".into(),
+                        retry_after_secs: 3,
+                    }
+                    .into()),
+                    _ => Ok("completed"),
+                })
+            },
+        )
         .await;
         assert_eq!(result.unwrap(), "completed");
         assert_eq!(attempts, 3);
@@ -2754,11 +2859,13 @@ mod tests {
         ] {
             let cancel = CancellationToken::new();
             let mut first_error = Some(error);
-            let result =
-                wait_for_image_capacity(Instant::now() + IMAGE_ADMISSION_WAIT, &cancel, || {
-                    std::future::ready(Err::<(), _>(first_error.take().expect("single attempt")))
-                })
-                .await;
+            let result = wait_for_media_capacity(
+                MediaKind::Image,
+                Instant::now() + IMAGE_ADMISSION_WAIT,
+                &cancel,
+                || std::future::ready(Err::<(), _>(first_error.take().expect("single attempt"))),
+            )
+            .await;
             assert!(result.is_err());
         }
     }
@@ -2772,7 +2879,12 @@ mod tests {
             std::future::ready(Err::<(), _>(CapacityUnavailable::Preparation.into()))
         };
         let (result, ()) = tokio::join!(
-            wait_for_image_capacity(Instant::now() + IMAGE_ADMISSION_WAIT, &cancel, attempt),
+            wait_for_media_capacity(
+                MediaKind::Image,
+                Instant::now() + IMAGE_ADMISSION_WAIT,
+                &cancel,
+                attempt
+            ),
             async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 cancel.cancel();
@@ -2782,12 +2894,16 @@ mod tests {
         assert_eq!(attempts, 1);
 
         let cancel = CancellationToken::new();
-        let result =
-            wait_for_image_capacity(Instant::now() + Duration::from_secs(1), &cancel, || {
+        let result = wait_for_media_capacity(
+            MediaKind::Image,
+            Instant::now() + Duration::from_secs(1),
+            &cancel,
+            || {
                 attempts += 1;
                 std::future::ready(Err::<(), _>(CapacityUnavailable::Preparation.into()))
-            })
-            .await;
+            },
+        )
+        .await;
         assert!(result.unwrap_err().is::<CapacityUnavailable>());
         assert_eq!(attempts, 2);
     }
@@ -2816,10 +2932,15 @@ mod tests {
         let cancel = CancellationToken::new();
         let started = Instant::now();
         let mut polls = 0;
-        let result = wait_for_image_capacity(started + IMAGE_ADMISSION_WAIT, &cancel, || {
-            polls += 1;
-            std::future::ready(Err::<(), _>(CapacityUnavailable::QueuedImage.into()))
-        })
+        let result = wait_for_media_capacity(
+            MediaKind::Image,
+            started + IMAGE_ADMISSION_WAIT,
+            &cancel,
+            || {
+                polls += 1;
+                std::future::ready(Err::<(), _>(CapacityUnavailable::QueuedImage.into()))
+            },
+        )
         .await;
         assert!(matches!(
             result.unwrap_err().downcast_ref::<CapacityUnavailable>(),
@@ -2853,6 +2974,18 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn vendored_account_errors_match_the_shipped_identity() {
+        assert_eq!(
+            axiom_pool_client::AuthenticationRejected.to_string(),
+            "Your Axiom session is no longer valid. Sign in again."
+        );
+        assert_eq!(
+            axiom_pool_client::InsufficientCredit.to_string(),
+            "Insufficient balance. Top up your Axiom balance to continue."
+        );
     }
 
     #[test]
@@ -3046,20 +3179,206 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unchanged_media_admission_preserves_only_offered_queue_deadlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::providers::direct_config::tests::media_fixture(
+            &dir.path().join("direct.json"),
+            now() + 600,
+        );
+        let cfg = shared.current().unwrap();
+        let policy = TrustPolicy::default();
+        for kind in [MediaKind::Image, MediaKind::Video] {
+            let admission = MediaAdmission {
+                kind,
+                shared: &shared,
+                cfg: &cfg,
+                policy: &policy,
+            };
+            let until = Some(Instant::now() + IMAGE_ADMISSION_WAIT);
+            for (deadline, ready) in [(None, false), (until, false), (until, true)] {
+                let result = admission
+                    .run(
+                        deadline,
+                        &CancellationToken::new(),
+                        || async {
+                            assert!(deadline.is_some());
+                            Ok(if ready {
+                                QueueStatus::Ready
+                            } else {
+                                QueueStatus::Disabled
+                            })
+                        },
+                        || async { Ok(()) },
+                        |offer| async move { Ok(offer) },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result, if ready { deadline } else { None });
+            }
+        }
+    }
+
+    async fn expired_in_queue(kind: MediaKind) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("direct.json");
+        let expiry = now() + 3;
+        let shared = crate::providers::direct_config::tests::media_fixture(&path, expiry);
+        let cfg = shared.current().unwrap();
+        let policy = TrustPolicy::default();
+        let admission = MediaAdmission {
+            kind,
+            shared: &shared,
+            cfg: &cfg,
+            policy: &policy,
+        };
+        let queued = std::cell::Cell::new(false);
+        let error = admission
+            .run::<(), (), _, _, _>(
+                Some(Instant::now() + IMAGE_ADMISSION_WAIT),
+                &CancellationToken::new(),
+                || async {
+                    queued.set(true);
+                    while now() < expiry {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Ok(QueueStatus::Ready)
+                },
+                || async { panic!("connected to an expired worker") },
+                |_| async { panic!("dispatched after expiry") },
+            )
+            .await
+            .unwrap_err();
+        assert!(queued.get());
+        assert!(
+            error
+                .downcast_ref::<SecureClientError>()
+                .unwrap()
+                .safe_detail()
+                .contains("expired")
+        );
+    }
+
+    #[tokio::test]
+    async fn image_ready_after_signed_config_expiry() {
+        expired_in_queue(MediaKind::Image).await;
+    }
+
+    #[tokio::test]
+    async fn video_ready_after_signed_config_expiry() {
+        expired_in_queue(MediaKind::Video).await;
+    }
+
+    async fn concurrent_floor_change(kind: MediaKind) {
+        for during_prepare in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("direct.json");
+            let shared = crate::providers::direct_config::tests::media_fixture(&path, now() + 600);
+            let cfg = shared.current().unwrap();
+            assert_eq!(cfg.verifier.minimum_policy_sequence, 25);
+            let policy = TrustPolicy::default();
+            let admission = MediaAdmission {
+                kind,
+                shared: &shared,
+                cfg: &cfg,
+                policy: &policy,
+            };
+            let advance = || {
+                let mut raised = cfg.clone();
+                raised.verifier.minimum_policy_sequence = 30;
+                crate::SharedDirectConfig::new(raised, Some(path.clone()), 64 * 1024).unwrap();
+            };
+            let attempts = std::cell::Cell::new(0);
+            let error = admission
+                .run::<(), (), _, _, _>(
+                    Some(Instant::now() + VIDEO_ADMISSION_WAIT),
+                    &CancellationToken::new(),
+                    || async {
+                        attempts.set(attempts.get() + 1);
+                        if attempts.get() == 1 {
+                            return Ok(QueueStatus::Waiting {
+                                position: None,
+                                estimated_wait_seconds: None,
+                            });
+                        }
+                        if !during_prepare {
+                            advance();
+                        }
+                        Ok(QueueStatus::Ready)
+                    },
+                    || async {
+                        assert!(during_prepare, "prepared with superseded policy");
+                        advance();
+                        Ok(())
+                    },
+                    |_| async { panic!("dispatched with superseded policy") },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(attempts.get(), 2);
+            assert!(
+                error
+                    .downcast_ref::<SecureClientError>()
+                    .unwrap()
+                    .safe_detail()
+                    .contains("configuration changed")
+            );
+            assert_eq!(
+                shared.current().unwrap().verifier.minimum_policy_sequence,
+                30
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_retry_observes_other_frontends_policy_floor() {
+        concurrent_floor_change(MediaKind::Image).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn video_retry_observes_other_frontends_policy_floor() {
+        concurrent_floor_change(MediaKind::Video).await;
+    }
+
+    #[tokio::test]
+    async fn active_chat_client_reconciles_without_prior_discovery_or_supports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("direct-config.json");
+        let (config, revoke) = crate::providers::direct_config::tests::shared_chat_fixture(&path);
+        let shared = config.build_shared_direct_config().unwrap().unwrap();
+        let cfg = shared.current().unwrap();
+        let credential = Arc::new(ApiCredential::new("synthetic"));
+        let client = build_direct_client(&cfg, &credential, None).unwrap();
+        let direct = DirectProvider {
+            shared,
+            credential,
+            client_kind: None,
+            active: Arc::new(tokio::sync::Mutex::new(Some((
+                cfg.clone(),
+                Arc::clone(&client),
+            )))),
+            warm_started: std::sync::atomic::AtomicBool::new(false),
+            warm_cancel: CancellationToken::new(),
+        };
+        assert_eq!(cfg.verifier.minimum_policy_sequence, 20);
+        revoke();
+        let (active, next) = direct.active_client().await.unwrap();
+        assert!(!Arc::ptr_eq(&next, &client));
+        assert_eq!(active.verifier.minimum_policy_sequence, 25);
+        assert!(!active.chat);
+        assert!(direct.supports(&models_for_direct(&cfg)[0]).is_err());
+    }
+
+    #[tokio::test]
     async fn background_renewal_is_cancelled_when_its_account_provider_drops() {
         let mut config = installed();
         config.direct.as_mut().unwrap().image_generation = true;
         config.direct.as_mut().unwrap().chat = false;
         let shared = config.build_shared_direct_config().unwrap().unwrap();
-        let initial_cfg = shared.current().unwrap();
         let direct = DirectProvider {
             shared,
             credential: Arc::new(ApiCredential::new("synthetic")),
             client_kind: None,
-            active: Arc::new(tokio::sync::RwLock::new((
-                initial_cfg.clone(),
-                Arc::new(DirectClient::new(initial_cfg).unwrap()),
-            ))),
+            active: Arc::default(),
             warm_started: std::sync::atomic::AtomicBool::new(false),
             warm_cancel: CancellationToken::new(),
         };

@@ -1,4 +1,5 @@
 import {copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile, chmod} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -101,7 +102,16 @@ try {
     await chmod(destination,0o755);
   } else if (platform === 'win') {
     const compiler = process.env.AXIOM_NSIS ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'NSIS/makensis.exe');
-    run(compiler, [...(arch === 'universal' ? [`/DINPUT_X64=${path.join(payload,'x64')}`, `/DINPUT_ARM64=${path.join(payload,'arm64')}`] : [`/DINPUT=${payload}`]),`/DOUTPUT=${destination}`,`/DVERSION=${version}`, ...(!unsigned ? [`/DSIGN_SCRIPT=${signScript}`] : []),path.join(root,'scripts/cli-installer.nsi')]);
+    const identities = [];
+    for (const cpu of arch === 'universal' ? ['x64','arm64'] : ['']) {
+      const bin = path.join(payload, cpu, 'bin');
+      if (!(await readdir(bin)).includes('astrea.exe')) continue;
+      for (const [role, file] of [['CLI','astrea.exe'], ['PROXY','astrea-proxy.exe']]) {
+        const hash = createHash('sha256').update(await readFile(path.join(bin,file))).digest('hex');
+        identities.push(`/DASTREA_${role}_${cpu.toUpperCase() || 'NATIVE'}=${hash}`);
+      }
+    }
+    run(compiler, [...identities, ...(arch === 'universal' ? [`/DINPUT_X64=${path.join(payload,'x64')}`, `/DINPUT_ARM64=${path.join(payload,'arm64')}`] : [`/DINPUT=${payload}`]),`/DOUTPUT=${destination}`,`/DVERSION=${version}`, ...(!unsigned ? [`/DSIGN_SCRIPT=${signScript}`] : []),path.join(root,'scripts/cli-installer.nsi')]);
   } else {
     const packageRoot = path.join(temporary,'root');
     const installed = path.join(packageRoot,'usr/local/lib/axiom-cli');
@@ -138,7 +148,7 @@ try {
       const match = [...identities.matchAll(/"([^"\n]+)"/g)].map(m=>m[1]).find(name=>name.startsWith(`Developer ID ${kind}:`) && name.endsWith(`(${process.env.APPLE_TEAM_ID})`));
       if (!match) throw new Error(`Developer ID ${kind} signing identity is missing`); return match;
     };
-    if (!unsigned) for (const name of ['axiomcli','axiom-proxy']) run('codesign',['--force','--options','runtime','--timestamp','--sign',identity('Application'),path.join(installed,'bin',name)]);
+    if (!unsigned) for (const name of ['axiomcli','axiom-proxy']) run('codesign',['--force','--options','runtime','--timestamp',...(name === 'axiomcli' || name === 'astrea' ? ['--identifier','axiomcli'] : []),'--sign',identity('Application'),path.join(installed,'bin',name)]);
     run('pkgbuild',['--root',packageRoot,'--scripts',scripts,'--identifier','stream.axiom.cli','--version',version,...(!unsigned ? ['--sign',identity('Installer'),'--timestamp'] : []),destination]);
     if (!unsigned && !deferNotarize) {
       run('xcrun',['notarytool','submit',destination,'--apple-id',process.env.APPLE_ID,'--password',process.env.APPLE_APP_SPECIFIC_PASSWORD,'--team-id',process.env.APPLE_TEAM_ID,'--wait']);

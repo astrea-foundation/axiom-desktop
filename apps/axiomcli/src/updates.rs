@@ -75,6 +75,21 @@ struct Job {
     restart: Restart,
 }
 
+impl Job {
+    fn astrea_release(&self) -> bool {
+        // The Linux package name stays frozen. The signed desktop inventory
+        // determines the product brand even for axiom-desktop-*.pkg.tar.xz.
+        self.artifact.starts_with("Astrea-")
+            || self.artifact.starts_with("AstreaCLI-")
+            || (self.installation.format == "pacman"
+                && self
+                    .release
+                    .downloads
+                    .iter()
+                    .any(|file| file.name.starts_with("Astrea-")))
+    }
+}
+
 fn emit(event: &serde_json::Value, machine: bool) {
     if machine {
         println!("{event}");
@@ -87,6 +102,76 @@ async fn latest_release() -> anyhow::Result<Release> {
     fetch_latest_release(TRUSTED_KEYS).await
 }
 
+fn read_verified_accepted(dir: &Path, trusted_keys: &str) -> anyhow::Result<Option<Release>> {
+    let path = dir.join("accepted.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let release = parse_release(&bytes)?;
+    verify_release(&release, trusted_keys)?;
+    Ok(Some(release))
+}
+
+fn seed_target_cache(
+    target_cache: &Path,
+    source_caches: &[PathBuf],
+    fallback_release: Option<&Release>,
+    trusted_keys: &str,
+) -> anyhow::Result<()> {
+    let target = read_verified_accepted(target_cache, trusted_keys)?;
+    let target_sequence = target.as_ref().map(|head| head.sequence);
+    let mut history: Vec<_> = target.into_iter().collect();
+    for dir in source_caches
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|dir| *dir != target_cache)
+    {
+        if let Some(release) = read_verified_accepted(dir, trusted_keys)
+            .with_context(|| format!("Cannot verify update history at {}", dir.display()))?
+        {
+            history.push(release);
+        }
+    }
+    if let Some(release) = fallback_release {
+        verify_release(release, trusted_keys)?;
+        history.push(release.clone());
+    }
+    // Compare every adjacent pair, even when the newest head would dominate
+    // both sides of a historical fork.
+    history.sort_unstable_by_key(|head| head.sequence);
+    for pair in history.windows(2) {
+        axiom_update_client::require_successor(&pair[0], &pair[1])?;
+    }
+    if let Some(latest) = history.last()
+        && Some(latest.sequence) != target_sequence
+    {
+        axiom_update_client::accept_sequence(target_cache, latest, trusted_keys)?;
+    }
+    Ok(())
+}
+
+pub(super) fn seed_accepted_after_rename(
+    previous: &Installation,
+    updated: &Installation,
+    installed_release: &Release,
+    trusted_keys: &str,
+) -> anyhow::Result<()> {
+    let target_cache = cache(updated)?;
+    let mut sources = installation::equivalent_caches(updated)?;
+    let previous_cache = cache(previous)?;
+    if !sources.contains(&previous_cache) {
+        sources.push(previous_cache);
+    }
+    seed_target_cache(
+        &target_cache,
+        &sources,
+        Some(installed_release),
+        trusted_keys,
+    )
+}
+
 fn accept_sequence(installation: &Installation, release: &Release) -> anyhow::Result<()> {
     accept_sequence_with_keys(installation, release, TRUSTED_KEYS)
 }
@@ -95,7 +180,17 @@ fn accept_sequence_with_keys(
     release: &Release,
     trusted_keys: &str,
 ) -> anyhow::Result<()> {
-    axiom_update_client::accept_sequence(&cache(installation)?, release, trusted_keys)
+    let target = cache(installation)?;
+    let equivalents = installation::equivalent_caches(installation)?;
+    seed_target_cache(&target, &equivalents, None, trusted_keys)?;
+    axiom_update_client::accept_sequence(&target, release, trusted_keys)
+}
+
+fn prune_caches(installation: &Installation) -> anyhow::Result<()> {
+    for directory in installation::equivalent_caches(installation)? {
+        staging::prune(&directory);
+    }
+    Ok(())
 }
 
 fn host_platform() -> &'static str {
@@ -162,8 +257,8 @@ async fn prepare(
         "Already up to date"
     );
     let file = select(&release, &installation)?;
+    prune_caches(&installation)?;
     let root = cache(&installation)?;
-    staging::prune(&root);
     let directory = tempfile::Builder::new()
         .prefix("pending-")
         .tempdir_in(root)?;
@@ -302,12 +397,18 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
     }
     let installation = discover()
         .context("Use an installed Axiom package to update; source builds must be rebuilt")?;
-    staging::prune(&cache(&installation)?);
+    prune_caches(&installation)?;
     let release = latest_release().await?;
     accept_sequence(&installation, &release)?;
     let newer = version_parts(&release.version)? > version_parts(env!("CARGO_PKG_VERSION"))?;
+    let previous_error = last_error(&installation);
+    if !arguments.json
+        && let Some(error) = &previous_error
+    {
+        eprintln!("Previous update: {error}");
+    }
     emit(
-        &json!({"event":"checked", "release":release, "installation":installation, "available":newer, "lastError":last_error(&installation),
+        &json!({"event":"checked", "release":release, "installation":installation, "available":newer, "lastError":previous_error,
         "message":if newer { format!("Axiom {} is available.", release.version) } else { "Axiom is up to date.".into() }}),
         arguments.json,
     );
@@ -354,10 +455,10 @@ pub async fn startup_notice() -> anyhow::Result<Option<String>> {
     let Ok(installation) = discover() else {
         return Ok(None);
     };
-    staging::prune(&cache(&installation)?);
+    prune_caches(&installation)?;
     if let Some(error) = last_error(&installation) {
         return Ok(Some(format!(
-            "Previous update failed: {error}. Use /update to retry."
+            "Previous update: {error}. Use /update to retry."
         )));
     }
     let release = latest_release().await?;
@@ -372,17 +473,63 @@ pub async fn startup_notice() -> anyhow::Result<Option<String>> {
     )
 }
 
+enum CacheOutcome {
+    Missing,
+    Success,
+    Failed(String),
+}
+
+fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
+    #[derive(Deserialize)]
+    struct Outcome {
+        success: bool,
+        error: Option<String>,
+    }
+    let path = directory.join("last-update.json");
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CacheOutcome::Missing);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_file() && metadata.len() <= 16 * 1024,
+        "Invalid update outcome file"
+    );
+    let outcome: Outcome = serde_json::from_slice(&std::fs::read(path)?)?;
+    if outcome.success {
+        return Ok(CacheOutcome::Success);
+    }
+    let error = outcome
+        .error
+        .filter(|text| !text.is_empty())
+        .context("Missing update error")?;
+    Ok(CacheOutcome::Failed(error))
+}
+
 fn last_error(installation: &Installation) -> Option<String> {
-    let bytes = std::fs::read(cache(installation).ok()?.join("last-update.json")).ok()?;
-    if bytes.len() > 16 * 1024 {
-        return None;
+    // Display damaged outcome records, but allow an explicit retry to replace
+    // them. Signed accepted.json history is enforced separately and strictly.
+    read_last_error(installation)
+        .unwrap_or_else(|error| Some(format!("Cannot read update history: {error}")))
+}
+
+fn read_last_error(installation: &Installation) -> anyhow::Result<Option<String>> {
+    let primary = cache(installation)?;
+    match read_outcome_state(&primary)? {
+        CacheOutcome::Failed(error) => return Ok(Some(error)),
+        CacheOutcome::Success => return Ok(None),
+        CacheOutcome::Missing => {}
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    if value["success"] == false {
-        value["error"].as_str().map(str::to_owned)
-    } else {
-        None
+    for directory in installation::equivalent_caches(installation)? {
+        if directory != primary
+            && let CacheOutcome::Failed(error) = read_outcome_state(&directory)?
+        {
+            return Ok(Some(error));
+        }
     }
+    Ok(None)
 }
 
 #[cfg(test)]

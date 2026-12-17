@@ -3,7 +3,8 @@ set -euo pipefail
 
 archive=${1:?usage: scripts/install-release ARCHIVE [PREFIX]}
 prefix=${2:-/usr/local}
-if [[ -z $prefix || $prefix == / ]]; then
+while [[ $prefix == */ ]]; do prefix=${prefix%/}; done
+if [[ -z $prefix || $prefix == *$'\n'* ]]; then
   echo "installation prefix must be a specific directory, not /" >&2
   exit 1
 fi

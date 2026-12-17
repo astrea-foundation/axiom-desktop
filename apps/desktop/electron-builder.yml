@@ -29,6 +29,7 @@ mac:
   hardenedRuntime: true
   gatekeeperAssess: false
   notarize: true
+  sign: scripts/sign-mac.cjs
   # The frozen AstreaAI verifier runtime is identical across the two app inputs.
   # The universal resource holds both architectures' bundles.
   # Minimatch's globstar does not traverse hidden vendor directories (.dylibs).

@@ -27,7 +27,13 @@ use std::{
 
 const DESKTOP_COMPONENT_PKG: &str = "stream.axiom.desktop.pkg";
 const CLI_COMPONENT_PKG: &str = "stream.axiom.cli.pkg";
+const DESKTOP_BUNDLE_NAMES: &[&str] = &["Astrea.app", "Axiom.app"];
+#[cfg(test)]
 const DESKTOP_BUNDLE_NAME: &str = "Axiom.app";
+const DESKTOP_EXECUTABLES: &[&str] = &["Astrea", "Axiom"];
+const CLI_BUNDLE_NAMES: &[&str] = &["astrea-cli", "axiom-cli"];
+const CLI_BINARIES: &[&str] = &["astrea", "axiomcli"];
+const PROXY_BINARIES: &[&str] = &["astrea-proxy", "axiom-proxy"];
 const INSTALLER_APP_PATH: &str = "/System/Library/CoreServices/Installer.app";
 const LSREGISTER_PATH: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
@@ -248,6 +254,16 @@ fn try_user_space_swap(
         .context("Could not create private package expansion directory")?;
     let expanded = expand_pkg(artifact, work_dir.path())?;
     let extracted_payload = locate_and_validate_payload(job, &expanded, expected_identity)?;
+    let extracted_name = extracted_payload
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Invalid extracted payload name")?;
+    if extracted_name != target_name {
+        // Rename upgrades (e.g. Axiom.app -> Astrea.app or axiom-cli -> astrea-cli)
+        // must flow through Installer.app so package receipts, symlinks, and bundle
+        // cleanup transition atomically.
+        return Ok(SwapOutcome::NeedsNativeInstaller);
+    }
 
     let stage_dir = match tempfile::Builder::new()
         .prefix(&format!(".{target_name}.update-"))
@@ -273,7 +289,9 @@ fn try_user_space_swap(
 
     apply_admin_directory_permissions(parent, &staged);
 
-    let outcome = atomic_swap_with_rollback(target, &staged, || verify_live_installation(job))?;
+    let outcome = atomic_swap_with_rollback(target, &staged, || {
+        verify_live_installation(job).map(|_| ())
+    })?;
     drop(stage_dir);
 
     if outcome == SwapOutcome::Swapped && job.installation.product == "desktop" {
@@ -376,12 +394,53 @@ fn verify_cli_version(cli: &Path, expected_version: &str) -> anyhow::Result<()> 
     );
     let reported = String::from_utf8_lossy(&output.stdout);
     ensure!(
-        reported.trim() == format!("axiomcli {expected_version}"),
+        apply::version_matches(&reported, expected_version),
         "Extracted axiomcli version ({}) does not match release {}",
         reported.trim(),
         expected_version
     );
     Ok(())
+}
+
+fn find_unique_payload_entry(
+    expanded: &Path,
+    bases: &[&[&str]],
+    names: &[&str],
+    ambiguous_message: &str,
+    missing_message: &str,
+) -> anyhow::Result<PathBuf> {
+    let mut matches = Vec::new();
+    for base in bases {
+        for name in names {
+            let mut segments = base.to_vec();
+            segments.push(name);
+            if let Some(found) = resolve_no_symlinks(expanded, &segments)? {
+                matches.push(found);
+            }
+        }
+    }
+    match matches.len() {
+        0 => anyhow::bail!("{missing_message}"),
+        1 => Ok(matches.remove(0)),
+        _ => anyhow::bail!("{ambiguous_message}"),
+    }
+}
+
+fn require_any_regular_file(
+    root: &Path,
+    parent_segments: &[&str],
+    names: &[&str],
+    executable: bool,
+    missing_message: &str,
+) -> anyhow::Result<PathBuf> {
+    for name in names {
+        let mut segments = parent_segments.to_vec();
+        segments.push(name);
+        if resolve_no_symlinks(root, &segments)?.is_some() {
+            return require_regular_file(root, &segments, executable);
+        }
+    }
+    anyhow::bail!("{missing_message}")
 }
 
 fn locate_and_validate_payload(
@@ -391,32 +450,42 @@ fn locate_and_validate_payload(
 ) -> anyhow::Result<PathBuf> {
     match job.installation.product.as_str() {
         "desktop" => {
-            let nested = resolve_no_symlinks(
+            let app = find_unique_payload_entry(
                 expanded,
-                &[DESKTOP_COMPONENT_PKG, "Payload", DESKTOP_BUNDLE_NAME],
+                &[&[DESKTOP_COMPONENT_PKG, "Payload"], &["Payload"]],
+                DESKTOP_BUNDLE_NAMES,
+                "Installer package has ambiguous app payloads",
+                "Installer package does not contain Axiom.app or Astrea.app",
             )?;
-            let flat = resolve_no_symlinks(expanded, &["Payload", DESKTOP_BUNDLE_NAME])?;
-            let app = match (nested, flat) {
-                (Some(path), None) | (None, Some(path)) => path,
-                (Some(_), Some(_)) => anyhow::bail!("Installer package has ambiguous app payloads"),
-                (None, None) => {
-                    anyhow::bail!("Installer package does not contain {DESKTOP_BUNDLE_NAME}")
-                }
-            };
+            let bundle_label = app
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("app bundle");
             ensure!(
                 fs::symlink_metadata(&app)?.file_type().is_dir(),
-                "Extracted {DESKTOP_BUNDLE_NAME} is not a directory"
+                "Extracted {bundle_label} is not a directory"
             );
             let _ = require_regular_file(&app, &["Contents", "Info.plist"], false)?;
-            let _ = require_regular_file(&app, &["Contents", "MacOS", "Axiom"], true)?;
+            let _ = require_any_regular_file(
+                &app,
+                &["Contents", "MacOS"],
+                DESKTOP_EXECUTABLES,
+                true,
+                "Installer package is missing desktop executable",
+            )?;
             let marker = require_regular_file(
                 &app,
                 &["Contents", "Resources", "axiom-install.json"],
                 false,
             )?;
             verify_marker(&marker, "desktop")?;
-            let cli =
-                require_regular_file(&app, &["Contents", "Resources", "bin", "axiomcli"], true)?;
+            let cli = require_any_regular_file(
+                &app,
+                &["Contents", "Resources", "bin"],
+                CLI_BINARIES,
+                true,
+                "Installer package is missing bundled CLI binary",
+            )?;
             if let Some(identity) = expected_identity.filter(|id| id.team_id.is_some()) {
                 verify_codesign_bundle(&app, identity)?;
             }
@@ -424,34 +493,36 @@ fn locate_and_validate_payload(
             Ok(app)
         }
         "cli" => {
-            let flat =
-                resolve_no_symlinks(expanded, &["Payload", "usr", "local", "lib", "axiom-cli"])?;
-            let nested = resolve_no_symlinks(
+            let payload = find_unique_payload_entry(
                 expanded,
                 &[
-                    CLI_COMPONENT_PKG,
-                    "Payload",
-                    "usr",
-                    "local",
-                    "lib",
-                    "axiom-cli",
+                    &["Payload", "usr", "local", "lib"],
+                    &[CLI_COMPONENT_PKG, "Payload", "usr", "local", "lib"],
                 ],
+                CLI_BUNDLE_NAMES,
+                "Installer package has ambiguous CLI payloads",
+                "Installer package does not contain axiom-cli or astrea-cli payload",
             )?;
-            let payload = match (flat, nested) {
-                (Some(path), None) | (None, Some(path)) => path,
-                (Some(_), Some(_)) => anyhow::bail!("Installer package has ambiguous CLI payloads"),
-                (None, None) => {
-                    anyhow::bail!("Installer package does not contain axiom-cli payload")
-                }
-            };
             ensure!(
                 fs::symlink_metadata(&payload)?.file_type().is_dir(),
-                "Extracted axiom-cli payload is not a directory"
+                "Extracted CLI payload is not a directory"
             );
             let marker = require_regular_file(&payload, &["axiom-install.json"], false)?;
             verify_marker(&marker, "cli")?;
-            let cli = require_regular_file(&payload, &["bin", "axiomcli"], true)?;
-            let proxy = require_regular_file(&payload, &["bin", "axiom-proxy"], true)?;
+            let cli = require_any_regular_file(
+                &payload,
+                &["bin"],
+                CLI_BINARIES,
+                true,
+                "Installer package is missing CLI binary",
+            )?;
+            let proxy = require_any_regular_file(
+                &payload,
+                &["bin"],
+                PROXY_BINARIES,
+                true,
+                "Installer package is missing proxy binary",
+            )?;
             if let Some(team_id) = expected_identity.and_then(|id| id.team_id.as_deref()) {
                 verify_codesign_binary(&cli, team_id)?;
                 verify_codesign_binary(&proxy, team_id)?;
@@ -807,26 +878,128 @@ fn remove_tree_best_effort(path: &Path) -> std::io::Result<()> {
     Err(last_error.unwrap_or_else(|| std::io::Error::other("could not remove directory")))
 }
 
-fn verify_live_installation(job: &Job) -> anyhow::Result<()> {
-    let discovered = installation::discover_at(&job.installation.cli, None)
+fn verify_live_installation(job: &Job) -> anyhow::Result<installation::Installation> {
+    let expected_parent = job
+        .installation
+        .root
+        .parent()
+        .and_then(|p| fs::canonicalize(p).ok().or_else(|| Some(p.to_path_buf())));
+    let candidates = installation::rediscover_target(&job.installation, job.astrea_release())
         .context("Updated installation marker is missing or invalid")?;
+    let mut last_error = None;
+    for discovered in candidates {
+        let same_parent = expected_parent.as_ref().is_none_or(|parent| {
+            discovered
+                .root
+                .parent()
+                .is_some_and(|p| fs::canonicalize(p).as_ref().ok() == Some(parent) || p == parent)
+        });
+        if !same_parent
+            || discovered.product != job.installation.product
+            || discovered.format != job.installation.format
+        {
+            continue;
+        }
+        let mut probe_job = job.clone();
+        probe_job.installation = discovered.clone();
+        match apply::cli_command(&probe_job)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(output)
+                if output.status.success()
+                    && apply::version_matches(
+                        &String::from_utf8_lossy(&output.stdout),
+                        &job.release.version,
+                    ) =>
+            {
+                return Ok(discovered);
+            }
+            Ok(output) => {
+                last_error = Some(anyhow::anyhow!(
+                    "Updated CLI did not report expected version {} ({})",
+                    job.release.version,
+                    String::from_utf8_lossy(&output.stdout).trim()
+                ));
+            }
+            Err(error) => {
+                last_error =
+                    Some(anyhow::Error::from(error).context("Updated CLI could not start"));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        anyhow::anyhow!(
+            "Updated CLI did not report expected version {}",
+            job.release.version
+        )
+    }))
+}
+
+// Installer.app's privileged postinstall normally removes the old copy.
+// If it remains, clean only a recognized sibling and surface permission errors.
+fn cleanup_legacy(
+    old: &installation::Installation,
+    new: &installation::Installation,
+    remove: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> anyhow::Result<()> {
+    let root = &old.root;
+    let metadata = match fs::symlink_metadata(root) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     ensure!(
-        discovered == job.installation,
-        "Updated installation identity does not match the previous installation"
+        metadata.is_dir() && root.parent() == new.root.parent() && old.product == new.product,
+        "Refusing to remove an unrelated installation"
     );
-    let output = apply::cli_command(job)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .context("Updated CLI could not start")?;
-    ensure!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).trim()
-                == format!("axiomcli {}", job.release.version),
-        "Updated CLI did not report expected version {}",
-        job.release.version
-    );
-    Ok(())
+    let marker = if old.product == "desktop" {
+        ensure!(
+            root.ends_with("Axiom.app") && new.root.ends_with("Astrea.app"),
+            "Unexpected bundle transition"
+        );
+        let plist = require_regular_file(root, &["Contents", "Info.plist"], false)?;
+        let id = Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleIdentifier"])
+            .arg(plist)
+            .output()?;
+        ensure!(
+            id.status.success()
+                && String::from_utf8_lossy(&id.stdout).trim() == "stream.axiom.desktop",
+            "Refusing to remove an unrelated application"
+        );
+        require_regular_file(
+            root,
+            &["Contents", "Resources", "axiom-install.json"],
+            false,
+        )?
+    } else {
+        ensure!(
+            root.ends_with("axiom-cli") && new.root.ends_with("astrea-cli"),
+            "Unexpected standalone transition"
+        );
+        require_regular_file(root, &["axiom-install.json"], false)?
+    };
+    verify_marker(&marker, &old.product)?;
+    remove(root).with_context(|| {
+        format!(
+            "macOS Installer did not remove {}. Retry the package with administrator authorization",
+            root.display()
+        )
+    })
+}
+
+fn finish_native_installer(job: &Job) -> anyhow::Result<installation::Installation> {
+    let installed = verify_live_installation(job)
+        .context("Package installation was cancelled or did not complete")?;
+    if installed.root != job.installation.root {
+        cleanup_legacy(&job.installation, &installed, remove_tree_best_effort)?;
+    }
+    if installed.product == "desktop" {
+        refresh_launch_services(&installed.root);
+    }
+    Ok(installed)
 }
 
 fn refresh_launch_services(app: &Path) {
@@ -860,8 +1033,7 @@ fn fallback_native_installer(job: &Job, artifact: &Path) -> anyhow::Result<()> {
         status.success(),
         "Package installation was cancelled or failed"
     );
-    verify_live_installation(job)
-        .context("Package installation was cancelled or did not complete")?;
+    let _ = finish_native_installer(job)?;
     Ok(())
 }
 
@@ -957,7 +1129,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let pkg_root = temp.path().join("root");
         fs::create_dir_all(&pkg_root).unwrap();
-        copy_bundle_with_ditto(app_source, &pkg_root.join(DESKTOP_BUNDLE_NAME)).unwrap();
+        let bundle_name = app_source.file_name().unwrap();
+        copy_bundle_with_ditto(app_source, &pkg_root.join(bundle_name)).unwrap();
         let component = temp.path().join(DESKTOP_COMPONENT_PKG);
         let status = Command::new("/usr/bin/pkgbuild")
             .args([
@@ -1943,5 +2116,173 @@ Package \"Axiom.pkg\":
             Gid::from_raw(0),
             &[]
         ));
+    }
+
+    fn create_fake_astrea_app(app_path: &Path, version: &str) {
+        let macos = app_path.join("Contents/MacOS");
+        let bin = app_path.join("Contents/Resources/bin");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            app_path.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>stream.axiom.desktop</string></dict></plist>\n",
+        )
+        .unwrap();
+        fs::write(
+            app_path.join("Contents/Resources/axiom-install.json"),
+            r#"{"schemaVersion":1,"product":"desktop","format":"pkg","versioned":false}"#,
+        )
+        .unwrap();
+        write_executable(&macos.join("Astrea"), "#!/bin/sh\nexit 0\n");
+        write_executable(
+            &bin.join("astrea"),
+            &format!("#!/bin/sh\nprintf 'astrea {version}\\n'\n"),
+        );
+    }
+
+    #[test]
+    fn desktop_bundle_rename_routes_to_native_installer_and_cleans_legacy_app() {
+        let workspace = tempfile::tempdir().unwrap();
+        let apps_dir = workspace.path().join("Applications");
+        let old_app = apps_dir.join("Axiom.app");
+        create_fake_desktop_app(&old_app, env!("CARGO_PKG_VERSION"), None);
+
+        let next = next_version();
+        let astrea_src = workspace.path().join("next-src/Astrea.app");
+        create_fake_astrea_app(&astrea_src, &next);
+        let pkg_path = workspace.path().join("Astrea-next.pkg");
+        build_desktop_product_pkg(&astrea_src, &next, &pkg_path);
+
+        let installation =
+            installation::discover_at(&old_app.join("Contents/Resources/bin/axiomcli"), None)
+                .unwrap();
+        let pkg_bytes = fs::read(&pkg_path).unwrap();
+        let (mut job, _) = make_job_and_release(&installation, &next, &pkg_bytes);
+        job.artifact = "Astrea-next.pkg".into();
+
+        let mut installer_invoked = false;
+        install_pkg_with_fallback(&job, &pkg_path, workspace.path(), |pending_job, _| {
+            installer_invoked = true;
+            let astrea_installed = apps_dir.join("Astrea.app");
+            move_or_copy_bundle(&astrea_src, &astrea_installed).unwrap();
+            let verified = finish_native_installer(pending_job).unwrap();
+            assert_eq!(verified.root, fs::canonicalize(&astrea_installed).unwrap());
+            assert_eq!(
+                verified.cli,
+                fs::canonicalize(astrea_installed.join("Contents/Resources/bin/astrea")).unwrap()
+            );
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(
+            installer_invoked,
+            "bundle rename Axiom.app -> Astrea.app must route through Installer.app flow"
+        );
+        assert!(
+            !old_app.exists(),
+            "finish_native_installer must clean up old Axiom.app after Astrea.app verifies"
+        );
+        assert!(apps_dir.join("Astrea.app").is_dir());
+
+        // Also confirm post-install rediscovery returns Astrea.app even on job from Axiom.app.
+        let rediscovered = installation::rediscover_target(&job.installation, true)
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            rediscovered.root,
+            fs::canonicalize(apps_dir.join("Astrea.app")).unwrap()
+        );
+        job.installation = rediscovered;
+        assert_eq!(
+            verify_live_installation(&job).unwrap().root,
+            job.installation.root
+        );
+    }
+
+    #[test]
+    fn cli_bundle_rename_routes_to_native_installer_and_verifies_astrea_binary() {
+        let workspace = tempfile::tempdir().unwrap();
+        let lib_dir = workspace.path().join("usr/local/lib");
+        let old_cli = lib_dir.join("axiom-cli");
+        create_fake_cli_dir(&old_cli, env!("CARGO_PKG_VERSION"));
+
+        let next = next_version();
+        let new_cli_src = workspace.path().join("cli-src/astrea-cli");
+        fs::create_dir_all(new_cli_src.join("bin")).unwrap();
+        fs::write(
+            new_cli_src.join("axiom-install.json"),
+            r#"{"schemaVersion":1,"product":"cli","format":"pkg","versioned":false}"#,
+        )
+        .unwrap();
+        write_executable(
+            &new_cli_src.join("bin/astrea"),
+            &format!("#!/bin/sh\nprintf 'astrea {next}\\n'\n"),
+        );
+        write_executable(
+            &new_cli_src.join("bin/astrea-proxy"),
+            &format!("#!/bin/sh\nprintf 'astrea-proxy {next}\\n'\n"),
+        );
+        let staging_root = workspace.path().join("cli-pkg-root");
+        let packaged_astrea = staging_root.join("usr/local/lib/astrea-cli");
+        fs::create_dir_all(packaged_astrea.parent().unwrap()).unwrap();
+        copy_bundle_with_ditto(&new_cli_src, &packaged_astrea).unwrap();
+        let pkg_path = workspace.path().join("AstreaCLI-next.pkg");
+        let status = Command::new("pkgbuild")
+            .args(["--root"])
+            .arg(&staging_root)
+            .args([
+                "--identifier",
+                "stream.axiom.cli",
+                "--version",
+                &next,
+                "--ownership",
+                "recommended",
+            ])
+            .arg(&pkg_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let installation = installation::discover_at(&old_cli.join("bin/axiomcli"), None).unwrap();
+        let pkg_bytes = fs::read(&pkg_path).unwrap();
+        let (mut job, _) = make_job_and_release(&installation, &next, &pkg_bytes);
+        job.artifact = "AstreaCLI-next.pkg".into();
+
+        let mut installer_invoked = false;
+        install_pkg_with_fallback(&job, &pkg_path, workspace.path(), |pending_job, _| {
+            installer_invoked = true;
+            let new_cli_dst = lib_dir.join("astrea-cli");
+            copy_bundle_with_ditto(&new_cli_src, &new_cli_dst).unwrap();
+            let verified = finish_native_installer(pending_job).unwrap();
+            assert_eq!(verified.root, fs::canonicalize(&new_cli_dst).unwrap());
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(installer_invoked);
+        assert!(!old_cli.exists());
+        assert!(lib_dir.join("astrea-cli/bin/astrea").is_file());
+    }
+
+    #[test]
+    fn restricted_cleanup_propagates_and_unrelated_bundles_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Axiom.app");
+        create_fake_desktop_app(&app, "0.1.38", None);
+        let old =
+            installation::discover_at(&app.join("Contents/Resources/bin/axiomcli"), None).unwrap();
+        let mut new = old.clone();
+        new.root.set_file_name("Astrea.app");
+        let denied =
+            cleanup_legacy(&old, &new, |_| Err(ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert!(denied.to_string().contains("administrator"));
+        fs::write(
+            app.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleIdentifier</key><string>other.app</string></dict></plist>",
+        )
+        .unwrap();
+        assert!(cleanup_legacy(&old, &new, |_| panic!("unrelated bundle")).is_err());
+        assert!(app.exists());
     }
 }

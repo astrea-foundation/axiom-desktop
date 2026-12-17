@@ -109,3 +109,24 @@ test('signWindowsBundles fails closed on non-Windows hosts and missing win32-x64
     await assert.rejects(bundle.signWindowsBundles(empty, empty, 'sign.ps1'), /Missing win32-x64/);
   }
 });
+
+test('inspectBundle accepts both legacy api.axiom.stream and Astrea api.ai.astrea.systems account origins', async (t) => {
+  const { root } = await fixture(t, 'darwin-arm64');
+  await bundle.inspectBundle(root, 'darwin-arm64');
+
+  const nativePath = path.join(root, 'native.json');
+  const nativeConfig = JSON.parse(await fs.readFile(nativePath, 'utf8'));
+  nativeConfig.account.origin = 'https://api.ai.astrea.systems';
+  await bundle.writeConfigs(root, nativeConfig);
+  const manifestPath = path.join(root, 'bundle.json');
+  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+  manifest.files = await bundle.inventory(root);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  await bundle.inspectBundle(root, 'darwin-arm64');
+
+  nativeConfig.account.origin = 'https://evil.example';
+  await fs.writeFile(nativePath, JSON.stringify(nativeConfig));
+  manifest.files = await bundle.inventory(root);
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  await assert.rejects(bundle.inspectBundle(root, 'darwin-arm64'), /Installed AstreaAI account configuration required/);
+});

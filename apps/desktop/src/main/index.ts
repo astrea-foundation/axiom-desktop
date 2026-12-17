@@ -14,7 +14,7 @@ import { AgentSidecar, resolveSidecar } from "./agent-sidecar";
 import { ProxySupervisor } from "./proxy-supervisor";
 import { desktopMcpRequest } from "./desktop-mcp-settings";
 import { agentRevision, desktopAgentRequest } from "./desktop-agent-settings";
-import { requirePaymentAccount, resolveServiceOrigins, STAGING_API_ORIGIN } from "./service-origins";
+import { requirePaymentAccount, resolveServiceOrigins, sidecarOrigins, STAGING_API_ORIGIN } from "./service-origins";
 import { platformWindowChrome } from "./window-chrome";
 import { InterfaceSizeController } from "./interface-size";
 import { installMacCli } from "./install-cli";
@@ -45,7 +45,8 @@ const proxy = new ProxySupervisor(async (port, accountId, token) => {
   return spawn(command, ["desktop-proxy", "--account-id", accountId, "--bind", `127.0.0.1:${port}`, "--axiom-base-url", origins.api], {
     cwd: app.getPath("home"), windowsHide: true, stdio: "pipe",
     env: createChildEnvironment(process.env, {
-      AXIOM_AUTH_URL: origins.auth, AXIOM_BASE_URL: origins.api, AXIOM_PROXY_TOKEN: token,
+      ...sidecarOrigins(origins, !app.isPackaged && process.env.AXIOM_BASE_URL !== undefined),
+      AXIOM_PROXY_TOKEN: token,
       ...LOCAL_PROFILE.sidecarEnv,
     }, ["AXIOM_API_KEY"], DESKTOP_SIDECAR_INHERITED_ENV),
   });
@@ -110,6 +111,9 @@ if (IS_STAGING_PROFILE) {
 }
 if (LOCAL_PROFILE.userDataName) {
   app.setPath("userData", join(app.getPath("appData"), LOCAL_PROFILE.userDataName));
+}
+if (!IS_STAGING_PROFILE && !LOCAL_PROFILE.userDataName) {
+  app.setPath("userData", join(app.getPath("appData"), "Axiom"));
 }
 // Electron 37 derives X11 WM_CLASS from this name, not --class. Keep it stable
 // across profiles; staging already has isolated userData above.

@@ -92,6 +92,7 @@ pub(crate) fn maintenance_lease(paths: &AxiomPaths) -> anyhow::Result<Maintenanc
 struct ResetPlan {
     paths: AxiomPaths,
     directories: BTreeSet<PathBuf>,
+    marked: HashMap<PathBuf, same_file::Handle>,
     profile: Profile,
 }
 
@@ -150,16 +151,33 @@ impl ResetPlan {
         let desktop_root = base.config_dir();
         let mut directories =
             BTreeSet::from([paths.config_root().to_owned(), paths.data_root().to_owned()]);
+        let mut marked = HashMap::new();
+        let mut valid_user_data = BTreeSet::new();
         for name in names {
             let user_data = desktop_root.join(&name);
-            directories.insert(user_data.clone());
+            valid_user_data.insert(user_data.clone());
+            directories.insert(user_data);
             directories.insert(base.cache_dir().join(&name));
             #[cfg(target_os = "macos")]
             directories.insert(base.home_dir().join("Library/Logs").join(name));
         }
+        if profile == Profile::System {
+            for name in ["Astrea", "astrea-desktop"] {
+                valid_user_data.insert(desktop_root.join(name));
+                for root in [desktop_root, base.cache_dir()] {
+                    include_marked_desktop(&mut marked, root.join(name))?;
+                }
+                #[cfg(target_os = "macos")]
+                include_marked_desktop(
+                    &mut marked,
+                    base.home_dir().join("Library/Logs").join(name),
+                )?;
+            }
+        }
         if let Some(path) = desktop_user_data {
             ensure!(
-                directories.contains(path),
+                valid_user_data.contains(path)
+                    && (directories.contains(path) || marked.contains_key(path)),
                 "The Desktop data path is not a standard Axiom profile; no data was deleted."
             );
         }
@@ -169,6 +187,7 @@ impl ResetPlan {
         Ok(Self {
             paths,
             directories,
+            marked,
             profile,
         })
     }
@@ -178,6 +197,9 @@ impl ResetPlan {
         // Credentials go first. If the vault is locked, preserve files and
         // their scope references so the user can unlock it and retry.
         erase_credentials()?;
+        for (path, identity) in &self.marked {
+            erase_marked_desktop(path, identity)?;
+        }
         for path in &self.directories {
             remove_owned_tree(path).with_context(|| {
                 format!(
@@ -188,6 +210,62 @@ impl ResetPlan {
         }
         Ok(())
     }
+}
+
+// System Electron data stays pinned to Axiom. A display name alone is
+// never evidence of ownership, including for sibling cache and log trees.
+fn marked_desktop(root: &Path) -> std::io::Result<Option<same_file::Handle>> {
+    if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return Ok(None);
+    }
+    let identity = same_file::Handle::from_path(root)?;
+    let marker = root.join(".stream.axiom.desktop");
+    Ok(
+        (fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() == 20)
+            && fs::read(&marker).is_ok_and(|bytes| bytes == b"stream.axiom.desktop"))
+        .then_some(identity),
+    )
+}
+
+fn include_marked_desktop(
+    marked: &mut HashMap<PathBuf, same_file::Handle>,
+    root: PathBuf,
+) -> std::io::Result<()> {
+    if let Some(identity) = marked_desktop(&root)? {
+        marked.insert(root, identity);
+    }
+    Ok(())
+}
+
+fn erase_marked_desktop(path: &Path, expected: &same_file::Handle) -> anyhow::Result<()> {
+    ensure!(
+        marked_desktop(path)?.as_ref() == Some(expected),
+        "Desktop ownership changed during reset at {}",
+        path.display()
+    );
+    // Move the entry atomically into a private sibling first. Never recursively
+    // delete by the public name, even if it was replaced after the last check.
+    let parent = path.parent().context("Missing Desktop profile parent")?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".axiom-reset-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let quarantine = builder.tempdir_in(parent)?;
+    let moved = quarantine.path().join("profile");
+    fs::rename(path, &moved)?;
+    // Disable automatic recursive cleanup until the moved identity is proven.
+    let quarantine = quarantine.keep();
+    ensure!(
+        marked_desktop(&moved).ok().flatten().as_ref() == Some(expected),
+        "Desktop ownership changed during reset. Files preserved at {}",
+        moved.display()
+    );
+    fs::remove_dir_all(&moved).with_context(|| format!("Could not remove {}", moved.display()))?;
+    fs::remove_dir(quarantine)?;
+    Ok(())
 }
 
 fn remove_owned_tree(path: &Path) -> std::io::Result<()> {
@@ -255,16 +333,9 @@ fn erase_matching_credentials(
 }
 
 fn erase_system_credentials(plan: &ResetPlan) -> anyhow::Result<()> {
-    // Search Axiom's services rather than loading a session or parsing chat
-    // databases. This also removes orphaned/retired MCP secrets and old logins.
-    let scope = if plan.profile == Profile::System {
-        None
-    } else {
-        Some(development_credential_scope(plan)?)
-    };
-    // Storage roots keep independent keys even for System reset. Clearing a
-    // development profile's key while retaining its database would destroy it.
+    let (logins, mcp) = credential_scopes(plan)?;
     let storage_scope = storage_credential_scope(&plan.paths)?;
+    let login_root = auth::DeploymentScope::root_id(&plan.paths);
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let result = (|| {
@@ -279,9 +350,6 @@ fn erase_system_credentials(plan: &ResetPlan) -> anyhow::Result<()> {
                 if service == local_storage::KEYRING_SERVICE {
                     return storage_credential_matches(entry, &storage_scope);
                 }
-                let Some((login, mcp)) = &scope else {
-                    return Ok(true);
-                };
                 #[cfg(windows)]
                 let user = entry
                     .get_attributes()?
@@ -292,8 +360,15 @@ fn erase_system_credentials(plan: &ResetPlan) -> anyhow::Result<()> {
                     .get_specifiers()
                     .map(|(_, user)| user)
                     .context("Missing credential account")?;
+                if service == auth::KEYRING_SERVICE
+                    && let Some(id) = user.strip_prefix(auth::ISOLATED_ACCOUNT_PREFIX)
+                {
+                    return Ok(id
+                        .strip_prefix(&login_root)
+                        .is_some_and(|suffix| suffix.starts_with('-')));
+                }
                 Ok(if service == auth::KEYRING_SERVICE {
-                    &user == login
+                    logins.contains(&user)
                 } else {
                     mcp.iter().any(|scope| user.starts_with(scope))
                 })
@@ -334,20 +409,40 @@ fn storage_credential_matches(entry: &keyring_core::Entry, scope: &str) -> anyho
     Ok(user.starts_with(scope))
 }
 
-fn development_credential_scope(plan: &ResetPlan) -> anyhow::Result<(String, BTreeSet<String>)> {
-    let origin = if plan.profile == Profile::Staging {
-        "https://api-staging.axiom.stream".to_owned()
-    } else {
-        std::env::var("AXIOM_BASE_URL").context("Local profile requires an API origin")?
+fn credential_scopes(plan: &ResetPlan) -> anyhow::Result<(BTreeSet<String>, BTreeSet<String>)> {
+    // Hashes do not reveal their origin. Enumerate this profile's known
+    // accounts instead of deleting every user of the same OS service.
+    let mut logins = BTreeSet::new();
+    let origins = match plan.profile {
+        Profile::System => vec![
+            "https://api.axiom.stream".to_owned(),
+            "https://api.ai.astrea.systems".to_owned(),
+        ],
+        Profile::Staging => vec![
+            "https://api-staging.axiom.stream".to_owned(),
+            "https://api-staging.ai.astrea.systems".to_owned(),
+        ],
+        Profile::Local => {
+            vec![std::env::var("AXIOM_BASE_URL").context("Local profile requires an API origin")?]
+        }
     };
-    let origin = url::Url::parse(&origin)?;
-    if plan.profile == Profile::Local {
-        ensure!(
-            matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
-            "Local reset requires a loopback origin"
+    for origin in origins {
+        let origin = url::Url::parse(&origin)?;
+        if plan.profile == Profile::Local {
+            ensure!(
+                matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+                "Local reset requires a loopback origin"
+            );
+        }
+        let deployment = auth::DeploymentScope::select(
+            &origin,
+            &plan.paths,
+            None,
+            plan.profile != Profile::System,
         );
+        let (login, _) = deployment.credential(&origin, &plan.paths.identity_path());
+        logins.insert(login);
     }
-    let (login, _) = auth::credential_scope(&origin, &plan.paths.identity_path());
     let mut mcp = BTreeSet::new();
     let accounts = plan.paths.data_root().join("accounts");
     if accounts.try_exists()? {
@@ -359,7 +454,7 @@ fn development_credential_scope(plan: &ResetPlan) -> anyhow::Result<(String, BTr
             }
         }
     }
-    Ok((login, mcp))
+    Ok((logins, mcp))
 }
 
 pub fn command(arguments: &Arguments) -> anyhow::Result<()> {

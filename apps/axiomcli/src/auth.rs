@@ -35,6 +35,7 @@ use crate::{AxiomError, Result};
 
 pub(crate) const KEYRING_SERVICE: &str = "stream.axiom.axiomcli";
 const KEYRING_ACCOUNT_PREFIX: &str = "native-refresh-token-v1";
+pub(crate) const ISOLATED_ACCOUNT_PREFIX: &str = "native-refresh-token-v1-isolated-";
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
 const MAX_HTTP_REQUEST_BYTES: usize = 16 * 1024;
 const CREDENTIAL_OPERATION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -216,22 +217,152 @@ trait CredentialStore: Send + Sync {
     fn delete(&self) -> std::result::Result<(), String>;
     fn client_id_path(&self) -> &Path;
     fn refresh_lock_path(&self) -> &Path;
+    fn legacy_refresh_lock_path(&self) -> Option<&Path> {
+        None
+    }
+    fn lock_paths(&self) -> Vec<PathBuf> {
+        ordered_lock_paths(self.refresh_lock_path(), self.legacy_refresh_lock_path())
+    }
+}
+
+fn ordered_lock_paths(primary: &Path, legacy: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = vec![primary.to_owned()];
+    if let Some(legacy_path) = legacy
+        && legacy_path != primary
+    {
+        paths.push(legacy_path.to_owned());
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn load_with_legacy_migration(
+    load_primary: impl FnOnce() -> std::result::Result<Option<String>, String>,
+    load_legacy: impl FnOnce() -> std::result::Result<Option<String>, String>,
+    save_primary: impl FnOnce(&str) -> std::result::Result<(), String>,
+    delete_legacy: impl FnOnce() -> std::result::Result<(), String>,
+) -> std::result::Result<Option<String>, String> {
+    if let Some(primary) = load_primary()? {
+        validate_saved_credential(&primary)?;
+        // A prior write may have committed before legacy cleanup failed.
+        cleanup_after_commit(delete_legacy);
+        return Ok(Some(primary));
+    }
+    let Some(legacy) = load_legacy()? else {
+        return Ok(None);
+    };
+    validate_saved_credential(&legacy)?;
+    save_primary(&legacy)?;
+    cleanup_after_commit(delete_legacy);
+    Ok(Some(legacy))
+}
+
+pub(crate) fn validate_saved_credential(value: &str) -> std::result::Result<(), String> {
+    validate_token_shape(value, "stored refresh token")
+        .and_then(|()| decode_refresh_credential(value))
+        .map(|_| ())
+        .map_err(|_| "invalid saved native refresh credential".to_owned())
+}
+
+// Once the new credential has committed, replaying the old rotation is unsafe.
+// Cleanup is retried on the next locked load/save. Explicit logout stays strict.
+pub(crate) fn cleanup_after_commit(delete: impl FnOnce() -> std::result::Result<(), String>) {
+    if delete().is_err() {
+        tracing::warn!("Native session saved, but legacy credential cleanup needs a retry");
+    }
+}
+
+fn delete_primary_and_legacy(
+    delete_primary: impl FnOnce() -> std::result::Result<(), String>,
+    delete_legacy: impl FnOnce() -> std::result::Result<(), String>,
+) -> std::result::Result<(), String> {
+    // If cleanup fails, retain the authoritative primary so a stale legacy
+    // credential cannot be re-imported on the next start.
+    delete_legacy().map_err(|error| format!("legacy credential deletion failed: {error}"))?;
+    delete_primary().map_err(|error| format!("primary credential deletion failed: {error}"))
 }
 
 #[derive(Debug)]
 struct KeyringStore {
     client_id_path: PathBuf,
     refresh_lock_path: PathBuf,
+    legacy_refresh_lock_path: Option<PathBuf>,
     account_name: String,
+    legacy_account_name: Option<String>,
     #[cfg(target_os = "macos")]
     data_root: PathBuf,
 }
 
 impl KeyringStore {
     #[cfg(not(target_os = "macos"))]
-    fn entry(&self) -> std::result::Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYRING_SERVICE, &self.account_name)
+    fn entry_for(&self, account: &str) -> std::result::Result<keyring::Entry, String> {
+        keyring::Entry::new(KEYRING_SERVICE, account)
             .map_err(|error| format!("system credential store is unavailable: {error}"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn contains_slot(&self, account: &str) -> std::result::Result<bool, String> {
+        crate::native_secrets::contains(&self.data_root, KEYRING_SERVICE, account)
+    }
+
+    fn load_slot(&self, account: &str) -> std::result::Result<Option<String>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::native_secrets::read(&self.data_root, KEYRING_SERVICE, account)?
+                .map(|bytes| {
+                    std::str::from_utf8(&bytes)
+                        .map(str::to_owned)
+                        .map_err(|_| "Saved sign-in credential has an invalid format".into())
+                })
+                .transpose()
+        }
+        #[cfg(not(target_os = "macos"))]
+        match self.entry_for(account)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(format!(
+                "could not read the system credential store: {error}"
+            )),
+        }
+    }
+
+    fn save_slot(&self, account: &str, credential: &str) -> std::result::Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::native_secrets::write(
+                &self.data_root,
+                KEYRING_SERVICE,
+                account,
+                credential.as_bytes(),
+            )
+            .map_err(|error| format!("could not write the system credential store: {error}"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.entry_for(account)?
+            .set_password(credential)
+            .map_err(|error| format!("could not write the system credential store: {error}"))
+    }
+
+    fn delete_slot(&self, account: &str) -> std::result::Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::native_secrets::delete(&self.data_root, KEYRING_SERVICE, account)
+        }
+        #[cfg(not(target_os = "macos"))]
+        match self.entry_for(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!(
+                "could not clear the system credential store: {error}"
+            )),
+        }
+    }
+
+    fn delete_legacy_slot(&self) -> std::result::Result<(), String> {
+        match self.legacy_account_name.as_deref() {
+            Some(account) => self.delete_slot(account),
+            None => Ok(()),
+        }
     }
 }
 
@@ -242,7 +373,12 @@ impl CredentialStore for KeyringStore {
 
     #[cfg(target_os = "macos")]
     fn initial_credential(&self) -> std::result::Result<InitialCredential, String> {
-        if crate::native_secrets::contains(&self.data_root, KEYRING_SERVICE, &self.account_name)? {
+        let has_primary = self.contains_slot(&self.account_name)?;
+        let has_legacy = match self.legacy_account_name.as_deref() {
+            Some(legacy) => self.contains_slot(legacy)?,
+            None => false,
+        };
+        if has_primary || has_legacy {
             Ok(InitialCredential::Deferred)
         } else {
             Ok(InitialCredential::Loaded(None))
@@ -250,55 +386,29 @@ impl CredentialStore for KeyringStore {
     }
 
     fn load(&self) -> std::result::Result<Option<String>, String> {
-        #[cfg(target_os = "macos")]
-        {
-            crate::native_secrets::read(&self.data_root, KEYRING_SERVICE, &self.account_name)?
-                .map(|bytes| {
-                    std::str::from_utf8(&bytes)
-                        .map(str::to_owned)
-                        .map_err(|_| "Saved sign-in credential has an invalid format".into())
-                })
-                .transpose()
-        }
-        #[cfg(not(target_os = "macos"))]
-        match self.entry()?.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(format!(
-                "could not read the system credential store: {error}"
-            )),
-        }
+        load_with_legacy_migration(
+            || self.load_slot(&self.account_name),
+            || match self.legacy_account_name.as_deref() {
+                Some(account) => self.load_slot(account),
+                None => Ok(None),
+            },
+            |credential| self.save_slot(&self.account_name, credential),
+            || self.delete_legacy_slot(),
+        )
     }
 
     fn save(&self, credential: &str) -> std::result::Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            crate::native_secrets::write(
-                &self.data_root,
-                KEYRING_SERVICE,
-                &self.account_name,
-                credential.as_bytes(),
-            )
-            .map_err(|error| format!("could not write the system credential store: {error}"))
-        }
-        #[cfg(not(target_os = "macos"))]
-        self.entry()?
-            .set_password(credential)
-            .map_err(|error| format!("could not write the system credential store: {error}"))
+        validate_saved_credential(credential)?;
+        self.save_slot(&self.account_name, credential)?;
+        cleanup_after_commit(|| self.delete_legacy_slot());
+        Ok(())
     }
 
     fn delete(&self) -> std::result::Result<(), String> {
-        #[cfg(target_os = "macos")]
-        {
-            crate::native_secrets::delete(&self.data_root, KEYRING_SERVICE, &self.account_name)
-        }
-        #[cfg(not(target_os = "macos"))]
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(format!(
-                "could not clear the system credential store: {error}"
-            )),
-        }
+        delete_primary_and_legacy(
+            || self.delete_slot(&self.account_name),
+            || self.delete_legacy_slot(),
+        )
     }
 
     fn client_id_path(&self) -> &Path {
@@ -307,6 +417,10 @@ impl CredentialStore for KeyringStore {
 
     fn refresh_lock_path(&self) -> &Path {
         &self.refresh_lock_path
+    }
+
+    fn legacy_refresh_lock_path(&self) -> Option<&Path> {
+        self.legacy_refresh_lock_path.as_deref()
     }
 }
 
@@ -354,15 +468,17 @@ struct UnavailableStore {
 #[derive(Debug)]
 struct LocalDevelopmentStore {
     path: PathBuf,
+    legacy_path: Option<PathBuf>,
     client_id_path: PathBuf,
     refresh_lock_path: PathBuf,
+    legacy_refresh_lock_path: Option<PathBuf>,
 }
 
 #[cfg(all(debug_assertions, unix))]
 impl LocalDevelopmentStore {
-    fn check_file(&self) -> std::result::Result<bool, String> {
+    fn check_file_at(path: &Path) -> std::result::Result<bool, String> {
         use std::os::unix::fs::PermissionsExt as _;
-        match fs::symlink_metadata(&self.path) {
+        match fs::symlink_metadata(path) {
             Ok(meta)
                 if meta.is_file()
                     && !meta.file_type().is_symlink()
@@ -379,20 +495,14 @@ impl LocalDevelopmentStore {
             Err(_) => Err("could not inspect local development credential file".into()),
         }
     }
-}
 
-#[cfg(all(debug_assertions, unix))]
-impl CredentialStore for LocalDevelopmentStore {
-    fn source(&self) -> CredentialSource {
-        CredentialSource::LocalDevelopmentFile
-    }
-    fn load(&self) -> std::result::Result<Option<String>, String> {
+    fn load_file_at(path: &Path) -> std::result::Result<Option<String>, String> {
         use std::io::Read as _;
-        if !self.check_file()? {
+        if !Self::check_file_at(path)? {
             return Ok(None);
         }
-        let mut file = fs::File::open(&self.path)
-            .map_err(|_| "could not open local development credential file")?;
+        let mut file =
+            fs::File::open(path).map_err(|_| "could not open local development credential file")?;
         let mut token = String::new();
         std::io::Read::by_ref(&mut file)
             .take((MAX_TOKEN_BYTES + 1) as u64)
@@ -403,15 +513,13 @@ impl CredentialStore for LocalDevelopmentStore {
         }
         Ok(Some(token))
     }
-    fn save(&self, credential: &str) -> std::result::Result<(), String> {
+
+    fn save_file_at(path: &Path, credential: &str) -> std::result::Result<(), String> {
         if validate_token_shape(credential, "local development refresh token").is_err() {
             return Err("invalid local development refresh token".into());
         }
-        self.check_file()?;
-        let parent = self
-            .path
-            .parent()
-            .ok_or("missing local credential directory")?;
+        Self::check_file_at(path)?;
+        let parent = path.parent().ok_or("missing local credential directory")?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)
             .map_err(|_| "could not create local development credential file")?;
         set_file_permissions(temporary.path())
@@ -424,25 +532,66 @@ impl CredentialStore for LocalDevelopmentStore {
             .sync_all()
             .map_err(|_| "could not sync local development credential file")?;
         temporary
-            .persist(&self.path)
+            .persist(path)
             .map_err(|_| "could not commit local development credential file")?;
         fs::File::open(parent)
             .and_then(|f| f.sync_all())
             .map_err(|_| "could not sync local development credential directory")?;
         Ok(())
     }
-    fn delete(&self) -> std::result::Result<(), String> {
-        if self.check_file()? {
-            fs::remove_file(&self.path)
-                .map_err(|_| "could not remove local development credential")?;
+
+    fn delete_file_at(path: &Path) -> std::result::Result<(), String> {
+        if Self::check_file_at(path)? {
+            fs::remove_file(path).map_err(|_| "could not remove local development credential")?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(debug_assertions, unix))]
+impl CredentialStore for LocalDevelopmentStore {
+    fn source(&self) -> CredentialSource {
+        CredentialSource::LocalDevelopmentFile
+    }
+    fn load(&self) -> std::result::Result<Option<String>, String> {
+        load_with_legacy_migration(
+            || Self::load_file_at(&self.path),
+            || match &self.legacy_path {
+                Some(legacy) => Self::load_file_at(legacy),
+                None => Ok(None),
+            },
+            |credential| Self::save_file_at(&self.path, credential),
+            || match &self.legacy_path {
+                Some(legacy) => Self::delete_file_at(legacy),
+                None => Ok(()),
+            },
+        )
+    }
+    fn save(&self, credential: &str) -> std::result::Result<(), String> {
+        validate_saved_credential(credential)?;
+        Self::save_file_at(&self.path, credential)?;
+        if let Some(legacy) = &self.legacy_path {
+            cleanup_after_commit(|| Self::delete_file_at(legacy));
+        }
+        Ok(())
+    }
+    fn delete(&self) -> std::result::Result<(), String> {
+        delete_primary_and_legacy(
+            || Self::delete_file_at(&self.path),
+            || match &self.legacy_path {
+                Some(legacy) => Self::delete_file_at(legacy),
+                None => Ok(()),
+            },
+        )
     }
     fn client_id_path(&self) -> &Path {
         &self.client_id_path
     }
     fn refresh_lock_path(&self) -> &Path {
         &self.refresh_lock_path
+    }
+    fn legacy_refresh_lock_path(&self) -> Option<&Path> {
+        self.legacy_refresh_lock_path.as_deref()
     }
 }
 
@@ -499,8 +648,10 @@ mod local_development_tests {
         let path = temp.path().join("development.token");
         let store = || LocalDevelopmentStore {
             path: path.clone(),
+            legacy_path: None,
             client_id_path: temp.path().join("identity"),
             refresh_lock_path: temp.path().join("refresh.lock"),
+            legacy_refresh_lock_path: None,
         };
         assert_eq!(store().load().unwrap(), None);
         let token = "development-refresh-token-with-enough-entropy";
@@ -522,8 +673,10 @@ mod local_development_tests {
         let path = temp.path().join("development.token");
         let store = LocalDevelopmentStore {
             path: path.clone(),
+            legacy_path: None,
             client_id_path: temp.path().join("identity"),
             refresh_lock_path: temp.path().join("refresh.lock"),
+            legacy_refresh_lock_path: None,
         };
         fs::write(&path, "development-refresh-token-with-enough-entropy").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -672,11 +825,27 @@ struct AuthShared {
     operations: Arc<AsyncMutex<()>>,
 }
 
+/// Coordinated file locks covering the active (and any legacy) session slots.
+struct CredentialLock {
+    files: Vec<fs::File>,
+}
+
+impl CredentialLock {
+    fn try_clone(&self) -> std::io::Result<Self> {
+        let files = self
+            .files
+            .iter()
+            .map(fs::File::try_clone)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        Ok(Self { files })
+    }
+}
+
 /// The observed credential and the lock that keeps cooperating CLI/Desktop
 /// processes from changing it until this rotation commits. Do not log it.
 struct CredentialSnapshot {
     value: Option<String>,
-    lock: fs::File,
+    lock: CredentialLock,
 }
 
 #[derive(Clone)]
@@ -773,8 +942,10 @@ impl AuthManager {
             &auth_base_url,
             std::env::var_os("AXIOMCLI_LOCAL_DEV_CREDENTIALS").as_deref(),
         )?;
+        let deployment = DeploymentScope::resolve(&api_base_url, paths);
         let (keyring_account, refresh_lock_path) =
-            credential_scope(&api_base_url, &paths.identity_path());
+            deployment.credential(&api_base_url, &paths.identity_path());
+        let legacy_scope = deployment.legacy(&api_base_url, &paths.identity_path());
         if let Ok(value) = std::env::var("AXIOM_API_KEY") {
             if development_file {
                 return Err(AxiomError::Config(
@@ -836,10 +1007,18 @@ impl AuthManager {
                 set_directory_permissions(&directory).map_err(|_| {
                     AxiomError::Storage("could not protect local credential directory".into())
                 })?;
+                let legacy_path = legacy_scope
+                    .as_ref()
+                    .map(|(account, _)| directory.join(format!("{account}.token")));
+                let legacy_refresh_lock_path = legacy_scope
+                    .as_ref()
+                    .map(|(account, _)| directory.join(format!("{account}.lock")));
                 Arc::new(LocalDevelopmentStore {
                     path: directory.join(format!("{keyring_account}.token")),
+                    legacy_path,
                     client_id_path: paths.identity_path(),
                     refresh_lock_path: directory.join(format!("{keyring_account}.lock")),
+                    legacy_refresh_lock_path,
                 })
             }
             #[cfg(not(all(debug_assertions, unix)))]
@@ -849,15 +1028,21 @@ impl AuthManager {
                 ));
             }
         } else {
+            let (legacy_account_name, legacy_refresh_lock_path) = match legacy_scope {
+                Some((account, lock_path)) => (Some(account), Some(lock_path)),
+                None => (None, None),
+            };
             Arc::new(KeyringStore {
                 client_id_path: paths.identity_path(),
                 refresh_lock_path,
+                legacy_refresh_lock_path,
                 account_name: keyring_account,
+                legacy_account_name,
                 #[cfg(target_os = "macos")]
                 data_root: paths.data_root().to_owned(),
             })
         };
-        let _credential_lock = acquire_refresh_file_lock(keyring.refresh_lock_path())?;
+        let _credential_lock = acquire_refresh_file_locks(&keyring.lock_paths())?;
         match keyring.initial_credential() {
             Ok(initial) => {
                 let (token, refresh_token_pending) = match initial {
@@ -1578,10 +1763,10 @@ impl AuthManager {
             .map(|value| value.expose_secret().to_owned())
     }
 
-    async fn acquire_credential_lock(&self) -> Result<fs::File> {
-        let path = self.store.refresh_lock_path().to_owned();
+    async fn acquire_credential_lock(&self) -> Result<CredentialLock> {
+        let paths = self.store.lock_paths();
         let result = credential_task("native-session coordination", move || {
-            acquire_refresh_file_lock(&path).map_err(|error| error.to_string())
+            acquire_refresh_file_locks(&paths).map_err(|error| error.to_string())
         })
         .await;
         if let Err(error) = &result {
@@ -1592,7 +1777,7 @@ impl AuthManager {
 
     async fn load_persisted_credential(
         &self,
-        credential_lock: &fs::File,
+        credential_lock: &CredentialLock,
     ) -> Result<Option<String>> {
         let store = Arc::clone(&self.store);
         let lock = credential_lock.try_clone()?;
@@ -1649,7 +1834,7 @@ impl AuthManager {
     async fn save_persisted_credential(
         &self,
         credential: String,
-        credential_lock: &fs::File,
+        credential_lock: &CredentialLock,
     ) -> Result<()> {
         let store = Arc::clone(&self.store);
         let lock = credential_lock.try_clone()?;
@@ -1662,7 +1847,7 @@ impl AuthManager {
 
     async fn delete_persisted_credential(
         &self,
-        credential_lock: &fs::File,
+        credential_lock: &CredentialLock,
     ) -> std::result::Result<(), String> {
         let store = Arc::clone(&self.store);
         let lock = credential_lock.try_clone().map_err(|error| {
@@ -1979,7 +2164,7 @@ impl AuthManager {
     async fn delete_if_matches_and_clear_under_credential_lock(
         &self,
         expected_refresh: Option<&str>,
-        credential_lock: &fs::File,
+        credential_lock: &CredentialLock,
     ) -> Result<u64> {
         let deletion = match self.load_persisted_credential(credential_lock).await {
             Ok(persisted)
@@ -2659,30 +2844,125 @@ fn effective_auth_timeout(timeout: Duration) -> Duration {
     timeout.min(AUTH_REQUEST_TIMEOUT)
 }
 
-pub(crate) fn credential_scope(api_base_url: &Url, client_id_path: &Path) -> (String, PathBuf) {
-    let audience = api_base_url.origin().ascii_serialization();
-    // Named hosted previews must never read or replace the ordinary staging
-    // account's Keychain entry. Stable/default installations retain their
-    // existing origin-scoped credential and shared CLI/Desktop session.
-    let parts: Vec<_> = client_id_path.iter().collect();
-    let named_staging = cfg!(debug_assertions)
-        && audience == "https://api-staging.axiom.stream"
-        && parts.windows(3).any(|part| {
-            part[0] == ".axiom-staging"
-                && part[1] == "profiles"
-                && part[2].to_str().is_some_and(|name| {
-                    !name.is_empty()
-                        && name.len() <= 48
-                        && name
-                            .bytes()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                })
+/// The stable production profile alone owns the historical origin-only
+/// Keychain accounts. Portable profiles use the same scope for locks and journals.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeploymentScope {
+    System,
+    Staging,
+    Isolated(String),
+}
+
+impl DeploymentScope {
+    pub(crate) fn resolve(api: &Url, paths: &crate::paths::AxiomPaths) -> Self {
+        let override_url = std::env::var("AXIOM_BASE_URL").ok();
+        let development = [
+            "AXIOM_DESKTOP_STAGING_PROFILE",
+            "AXIOM_DESKTOP_LOCAL_PROFILE",
+        ]
+        .iter()
+        .any(|key| std::env::var(key).as_deref() == Ok("1"));
+        Self::select(api, paths, override_url.as_deref(), development)
+    }
+
+    pub(crate) fn select(
+        api: &Url,
+        paths: &crate::paths::AxiomPaths,
+        override_url: Option<&str>,
+        development: bool,
+    ) -> Self {
+        let origin = api.as_str().trim_end_matches('/');
+        let base = directories::BaseDirs::new();
+        let system = base.as_ref().is_some_and(|base| {
+            #[cfg(target_os = "linux")]
+            let (config, data) = (
+                base.home_dir().join(".config"),
+                base.home_dir().join(".local/share"),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let (config, data) = (
+                base.config_dir().to_owned(),
+                base.data_local_dir().to_owned(),
+            );
+            paths.config_root() == config.join("axiom") && paths.data_root() == data.join("axiom")
         });
-    let scope = if named_staging {
+        if !development
+            && system
+            && matches!(
+                origin,
+                "https://api.axiom.stream" | "https://api.ai.astrea.systems"
+            )
+            && override_url.is_none()
+        {
+            return Self::System;
+        }
+        if matches!(
+            origin,
+            "https://api-staging.axiom.stream" | "https://api-staging.ai.astrea.systems"
+        ) && base.is_some_and(|base| {
+            let staging = base.home_dir().join(".axiom-staging");
+            let Some(profile) = paths.data_root().parent().and_then(Path::parent) else {
+                return false;
+            };
+            (profile == staging || profile.parent() == Some(staging.join("profiles").as_path()))
+                && paths.data_root() == profile.join("data/axiom")
+                && paths.config_root() == profile.join("config/axiom")
+        }) {
+            return Self::Staging;
+        }
+        let root = Self::root_id(paths);
+        let origin_id = URL_SAFE_NO_PAD.encode(Sha256::digest(origin.as_bytes()));
+        Self::Isolated(format!("{root}-{origin_id}"))
+    }
+
+    pub(crate) fn root_id(paths: &crate::paths::AxiomPaths) -> String {
+        let mut hash = Sha256::new();
+        hash.update(paths.config_root().as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(paths.data_root().as_os_str().as_encoded_bytes());
+        URL_SAFE_NO_PAD.encode(hash.finalize())
+    }
+
+    pub(crate) fn journal(&self, path: PathBuf) -> PathBuf {
+        match self {
+            Self::Isolated(id) => path.with_file_name(format!("direct-config-{id}.json")),
+            _ => path,
+        }
+    }
+
+    pub(crate) fn credential(&self, api: &Url, identity: &Path) -> (String, PathBuf) {
+        match self {
+            Self::Isolated(id) => {
+                let (_, lock) = scoped_account(&format!("isolated-{id}"), identity);
+                (format!("{ISOLATED_ACCOUNT_PREFIX}{id}"), lock)
+            }
+            _ => credential_scope(api, identity),
+        }
+    }
+
+    pub(crate) fn legacy(&self, api: &Url, identity: &Path) -> Option<(String, PathBuf)> {
+        match self {
+            Self::Isolated(_) => None,
+            _ => legacy_credential_scope(api, identity),
+        }
+    }
+}
+
+fn credential_scope(api_base_url: &Url, client_id_path: &Path) -> (String, PathBuf) {
+    let audience = api_base_url.origin().ascii_serialization();
+    let scope = if client_id_path.iter().any(|part| part == ".axiom-local")
+        || (client_id_path.iter().any(|part| part == ".axiom-staging")
+            && (!audience.starts_with("https://api-staging.")
+                || client_id_path.iter().any(|part| part == "profiles")))
+    {
         format!("{audience}\0{}", client_id_path.display())
     } else {
         audience
     };
+    scoped_account(&scope, client_id_path)
+}
+
+fn scoped_account(scope: &str, client_id_path: &Path) -> (String, PathBuf) {
     let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(scope.as_bytes()));
     let keyring_account = format!("{KEYRING_ACCOUNT_PREFIX}-{digest}");
     let lock_directory = client_id_path
@@ -2692,6 +2972,20 @@ pub(crate) fn credential_scope(api_base_url: &Url, client_id_path: &Path) -> (St
         keyring_account,
         lock_directory.join(format!(".native-session-{digest}.lock")),
     )
+}
+
+pub(crate) fn legacy_credential_scope(
+    api_base_url: &Url,
+    client_id_path: &Path,
+) -> Option<(String, PathBuf)> {
+    let audience = api_base_url.origin().ascii_serialization();
+    let legacy_origin = match audience.as_str() {
+        "https://api.ai.astrea.systems" => "https://api.axiom.stream",
+        "https://api-staging.ai.astrea.systems" => "https://api-staging.axiom.stream",
+        _ => return None,
+    };
+    let legacy_url = Url::parse(legacy_origin).ok()?;
+    Some(credential_scope(&legacy_url, client_id_path))
 }
 
 async fn credential_task<T, F>(label: &'static str, operation: F) -> Result<T>
@@ -2709,6 +3003,17 @@ where
 
 fn credential_timeout_error(label: &str) -> AxiomError {
     AxiomError::Storage(format!("{label} {CREDENTIAL_TIMEOUT_MARKER}"))
+}
+
+fn acquire_refresh_file_locks(paths: &[PathBuf]) -> Result<CredentialLock> {
+    let mut ordered = paths.to_vec();
+    ordered.sort();
+    ordered.dedup();
+    let mut files = Vec::with_capacity(ordered.len());
+    for path in ordered {
+        files.push(acquire_refresh_file_lock(&path)?);
+    }
+    Ok(CredentialLock { files })
 }
 
 fn acquire_refresh_file_lock(path: &Path) -> Result<fs::File> {
@@ -2870,9 +3175,11 @@ fn decode_refresh_credential(value: &str) -> Result<RefreshCredential> {
     validate_token_shape(&credential.refresh_token, "saved refresh token")?;
     let attempt = credential.rotation_id.as_deref().ok_or_else(invalid)?;
     if attempt.len() != 43
-        || !attempt
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        || URL_SAFE_NO_PAD
+            .decode(attempt)
+            .map_err(|_| invalid())?
+            .len()
+            != 32
     {
         return Err(invalid());
     }
@@ -3342,8 +3649,10 @@ mod tests {
     #[derive(Debug)]
     struct MemoryStore {
         credential: Mutex<Option<String>>,
+        legacy_credential: Option<Mutex<Option<String>>>,
         client_id_path: PathBuf,
         refresh_lock_path: PathBuf,
+        legacy_refresh_lock_path: Option<PathBuf>,
         loads: AtomicUsize,
         saves: AtomicUsize,
         deletes: AtomicUsize,
@@ -3368,7 +3677,29 @@ mod tests {
             if self.fail_load.load(Ordering::Acquire) {
                 return Err("simulated locked keyring read failure".into());
             }
-            Ok(self.credential.lock().expect("credential lock").clone())
+            load_with_legacy_migration(
+                || Ok(self.credential.lock().expect("credential lock").clone()),
+                || {
+                    Ok(self
+                        .legacy_credential
+                        .as_ref()
+                        .and_then(|slot| slot.lock().expect("legacy credential lock").clone()))
+                },
+                |value| {
+                    self.saves.fetch_add(1, Ordering::AcqRel);
+                    if self.fail_save.load(Ordering::Acquire) {
+                        return Err("simulated keyring write failure".into());
+                    }
+                    *self.credential.lock().expect("credential lock") = Some(value.to_owned());
+                    Ok(())
+                },
+                || {
+                    if let Some(slot) = &self.legacy_credential {
+                        *slot.lock().expect("legacy credential lock") = None;
+                    }
+                    Ok(())
+                },
+            )
         }
 
         fn save(&self, value: &str) -> std::result::Result<(), String> {
@@ -3380,6 +3711,9 @@ mod tests {
                 return Err("simulated keyring write failure".into());
             }
             *self.credential.lock().expect("credential lock") = Some(value.to_owned());
+            if let Some(slot) = &self.legacy_credential {
+                *slot.lock().expect("legacy credential lock") = None;
+            }
             Ok(())
         }
 
@@ -3391,8 +3725,18 @@ mod tests {
             if self.fail_delete.load(Ordering::Acquire) {
                 return Err("simulated keyring delete failure".into());
             }
-            *self.credential.lock().expect("credential lock") = None;
-            Ok(())
+            delete_primary_and_legacy(
+                || {
+                    *self.credential.lock().expect("credential lock") = None;
+                    Ok(())
+                },
+                || {
+                    if let Some(slot) = &self.legacy_credential {
+                        *slot.lock().expect("legacy credential lock") = None;
+                    }
+                    Ok(())
+                },
+            )
         }
 
         fn client_id_path(&self) -> &Path {
@@ -3401,6 +3745,10 @@ mod tests {
 
         fn refresh_lock_path(&self) -> &Path {
             &self.refresh_lock_path
+        }
+
+        fn legacy_refresh_lock_path(&self) -> Option<&Path> {
+            self.legacy_refresh_lock_path.as_deref()
         }
     }
 
@@ -3763,8 +4111,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("identity directory").keep();
         let store = Arc::new(MemoryStore {
             credential: Mutex::new(None),
+            legacy_credential: None,
             client_id_path: directory.join("client-id"),
             refresh_lock_path: directory.join("native-session.lock"),
+            legacy_refresh_lock_path: None,
             loads: AtomicUsize::new(0),
             saves: AtomicUsize::new(0),
             deletes: AtomicUsize::new(0),
@@ -4563,7 +4913,7 @@ mod tests {
         assert_ne!(a, original);
         assert_ne!(b, original);
         let production = Url::parse("https://api.axiom.stream").unwrap();
-        assert_eq!(
+        assert_ne!(
             credential_scope(&production, first).0,
             credential_scope(&production, default).0
         );
@@ -5562,6 +5912,318 @@ mod tests {
                 .expect("client_kind_header lock")
                 .as_deref(),
             Some("desktop")
+        );
+    }
+
+    #[test]
+    fn explicit_default_url_does_not_own_the_shared_profile() {
+        let base = directories::BaseDirs::new().unwrap();
+        #[cfg(target_os = "linux")]
+        let (config, data) = (
+            base.home_dir().join(".config"),
+            base.home_dir().join(".local/share"),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (config, data) = (
+            base.config_dir().to_owned(),
+            base.data_local_dir().to_owned(),
+        );
+        let paths = crate::paths::AxiomPaths::from_roots(config.join("axiom"), data.join("axiom"));
+        let api = Url::parse(&crate::config::Config::default().base_url).unwrap();
+        let shared = DeploymentScope::select(&api, &paths, None, false);
+        let explicit = DeploymentScope::select(&api, &paths, Some(api.as_str()), false);
+        assert_eq!(shared, DeploymentScope::System);
+        assert!(matches!(explicit, DeploymentScope::Isolated(_)));
+        assert_ne!(
+            shared.credential(&api, &paths.identity_path()),
+            explicit.credential(&api, &paths.identity_path())
+        );
+        assert_ne!(
+            shared.journal("direct-config.json".into()),
+            explicit.journal("direct-config.json".into())
+        );
+        assert!(explicit.legacy(&api, &paths.identity_path()).is_none());
+    }
+
+    #[test]
+    fn isolated_deployments_never_share_credentials_or_direct_journals() {
+        let api = Url::parse("https://api.ai.astrea.systems").unwrap();
+        let a = crate::paths::AxiomPaths::from_roots("/tmp/a".into(), "/tmp/shared".into());
+        let b = crate::paths::AxiomPaths::from_roots("/tmp/b".into(), "/tmp/shared".into());
+        let first = DeploymentScope::select(&api, &a, None, false);
+        let second = DeploymentScope::select(&api, &b, None, false);
+        assert_ne!(
+            first.credential(&api, &a.identity_path()),
+            second.credential(&api, &b.identity_path())
+        );
+        assert_ne!(
+            first.journal(a.direct_config_cache_path()),
+            second.journal(b.direct_config_cache_path())
+        );
+        assert!(first.legacy(&api, &a.identity_path()).is_none());
+        assert_ne!(
+            first.credential(&api, &a.identity_path()).0,
+            credential_scope(&api, &a.identity_path()).0
+        );
+    }
+
+    #[test]
+    fn migration_validates_before_copy_and_keeps_committed_rotation_after_delete_failure() {
+        for bad in ["axc1_".to_owned()+&"x".repeat(42), format!("axc1_{}",URL_SAFE_NO_PAD.encode(br#"{"refresh_token":"short","rotation_id":"bad"}"#)),
+            format!("axc1_{}", URL_SAFE_NO_PAD.encode(br#"{"refresh_token":"refresh-token-long-enough-for-validation","rotation_id":"bad"}"#))] {
+            assert!(load_with_legacy_migration(||Ok(None),||Ok(Some(bad)), |_|panic!("unexpected write"),||panic!("unexpected deletion")).is_err());
+        }
+        let rotated =
+            encode_refresh_credential("refresh-token-long-enough-for-validation").unwrap();
+        let mut primary = None;
+        let loaded = load_with_legacy_migration(
+            || Ok(None),
+            || Ok(Some(rotated.clone())),
+            |v| {
+                primary = Some(v.to_owned());
+                Ok(())
+            },
+            || Err("locked".into()),
+        )
+        .unwrap();
+        assert_eq!(loaded, primary);
+        let recovered = load_with_legacy_migration(
+            || Ok(primary),
+            || panic!("stale legacy read"),
+            |_| panic!("already saved"),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(recovered.as_deref(), Some(rotated.as_str()));
+    }
+
+    #[test]
+    fn legacy_credential_scope_and_deterministic_lock_ordering() {
+        let client_id = Path::new("/tmp/axiom/shared/identity/client-id");
+        let astrea_prod = Url::parse("https://api.ai.astrea.systems").unwrap();
+        let axiom_prod = Url::parse("https://api.axiom.stream").unwrap();
+        let astrea_staging = Url::parse("https://api-staging.ai.astrea.systems").unwrap();
+        let axiom_staging = Url::parse("https://api-staging.axiom.stream").unwrap();
+
+        let (new_acct, new_lock) = credential_scope(&astrea_prod, client_id);
+        let (old_acct, old_lock) = credential_scope(&axiom_prod, client_id);
+        assert_ne!(new_acct, old_acct);
+        assert_ne!(new_lock, old_lock);
+        assert_eq!(
+            legacy_credential_scope(&astrea_prod, client_id),
+            Some((old_acct.clone(), old_lock.clone()))
+        );
+        assert_eq!(legacy_credential_scope(&axiom_prod, client_id), None);
+        assert_eq!(
+            legacy_credential_scope(&astrea_staging, client_id),
+            Some(credential_scope(&axiom_staging, client_id))
+        );
+
+        let ordered_ab = ordered_lock_paths(&new_lock, Some(&old_lock));
+        let ordered_ba = ordered_lock_paths(&old_lock, Some(&new_lock));
+        assert_eq!(ordered_ab, ordered_ba);
+        assert_eq!(ordered_ab.len(), 2);
+        assert!(ordered_ab[0] < ordered_ab[1]);
+        assert_eq!(ordered_lock_paths(&old_lock, Some(&old_lock)).len(), 1);
+    }
+
+    #[test]
+    fn ordered_dual_locks_prevent_concurrent_inversion_deadlock() {
+        let temp = tempfile::tempdir().unwrap();
+        let client_id = temp.path().join("shared/identity/client-id");
+        let (_, new_lock) = credential_scope(
+            &Url::parse("https://api.ai.astrea.systems").unwrap(),
+            &client_id,
+        );
+        let (_, old_lock) =
+            credential_scope(&Url::parse("https://api.axiom.stream").unwrap(), &client_id);
+
+        let a_first = vec![new_lock.clone(), old_lock.clone()];
+        let b_first = vec![old_lock, new_lock];
+        let t1 = std::thread::spawn(move || {
+            for _ in 0..30 {
+                let guard = acquire_refresh_file_locks(&a_first).unwrap();
+                drop(guard);
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for _ in 0..30 {
+                let guard = acquire_refresh_file_locks(&b_first).unwrap();
+                drop(guard);
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+    }
+
+    #[test]
+    fn local_development_store_migrates_legacy_token_and_cleans_up_on_logout() {
+        let temp = tempfile::tempdir().unwrap();
+        let new_path = temp.path().join("new.token");
+        let legacy_path = temp.path().join("legacy.token");
+        let new_lock = temp.path().join("new.lock");
+        let legacy_lock = temp.path().join("legacy.lock");
+
+        let legacy_token = "legacy-refresh-token-with-enough-entropy";
+        LocalDevelopmentStore::save_file_at(&legacy_path, legacy_token).unwrap();
+
+        let store = LocalDevelopmentStore {
+            path: new_path.clone(),
+            legacy_path: Some(legacy_path.clone()),
+            client_id_path: temp.path().join("client-id"),
+            refresh_lock_path: new_lock.clone(),
+            legacy_refresh_lock_path: Some(legacy_lock.clone()),
+        };
+        assert_eq!(
+            store.lock_paths(),
+            ordered_lock_paths(&new_lock, Some(&legacy_lock))
+        );
+
+        // Load migrates legacy token to new slot and deletes legacy slot.
+        assert_eq!(store.load().unwrap().as_deref(), Some(legacy_token));
+        assert_eq!(
+            LocalDevelopmentStore::load_file_at(&new_path)
+                .unwrap()
+                .as_deref(),
+            Some(legacy_token)
+        );
+        assert!(!legacy_path.exists());
+
+        // Saving a rotated token or recreating a legacy token cleans legacy slot on save/delete.
+        let rotated = "rotated-refresh-token-with-enough-entropy";
+        LocalDevelopmentStore::save_file_at(&legacy_path, "stale-legacy-token-with-enough-entropy")
+            .unwrap();
+        store.save(rotated).unwrap();
+        assert!(!legacy_path.exists());
+
+        LocalDevelopmentStore::save_file_at(&legacy_path, "stale-legacy-token-with-enough-entropy")
+            .unwrap();
+        store.delete().unwrap();
+        assert!(!new_path.exists());
+        assert!(!legacy_path.exists());
+    }
+
+    #[tokio::test]
+    async fn manager_migrates_legacy_slot_locks_both_and_clears_legacy_on_logout() {
+        let (base_auth, state, _) = manager().await;
+        let temp = tempfile::tempdir().unwrap();
+        let client_id_path = temp.path().join("shared/identity/client-id");
+        let (new_acct, new_lock) = credential_scope(
+            &Url::parse("https://api.ai.astrea.systems").unwrap(),
+            &client_id_path,
+        );
+        let (old_acct, old_lock) = credential_scope(
+            &Url::parse("https://api.axiom.stream").unwrap(),
+            &client_id_path,
+        );
+        assert_ne!(new_acct, old_acct);
+
+        let legacy_refresh = "legacy-origin-refresh-token-with-enough-entropy";
+        let store = Arc::new(MemoryStore {
+            credential: Mutex::new(None),
+            legacy_credential: Some(Mutex::new(Some(legacy_refresh.into()))),
+            client_id_path: client_id_path.clone(),
+            refresh_lock_path: new_lock.clone(),
+            legacy_refresh_lock_path: Some(old_lock.clone()),
+            loads: AtomicUsize::new(0),
+            saves: AtomicUsize::new(0),
+            deletes: AtomicUsize::new(0),
+            fail_load: AtomicBool::new(false),
+            fail_save: AtomicBool::new(false),
+            fail_delete: AtomicBool::new(false),
+            load_delay_ms: AtomicU64::new(0),
+            save_delay_ms: AtomicU64::new(0),
+            delete_delay_ms: AtomicU64::new(0),
+        });
+        let auth_origin = Url::parse(&state.auth_origin.lock().unwrap()).unwrap();
+        let make_pending_auth = || {
+            AuthManager::from_parts(
+                store.clone(),
+                base_auth.client.clone(),
+                auth_origin.clone(),
+                auth_origin.clone(),
+                AuthState {
+                    automation_key: None,
+                    refresh_token: None,
+                    refresh_token_pending: true,
+                    access_token: None,
+                    account: None,
+                    session: None,
+                    source: CredentialSource::SystemKeyring,
+                    generation: 0,
+                    revision: 0,
+                    unavailable_detail: None,
+                    external_change_pending: false,
+                },
+            )
+        };
+        let auth = make_pending_auth();
+
+        // Holding legacy lock blocks acquire_credential_lock until released.
+        let held_legacy = acquire_refresh_file_lock(&old_lock).unwrap();
+        let pending_lock = auth.acquire_credential_lock();
+        tokio::pin!(pending_lock);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), &mut pending_lock)
+                .await
+                .is_err()
+        );
+        drop(held_legacy);
+        let guard = pending_lock.await.unwrap();
+        drop(guard);
+
+        // If migration save fails, legacy credential MUST remain intact.
+        store.fail_save.store(true, Ordering::Release);
+        assert!(
+            auth.access_token(Duration::ZERO, &CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .legacy_credential
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some(legacy_refresh)
+        );
+        assert!(store.credential.lock().unwrap().is_none());
+
+        // On next restart/retry once writable, migration succeeds, deletes legacy, and refreshes!
+        store.fail_save.store(false, Ordering::Release);
+        let auth = make_pending_auth();
+        assert!(matches!(auth.validate().await, ValidationStatus::Valid(_)));
+        let lease = auth
+            .access_token(Duration::ZERO, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!lease.expose_for_authorization().is_empty());
+        assert!(store.credential.lock().unwrap().is_some());
+        assert!(
+            store
+                .legacy_credential
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+
+        // If a stale legacy entry lingered before logout, logout clears BOTH slots cleanly.
+        *store.legacy_credential.as_ref().unwrap().lock().unwrap() =
+            Some("stale-legacy-refresh-token-with-enough-entropy".into());
+        auth.logout_async().await.unwrap();
+        assert!(store.credential.lock().unwrap().is_none());
+        assert!(
+            store
+                .legacy_credential
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .is_none()
         );
     }
     include!("auth/gift_code_tests.rs");

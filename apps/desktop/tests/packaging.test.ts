@@ -53,6 +53,14 @@ test('AppImage CLI bypasses Electron and preserves arguments and exit status', {
     const result = spawnSync(path.join(root, 'AppRun'), ['--axiom-cli', 'exec', 'spaces $HOME `literal`'], { encoding: 'utf8' });
     assert.equal(result.status, 17, result.stderr);
     assert.equal(result.stdout, 'exec\nspaces $HOME `literal`\n');
+    const astreaCli = path.join(root, 'resources/bin/astrea');
+    writeFileSync(astreaCli, '#!/bin/sh\nprintf "astrea:%s\\n" "$*"\n', { mode: 0o755 });
+    const astreaResult = spawnSync(path.join(root, 'AppRun'), ['--astrea-cli', '--version'], { encoding: 'utf8' });
+    assert.equal(astreaResult.status, 0, astreaResult.stderr);
+    assert.equal(astreaResult.stdout, 'astrea:--version\n');
+    const aliasResult = spawnSync(path.join(root, 'AppRun'), ['--axiom-cli', '--version'], { encoding: 'utf8' });
+    assert.equal(aliasResult.status, 0, aliasResult.stderr);
+    assert.equal(aliasResult.stdout, 'astrea:--version\n');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -75,6 +83,9 @@ test('macOS package preserves unrelated commands and accepts its own link on upg
     symlinkSync('/Applications/Axiom.app/Contents/Resources/bin/axiomcli', link);
     assert.equal(invoke().status, 0);
     assert.equal(readlinkSync(link), '/Applications/Axiom.app/Contents/Resources/bin/axiomcli');
+    rmSync(link);
+    symlinkSync('/Applications/Astrea.app/Contents/Resources/bin/astrea', link);
+    assert.equal(invoke().status, 0);
   } finally { rmSync(volume, { recursive: true, force: true }); }
 });
 

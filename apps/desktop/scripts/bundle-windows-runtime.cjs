@@ -1,3 +1,4 @@
+const { existsSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { copyFile, cp, mkdir, readFile, readdir, writeFile } = require('node:fs/promises');
 const path = require('node:path');
@@ -6,7 +7,8 @@ const path = require('node:path');
 // beside the CLI so a clean Windows installation needs no separate VC installer.
 module.exports = async function bundleWindowsRuntime(resources, preparedRoot) {
   const bin = path.join(resources, 'bin');
-  const cli = await readFile(path.join(bin, 'axiomcli.exe'));
+  const cliName = ['astrea.exe', 'axiomcli.exe'].find((name) => existsSync(path.join(bin, name))) ?? 'axiomcli.exe';
+  const cli = await readFile(path.join(bin, cliName));
   const machine = cli.readUInt16LE(cli.readUInt32LE(0x3c) + 4);
   const arch = { 0x8664: 'x64', 0xaa64: 'arm64' }[machine];
   if (!arch) throw new Error('Unsupported Windows CLI architecture');
