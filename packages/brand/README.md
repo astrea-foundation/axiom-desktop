@@ -23,6 +23,6 @@ node packages/brand/scripts/build-callback.mjs
 node packages/brand/scripts/build-callback.mjs --check
 ```
 
-Regenerate after changes to the masters. AxiomCLI embeds the resulting
+Regenerate after changes to the masters. The native CLI embeds the resulting
 `templates/desktop-callback.html`; its three placeholders receive fixed strings
 only. No user input or authorization parameters are interpolated into the page.
