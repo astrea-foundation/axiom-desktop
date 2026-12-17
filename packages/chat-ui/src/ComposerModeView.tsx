@@ -11,6 +11,7 @@ import {
   ImageIcon,
   ImagePlus,
   LoaderCircle,
+  Lock,
   Play,
   Plus,
   Search,
@@ -229,6 +230,8 @@ export interface ComposerModeViewProps {
   limitNotice?: ReactNode;
   /** Called when generation fails due to a free-tier daily or concurrency quota. */
   onLimitHit?: (limit: FreeTierLimitInfo) => void;
+  /** True when the signed-in account is on the free trial (no active plan or paid credits). */
+  freeTier?: boolean;
 }
 
 interface Reference {
@@ -1219,6 +1222,7 @@ export function ComposerModeView({
   onCancelPendingItem,
   limitNotice,
   onLimitHit,
+  freeTier = false,
 }: ComposerModeViewProps) {
   const { t } = useChatLocale();
   const idPrefix = useId();
@@ -1519,24 +1523,29 @@ export function ComposerModeView({
     const prompt = latest.prompt.trim();
     const references = latest.references.map((reference) => reference.file);
     if (!prompt || references.length < REFERENCE_LIMITS[target].min) return;
+    const resolvedQuality = freeTier
+      ? "fast"
+      : latest.imageQuality === "ultra" && !imageUltraEnabled
+        ? "quality"
+        : latest.imageQuality;
+    const allowedDurations = freeTier && videoDurationsSeconds?.length
+      ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
+      : videoDurationsSeconds;
+    const resolvedDuration = allowedDurations?.length
+      ? (allowedDurations.includes(latest.videoDurationSeconds)
+          ? latest.videoDurationSeconds
+          : (allowedDurations.includes(5) ? 5 : allowedDurations[0]!))
+      : undefined;
     const request: MediaGenerationRequest = {
       kind: target,
       prompt,
       aspectRatio: latest.aspectRatio,
       references,
       ...(target === "image" && imageQualityModes
-        ? {
-            imageQuality: latest.imageQuality === "ultra" && !imageUltraEnabled
-              ? "quality"
-              : latest.imageQuality,
-          }
+        ? { imageQuality: resolvedQuality }
         : {}),
-      ...(target === "video" && videoDurationsSeconds?.length
-        ? {
-            videoDurationSeconds: videoDurationsSeconds.includes(latest.videoDurationSeconds)
-              ? latest.videoDurationSeconds
-              : (videoDurationsSeconds.includes(5) ? 5 : videoDurationsSeconds[0]!),
-          }
+      ...(target === "video" && resolvedDuration !== undefined
+        ? { videoDurationSeconds: resolvedDuration }
         : {}),
     };
     updateDraft(target, { beforeRewrite: null });
@@ -1899,54 +1908,100 @@ export function ComposerModeView({
               const qualityOptions: readonly ImageQuality[] = imageUltraEnabled
                 ? ["fast", "quality", "ultra"]
                 : ["fast", "quality"];
-              const selectedQuality: ImageQuality =
-                draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              const selectedQuality: ImageQuality = freeTier
+                ? "fast"
+                : draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
               return (
                 <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.quality")}>
                   <span className="cm-field-label">{t("composerMode.quality")}</span>
                   <div className="cm-segmented">
-                    {qualityOptions.map((option) => (
-                      <button
-                        key={option}
-                        type="button"
-                        className="cm-segment"
-                        aria-pressed={selectedQuality === option}
-                        onClick={() => updateDraft("image", { imageQuality: option })}
-                      >
-                        {t(
-                          option === "fast"
-                            ? "composerMode.qualityFast"
-                            : option === "quality"
-                              ? "composerMode.qualityQuality"
-                              : "composerMode.qualityUltra",
-                        )}
-                      </button>
-                    ))}
+                    {qualityOptions.map((option) => {
+                      const locked = freeTier && option !== "fast";
+                      const label = t(
+                        option === "fast"
+                          ? "composerMode.qualityFast"
+                          : option === "quality"
+                            ? "composerMode.qualityQuality"
+                            : "composerMode.qualityUltra",
+                      );
+                      const lockedTitle = locked ? t("composerMode.paidOption", { label }) : undefined;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          className="cm-segment"
+                          data-locked={locked ? "true" : undefined}
+                          aria-pressed={!locked && selectedQuality === option}
+                          aria-label={lockedTitle}
+                          title={lockedTitle}
+                          onClick={() => {
+                            if (locked) {
+                              onLimitHit?.({ kind: "media_tier" });
+                              return;
+                            }
+                            updateDraft("image", { imageQuality: option });
+                          }}
+                        >
+                          {locked ? <Lock size={11} aria-hidden="true" className="cm-segment-lock" /> : null}
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+                  {freeTier ? (
+                    <p className="cm-segmented-hint">
+                      {t(imageUltraEnabled ? "composerMode.freeQualityUltraHint" : "composerMode.freeQualityHint")}
+                    </p>
+                  ) : null}
                 </div>
               );
             })() : null}
 
             {kind === "video" && videoDurationsSeconds && videoDurationsSeconds.length > 1 ? (() => {
-              const selectedDuration = videoDurationsSeconds.includes(draft.videoDurationSeconds)
+              const selectableDurations = freeTier
+                ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
+                : videoDurationsSeconds;
+              const fallbackDuration = selectableDurations.includes(5)
+                ? 5
+                : (selectableDurations[0] ?? videoDurationsSeconds[0]!);
+              const selectedDuration = selectableDurations.includes(draft.videoDurationSeconds)
                 ? draft.videoDurationSeconds
-                : (videoDurationsSeconds.includes(5) ? 5 : videoDurationsSeconds[0]!);
+                : fallbackDuration;
+              const hasLockedDurations = freeTier && videoDurationsSeconds.some((seconds) => seconds > 5);
               return (
                 <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.duration")}>
                   <span className="cm-field-label">{t("composerMode.duration")}</span>
                   <div className="cm-segmented">
-                    {videoDurationsSeconds.map((seconds) => (
-                      <button
-                        key={seconds}
-                        type="button"
-                        className="cm-segment"
-                        aria-pressed={selectedDuration === seconds}
-                        onClick={() => updateDraft("video", { videoDurationSeconds: seconds })}
-                      >
-                        {t("composerMode.durationSeconds", { seconds })}
-                      </button>
-                    ))}
+                    {videoDurationsSeconds.map((seconds) => {
+                      const locked = freeTier && seconds > 5;
+                      const label = t("composerMode.durationSeconds", { seconds });
+                      const lockedTitle = locked ? t("composerMode.paidOption", { label }) : undefined;
+                      return (
+                        <button
+                          key={seconds}
+                          type="button"
+                          className="cm-segment"
+                          data-locked={locked ? "true" : undefined}
+                          aria-pressed={!locked && selectedDuration === seconds}
+                          aria-label={lockedTitle}
+                          title={lockedTitle}
+                          onClick={() => {
+                            if (locked) {
+                              onLimitHit?.({ kind: "media_tier" });
+                              return;
+                            }
+                            updateDraft("video", { videoDurationSeconds: seconds });
+                          }}
+                        >
+                          {locked ? <Lock size={11} aria-hidden="true" className="cm-segment-lock" /> : null}
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+                  {hasLockedDurations ? (
+                    <p className="cm-segmented-hint">{t("composerMode.freeDurationHint")}</p>
+                  ) : null}
                 </div>
               );
             })() : null}
@@ -1954,12 +2009,16 @@ export function ComposerModeView({
 
           <div className="cm-generate-dock">
             {(() => {
-              const activeQuality: ImageQuality =
-                draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
-              const activeDuration = videoDurationsSeconds?.length
-                ? (videoDurationsSeconds.includes(draft.videoDurationSeconds)
+              const activeQuality: ImageQuality = freeTier
+                ? "fast"
+                : draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              const availableDurations = freeTier && videoDurationsSeconds?.length
+                ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
+                : videoDurationsSeconds;
+              const activeDuration = availableDurations?.length
+                ? (availableDurations.includes(draft.videoDurationSeconds)
                     ? draft.videoDurationSeconds
-                    : (videoDurationsSeconds.includes(5) ? 5 : videoDurationsSeconds[0]!))
+                    : (availableDurations.includes(5) ? 5 : availableDurations[0]!))
                 : 5;
               const livePrice = kind === "image"
                 ? (imageMicrousdPerMegapixelStep && imageMicrousdPerMegapixelStep > 0

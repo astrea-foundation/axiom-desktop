@@ -1886,6 +1886,16 @@ input {
 :root[data-theme="dark"] .cm-segment[aria-pressed="true"] {
   background: var(--color-cherry); color: var(--color-on-accent);
 }
+.cm-segment[data-locked="true"] {
+  opacity: 0.72; color: var(--color-text-muted, var(--color-text-secondary));
+}
+.cm-segment[data-locked="true"]:hover {
+  opacity: 0.92; background: var(--wash-chip-hover); color: var(--color-text-primary);
+}
+.cm-segment-lock { flex: none; opacity: 0.8; }
+.cm-segmented-hint {
+  margin: 0; font-size: 11.5px; line-height: 1.35; color: var(--color-text-secondary);
+}
 
 .cm-generate {
   display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 48px;

@@ -5,11 +5,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { BillingStatus } from "@axiom/chat-core/viewTypes";
 import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
+import { FreeLimitNotice } from "@axiom/chat-ui/FreeLimitNotice";
 import { AnnouncementBanner } from "../src/renderer/src/components/AnnouncementBanner";
 import { UsageNudge } from "../src/renderer/src/components/UsageNudge";
 import {
   announcementKey,
   formatDollars,
+  isFreeTierBilling,
   nudgeKey,
   parseAnnouncements,
   trialMilestone,
@@ -145,4 +147,40 @@ test("UsageNudge and AnnouncementBanner render accessible markup in Desktop", ()
   );
   assert.match(bannerHtml, /role="alert"/);
   assert.match(bannerHtml, /NEAR inference is degraded/);
+});
+
+test("isFreeTierBilling aligns with active/past_due subscriptions and purchased credit balances", () => {
+  assert.equal(isFreeTierBilling(null), false);
+  assert.equal(isFreeTierBilling(baseBilling()), true);
+  assert.equal(isFreeTierBilling(baseBilling({ paidMicrousd: 1_000 })), false);
+  assert.equal(
+    isFreeTierBilling(baseBilling(), baseCredits({ subscription: { plan_key: "starter", state: "active", paid_through_at: null, cancel_at_period_end: false, pending_plan_key: null } })),
+    false,
+  );
+  assert.equal(
+    isFreeTierBilling(baseBilling(), baseCredits({ subscription: { plan_key: "starter", state: "canceled", paid_through_at: null, cancel_at_period_end: false, pending_plan_key: null } })),
+    true,
+  );
+  assert.equal(
+    isFreeTierBilling(baseBilling(), baseCredits({ purchased: { currency: "usd", scale: "100000000", posted_units: "100000000", held_units: "0", available_units: "100000000" } })),
+    false,
+  );
+});
+
+test("FreeLimitNotice surfaces paid media perks with Buy credits CTA", () => {
+  const noticeHtml = renderToStaticMarkup(
+    React.createElement(
+      ChatLocaleProvider,
+      { initialLocale: "en" },
+      React.createElement(FreeLimitNotice, {
+        limit: { kind: "media_tier" },
+        variant: "banner",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+        onDismiss: () => {},
+      }),
+    ),
+  );
+  assert.match(noticeHtml, /paid plan or paid credits/);
+  assert.match(noticeHtml, />Buy credits</);
 });
