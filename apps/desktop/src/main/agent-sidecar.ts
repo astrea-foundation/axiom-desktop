@@ -424,7 +424,13 @@ export class AgentSidecar {
     return this.requireClient().nativeLoginCancel(loginId);
   }
 
-  async openAccountPortal(section?: "subscriptions"): Promise<void> {
+  async openAccountPortal(section?: "subscriptions" | "plans"): Promise<void> {
+    if (section === "plans") {
+      const plans = new URL("/plans", this.origins.auth);
+      plans.searchParams.set("from", "desktop");
+      await shell.openExternal(plans.toString());
+      return;
+    }
     const account = new URL("/account", this.origins.auth);
     if (section) account.searchParams.set("section", section);
     await shell.openExternal(account.toString());
