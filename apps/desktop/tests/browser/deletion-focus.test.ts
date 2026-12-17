@@ -453,7 +453,7 @@ test("a free generation limit has one set of actions and returns on the next den
     const notice = page.locator("[data-free-limit]");
     await notice.waitFor();
     assert.equal(await page.getByRole("button", { name: "See plans" }).count(), 1);
-    assert.equal(await page.getByRole("button", { name: "Top up" }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Buy credits" }).count(), 1);
     const history = page.getByText("Free image limit (10 total) reached.", { exact: true });
     assert.equal(await history.count(), 0);
     await notice.getByRole("button", { name: "Dismiss" }).click();
@@ -476,7 +476,7 @@ test("a free generation limit has one set of actions and returns on the next den
       await notice.waitFor({ state: "detached" });
     }
     await generate.click();
-    await notice.getByRole("button", { name: "Top up" }).click();
+    await notice.getByRole("button", { name: "Buy credits" }).click();
     await page.getByRole("region", { name: "Balance and payments" }).waitFor();
     assert.deepEqual(errors, []);
   } finally {

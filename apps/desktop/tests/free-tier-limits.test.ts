@@ -179,9 +179,9 @@ test("TimelineView keeps past limit reasons without duplicating the active notic
   };
   const html = renderToStaticMarkup(createElement(TimelineView, { session, onUpgrade: () => {} }));
   assert.match(html, /1 video at a time on Free/);
-  assert.doesNotMatch(html, /data-free-limit|See plans|Top up/);
+  assert.doesNotMatch(html, /data-free-limit|See plans|Buy credits|Top up/);
   const active = renderToStaticMarkup(createElement(TimelineView, { session, activeLimitId: "e1" }));
-  assert.doesNotMatch(active, /1 video at a time|data-free-limit|See plans|Top up/);
+  assert.doesNotMatch(active, /1 video at a time|data-free-limit|See plans|Buy credits|Top up/);
   assert.match(active, /hello/);
 
   const imageTool: ToolActivity = {
