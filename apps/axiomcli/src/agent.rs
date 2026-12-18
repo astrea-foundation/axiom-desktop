@@ -3753,6 +3753,7 @@ impl TurnRunner for AgentEngine {
                 }
             }
         }
+        let pre_turn_messages = messages.clone();
         messages.push(user_message);
         let mut known_context_tokens = prospective_context_tokens;
         let mut all_responses_verified = true;
@@ -3761,6 +3762,7 @@ impl TurnRunner for AgentEngine {
 
         let mut step = 0_usize;
         let mut history_persisted = false;
+        let mut rollback_rejected_turn = false;
         let turn_result: Result<()> = async {
         loop {
             if let Some(max_steps) = self.limits.max_steps
@@ -3859,12 +3861,17 @@ impl TurnRunner for AgentEngine {
                     .map_err(|_| AxiomError::Cancelled)?;
             }
             step = step.saturating_add(1);
-            enforce_context_budget(
+            if let Err(error) = enforce_context_budget(
                 known_context_tokens,
                 &model_messages(&model, &messages),
                 self.limits.max_context_bytes,
                 self.limits.max_context_tokens,
-            )?;
+            ) {
+                if step == 1 {
+                    rollback_rejected_turn = true;
+                }
+                return Err(error);
+            }
             if step == 1 {
                 self.update_estimated_context_tokens(&context.session_id, known_context_tokens)
                     .await;
@@ -3885,6 +3892,9 @@ impl TurnRunner for AgentEngine {
                 Some(known_context_tokens),
             );
             if !provider_request_fits(&model, &request)? {
+                if step == 1 {
+                    rollback_rejected_turn = true;
+                }
                 return Err(AxiomError::Provider("Conversation still exceeds the provider request limit after compaction; original context was retained. Reduce the prompt or choose another model.".into()));
             }
             let provider_result = before_optional_deadline(
@@ -3909,6 +3919,12 @@ impl TurnRunner for AgentEngine {
                 Ok(Err(error)) | Err(error) => {
                     // Provisional text is retained in the local timeline only.
                     // A later Retry/Continue must not treat it as model history.
+                    // If the provider rejected the initial turn as too large or
+                    // invalid before any reply, exclude it from model history so
+                    // follow-up messages do not keep re-sending the rejected input.
+                    if step == 1 && is_unaccepted_request_rejection(&error) {
+                        rollback_rejected_turn = true;
+                    }
                     return Err(error);
                 }
             };
@@ -4485,8 +4501,25 @@ impl TurnRunner for AgentEngine {
         .await;
         if let Err(error) = turn_result {
             if !history_persisted {
-                self.persist_interrupted_history(&context.session_id, &model, messages)
-                    .await;
+                if rollback_rejected_turn {
+                    let _ = events
+                        .send(AppEvent::ModelHistoryCheckpoint {
+                            version: 1,
+                            messages: serde_json::to_value(&pre_turn_messages)
+                                .unwrap_or(serde_json::Value::Array(Vec::new())),
+                        })
+                        .await;
+                    let retained_tokens = model_context_tokens(&model, &pre_turn_messages);
+                    self.histories
+                        .lock()
+                        .await
+                        .insert(context.session_id.clone(), pre_turn_messages);
+                    self.update_estimated_context_tokens(&context.session_id, retained_tokens)
+                        .await;
+                } else {
+                    self.persist_interrupted_history(&context.session_id, &model, messages)
+                        .await;
+                }
             }
             return Err(error);
         }
@@ -4739,6 +4772,19 @@ fn is_context_length_rejection(error: &AxiomError) -> bool {
         AxiomError::SecureProvider {
             kind: axiom_inference::ProviderFailureKind::InvalidRequest,
             code: "CONTEXT_LENGTH_EXCEEDED",
+            ..
+        }
+    )
+}
+
+/// Non-retryable pre-generation rejections (413 request too large, 400/422
+/// invalid request, or context-length rejection) that must not poison later
+/// turns in the same conversation.
+fn is_unaccepted_request_rejection(error: &AxiomError) -> bool {
+    matches!(
+        error,
+        AxiomError::SecureProvider {
+            kind: axiom_inference::ProviderFailureKind::InvalidRequest,
             ..
         }
     )
@@ -5220,6 +5266,50 @@ fn estimate_tokens(text: &str) -> usize {
     text.chars().count().saturating_add(3) / 4
 }
 
+fn decoded_base64_bytes(data: &str) -> u64 {
+    if data.is_empty() {
+        return 0;
+    }
+    let padding = if data.ends_with("==") {
+        2
+    } else {
+        u64::from(data.ends_with('='))
+    };
+    ((data.len() as u64).saturating_mul(3) / 4).saturating_sub(padding)
+}
+
+fn is_plain_text_file_mime(mime_type: &str) -> bool {
+    let normalized = mime_type.split(';').next().unwrap_or("").trim();
+    normalized.starts_with("text/")
+        || matches!(
+            normalized,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/yaml"
+                | "application/x-yaml"
+        )
+}
+
+fn estimated_file_tokens(file: &axiom_inference::FileContent) -> u64 {
+    if is_plain_text_file_mime(&file.mime_type) {
+        decoded_base64_bytes(&file.data)
+            .saturating_add(3)
+            .saturating_div(4)
+            .max(1)
+    } else {
+        8192
+    }
+}
+
+fn conservative_file_tokens(file: &axiom_inference::FileContent) -> u64 {
+    if is_plain_text_file_mime(&file.mime_type) {
+        decoded_base64_bytes(&file.data).max(1)
+    } else {
+        8192
+    }
+}
+
 fn estimated_context_tokens(messages: &[ChatMessage]) -> u64 {
     messages.iter().fold(0_u64, |total, message| {
         let content = u64::try_from(estimate_tokens(&message.content)).unwrap_or(u64::MAX);
@@ -5231,12 +5321,15 @@ fn estimated_context_tokens(messages: &[ChatMessage]) -> u64 {
                 u64::try_from(estimate_tokens(&call.function.arguments)).unwrap_or(u64::MAX),
             )
         });
+        let files = message.files.iter().fold(0_u64, |subtotal, file| {
+            subtotal.saturating_add(estimated_file_tokens(file))
+        });
         total
             .saturating_add(content)
             // Image tokenization is model-specific. Reserve a conservative
             // allowance without incorrectly counting base64 as prompt text.
             .saturating_add(message.images.len() as u64 * 8192)
-            .saturating_add(message.files.len() as u64 * 8192)
+            .saturating_add(files)
             .saturating_add(reasoning)
             .saturating_add(tool_calls)
     })
@@ -5473,11 +5566,14 @@ fn conservative_context_tokens(
                     })
                     .sum::<usize>(),
             );
+        let files = message.files.iter().fold(0_u64, |subtotal, file| {
+            subtotal.saturating_add(conservative_file_tokens(file))
+        });
         total
             .saturating_add(text_bytes as u64)
             .saturating_add(64)
             .saturating_add(message.images.len() as u64 * image_context_tokens(model) as u64)
-            .saturating_add(message.files.len() as u64 * 8192)
+            .saturating_add(files)
     })
 }
 
