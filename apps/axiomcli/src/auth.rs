@@ -296,7 +296,7 @@ struct KeyringStore {
 
 impl KeyringStore {
     #[cfg(not(target_os = "macos"))]
-    fn entry_for(&self, account: &str) -> std::result::Result<keyring::Entry, String> {
+    fn entry_for(account: &str) -> std::result::Result<keyring::Entry, String> {
         keyring::Entry::new(KEYRING_SERVICE, account)
             .map_err(|error| format!("system credential store is unavailable: {error}"))
     }
@@ -306,6 +306,7 @@ impl KeyringStore {
         crate::native_secrets::contains(&self.data_root, KEYRING_SERVICE, account)
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
     fn load_slot(&self, account: &str) -> std::result::Result<Option<String>, String> {
         #[cfg(target_os = "macos")]
         {
@@ -318,7 +319,7 @@ impl KeyringStore {
                 .transpose()
         }
         #[cfg(not(target_os = "macos"))]
-        match self.entry_for(account)?.get_password() {
+        match Self::entry_for(account)?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(format!(
@@ -327,6 +328,7 @@ impl KeyringStore {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
     fn save_slot(&self, account: &str, credential: &str) -> std::result::Result<(), String> {
         #[cfg(target_os = "macos")]
         {
@@ -339,18 +341,19 @@ impl KeyringStore {
             .map_err(|error| format!("could not write the system credential store: {error}"))
         }
         #[cfg(not(target_os = "macos"))]
-        self.entry_for(account)?
+        Self::entry_for(account)?
             .set_password(credential)
             .map_err(|error| format!("could not write the system credential store: {error}"))
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
     fn delete_slot(&self, account: &str) -> std::result::Result<(), String> {
         #[cfg(target_os = "macos")]
         {
             crate::native_secrets::delete(&self.data_root, KEYRING_SERVICE, account)
         }
         #[cfg(not(target_os = "macos"))]
-        match self.entry_for(account)?.delete_credential() {
+        match Self::entry_for(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(format!(
                 "could not clear the system credential store: {error}"
