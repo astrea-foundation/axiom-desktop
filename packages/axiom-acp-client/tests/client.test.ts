@@ -235,12 +235,14 @@ test("thread rename persists for loaded and unloaded threads without changing me
     const result = await client.renameThread(older.sessionId, "  My renamed thread  ");
     assert.equal(result.thread.title, "My renamed thread");
     assert.equal(result.thread.lastMessageAt, original.lastMessageAt);
-    assert.equal(result.thread.revision, original.revision + 1);
+    // Background auto-titling for the initial prompt can commit between listThreads() and renameThread().
+    assert.ok(result.thread.revision > original.revision);
     assert.equal(client.getState().sessions[older.sessionId]?.title, "My renamed thread");
     assert.deepEqual((await client.listThreads()).threads.map((thread) => thread.threadId), before.map((thread) => thread.threadId));
     // Discard the SDK projection: renaming an unloaded row must not load its chat.
     client.state.removeSession(older.sessionId);
-    await client.renameThread(older.sessionId, "Saved without loading");
+    const unloaded = await client.renameThread(older.sessionId, "Saved without loading");
+    assert.equal(unloaded.thread.revision, result.thread.revision + 1);
     assert.equal(client.getState().sessions[older.sessionId], undefined);
     await client.refreshThread(older.sessionId);
     assert.equal(client.getState().sessions[older.sessionId]?.title, "Saved without loading");

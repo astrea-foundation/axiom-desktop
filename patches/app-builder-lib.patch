@@ -69,7 +69,7 @@ diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
 @@ -298,2 +298,5 @@
              defines.UNINSTALLER_OUT_FILE = definesUninstaller.UNINSTALLER_OUT_FILE;
 +            if (packager.computeInstallerDefines) {
-+                Object.assign(defines, await packager.computeInstallerDefines(archs, defines.UNINSTALLER_OUT_FILE));
++                Object.assign(defines, await packager.computeInstallerDefines(archs, defines.UNINSTALLER_OUT_FILE, defines.UNINSTALLER_ICON));
 +            }
              // Skip size verification for portable (NSIS recompresses the archive, installer < archive is normal)
 @@ -576,3 +579,5 @@

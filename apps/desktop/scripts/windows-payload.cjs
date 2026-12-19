@@ -12,7 +12,7 @@ async function fingerprint(file, name) {
   return {name, bytes, sha256: hash.digest('hex')};
 }
 
-async function inventory(directory, brand, uninstaller) {
+async function inventory(directory, brand, uninstaller, uninstallerIcon) {
   const cli = {Axiom:'axiomcli', Astrea:'astrea'}[brand];
   if (!cli) throw new Error('Unexpected Desktop product');
   const files = [];
@@ -27,6 +27,11 @@ async function inventory(directory, brand, uninstaller) {
   }
   await visit('');
   files.push(await fingerprint(uninstaller, 'Uninstall ' + brand + '.exe'));
+  if (uninstallerIcon) {
+    const icon = await fingerprint(uninstallerIcon, 'uninstallerIcon.ico');
+    if (!icon.bytes) throw new Error('Empty Windows uninstaller icon');
+    files.push(icon);
+  }
   const sizes = new Map(files.map(file => [file.name.toLowerCase(), file.bytes]));
   if (sizes.size !== files.length) throw new Error('Duplicate Windows payload path');
   for (const name of [brand + '.exe', 'resources/app.asar', 'resources/bin/' + cli + '.exe',
@@ -39,12 +44,12 @@ async function inventory(directory, brand, uninstaller) {
 
 // Called by the NSIS target after resource editing, elevate.exe insertion
 // and signing, including the separately compiled uninstaller.
-module.exports = async function computeInstallerDefines(archs, uninstaller) {
+module.exports = async function computeInstallerDefines(archs, uninstaller, uninstallerIcon) {
   const defines = {};
   for (const [arch, directory] of archs) {
     const suffix = {1:'64', 3:'ARM64'}[arch];
     if (!suffix) throw new Error('Unsupported Windows installer architecture');
-    const data = await inventory(directory, this.appInfo.productFilename, uninstaller);
+    const data = await inventory(directory, this.appInfo.productFilename, uninstaller, uninstallerIcon);
     const file = await this.getTempFile('.json');
     await writeFile(file, data);
     defines['PAYLOAD_' + suffix] = file;
