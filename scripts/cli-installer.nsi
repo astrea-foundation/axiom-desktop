@@ -34,7 +34,7 @@ SetCompressor /SOLID lzma
   ; Check the exact packaged binaries after extraction and before retiring
   ; any old entry points. The launchers retain both command spellings.
   !insertmacro NativePowerShell
-  nsExec::ExecToStack /TIMEOUT=30000 '"$R3" -NoProfile -NonInteractive -Command "if ((Get-FileHash -LiteralPath .\bin\astrea.exe -Algorithm SHA256).Hash -ne $\'${ASTREA_CLI_${cpu}}$\' -or (Get-FileHash -LiteralPath .\bin\astrea-proxy.exe -Algorithm SHA256).Hash -ne $\'${ASTREA_PROXY_${cpu}}$\') { exit 1 }"'
+  nsExec::ExecToStack /TIMEOUT=30000 '"$R3" -NoProfile -NonInteractive -Command "if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($\'$INSTDIR\bin\astrea.exe$\'))).Replace($\'-\',$\'\') -ne $\'${ASTREA_CLI_${cpu}}$\') -or ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($\'$INSTDIR\bin\astrea-proxy.exe$\'))).Replace($\'-\',$\'\') -ne $\'${ASTREA_PROXY_${cpu}}$\')) { exit 1 }"'
   Pop $0
   Pop $1
   ${If} $0 != 0

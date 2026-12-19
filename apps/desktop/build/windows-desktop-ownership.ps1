@@ -29,11 +29,20 @@ if ($Action -eq 'Upgrade') {
     foreach ($file in $manifest.files) {
         $expected.Add($file.name, $file)
     }
+    function Get-Sha256Hex([string]$path) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($path)
+        try { [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally {
+            $stream.Dispose()
+            $sha.Dispose()
+        }
+    }
     function Assert-PayloadFile([string]$path, $file) {
         $item = Get-Item -LiteralPath $path -Force
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Length -ne $file.bytes -or
-            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $file.sha256) {
+            (Get-Sha256Hex $path) -ne $file.sha256) {
             throw "Windows payload mismatch for $path"
         }
     }
