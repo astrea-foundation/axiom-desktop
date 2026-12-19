@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{File, OpenOptions},
-    io::{Read as _, Write as _},
+    io::{Cursor, Read as _, Write as _},
     path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{
@@ -11,9 +11,11 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use git2::{DiffFormat, DiffOptions, Repository, StatusOptions};
 use globset::Glob;
 use ignore::WalkBuilder;
+use image::{ImageDecoder as _, ImageFormat, ImageReader, metadata::Orientation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use similar::{ChangeTag, TextDiff};
@@ -44,6 +46,17 @@ pub struct FileRead {
     pub sha256: String,
     pub truncated: bool,
     pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImageFileRead {
+    pub path: PathBuf,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -732,16 +745,22 @@ impl Workspace {
         let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
         file.read_to_end(&mut bytes)?;
         if bytes.iter().take(8192).any(|byte| *byte == 0) {
+            let hint = supported_image_mime(&bytes).map_or("", |_| {
+                " (supported image file; use read_image with a vision-capable model to inspect it)"
+            });
             return Err(AxiomError::Tool(format!(
-                "binary file cannot be read as text: {}",
+                "binary file cannot be read as text: {}{hint}",
                 self.relative(path).display()
             )));
         }
         let sha256 = digest(&bytes);
         let full = std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
             .map_err(|_| {
+            let hint = supported_image_mime(&bytes).map_or("", |_| {
+                " (supported image file; use read_image with a vision-capable model to inspect it)"
+            });
             AxiomError::Tool(format!(
-                "text file is not valid UTF-8: {}",
+                "text file is not valid UTF-8: {}{hint}",
                 self.relative(path).display()
             ))
         })?;
@@ -768,6 +787,104 @@ impl Workspace {
             truncated,
             size_bytes: metadata.len(),
         })
+    }
+
+    pub fn read_image(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<(ImageFileRead, axiom_inference::ImageContent)> {
+        self.read_image_resolved(&self.resolve_existing(path)?)
+    }
+
+    pub(crate) fn read_image_resolved(
+        &self,
+        path: &Path,
+    ) -> Result<(ImageFileRead, axiom_inference::ImageContent)> {
+        const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+        let max_bytes = axiom_inference::MAX_IMAGE_BYTES;
+        let file = open_verified(path, &self.root)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(AxiomError::Tool(format!(
+                "special file cannot be read as an image: {}",
+                self.relative(path).display()
+            )));
+        }
+        if metadata.len() > max_bytes as u64 {
+            return Err(AxiomError::Tool(format!(
+                "image file too large: {} is {} bytes (limit {max_bytes})",
+                self.relative(path).display(),
+                metadata.len()
+            )));
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+        file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > max_bytes {
+            return Err(AxiomError::Tool(format!(
+                "image file too large: {} exceeds {max_bytes} bytes",
+                self.relative(path).display()
+            )));
+        }
+        let Some((format, mime_type)) = supported_image_format(&bytes) else {
+            return Err(AxiomError::Tool(format!(
+                "unsupported image format: {} (expected PNG, JPEG, WebP, or GIF)",
+                self.relative(path).display()
+            )));
+        };
+        let mut reader = ImageReader::with_format(Cursor::new(bytes.as_slice()), format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder().map_err(|_| {
+            AxiomError::Tool(format!(
+                "could not decode image file: {}",
+                self.relative(path).display()
+            ))
+        })?;
+        let (raw_width, raw_height) = decoder.dimensions();
+        if raw_width == 0
+            || raw_height == 0
+            || u64::from(raw_width) * u64::from(raw_height) > MAX_IMAGE_PIXELS
+        {
+            return Err(AxiomError::Tool(format!(
+                "image dimensions out of bounds: {} ({raw_width}x{raw_height})",
+                self.relative(path).display()
+            )));
+        }
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let (width, height) = match orientation {
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH => (raw_height, raw_width),
+            _ => (raw_width, raw_height),
+        };
+        let sha256 = digest(&bytes);
+        let size_bytes = bytes.len() as u64;
+        let image = axiom_inference::ImageContent {
+            mime_type: mime_type.into(),
+            data: STANDARD.encode(&bytes),
+        };
+        image.validate().map_err(|_| {
+            AxiomError::Tool(format!(
+                "invalid image file: {}",
+                self.relative(path).display()
+            ))
+        })?;
+        Ok((
+            ImageFileRead {
+                path: self.relative(path),
+                mime_type: mime_type.into(),
+                width,
+                height,
+                size_bytes,
+                sha256,
+                note: "The image is supplied as visual input after the tool responses.".into(),
+            },
+            image,
+        ))
     }
 
     pub fn apply_structured_patch(
@@ -1347,6 +1464,20 @@ fn read_verified_prefix(path: &Path, root: &Path, max_bytes: usize) -> Result<Ve
     file.take(u64::try_from(max_bytes).unwrap_or(u64::MAX))
         .read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn supported_image_format(bytes: &[u8]) -> Option<(ImageFormat, &'static str)> {
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Png => Some((ImageFormat::Png, "image/png")),
+        ImageFormat::Jpeg => Some((ImageFormat::Jpeg, "image/jpeg")),
+        ImageFormat::WebP => Some((ImageFormat::WebP, "image/webp")),
+        ImageFormat::Gif => Some((ImageFormat::Gif, "image/gif")),
+        _ => None,
+    }
+}
+
+fn supported_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    supported_image_format(bytes).map(|(_, mime)| mime)
 }
 
 fn looks_binary(bytes: &[u8]) -> bool {

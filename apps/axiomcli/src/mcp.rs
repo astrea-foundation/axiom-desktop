@@ -17,13 +17,15 @@ use async_trait::async_trait;
 use axiom_acp_extension::McpAuthentication;
 use rmcp::{
     RoleClient, ServiceExt as _,
-    model::{CallToolRequestParams, JsonObject, Tool as RemoteTool},
+    model::{
+        CallToolRequestParams, ContentBlock, JsonObject, ResourceContents, Tool as RemoteTool,
+    },
     service::{
         ClientInitializeError, RunningService, ServiceError, serve_client_with_lifecycle_and_ct,
     },
     transport::TokioChildProcess,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -662,6 +664,7 @@ struct ConnectedMcp {
 const MIN_OUTPUT_BYTES: usize = 1024;
 const MAX_SCHEMA_BYTES: usize = 128 * 1024;
 const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
+const MAX_MCP_RESULT_IMAGES: usize = axiom_inference::MAX_ATTACHMENTS;
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1303,7 +1306,7 @@ impl Tool for McpTool {
 
     async fn execute(
         &self,
-        _context: &ToolContext,
+        context: &ToolContext,
         arguments: Value,
         cancellation: CancellationToken,
     ) -> Result<ToolResult> {
@@ -1398,12 +1401,14 @@ impl Tool for McpTool {
             };
 
             let success = result.is_error != Some(true);
+            let (sanitized_result, images) =
+                prepare_mcp_result(result, &context.images, &cancellation).await?;
             let envelope = serde_json::json!({
                 "server": self.server_name,
                 "tool": self.remote_name,
                 "connection_generation": generation,
                 "content_trust": "untrusted MCP result",
-                "result": result,
+                "result": sanitized_result,
             });
             // Extend the pre-call secret map so both pre-refresh and refreshed
             // OAuth tokens are redacted from the response.
@@ -1411,7 +1416,7 @@ impl Tool for McpTool {
             let serialized = serialize_result_content(&envelope, &secrets)?;
             let (content, truncated) = truncate(&serialized, self.max_output_bytes);
             Ok(ToolResult {
-                images: Vec::new(),
+                images,
                 image_observation_note: None,
                 content,
                 success,
@@ -1449,6 +1454,183 @@ fn serialize_result_content(envelope: &Value, env: &BTreeMap<String, String>) ->
         &serde_json::to_string_pretty(envelope)?,
         env,
     ))
+}
+
+fn normalize_mcp_image_mime(raw: &str) -> Option<&'static str> {
+    let base = raw.split(';').next().unwrap_or(raw).trim().to_ascii_lowercase();
+    match base.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn is_image_mime(raw: &str) -> bool {
+    raw.split(';')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("image/")
+}
+
+fn clean_base64_bounded(raw: &str, max_decoded_bytes: usize) -> Option<String> {
+    let max_b64_len = max_decoded_bytes.div_ceil(3) * 4;
+    if !raw.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return (raw.len() <= max_b64_len && !raw.is_empty()).then(|| raw.to_owned());
+    }
+    let mut cleaned = String::with_capacity(raw.len().min(max_b64_len));
+    for byte in raw.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if cleaned.len() >= max_b64_len {
+            return None;
+        }
+        cleaned.push(byte as char);
+    }
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn decoded_base64_len(clean: &str) -> usize {
+    let padding = clean.bytes().rev().take(2).filter(|byte| *byte == b'=').count();
+    (clean.len() / 4).saturating_mul(3).saturating_sub(padding)
+}
+
+async fn prepare_mcp_image_block(
+    raw_mime: &str,
+    raw_data: &str,
+    catalog: &crate::image_tool::ImageCatalog,
+    cancellation: &CancellationToken,
+    images: &mut Vec<axiom_inference::ImageContent>,
+) -> Result<std::result::Result<(String, usize, usize), &'static str>> {
+    if images.len() >= MAX_MCP_RESULT_IMAGES {
+        return Ok(Err("exceeded maximum images per MCP tool call"));
+    }
+    let Some(mime_type) = normalize_mcp_image_mime(raw_mime) else {
+        return Ok(Err("unsupported image format (expected PNG, JPEG, WebP, or GIF)"));
+    };
+    let Some(cleaned) = clean_base64_bounded(raw_data, axiom_inference::MAX_IMAGE_BYTES) else {
+        return Ok(Err("image payload is empty or exceeds size limit"));
+    };
+    let size_bytes = decoded_base64_len(&cleaned);
+    let candidate = axiom_inference::ImageContent {
+        mime_type: mime_type.into(),
+        data: cleaned,
+    };
+    if candidate.validate().is_err() {
+        return Ok(Err("invalid or mismatched image bytes"));
+    }
+    match catalog.prepare_vision(candidate, cancellation.clone()).await {
+        Ok(vision) => {
+            images.push(vision);
+            Ok(Ok((mime_type.into(), size_bytes, images.len())))
+        }
+        Err(AxiomError::Cancelled) => Err(AxiomError::Cancelled),
+        Err(_) => Ok(Err("image could not be decoded or prepared for visual input")),
+    }
+}
+
+async fn prepare_mcp_result(
+    mut result: rmcp::model::CallToolResult,
+    catalog: &crate::image_tool::ImageCatalog,
+    cancellation: &CancellationToken,
+) -> Result<(Value, Vec<axiom_inference::ImageContent>)> {
+    let blocks = std::mem::take(&mut result.content);
+    let mut images = Vec::new();
+    let mut sanitized_blocks = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match block {
+            ContentBlock::Image(image) => {
+                let mut summary = match prepare_mcp_image_block(
+                    &image.mime_type,
+                    &image.data,
+                    catalog,
+                    cancellation,
+                    &mut images,
+                )
+                .await?
+                {
+                    Ok((mime_type, size_bytes, observation_index)) => json!({
+                        "type": "image",
+                        "mimeType": mime_type,
+                        "sizeBytes": size_bytes,
+                        "visualObservationIndex": observation_index,
+                        "note": "Image omitted from JSON text and supplied as visual input after the tool responses when supported by the selected chat model."
+                    }),
+                    Err(reason) => json!({
+                        "type": "image",
+                        "mimeType": image.mime_type,
+                        "omittedReason": reason,
+                    }),
+                };
+                if let Some(annotations) = image.annotations {
+                    summary["annotations"] = serde_json::to_value(annotations)?;
+                }
+                sanitized_blocks.push(summary);
+            }
+            ContentBlock::Resource(embedded) => match embedded.resource {
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type: Some(mime),
+                    blob,
+                    meta,
+                } if is_image_mime(&mime) => {
+                    let mut resource_summary = match prepare_mcp_image_block(
+                        &mime,
+                        &blob,
+                        catalog,
+                        cancellation,
+                        &mut images,
+                    )
+                    .await?
+                    {
+                        Ok((mime_type, size_bytes, observation_index)) => json!({
+                            "uri": uri,
+                            "mimeType": mime_type,
+                            "sizeBytes": size_bytes,
+                            "visualObservationIndex": observation_index,
+                            "note": "Image blob omitted from JSON text and supplied as visual input after the tool responses when supported by the selected chat model."
+                        }),
+                        Err(reason) => json!({
+                            "uri": uri,
+                            "mimeType": mime,
+                            "omittedReason": reason,
+                        }),
+                    };
+                    if let Some(meta) = meta {
+                        resource_summary["_meta"] = serde_json::to_value(meta)?;
+                    }
+                    let mut entry = json!({
+                        "type": "resource",
+                        "resource": resource_summary,
+                    });
+                    if let Some(annotations) = embedded.annotations {
+                        entry["annotations"] = serde_json::to_value(annotations)?;
+                    }
+                    sanitized_blocks.push(entry);
+                }
+                other => {
+                    let mut rebuilt = rmcp::model::EmbeddedResource::new(other);
+                    if let Some(meta) = embedded.meta {
+                        rebuilt = rebuilt.with_meta(meta);
+                    }
+                    if let Some(annotations) = embedded.annotations {
+                        rebuilt = rebuilt.with_annotations(annotations);
+                    }
+                    sanitized_blocks.push(serde_json::to_value(ContentBlock::Resource(rebuilt))?);
+                }
+            },
+            other => {
+                sanitized_blocks.push(serde_json::to_value(other)?);
+            }
+        }
+    }
+    let mut sanitized = serde_json::to_value(&result)?;
+    sanitized["content"] = Value::Array(sanitized_blocks);
+    Ok((sanitized, images))
 }
 
 async fn collect_oauth_secrets(
@@ -1653,5 +1835,95 @@ mod tests {
         .expect_err("percent expansion must be rejected");
 
         assert!(error.to_string().contains("cannot contain quotes"));
+    }
+
+    fn encoded_test_image(format: image::ImageFormat) -> String {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut bytes = Vec::new();
+        let rgba = image::RgbaImage::from_pixel(16, 12, image::Rgba([10, 180, 90, 255]));
+        if format == image::ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgba8(rgba)
+                .to_rgb8()
+                .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+                .expect("encode jpeg");
+        } else {
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+                .expect("encode png");
+        }
+        STANDARD.encode(bytes)
+    }
+
+    #[tokio::test]
+    async fn mcp_image_and_embedded_blob_results_extract_vision_copies_and_strip_base64() {
+        let png_b64 = encoded_test_image(image::ImageFormat::Png);
+        let wrapped_png_b64 = format!("{}\n{}", &png_b64[..12], &png_b64[12..]);
+        let jpg_b64 = encoded_test_image(image::ImageFormat::Jpeg);
+        let svg_b64 = "PHN2Zy8+";
+
+        let call_result = rmcp::model::CallToolResult::success(vec![
+            ContentBlock::text("before image"),
+            ContentBlock::image(wrapped_png_b64, "image/png; charset=binary"),
+            ContentBlock::resource(ResourceContents::BlobResourceContents {
+                uri: "file:///shot.jpg".into(),
+                mime_type: Some("image/jpg".into()),
+                blob: jpg_b64.clone(),
+                meta: None,
+            }),
+            ContentBlock::image(svg_b64, "image/svg+xml"),
+            ContentBlock::image("bm90LWEtcG5n", "image/png"),
+            ContentBlock::text("after image"),
+        ]);
+
+        let catalog = crate::image_tool::ImageCatalog::default();
+        let (sanitized, images) =
+            prepare_mcp_result(call_result, &catalog, &CancellationToken::new())
+                .await
+                .expect("prepare mcp result");
+
+        assert_eq!(images.len(), 2);
+        assert!(images.iter().all(|img| img.mime_type == "image/webp"));
+
+        let text = serde_json::to_string_pretty(&sanitized).expect("serialize");
+        assert!(text.contains("before image"));
+        assert!(text.contains("after image"));
+        assert!(!text.contains(&png_b64));
+        assert!(!text.contains(&jpg_b64));
+        assert!(!text.contains(svg_b64));
+        assert!(!text.contains("bm90LWEtcG5n"));
+
+        let blocks = sanitized["content"].as_array().expect("content array");
+        assert_eq!(blocks[1]["visualObservationIndex"], 1);
+        assert_eq!(blocks[1]["mimeType"], "image/png");
+        assert_eq!(blocks[2]["resource"]["uri"], "file:///shot.jpg");
+        assert_eq!(blocks[2]["resource"]["visualObservationIndex"], 2);
+        assert_eq!(blocks[2]["resource"]["mimeType"], "image/jpeg");
+        assert!(blocks[3]["omittedReason"].as_str().unwrap().contains("unsupported"));
+        assert!(blocks[4]["omittedReason"].as_str().unwrap().contains("invalid"));
+    }
+
+    #[tokio::test]
+    async fn mcp_image_extraction_enforces_per_call_image_cap() {
+        let png_b64 = encoded_test_image(image::ImageFormat::Png);
+        let blocks = (0..(MAX_MCP_RESULT_IMAGES + 2))
+            .map(|_| ContentBlock::image(png_b64.clone(), "image/png"))
+            .collect();
+        let call_result = rmcp::model::CallToolResult::success(blocks);
+        let catalog = crate::image_tool::ImageCatalog::default();
+        let (sanitized, images) =
+            prepare_mcp_result(call_result, &catalog, &CancellationToken::new())
+                .await
+                .expect("prepare capped result");
+
+        assert_eq!(images.len(), MAX_MCP_RESULT_IMAGES);
+        let text = serde_json::to_string(&sanitized).expect("serialize");
+        assert!(!text.contains(&png_b64));
+        let entries = sanitized["content"].as_array().expect("array");
+        assert!(
+            entries[MAX_MCP_RESULT_IMAGES]["omittedReason"]
+                .as_str()
+                .unwrap()
+                .contains("maximum images")
+        );
     }
 }

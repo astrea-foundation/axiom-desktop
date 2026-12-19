@@ -764,6 +764,7 @@ pub fn registry_with_search(
     registry.register(Arc::new(GlobFiles))?;
     registry.register(Arc::new(SearchText))?;
     registry.register(Arc::new(ReadFile))?;
+    registry.register(Arc::new(ReadImage))?;
     registry.register(Arc::new(InspectMetadata))?;
     registry.register(Arc::new(SelectContext {
         max_bytes: max_output_bytes,
@@ -1366,6 +1367,69 @@ impl Tool for ReadFile {
             events: Vec::new(),
             questions: None,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadImageArgs {
+    path: PathBuf,
+}
+
+struct ReadImage;
+
+#[async_trait]
+impl Tool for ReadImage {
+    fn name(&self) -> &'static str {
+        "read_image"
+    }
+    fn access(&self) -> ToolAccess {
+        ToolAccess::Read
+    }
+    fn description(&self) -> &'static str {
+        "Read a local PNG, JPEG, WebP, or GIF image file inside the workspace for visual inspection by a vision-capable model. Returns image metadata and supplies a bounded visual copy after the tool responses."
+    }
+    fn parameters(&self) -> Value {
+        schema(
+            json!({
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Path to a PNG, JPEG, WebP, or GIF image file inside the workspace."
+                }
+            }),
+            &["path"],
+        )
+    }
+    fn effects(&self, context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
+        let args: ReadImageArgs = parse(self.name(), arguments.clone())?;
+        Ok(vec![Effect::FileRead {
+            path: workspace(context)?.resolve_existing(args.path)?,
+        }])
+    }
+    async fn execute(
+        &self,
+        context: &ToolContext,
+        arguments: Value,
+        cancellation: CancellationToken,
+    ) -> Result<ToolResult> {
+        let args: ReadImageArgs = parse(self.name(), arguments)?;
+        let ws = workspace(context)?;
+        let path = args.path;
+        let (metadata, raw_image) = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+            result = tokio::task::spawn_blocking(move || ws.read_image(path)) => {
+                result.map_err(|_| AxiomError::Tool("Could not read the image file.".into()))??
+            }
+        };
+        let vision = context
+            .images
+            .prepare_vision(raw_image, cancellation)
+            .await?;
+        let mut result = ToolResult::success(serde_json::to_string_pretty(&metadata)?);
+        result.images.push(vision);
+        Ok(result)
     }
 }
 
@@ -2678,6 +2742,7 @@ mod tests {
             "inspect_git",
             "list_files",
             "read_file",
+            "read_image",
             "search_text",
             "update_progress",
         ] {
@@ -2697,6 +2762,131 @@ mod tests {
             names(PermissionProfile::Confirm),
             names(PermissionProfile::FullAccess)
         );
+    }
+
+    #[tokio::test]
+    async fn read_image_reads_workspace_images_and_rejects_invalid_and_escaped_paths() {
+        let root = tempdir().expect("root");
+        let outside = tempdir().expect("outside");
+        let png_path = root.path().join("assets").join("chart.png");
+        let jpg_path = root.path().join("photo.jpg");
+        let txt_path = root.path().join("notes.txt");
+        let outside_png = outside.path().join("secret.png");
+        std::fs::create_dir_all(png_path.parent().unwrap()).expect("assets dir");
+
+        let img = image::RgbaImage::from_pixel(32, 16, image::Rgba([40, 120, 220, 255]));
+        img.save_with_format(&png_path, image::ImageFormat::Png)
+            .expect("save png");
+        image::DynamicImage::ImageRgba8(img.clone())
+            .to_rgb8()
+            .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+            .expect("save jpg");
+        img.save_with_format(&outside_png, image::ImageFormat::Png)
+            .expect("save outside png");
+        std::fs::write(&txt_path, "plain text").expect("write txt");
+
+        let registry = test_registry(4096).expect("registry");
+        let context = ToolContext {
+            model_id: "vision-model".into(),
+            session_id: SessionId::new(),
+            cwd: root.path().to_path_buf(),
+            permission_profile: PermissionProfile::Observe,
+            images: crate::image_tool::ImageCatalog::default(),
+            progress: None,
+        };
+
+        let effects = registry
+            .effects("read_image", &context, &json!({"path": "assets/chart.png"}))
+            .expect("effects");
+        assert_eq!(
+            effects,
+            vec![Effect::FileRead {
+                path: png_path.canonicalize().expect("canonical png")
+            }]
+        );
+
+        let png_result = registry
+            .execute(
+                "read_image",
+                &context,
+                json!({"path": "assets/chart.png"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read png");
+        assert!(png_result.success);
+        assert_eq!(png_result.images.len(), 1);
+        assert_eq!(png_result.images[0].mime_type, "image/webp");
+        let parsed: Value = serde_json::from_str(&png_result.content).expect("json metadata");
+        assert_eq!(parsed["path"], "assets/chart.png");
+        assert_eq!(parsed["mime_type"], "image/png");
+        assert_eq!(parsed["width"], 32);
+        assert_eq!(parsed["height"], 16);
+        assert!(parsed["sha256"].as_str().is_some_and(|s| s.len() == 64));
+
+        let jpg_result = registry
+            .execute(
+                "read_image",
+                &context,
+                json!({"path": "photo.jpg"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read jpg");
+        assert_eq!(jpg_result.images.len(), 1);
+        assert_eq!(jpg_result.images[0].mime_type, "image/webp");
+
+        let read_file_err = registry
+            .execute(
+                "read_file",
+                &context,
+                json!({"path": "assets/chart.png"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("read_file rejects binary image");
+        assert!(read_file_err.to_string().contains("binary file cannot be read as text"));
+        assert!(read_file_err.to_string().contains("read_image"));
+
+        let unsupported = registry
+            .execute(
+                "read_image",
+                &context,
+                json!({"path": "notes.txt"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("text rejected");
+        assert!(unsupported.to_string().contains("unsupported image format"));
+
+        assert!(
+            registry
+                .execute(
+                    "read_image",
+                    &context,
+                    json!({"path": outside_png.to_string_lossy()}),
+                    CancellationToken::new(),
+                )
+                .await
+                .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            let link = root.path().join("escape.png");
+            std::os::unix::fs::symlink(&outside_png, &link).expect("symlink");
+            assert!(
+                registry
+                    .execute(
+                        "read_image",
+                        &context,
+                        json!({"path": "escape.png"}),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[tokio::test]

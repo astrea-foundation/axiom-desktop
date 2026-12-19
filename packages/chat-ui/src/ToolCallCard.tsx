@@ -327,7 +327,7 @@ function toolIcon(tool: ToolActivity) {
   if (toolFailed(tool)) return <X size={14} className="text-[var(--color-danger)]" />;
   if (tool.status !== "completed") return <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" />;
   if (isVideoGenerationTool(tool) || isVideoFrameInspectionTool(tool)) return <Film size={14} />;
-  if (isImageGenerationTool(tool) || toolName(tool) === "view_image") return <ImageIcon size={14} />;
+  if (isImageGenerationTool(tool) || toolName(tool) === "view_image" || toolName(tool) === "read_image") return <ImageIcon size={14} />;
   if (toolName(tool) === "fetch_url" || tool.kind === "fetch" || tool.kind === "web") return <Globe2 size={14} />;
   if (toolName(tool) === "web_search" || tool.kind === "search") return <Search size={14} />;
   return <Wrench size={14} />;

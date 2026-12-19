@@ -3533,7 +3533,8 @@ impl TurnRunner for AgentEngine {
                 (context.image_tools_available
                     || tools.access(&tool.function.name).ok()
                         != Some(crate::policy::ToolAccess::Image))
-                    && (model.supports_images || tool.function.name != "view_image")
+                    && (model.supports_images
+                        || !matches!(tool.function.name.as_str(), "view_image" | "read_image"))
             })
             .map(|mut tool| {
                 if let Some(runtime) = &image_runtime {
@@ -3551,6 +3552,9 @@ impl TurnRunner for AgentEngine {
         let can_save_images = request_tools
             .iter()
             .any(|tool| tool.function.name == "save_image");
+        let can_read_images = request_tools
+            .iter()
+            .any(|tool| tool.function.name == "read_image");
         let mut tool_tokens = estimate_tokens(&serde_json::to_string(&request_tools)?) as u64;
         let auto_compact_limit = self.auto_compact_limit(&model);
         let deadline = self
@@ -3638,6 +3642,9 @@ impl TurnRunner for AgentEngine {
                         videos.manifest()?
                     );
                 }
+            }
+            if can_read_images {
+                system.content.push_str(" Use read_image with a workspace path to visually inspect local PNG, JPEG, WebP or GIF image files on disk; do not use read_file for binary images.");
             }
         }
         // Mode is trusted native state, not an instruction inferred from chat.
@@ -4212,10 +4219,13 @@ impl TurnRunner for AgentEngine {
                 let authorization = before_optional_deadline(
                     deadline,
                     async {
-                        if call.function.name == "view_image" && !model.supports_images {
-                            return Err(AxiomError::PermissionDenied(
-                                "This chat model cannot view images. Do not call view_image or claim visual inspection.".into(),
-                            ));
+                        if matches!(call.function.name.as_str(), "view_image" | "read_image")
+                            && !model.supports_images
+                        {
+                            return Err(AxiomError::PermissionDenied(format!(
+                                "This chat model cannot view images. Do not call {} or claim visual inspection.",
+                                call.function.name
+                            )));
                         }
                         if call.function.name == "view_video_frames" {
                             if !model.supports_images {
@@ -4379,12 +4389,24 @@ impl TurnRunner for AgentEngine {
                 };
                 let tool_images = std::mem::take(&mut tool_result.images);
                 let observation_note = tool_result.image_observation_note.take();
-                if tool_result.success && !tool_images.is_empty() {
-                    image_observations.push(image_observation_with_note(
-                        &call.id,
-                        tool_images,
-                        observation_note.as_deref(),
-                    ));
+                if !tool_images.is_empty() {
+                    if model.supports_images {
+                        image_observations.push(image_observation_with_note(
+                            &call.id,
+                            tool_images,
+                            observation_note.as_deref(),
+                        ));
+                    } else {
+                        let count = tool_images.len();
+                        let noun = if count == 1 { "image" } else { "images" };
+                        if !tool_result.content.is_empty() {
+                            tool_result.content.push('\n');
+                        }
+                        let _ = write!(
+                            tool_result.content,
+                            "[Note: {count} visual {noun} returned by this tool could not be shown because the selected chat model does not support visual input. Do not claim to have inspected them.]"
+                        );
+                    }
                 }
                 let generated_preview = if tool_result.success
                     && model.supports_images
@@ -12962,5 +12984,301 @@ mod engine_tests {
             .find(|m| m.role == ChatRole::User && m.content.contains("Frame 1/2"))
             .expect("restored frame observation");
         assert_eq!(rv_obs.images.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn read_image_works_for_vision_models_without_image_service_and_is_blocked_for_text_models()
+    {
+        let root = tempfile::tempdir().expect("workspace");
+        let png_path = root.path().join("screen.png");
+        image::RgbaImage::from_pixel(24, 24, image::Rgba([12, 90, 210, 255]))
+            .save_with_format(&png_path, image::ImageFormat::Png)
+            .expect("save png");
+
+        // 1. Vision model with image_tools_available: false in FullAccess can use read_image.
+        let mut vision_scripted = ScriptedProvider::new(vec![
+            AssistantTurn {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call(
+                    "img1",
+                    "read_image",
+                    r#"{"path":"screen.png"}"#,
+                )],
+            },
+            AssistantTurn {
+                text: "It is a blue square.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+        ]);
+        vision_scripted.model_details = Some(vec![axiom_inference::ModelInfo {
+            id: "vision".into(),
+            supports_tools: true,
+            supports_images: true,
+            ..Default::default()
+        }]);
+        let provider = Arc::new(vision_scripted);
+        let tools = Arc::new(crate::tools::test_registry(128 * 1024).expect("registry"));
+        let engine = AgentEngine::new(provider.clone(), tools.clone(), "vision", 4);
+        let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    cwd: root.path().to_path_buf(),
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    ..context()
+                },
+                "What is in screen.png?".into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("vision read_image turn");
+        let requests = provider.requests.lock().await;
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "read_image")
+        );
+        assert!(requests[0].messages[0].content.contains("Use read_image"));
+        let observation = requests[1]
+            .messages
+            .iter()
+            .find(|message| !message.images.is_empty())
+            .expect("vision model receives image observation");
+        assert_eq!(observation.role, ChatRole::User);
+        assert_eq!(observation.images.len(), 1);
+        assert_eq!(observation.images[0].mime_type, "image/webp");
+
+        // 2. Vision model in Web-only profile (Agent mode OFF) does not get read_image.
+        let mut web_scripted = ScriptedProvider::new(vec![AssistantTurn {
+            text: "No local files.".into(),
+            reasoning: None,
+            tool_calls: vec![],
+        }]);
+        web_scripted.model_details = Some(vec![axiom_inference::ModelInfo {
+            id: "vision".into(),
+            supports_tools: true,
+            supports_images: true,
+            ..Default::default()
+        }]);
+        let web_provider = Arc::new(web_scripted);
+        let web_engine = AgentEngine::new(web_provider.clone(), tools.clone(), "vision", 2);
+        let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        web_engine
+            .run(
+                TurnContext {
+                    cwd: root.path().to_path_buf(),
+                    permission_profile: PermissionProfile::Web,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    ..context()
+                },
+                "Check screen.png".into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("web turn");
+        let web_requests = web_provider.requests.lock().await;
+        assert!(
+            web_requests[0]
+                .tools
+                .iter()
+                .all(|tool| tool.function.name != "read_image")
+        );
+
+        // 3. Non-vision model in FullAccess hides and rejects read_image.
+        let mut text_scripted = ScriptedProvider::new(vec![
+            AssistantTurn {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call(
+                    "img2",
+                    "read_image",
+                    r#"{"path":"screen.png"}"#,
+                )],
+            },
+            AssistantTurn {
+                text: "I cannot view images.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+        ]);
+        text_scripted.model_details = Some(vec![axiom_inference::ModelInfo {
+            id: "text".into(),
+            supports_tools: true,
+            supports_images: false,
+            ..Default::default()
+        }]);
+        let text_provider = Arc::new(text_scripted);
+        let text_engine = AgentEngine::new(text_provider.clone(), tools, "text", 4);
+        let (tx, mut rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        text_engine
+            .run(
+                TurnContext {
+                    cwd: root.path().to_path_buf(),
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    ..context()
+                },
+                "Inspect screen.png".into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("text turn");
+        let text_requests = text_provider.requests.lock().await;
+        assert!(
+            text_requests[0]
+                .tools
+                .iter()
+                .all(|tool| tool.function.name != "read_image")
+        );
+        assert!(
+            text_requests
+                .iter()
+                .flat_map(|request| &request.messages)
+                .all(|message| message.images.is_empty())
+        );
+        let events = drain(&mut rx);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AppEvent::ToolCompleted {
+                call_id,
+                success: false
+            } if call_id == "img2"
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            AppEvent::ToolStarted { call_id, .. } if call_id == "img2"
+        )));
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_images_reach_vision_models_and_are_omitted_with_note_for_text_models() {
+        struct ImageReturningTool {
+            image: axiom_inference::ImageContent,
+            success: bool,
+        }
+
+        #[async_trait]
+        impl Tool for ImageReturningTool {
+            fn name(&self) -> &str {
+                "mcp__browser__screenshot"
+            }
+            fn description(&self) -> &str {
+                "Capture a screenshot"
+            }
+            fn parameters(&self) -> serde_json::Value {
+                json!({"type": "object", "properties": {}, "additionalProperties": false})
+            }
+            fn access(&self) -> crate::policy::ToolAccess {
+                crate::policy::ToolAccess::Read
+            }
+            fn effects(
+                &self,
+                _context: &ToolContext,
+                _arguments: &serde_json::Value,
+            ) -> Result<Vec<Effect>> {
+                Ok(vec![])
+            }
+            async fn execute(
+                &self,
+                _context: &ToolContext,
+                _arguments: serde_json::Value,
+                _cancellation: CancellationToken,
+            ) -> Result<crate::tools::ToolResult> {
+                let mut result = crate::tools::ToolResult::success(r#"{"status":"captured"}"#);
+                result.success = self.success;
+                result.images.push(self.image.clone());
+                Ok(result)
+            }
+        }
+
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([200, 40, 40, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .expect("encode png");
+        let vision_copy = axiom_secure_client::vision_image(&axiom_inference::ImageContent {
+            mime_type: "image/png".into(),
+            data: base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                png_bytes,
+            ),
+        })
+        .expect("vision copy");
+
+        for (supports_images, tool_success) in [(true, true), (true, false), (false, true)] {
+            let mut registry = ToolRegistry::new();
+            registry
+                .register(Arc::new(ImageReturningTool {
+                    image: vision_copy.clone(),
+                    success: tool_success,
+                }))
+                .expect("register");
+            let mut scripted = ScriptedProvider::new(vec![
+                AssistantTurn {
+                    text: String::new(),
+                    reasoning: None,
+                    tool_calls: vec![tool_call("shot", "mcp__browser__screenshot", "{}")],
+                },
+                AssistantTurn {
+                    text: "Done".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                },
+            ]);
+            scripted.model_details = Some(vec![axiom_inference::ModelInfo {
+                id: "model".into(),
+                supports_tools: true,
+                supports_images,
+                ..Default::default()
+            }]);
+            let provider = Arc::new(scripted);
+            let engine = AgentEngine::new(provider.clone(), Arc::new(registry), "model", 4);
+            let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+            engine
+                .run(
+                    TurnContext {
+                        permission_profile: PermissionProfile::FullAccess,
+                        web_enabled: false,
+                        image_tools_available: false,
+                        ..context()
+                    },
+                    "Take a screenshot".into(),
+                    tx,
+                    CancellationToken::new(),
+                )
+                .await
+                .expect("run");
+
+            let requests = provider.requests.lock().await;
+            assert_eq!(requests.len(), 2);
+            let second = &requests[1].messages;
+            if supports_images {
+                let observation = second
+                    .iter()
+                    .find(|message| !message.images.is_empty())
+                    .expect("vision model receives MCP image");
+                assert_eq!(observation.images, vec![vision_copy.clone()]);
+            } else {
+                assert!(second.iter().all(|message| message.images.is_empty()));
+                assert!(second.iter().any(|message| {
+                    message.role == ChatRole::Tool
+                        && message.content.contains("could not be shown because the selected chat model does not support visual input")
+                }));
+            }
+        }
     }
 }

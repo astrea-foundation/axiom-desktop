@@ -470,6 +470,15 @@ With Agent enabled, ask the model to save an image from the conversation to a
 specific local filename. Agent can also export an image for processing in a
 local tool such as Python. See [saving images to local files](configuration.md#saving-images-to-local-files).
 
+With Agent enabled and a vision-capable model selected, the model can also view
+PNG, JPEG, WebP and GIF image files directly on disk inside the selected Agent
+working directory using `read_image`—without needing to attach them manually or
+enable the image generation service. Tool results from connected MCP servers
+that return image content blocks or embedded image blobs are also prepared and
+supplied to vision-capable models. See
+[viewing image files on disk](configuration.md#viewing-image-files-on-disk) and
+[MCP connections](mcp.md#image-results).
+
 ## Edit, regenerate and compaction
 
 Sent user messages show **Edit**, **Regenerate** and **Copy** beneath the bubble.

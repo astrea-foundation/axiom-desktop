@@ -44,6 +44,7 @@ pub(crate) fn describe_tool(
         .into(),
         "save_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::SaveImage),
         "read_file" => describe_path_action(arguments, "path", phase, cwd, PathAction::Read),
+        "read_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::ViewImage),
         "list_files" => describe_path_action(arguments, "path", phase, cwd, PathAction::List),
         "inspect_metadata" => {
             describe_path_action(arguments, "path", phase, cwd, PathAction::Inspect)
@@ -129,6 +130,7 @@ pub(crate) fn describe_tool(
 #[derive(Clone, Copy)]
 enum PathAction {
     Read,
+    ViewImage,
     List,
     Inspect,
     Edit,
@@ -144,6 +146,7 @@ fn describe_path_action(
 ) -> String {
     let (active, completed, failed) = match action {
         PathAction::Read => ("Reading", "Read", "Failed to read"),
+        PathAction::ViewImage => ("Viewing", "Viewed", "Failed to view"),
         PathAction::List => ("Listing", "Listed", "Failed to list"),
         PathAction::Inspect => ("Inspecting", "Inspected", "Failed to inspect"),
         PathAction::Edit => ("Editing", "Edited", "Failed to edit"),
@@ -154,7 +157,7 @@ fn describe_path_action(
         || {
             let fallback = match action {
                 PathAction::Inspect => "file metadata",
-                PathAction::SaveImage => "image",
+                PathAction::ViewImage | PathAction::SaveImage => "image",
                 PathAction::Read | PathAction::List | PathAction::Edit => "files",
             };
             format!("{verb} {fallback}")
@@ -693,6 +696,15 @@ mod tests {
                 Some(&cwd),
             ),
             format!("Read `{}`", outside.display())
+        );
+        assert_eq!(
+            describe_tool(
+                "read_image",
+                &json!({"path": cwd.join("assets/chart.png")}),
+                ToolDisplayPhase::Completed,
+                Some(&cwd),
+            ),
+            "Viewed `assets/chart.png`"
         );
     }
 

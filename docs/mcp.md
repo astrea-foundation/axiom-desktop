@@ -140,6 +140,24 @@ fails closed on drift. Test and select again after a service changes its tools.
 Older Desktop clients cannot select or execute remote connections without the
 remote-aware capability negotiation.
 
+## Image results
+
+MCP tools may return `image` content blocks or embedded `image/*` resource
+blobs (for example, screenshots or diagrams). Axiom extracts up to 10 supported
+images (`PNG`, `JPEG`, `WebP`, `GIF`, up to 20 MiB each within the transport
+size limit) per tool call, validates their magic bytes and dimensions, applies
+EXIF orientation, strips metadata, and re-encodes them into bounded vision WebP
+copies (up to 1 megapixel and 512 KiB).
+
+Raw base64 payloads are omitted from the JSON tool-result text and replaced
+with compact metadata so they do not truncate sibling text output. Vision-capable
+chat models receive the prepared images as visual observations after the tool
+responses. When the selected chat model does not support visual input, visual
+observations are omitted and a note is appended to the tool result. Unsupported,
+invalid, or over-limit image blocks are omitted safely with a reason while
+preserving the rest of the MCP tool result. Remote Streamable HTTP and SSE
+responses remain bounded by the 1 MiB remote transport response limit.
+
 ## Privacy and verification scope
 
 The shield reports the model inference environment's actual verification state.

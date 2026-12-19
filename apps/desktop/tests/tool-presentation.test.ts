@@ -324,6 +324,7 @@ test("web tools use phase-aware TUI-style action and target labels", () => {
   assert.equal(toolLabel({ ...search, title: "Searching the web for `current news` · web_search" }), "Searched the web for “current news”");
   assert.equal(toolLabel({ ...search, title: "fetch_url", input: { url: "https://user:password@example.com/story?token=secret#private" } }), "Fetched example.com/story");
   assert.equal(toolLabel({ ...search, title: "Read `src/main.rs`", name: "read_file" }), "Read src/main.rs");
+  assert.equal(toolLabel({ ...search, title: "Viewed `assets/chart.png`", name: "read_image" }), "Viewed assets/chart.png");
 });
 
 const fetch: ToolActivity = {

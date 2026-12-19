@@ -264,11 +264,29 @@ impl ImageCatalog {
     /// display and saving. No file paths or remote URLs are resolved here.
     pub async fn view(&self, id: &str, cancellation: CancellationToken) -> Result<ImageContent> {
         let source = self.resolve(id)?;
+        self.prepare_vision_arc(source.image, cancellation).await
+    }
+
+    /// Encode any already-validated local or MCP image into a bounded,
+    /// metadata-free WebP vision copy using this conversation's vision cache.
+    pub async fn prepare_vision(
+        &self,
+        source: ImageContent,
+        cancellation: CancellationToken,
+    ) -> Result<ImageContent> {
+        self.prepare_vision_arc(Arc::new(source), cancellation).await
+    }
+
+    async fn prepare_vision_arc(
+        &self,
+        source: Arc<ImageContent>,
+        cancellation: CancellationToken,
+    ) -> Result<ImageContent> {
         let cache = Arc::clone(&self.1);
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(AxiomError::Cancelled),
-            result = tokio::task::spawn_blocking(move || cache.prepare(&source.image)) => {
+            result = tokio::task::spawn_blocking(move || cache.prepare(&source)) => {
                 result.map_err(|_| AxiomError::Tool("Could not prepare the image for viewing.".into()))?
                     .map_err(|_| AxiomError::Tool("Could not prepare the image for viewing.".into()))
             }
