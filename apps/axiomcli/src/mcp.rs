@@ -1414,11 +1414,11 @@ impl Tool for McpTool {
             // OAuth tokens are redacted from the response.
             collect_oauth_secrets(&self.connection.config, &mut secrets).await?;
             let serialized = serialize_result_content(&envelope, &secrets)?;
-            let (content, truncated) = truncate(&serialized, self.max_output_bytes);
+            let (output, truncated) = truncate(&serialized, self.max_output_bytes);
             Ok(ToolResult {
                 images,
                 image_observation_note: None,
-                content,
+                content: output,
                 success,
                 truncated,
                 changed_paths: Vec::new(),
@@ -1457,7 +1457,12 @@ fn serialize_result_content(envelope: &Value, env: &BTreeMap<String, String>) ->
 }
 
 fn normalize_mcp_image_mime(raw: &str) -> Option<&'static str> {
-    let base = raw.split(';').next().unwrap_or(raw).trim().to_ascii_lowercase();
+    let base = raw
+        .split(';')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase();
     match base.as_str() {
         "image/png" => Some("image/png"),
         "image/jpeg" | "image/jpg" => Some("image/jpeg"),
@@ -1495,7 +1500,12 @@ fn clean_base64_bounded(raw: &str, max_decoded_bytes: usize) -> Option<String> {
 }
 
 fn decoded_base64_len(clean: &str) -> usize {
-    let padding = clean.bytes().rev().take(2).filter(|byte| *byte == b'=').count();
+    let padding = clean
+        .bytes()
+        .rev()
+        .take(2)
+        .filter(|byte| *byte == b'=')
+        .count();
     (clean.len() / 4).saturating_mul(3).saturating_sub(padding)
 }
 
@@ -1510,7 +1520,9 @@ async fn prepare_mcp_image_block(
         return Ok(Err("exceeded maximum images per MCP tool call"));
     }
     let Some(mime_type) = normalize_mcp_image_mime(raw_mime) else {
-        return Ok(Err("unsupported image format (expected PNG, JPEG, WebP, or GIF)"));
+        return Ok(Err(
+            "unsupported image format (expected PNG, JPEG, WebP, or GIF)",
+        ));
     };
     let Some(cleaned) = clean_base64_bounded(raw_data, axiom_inference::MAX_IMAGE_BYTES) else {
         return Ok(Err("image payload is empty or exceeds size limit"));
@@ -1523,13 +1535,18 @@ async fn prepare_mcp_image_block(
     if candidate.validate().is_err() {
         return Ok(Err("invalid or mismatched image bytes"));
     }
-    match catalog.prepare_vision(candidate, cancellation.clone()).await {
+    match catalog
+        .prepare_vision(candidate, cancellation.clone())
+        .await
+    {
         Ok(vision) => {
             images.push(vision);
             Ok(Ok((mime_type.into(), size_bytes, images.len())))
         }
         Err(AxiomError::Cancelled) => Err(AxiomError::Cancelled),
-        Err(_) => Ok(Err("image could not be decoded or prepared for visual input")),
+        Err(_) => Ok(Err(
+            "image could not be decoded or prepared for visual input",
+        )),
     }
 }
 
@@ -1898,8 +1915,18 @@ mod tests {
         assert_eq!(blocks[2]["resource"]["uri"], "file:///shot.jpg");
         assert_eq!(blocks[2]["resource"]["visualObservationIndex"], 2);
         assert_eq!(blocks[2]["resource"]["mimeType"], "image/jpeg");
-        assert!(blocks[3]["omittedReason"].as_str().unwrap().contains("unsupported"));
-        assert!(blocks[4]["omittedReason"].as_str().unwrap().contains("invalid"));
+        assert!(
+            blocks[3]["omittedReason"]
+                .as_str()
+                .unwrap()
+                .contains("unsupported")
+        );
+        assert!(
+            blocks[4]["omittedReason"]
+                .as_str()
+                .unwrap()
+                .contains("invalid")
+        );
     }
 
     #[tokio::test]

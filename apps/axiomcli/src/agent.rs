@@ -12703,7 +12703,8 @@ mod engine_tests {
     }
 
     #[tokio::test]
-    async fn vision_models_can_inspect_generated_video_frames_after_generation_and_restore_while_text_models_cannot() {
+    async fn vision_models_can_inspect_generated_video_frames_after_generation_and_restore_while_text_models_cannot()
+     {
         use crate::app::{AppCommand, Origin, TurnId};
 
         struct H3VideoProvider(ScriptedProvider);
@@ -12757,7 +12758,8 @@ mod engine_tests {
                 tool_calls: vec![tool_call(
                     "gen-vid",
                     "generate_video",
-                    &json!({"prompt": "Animate <Picture 1>", "reference_image_ids": [ref_id]}).to_string(),
+                    &json!({"prompt": "Animate <Picture 1>", "reference_image_ids": [ref_id]})
+                        .to_string(),
                 )],
             },
             AssistantTurn {
@@ -12805,7 +12807,12 @@ mod engine_tests {
             .insert(ctx.session_id.clone(), images);
         let (tx, mut rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
         engine
-            .run(ctx.clone(), "Make a video and inspect frames".into(), tx, CancellationToken::new())
+            .run(
+                ctx.clone(),
+                "Make a video and inspect frames".into(),
+                tx,
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
 
@@ -12868,7 +12875,8 @@ mod engine_tests {
         text_tools
             .register(Arc::new(crate::video_tool::ViewVideoFramesTool))
             .unwrap();
-        let text_engine = AgentEngine::new(text_provider.clone(), Arc::new(text_tools), "text-chat", 4);
+        let text_engine =
+            AgentEngine::new(text_provider.clone(), Arc::new(text_tools), "text-chat", 4);
         let session_id = SessionId::new();
         let runtime = crate::app::Runtime::new(64);
         let turn_id = TurnId::new();
@@ -12922,11 +12930,17 @@ mod engine_tests {
             .unwrap();
         let text_requests = text_provider.0.requests.lock().await;
         assert!(text_requests[0].tools.is_empty());
-        assert!(text_requests[0].messages[0].content.contains("cannot inspect video frames"));
+        assert!(
+            text_requests[0].messages[0]
+                .content
+                .contains("cannot inspect video frames")
+        );
         assert!(text_requests[0].messages[0].content.contains(&video_id));
         let text_events = drain(&mut trx);
         assert!(text_events.iter().any(|e| matches!(e, AppEvent::ToolCompleted { call_id, success: false } if call_id == "bad-inspect")));
-        assert!(!text_events.iter().any(|e| matches!(e, AppEvent::ToolStarted { call_id, .. } if call_id == "bad-inspect")));
+        assert!(!text_events.iter().any(
+            |e| matches!(e, AppEvent::ToolStarted { call_id, .. } if call_id == "bad-inspect")
+        ));
 
         // Vision model on restored session (image_tools_available = false) DOES expose & execute view_video_frames.
         let mut restored_vision = ScriptedProvider::new(vec![
@@ -12977,7 +12991,12 @@ mod engine_tests {
             .await
             .unwrap();
         let rv_requests = rv_provider.0.requests.lock().await;
-        assert!(rv_requests[0].tools.iter().any(|t| t.function.name == "view_video_frames"));
+        assert!(
+            rv_requests[0]
+                .tools
+                .iter()
+                .any(|t| t.function.name == "view_video_frames")
+        );
         let rv_obs = rv_requests[1]
             .messages
             .iter()
@@ -12988,7 +13007,7 @@ mod engine_tests {
 
     #[tokio::test]
     async fn read_image_works_for_vision_models_without_image_service_and_is_blocked_for_text_models()
-    {
+     {
         let root = tempfile::tempdir().expect("workspace");
         let png_path = root.path().join("screen.png");
         image::RgbaImage::from_pixel(24, 24, image::Rgba([12, 90, 210, 255]))
@@ -13000,11 +13019,7 @@ mod engine_tests {
             AssistantTurn {
                 text: String::new(),
                 reasoning: None,
-                tool_calls: vec![tool_call(
-                    "img1",
-                    "read_image",
-                    r#"{"path":"screen.png"}"#,
-                )],
+                tool_calls: vec![tool_call("img1", "read_image", r#"{"path":"screen.png"}"#)],
             },
             AssistantTurn {
                 text: "It is a blue square.".into(),
@@ -13098,11 +13113,7 @@ mod engine_tests {
             AssistantTurn {
                 text: String::new(),
                 reasoning: None,
-                tool_calls: vec![tool_call(
-                    "img2",
-                    "read_image",
-                    r#"{"path":"screen.png"}"#,
-                )],
+                tool_calls: vec![tool_call("img2", "read_image", r#"{"path":"screen.png"}"#)],
             },
             AssistantTurn {
                 text: "I cannot view images.".into(),
@@ -13170,10 +13181,10 @@ mod engine_tests {
 
         #[async_trait]
         impl Tool for ImageReturningTool {
-            fn name(&self) -> &str {
+            fn name(&self) -> &'static str {
                 "mcp__browser__screenshot"
             }
-            fn description(&self) -> &str {
+            fn description(&self) -> &'static str {
                 "Capture a screenshot"
             }
             fn parameters(&self) -> serde_json::Value {
@@ -13208,14 +13219,14 @@ mod engine_tests {
             16,
             image::Rgba([200, 40, 40, 255]),
         ))
-        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
         .expect("encode png");
         let vision_copy = axiom_secure_client::vision_image(&axiom_inference::ImageContent {
             mime_type: "image/png".into(),
-            data: base64::Engine::encode(
-                &base64::engine::general_purpose::STANDARD,
-                png_bytes,
-            ),
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png_bytes),
         })
         .expect("vision copy");
 

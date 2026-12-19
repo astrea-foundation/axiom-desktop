@@ -115,7 +115,11 @@ fn clamp_frame_index(raw: f64, min_index: usize, max_index: usize) -> usize {
     clamped as usize
 }
 
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 fn sample_evenly(start_idx: usize, end_idx: usize, count: usize) -> Vec<usize> {
     let span = end_idx.saturating_sub(start_idx);
     let n = count.min(span + 1);
@@ -206,11 +210,7 @@ pub(crate) fn select_video_frames(
     }
     let start = args.start_seconds.unwrap_or(0.0);
     let end = args.end_seconds.unwrap_or(duration);
-    if !start.is_finite()
-        || !end.is_finite()
-        || start < 0.0
-        || start > end
-        || end > duration + 1e-6
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || start > end || end > duration + 1e-6
     {
         return Err(AxiomError::Tool(format!(
             "start_seconds and end_seconds must satisfy 0 <= start <= end <= {duration:.2}s.",
@@ -1411,7 +1411,10 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(cached_result.images, vec![result.images[0].clone(), result.images[2].clone()]);
+        assert_eq!(
+            cached_result.images,
+            vec![result.images[0].clone(), result.images[2].clone()]
+        );
 
         // Foreign, malformed, unknown-field, and tampered-digest checks fail cleanly.
         let foreign_id = format!("vid_{}", "ff".repeat(16));

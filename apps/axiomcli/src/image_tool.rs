@@ -274,7 +274,8 @@ impl ImageCatalog {
         source: ImageContent,
         cancellation: CancellationToken,
     ) -> Result<ImageContent> {
-        self.prepare_vision_arc(Arc::new(source), cancellation).await
+        self.prepare_vision_arc(Arc::new(source), cancellation)
+            .await
     }
 
     async fn prepare_vision_arc(

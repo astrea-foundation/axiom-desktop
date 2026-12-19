@@ -2792,6 +2792,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Observe,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
 
@@ -2845,7 +2846,11 @@ mod tests {
             )
             .await
             .expect_err("read_file rejects binary image");
-        assert!(read_file_err.to_string().contains("binary file cannot be read as text"));
+        assert!(
+            read_file_err
+                .to_string()
+                .contains("binary file cannot be read as text")
+        );
         assert!(read_file_err.to_string().contains("read_image"));
 
         let unsupported = registry

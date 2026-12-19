@@ -262,9 +262,7 @@ fn tool_kind(name: &str) -> protocol::ToolKind {
     match name {
         "read_file" | "read_image" | "list_files" | "glob_files" | "inspect_metadata"
         | "inspect_git" | "select_context" | "view_session_diff" | "view_image"
-        | "view_video_frames" => {
-            protocol::ToolKind::Read
-        }
+        | "view_video_frames" => protocol::ToolKind::Read,
         "apply_patch" | "replace_text" | "save_image" | "plan_create" | "plan_revise" => {
             protocol::ToolKind::Edit
         }

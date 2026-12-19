@@ -65,7 +65,9 @@ fn iter_boxes(data: &[u8]) -> Result<Vec<BoxSlice<'_>>> {
     let mut cursor = 0_usize;
     while cursor < data.len() {
         if boxes.len() >= MAX_MP4_BOXES {
-            return Err(AxiomError::Storage("MP4 container exceeds box limit".into()));
+            return Err(AxiomError::Storage(
+                "MP4 container exceeds box limit".into(),
+            ));
         }
         if data.len() - cursor < 8 {
             return Err(AxiomError::Storage("truncated MP4 box".into()));
@@ -269,7 +271,9 @@ fn parse_chunk_offsets(stbl: &[u8]) -> Result<Vec<usize>> {
         }
         return Ok(offsets);
     }
-    Err(AxiomError::Storage("MP4 video track lacks chunk offsets".into()))
+    Err(AxiomError::Storage(
+        "MP4 video track lacks chunk offsets".into(),
+    ))
 }
 
 fn parse_stss(payload: &[u8], sample_count: usize) -> Result<Vec<usize>> {
@@ -292,7 +296,9 @@ fn parse_stss(payload: &[u8], sample_count: usize) -> Result<Vec<usize>> {
         let one_based = usize::try_from(read_u32(payload, 8 + idx * 4)?)
             .map_err(|_| AxiomError::Storage("MP4 stss index overflow".into()))?;
         if one_based == 0 || one_based > sample_count {
-            return Err(AxiomError::Storage("MP4 stss sample index out of bounds".into()));
+            return Err(AxiomError::Storage(
+                "MP4 stss sample index out of bounds".into(),
+            ));
         }
         sync_samples.push(one_based - 1);
     }
@@ -326,7 +332,9 @@ fn resolve_samples(
                 .checked_add(size)
                 .ok_or_else(|| AxiomError::Storage("MP4 sample offset overflow".into()))?;
             if end > mp4_len {
-                return Err(AxiomError::Storage("MP4 sample extends past container".into()));
+                return Err(AxiomError::Storage(
+                    "MP4 sample extends past container".into(),
+                ));
             }
             samples.push(Mp4Sample {
                 offset: cursor,
@@ -436,7 +444,9 @@ fn clamp_u8(value: i32) -> u8 {
 
 fn yuv_frame_to_rgb(frame: &Frame) -> Result<RgbImage> {
     if frame.width == 0 || frame.height == 0 || frame.width > 8192 || frame.height > 8192 {
-        return Err(AxiomError::Storage("invalid decoded video frame dimensions".into()));
+        return Err(AxiomError::Storage(
+            "invalid decoded video frame dimensions".into(),
+        ));
     }
     let width = usize::try_from(frame.width)
         .map_err(|_| AxiomError::Storage("decoded frame width overflow".into()))?;
@@ -453,7 +463,9 @@ fn yuv_frame_to_rgb(frame: &Frame) -> Result<RgbImage> {
         || frame.u.len() < uv_samples.saturating_mul(bps)
         || frame.v.len() < uv_samples.saturating_mul(bps)
     {
-        return Err(AxiomError::Storage("truncated decoded YUV frame planes".into()));
+        return Err(AxiomError::Storage(
+            "truncated decoded YUV frame planes".into(),
+        ));
     }
     let shift_to_8 = u32::from(frame.bit_depth.saturating_sub(8));
     let shift_y = usize::from(match frame.chroma_format {
@@ -502,8 +514,9 @@ fn frame_to_vision_webp(frame: &Frame) -> Result<ImageContent> {
         mime_type: "image/png".into(),
         data: STANDARD.encode(&png_bytes),
     };
-    axiom_secure_client::vision_image(&content)
-        .map_err(|_| AxiomError::Tool("Could not prepare extracted video frame for viewing.".into()))
+    axiom_secure_client::vision_image(&content).map_err(|_| {
+        AxiomError::Tool("Could not prepare extracted video frame for viewing.".into())
+    })
 }
 
 /// Decode the requested 0-based display-order `target_frames` (must be sorted,
@@ -514,7 +527,9 @@ pub(crate) fn extract_video_frames(
     cancellation: &CancellationToken,
 ) -> Result<Vec<(usize, ImageContent)>> {
     if target_frames.is_empty() {
-        return Err(AxiomError::Tool("Select at least one video frame to inspect.".into()));
+        return Err(AxiomError::Tool(
+            "Select at least one video frame to inspect.".into(),
+        ));
     }
     for pair in target_frames.windows(2) {
         if pair[0] >= pair[1] {
@@ -558,9 +573,9 @@ pub(crate) fn extract_video_frames(
         }
         let mut decoder = OrderedDecoder::<usize>::new();
         for nal in cfg.sps_nals.iter().chain(cfg.pps_nals.iter()) {
-            decoder
-                .decode_nal_with_meta(nal, 0)
-                .map_err(|err| AxiomError::Storage(format!("H.264 header decode failed: {err:?}")))?;
+            decoder.decode_nal_with_meta(nal, 0).map_err(|err| {
+                AxiomError::Storage(format!("H.264 header decode failed: {err:?}"))
+            })?;
         }
         let mut display_cursor = range_start;
         let mut handle_emitted = |emitted: Vec<(Frame, usize)>| -> Result<()> {
@@ -594,11 +609,13 @@ pub(crate) fn extract_video_frames(
                 )));
             }
             for nal in &nals {
-                let emitted = decoder.decode_nal_with_meta(nal, sample_idx).map_err(|err| {
-                    AxiomError::Storage(format!(
-                        "H.264 frame decode failed at sample {sample_idx}: {err:?}"
-                    ))
-                })?;
+                let emitted = decoder
+                    .decode_nal_with_meta(nal, sample_idx)
+                    .map_err(|err| {
+                        AxiomError::Storage(format!(
+                            "H.264 frame decode failed at sample {sample_idx}: {err:?}"
+                        ))
+                    })?;
                 handle_emitted(emitted)?;
             }
         }
@@ -644,24 +661,34 @@ mod tests {
 
         // Solid quadrant at (48, 48): 0-2 Red, 3-5 Green, 6-8 Blue, 9-11 Yellow.
         let red = decode_webp_pixel(&frames[0].1, 48, 48);
-        assert!(red[0] > 220 && red[1] < 35 && red[2] < 35, "frame 0 pixel {red:?}");
+        assert!(
+            red[0] > 220 && red[1] < 35 && red[2] < 35,
+            "frame 0 pixel {red:?}"
+        );
 
         let green = decode_webp_pixel(&frames[1].1, 48, 48);
-        assert!(green[0] < 35 && green[1] > 220 && green[2] < 35, "frame 4 pixel {green:?}");
+        assert!(
+            green[0] < 35 && green[1] > 220 && green[2] < 35,
+            "frame 4 pixel {green:?}"
+        );
 
         let blue = decode_webp_pixel(&frames[2].1, 48, 48);
-        assert!(blue[0] < 35 && blue[1] < 35 && blue[2] > 220, "frame 7 pixel {blue:?}");
+        assert!(
+            blue[0] < 35 && blue[1] < 35 && blue[2] > 220,
+            "frame 7 pixel {blue:?}"
+        );
 
         let yellow = decode_webp_pixel(&frames[3].1, 48, 48);
-        assert!(yellow[0] > 220 && yellow[1] > 220 && yellow[2] < 35, "frame 11 pixel {yellow:?}");
+        assert!(
+            yellow[0] > 220 && yellow[1] > 220 && yellow[2] < 35,
+            "frame 11 pixel {yellow:?}"
+        );
     }
 
     #[test]
     fn rejects_corrupt_out_of_range_non_avc_and_cancelled_inputs() {
         assert!(extract_video_frames(b"not-mp4", &[0], &CancellationToken::new()).is_err());
-        assert!(
-            extract_video_frames(&SAMPLE_MP4[..64], &[0], &CancellationToken::new()).is_err()
-        );
+        assert!(extract_video_frames(&SAMPLE_MP4[..64], &[0], &CancellationToken::new()).is_err());
         assert!(extract_video_frames(SAMPLE_MP4, &[12], &CancellationToken::new()).is_err());
         assert!(extract_video_frames(SAMPLE_MP4, &[], &CancellationToken::new()).is_err());
         assert!(extract_video_frames(SAMPLE_MP4, &[5, 5], &CancellationToken::new()).is_err());
