@@ -266,7 +266,9 @@ fn tool_kind(name: &str) -> protocol::ToolKind {
         "apply_patch" | "replace_text" | "save_image" | "plan_create" | "plan_revise" => {
             protocol::ToolKind::Edit
         }
-        "search_text" | "web_search" | "fetch_url" => protocol::ToolKind::Search,
+        "search_text" | "web_search" | "fetch_url" | "search_mcp_tools" => {
+            protocol::ToolKind::Search
+        }
         "run_command" | "run_shell" | "start_background" | "background_wait"
         | "background_list" | "background_status" | "stop_background" | "background_process" => {
             protocol::ToolKind::Execute
@@ -3070,6 +3072,7 @@ mod tests {
             "background_wait",
             "web_search",
             "fetch_url",
+            "search_mcp_tools",
             "stop_background",
             "plan_create",
             "plan_revise",

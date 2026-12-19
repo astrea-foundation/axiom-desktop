@@ -64,7 +64,7 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
     const baseline = attemptedSave.current ? options.selection : original.current;
     if (sameSelection(draft, baseline)) { finish(); return true; }
     if (options.disabledReason) { setError({ kind: "save", message: options.disabledReason }); return false; }
-    if (draft.mcpTools.length > 256) { setError({ kind: "save", message: "Select up to 256 tools for this conversation." }); return false; }
+    if (draft.mcpTools.length > 512) { setError({ kind: "save", message: "Enabled MCP connections exceed the 512-tool conversation limit." }); return false; }
     inFlight.current = true;
     setBusy("saving"); setError(null);
     try {

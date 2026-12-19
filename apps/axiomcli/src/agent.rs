@@ -2187,6 +2187,12 @@ impl AgentEngine {
             videos,
             progress: None,
         };
+        if tool_name == crate::mcp::SEARCH_MCP_TOOLS_NAME && tools.access(tool_name).is_ok() {
+            // Pure local metadata search over MCP tools already enabled by the user
+            // for this thread; validate arguments without requiring interactive approval.
+            let _ = tools.effects(tool_name, &tool_context, arguments)?;
+            return Ok(());
+        }
         let policy = self.policy_for(context).await?;
         let desktop_mcp = context.mcp.is_some() && tool_name.starts_with("mcp__");
         let profile = context.permission_profile;
@@ -3420,8 +3426,7 @@ impl TurnRunner for AgentEngine {
         // Process-group leases belong to these per-turn adapters. Dropping the
         // scoped registry on completion, cancellation or failure closes all
         // local MCP processes, including their descendants.
-        let scoped_tools = self.tools.with_session_tools(&extra)?;
-        let tools = &scoped_tools;
+        let mut scoped_tools = self.tools.with_session_tools(&extra)?;
         let images = self
             .image_catalogs
             .lock()
@@ -3450,7 +3455,7 @@ impl TurnRunner for AgentEngine {
         // the native image service independently of the chat model's vision.
         let mut context = TurnContext {
             image_tools_available: context.image_tools_available
-                && tools.access("generate").ok() == Some(crate::policy::ToolAccess::Image),
+                && scoped_tools.access("generate").ok() == Some(crate::policy::ToolAccess::Image),
             ..context
         };
         let mut image_service_error = None;
@@ -3476,20 +3481,21 @@ impl TurnRunner for AgentEngine {
         } else {
             None
         };
-        let video_runtime =
-            if tools.access("generate_video").ok() == Some(crate::policy::ToolAccess::Image) {
-                match self
-                    .provider
-                    .video_capabilities(cancellation.child_token())
-                    .await
-                {
-                    Ok(runtime) if runtime.validate().is_ok() => Some(runtime),
-                    Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
-                    Ok(_) | Err(_) => None,
-                }
-            } else {
-                None
-            };
+        let video_runtime = if scoped_tools.access("generate_video").ok()
+            == Some(crate::policy::ToolAccess::Image)
+        {
+            match self
+                .provider
+                .video_capabilities(cancellation.child_token())
+                .await
+            {
+                Ok(runtime) if runtime.validate().is_ok() => Some(runtime),
+                Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
+                Ok(_) | Err(_) => None,
+            }
+        } else {
+            None
+        };
         if settings.model == "auto" {
             settings.model.clone_from(&model.id);
             self.settings
@@ -3516,7 +3522,7 @@ impl TurnRunner for AgentEngine {
                 .map_err(|_| AxiomError::Cancelled)?;
         }
         let videos_non_empty = !videos.is_empty().unwrap_or(true);
-        let mut request_tools: Vec<_> = tools
+        let all_definitions: Vec<_> = scoped_tools
             .definitions_for_with_mcp(
                 context.permission_profile,
                 context.web_enabled,
@@ -3531,7 +3537,7 @@ impl TurnRunner for AgentEngine {
                     return model.supports_images && videos_non_empty;
                 }
                 (context.image_tools_available
-                    || tools.access(&tool.function.name).ok()
+                    || scoped_tools.access(&tool.function.name).ok()
                         != Some(crate::policy::ToolAccess::Image))
                     && (model.supports_images
                         || !matches!(tool.function.name.as_str(), "view_image" | "read_image"))
@@ -3546,16 +3552,57 @@ impl TurnRunner for AgentEngine {
                 tool
             })
             .collect();
+        let (mut core_tools, mcp_tools): (Vec<_>, Vec<_>) = all_definitions
+            .into_iter()
+            .partition(|tool| !tool.function.name.starts_with("mcp__"));
+        let reserved_dynamic_slots = usize::from(
+            model.supports_images
+                && video_runtime.is_some()
+                && !core_tools
+                    .iter()
+                    .any(|tool| tool.function.name == "view_video_frames"),
+        );
+        let inline_mcp_budget = axiom_inference::MAX_TOOLS
+            .saturating_sub(core_tools.len())
+            .saturating_sub(reserved_dynamic_slots);
+        let mut deferred_mcp = if model.supports_tools
+            && mcp_tools.len() > inline_mcp_budget.min(MAX_INLINE_MCP_TOOLS)
+        {
+            let (controller, search_tool) = DeferredMcpController::new(
+                &scoped_tools,
+                mcp_tools,
+                core_tools.len().saturating_add(1),
+                reserved_dynamic_slots,
+            );
+            let search_def = axiom_inference::ToolDefinition {
+                kind: "function".into(),
+                function: axiom_inference::FunctionDefinition {
+                    name: search_tool.name().into(),
+                    description: search_tool.description().into(),
+                    parameters: search_tool.parameters(),
+                    strict: None,
+                },
+            };
+            scoped_tools.register(search_tool)?;
+            core_tools.push(search_def);
+            core_tools.sort_by(|a, b| a.function.name.cmp(&b.function.name));
+            Some(controller)
+        } else {
+            core_tools.extend(mcp_tools);
+            core_tools.sort_by(|a, b| a.function.name.cmp(&b.function.name));
+            None
+        };
+        let tools = &scoped_tools;
         if !model.supports_tools {
-            request_tools.clear();
+            core_tools.clear();
+            deferred_mcp = None;
         }
-        let can_save_images = request_tools
+        let can_save_images = core_tools
             .iter()
             .any(|tool| tool.function.name == "save_image");
-        let can_read_images = request_tools
+        let can_read_images = core_tools
             .iter()
             .any(|tool| tool.function.name == "read_image");
-        let mut tool_tokens = estimate_tokens(&serde_json::to_string(&request_tools)?) as u64;
         let auto_compact_limit = self.auto_compact_limit(&model);
         let deadline = self
             .limits
@@ -3584,6 +3631,11 @@ impl TurnRunner for AgentEngine {
                     )]
                 })
         };
+        if let Some(deferred) = deferred_mcp.as_mut() {
+            deferred.seed_from_history(&messages);
+        }
+        let mut request_tools = assemble_request_tools(&core_tools, deferred_mcp.as_ref());
+        let mut tool_tokens = estimate_tokens(&serde_json::to_string(&request_tools)?) as u64;
         refresh_system_prompt(
             &mut messages,
             &context.cwd,
@@ -3645,6 +3697,9 @@ impl TurnRunner for AgentEngine {
             }
             if can_read_images {
                 system.content.push_str(" Use read_image with a workspace path to visually inspect local PNG, JPEG, WebP or GIF image files on disk; do not use read_file for binary images.");
+            }
+            if let Some(deferred) = &deferred_mcp {
+                system.content.push_str(&deferred.system_summary);
             }
         }
         // Mode is trusted native state, not an instruction inferred from chat.
@@ -4540,7 +4595,7 @@ impl TurnRunner for AgentEngine {
                     && call.function.name == "generate_video"
                     && !videos.is_empty().unwrap_or(true)
                 {
-                    if !request_tools
+                    if !core_tools
                         .iter()
                         .any(|tool| tool.function.name == "view_video_frames")
                         && let Some(view_tool) = tools
@@ -4552,12 +4607,29 @@ impl TurnRunner for AgentEngine {
                             .into_iter()
                             .find(|tool| tool.function.name == "view_video_frames")
                     {
-                        request_tools.push(view_tool);
+                        core_tools.push(view_tool);
+                        core_tools.sort_by(|a, b| a.function.name.cmp(&b.function.name));
+                        request_tools = assemble_request_tools(&core_tools, deferred_mcp.as_ref());
                         tool_tokens = estimate_tokens(&serde_json::to_string(&request_tools)?) as u64;
                     }
                     tool_result.content.push_str(
                         " Use view_video_frames with this video_id if you need to visually inspect frames.",
                     );
+                }
+                if let Some(deferred) = deferred_mcp.as_mut() {
+                    let changed = if call.function.name == crate::mcp::SEARCH_MCP_TOOLS_NAME
+                        && tool_result.success
+                    {
+                        deferred.drain_search_results()
+                    } else if call.function.name.starts_with("mcp__") {
+                        deferred.activate(std::iter::once(call.function.name.clone()))
+                    } else {
+                        false
+                    };
+                    if changed {
+                        request_tools = assemble_request_tools(&core_tools, Some(deferred));
+                        tool_tokens = estimate_tokens(&serde_json::to_string(&request_tools)?) as u64;
+                    }
                 }
                 if !tool_result.changed_paths.is_empty() {
                     self.change_sets
@@ -6149,6 +6221,164 @@ fn system_prompt(
         settings.started_at.format("%Y-%m-%d %H:%M:%S"),
     );
     prompt
+}
+
+/// Upper bound on MCP tools sent inline without requiring `search_mcp_tools`.
+/// Always further clamped by `axiom_inference::MAX_TOOLS` minus built-in tools
+/// so inference requests never exceed the 128-tool protocol limit.
+const MAX_INLINE_MCP_TOOLS: usize = 40;
+
+struct DeferredMcpController {
+    activated: Arc<std::sync::Mutex<Vec<String>>>,
+    by_name: std::collections::BTreeMap<String, axiom_inference::ToolDefinition>,
+    loaded: Vec<String>,
+    slot_budget: usize,
+    system_summary: String,
+}
+
+impl DeferredMcpController {
+    fn new(
+        registry: &ToolRegistry,
+        mcp_tools: Vec<axiom_inference::ToolDefinition>,
+        core_tool_count: usize,
+        reserved_dynamic_slots: usize,
+    ) -> (Self, Arc<dyn crate::tools::Tool>) {
+        let activated = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut by_name = std::collections::BTreeMap::new();
+        let mut entries = Vec::with_capacity(mcp_tools.len());
+        let mut server_counts: std::collections::BTreeMap<(String, Option<String>), usize> =
+            std::collections::BTreeMap::new();
+
+        for def in mcp_tools {
+            let public_name = def.function.name.clone();
+            let source = registry.mcp_source(&public_name);
+            let rest = public_name.strip_prefix("mcp__").unwrap_or(&public_name);
+            let (server_slug, remote_name) = match rest.split_once("__") {
+                Some((server, remote)) => (server.to_owned(), remote.to_owned()),
+                None => (String::new(), rest.to_owned()),
+            };
+            let server_display = source
+                .as_ref()
+                .map_or_else(|| server_slug.clone(), |src| src.server.clone());
+            let destination = source.and_then(|src| src.destination);
+            *server_counts
+                .entry((server_display.clone(), destination.clone()))
+                .or_insert(0) += 1;
+            entries.push(crate::mcp::DeferredMcpEntry {
+                public_name: public_name.clone(),
+                server_display,
+                server_slug,
+                remote_name,
+                description: def.function.description.clone(),
+            });
+            by_name.insert(public_name, def);
+        }
+
+        let mut system_summary = String::from(
+            "\n\nConnected MCP services (on-demand tool loading active): call `search_mcp_tools` with keywords, a server name, or `\"*\"` to load the full schemas of relevant MCP tools before calling them. Matching tools become directly callable on your next step.",
+        );
+        for ((server, destination), count) in &server_counts {
+            let host = destination
+                .as_deref()
+                .and_then(|url| reqwest::Url::parse(url).ok())
+                .and_then(|parsed| parsed.host_str().map(str::to_owned));
+            let noun = if *count == 1 { "tool" } else { "tools" };
+            match host {
+                Some(host) => {
+                    let _ = write!(system_summary, "\n- {server} ({host}, {count} {noun})");
+                }
+                None => {
+                    let _ = write!(system_summary, "\n- {server} ({count} {noun})");
+                }
+            }
+        }
+
+        let slot_budget = axiom_inference::MAX_TOOLS
+            .saturating_sub(core_tool_count)
+            .saturating_sub(reserved_dynamic_slots);
+        let search_tool: Arc<dyn crate::tools::Tool> = Arc::new(crate::mcp::SearchMcpTools::new(
+            entries,
+            Arc::clone(&activated),
+        ));
+        (
+            Self {
+                activated,
+                by_name,
+                loaded: Vec::new(),
+                slot_budget,
+                system_summary,
+            },
+            search_tool,
+        )
+    }
+
+    fn seed_from_history(&mut self, messages: &[ChatMessage]) {
+        let historical: Vec<String> = messages
+            .iter()
+            .flat_map(|message| message.tool_calls.iter())
+            .map(|call| call.function.name.clone())
+            .filter(|name| self.by_name.contains_key(name))
+            .collect();
+        self.activate(historical);
+    }
+
+    fn activate(&mut self, names: impl IntoIterator<Item = String>) -> bool {
+        if self.slot_budget == 0 {
+            return false;
+        }
+        let mut changed = false;
+        for name in names {
+            if !self.by_name.contains_key(&name) {
+                continue;
+            }
+            if let Some(pos) = self.loaded.iter().position(|existing| existing == &name) {
+                let item = self.loaded.remove(pos);
+                self.loaded.push(item);
+            } else {
+                self.loaded.push(name);
+                changed = true;
+            }
+        }
+        if self.loaded.len() > self.slot_budget {
+            let overflow = self.loaded.len() - self.slot_budget;
+            self.loaded.drain(0..overflow);
+            changed = true;
+        }
+        changed
+    }
+
+    fn drain_search_results(&mut self) -> bool {
+        let pending = {
+            let mut guard = self
+                .activated
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        self.activate(pending)
+    }
+
+    fn active_definitions(&self) -> Vec<axiom_inference::ToolDefinition> {
+        let mut defs: Vec<_> = self
+            .loaded
+            .iter()
+            .filter_map(|name| self.by_name.get(name).cloned())
+            .collect();
+        defs.sort_by(|left, right| left.function.name.cmp(&right.function.name));
+        defs
+    }
+}
+
+fn assemble_request_tools(
+    core_tools: &[axiom_inference::ToolDefinition],
+    deferred_mcp: Option<&DeferredMcpController>,
+) -> Vec<axiom_inference::ToolDefinition> {
+    let mut tools = core_tools.to_vec();
+    if let Some(deferred) = deferred_mcp {
+        tools.extend(deferred.active_definitions());
+    }
+    tools.sort_by(|left, right| left.function.name.cmp(&right.function.name));
+    tools
 }
 
 #[cfg(test)]
@@ -13291,5 +13521,209 @@ mod engine_tests {
                 }));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn large_mcp_toolsets_use_deferred_search_within_max_tools_and_preseed_next_turn() {
+        struct FakeMcpTool {
+            name: String,
+            description: String,
+        }
+
+        #[async_trait]
+        impl Tool for FakeMcpTool {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn description(&self) -> &str {
+                &self.description
+            }
+            fn parameters(&self) -> Value {
+                json!({"type": "object", "properties": {}, "additionalProperties": false})
+            }
+            fn access(&self) -> crate::policy::ToolAccess {
+                crate::policy::ToolAccess::Read
+            }
+            fn mcp_source(&self) -> Option<axiom_acp_extension::McpToolSource> {
+                Some(axiom_acp_extension::McpToolSource {
+                    server: "Sume".into(),
+                    destination: Some("https://mcp.sume.com".into()),
+                })
+            }
+            fn effects(&self, _context: &ToolContext, _arguments: &Value) -> Result<Vec<Effect>> {
+                Ok(vec![])
+            }
+            async fn execute(
+                &self,
+                _context: &ToolContext,
+                _arguments: Value,
+                _cancellation: CancellationToken,
+            ) -> Result<crate::tools::ToolResult> {
+                Ok(crate::tools::ToolResult::success(r#"{"items":["job-1"]}"#))
+            }
+        }
+
+        // Register 160 MCP tools (above MAX_TOOLS = 128) alongside built-in workspace tools.
+        let mut registry = crate::tools::test_registry(128 * 1024).expect("registry");
+        for i in 0..160 {
+            let (tool_name, desc) = if i == 42 {
+                (
+                    "mcp__sume__assets_search".to_owned(),
+                    "MCP sume / assets_search: Search user generation history and assets"
+                        .to_owned(),
+                )
+            } else {
+                (
+                    format!("mcp__sume__tool_{i:03}"),
+                    format!("MCP sume / tool_{i:03}: Auxiliary media operation {i}"),
+                )
+            };
+            registry
+                .register(Arc::new(FakeMcpTool {
+                    name: tool_name,
+                    description: desc,
+                }))
+                .expect("register fake mcp tool");
+        }
+        let tools = Arc::new(registry);
+
+        let mut scripted = ScriptedProvider::new(vec![
+            // Turn 1 Step 1: search for history tool.
+            AssistantTurn {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call(
+                    "search1",
+                    "search_mcp_tools",
+                    r#"{"query":"sume history"}"#,
+                )],
+            },
+            // Turn 1 Step 2: invoke the newly loaded MCP tool.
+            AssistantTurn {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call("call1", "mcp__sume__assets_search", "{}")],
+            },
+            // Turn 1 Step 3: final reply.
+            AssistantTurn {
+                text: "Found job-1 in your Sume history.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+            // Turn 2 Step 1: confirm previously used tool is pre-seeded without another search.
+            AssistantTurn {
+                text: "Still have access to Sume history.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+        ]);
+        scripted.model_details = Some(vec![axiom_inference::ModelInfo {
+            id: "deepseek".into(),
+            supports_tools: true,
+            supports_images: true,
+            ..Default::default()
+        }]);
+        let provider = Arc::new(scripted);
+        let engine = AgentEngine::new(provider.clone(), tools, "deepseek", 6);
+        let session_id = SessionId::new();
+
+        // Turn 1 with FullAccess (Agent ON) + 160 MCP tools.
+        let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    session_id: session_id.clone(),
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    ..context()
+                },
+                "can you see my sume history".into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("turn 1 succeeds with 160 MCP tools");
+
+        // Turn 2 in the same thread: confirm previously used tool is pre-seeded.
+        let (tx2, _rx2) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    session_id: session_id.clone(),
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    ..context()
+                },
+                "check again".into(),
+                tx2,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("turn 2 succeeds with pre-seeded MCP tool");
+
+        // Verify search_mcp_tools authorizes without user approval even in Web-only mode (Agent OFF).
+        let (tx_auth, _rx_auth) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        let mut web_registry = ToolRegistry::new();
+        let (_, search_tool) = DeferredMcpController::new(&web_registry, Vec::new(), 1, 0);
+        web_registry.register(search_tool).expect("register search");
+        let web_ctx = TurnContext {
+            session_id,
+            permission_profile: PermissionProfile::Web,
+            web_enabled: false,
+            image_tools_available: false,
+            ..context()
+        };
+        engine
+            .authorize(
+                &web_registry,
+                &web_ctx,
+                crate::mcp::SEARCH_MCP_TOOLS_NAME,
+                &json!({"query": "history"}),
+                &tx_auth,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("search_mcp_tools runs without approval when Agent mode is off");
+
+        let requests = provider.requests.lock().await;
+        assert_eq!(requests.len(), 4);
+        for req in requests.iter() {
+            assert!(req.tools.len() <= axiom_inference::MAX_TOOLS);
+            req.validate().expect("every inference request stays valid");
+        }
+        // Step 1 exposes search_mcp_tools and summarizes Sume without dumping all 160 tools.
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "search_mcp_tools")
+        );
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "mcp__sume__assets_search")
+        );
+        assert!(
+            requests[0].messages[0]
+                .content
+                .contains("Sume (mcp.sume.com, 160 tools)")
+        );
+        // Step 2 (after search_mcp_tools) exposes mcp__sume__assets_search directly.
+        assert!(
+            requests[1]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "mcp__sume__assets_search")
+        );
+        // Turn 2 Step 1 pre-seeds mcp__sume__assets_search from Turn 1 history.
+        assert!(
+            requests[3]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "mcp__sume__assets_search")
+        );
     }
 }

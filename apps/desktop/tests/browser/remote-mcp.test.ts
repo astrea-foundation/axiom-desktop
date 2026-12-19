@@ -31,13 +31,16 @@ for(const theme of ["light","dark"])test(`remote tools expose destinations and r
   const {page,errors}=await open(theme);try{
     const agent=page.getByRole("button",{name:"Agent",exact:true});
     assert.equal(await page.getByRole("button",{name:"Tools",exact:true}).count(),0);
-    assert.match(await agent.getAttribute("aria-description")??"",/including remote tools/);
+    assert.match(await agent.getAttribute("aria-description")??"",/1 MCP connection enabled, including remote services/);
+    assert.equal(await agent.locator("span").textContent(),"1","composer badge counts enabled MCP connections, not individual tools");
     assert.equal(await page.getByRole("button",{name:"Agent",exact:true}).getAttribute("aria-pressed"),"false");
     await agent.click();const dialog=page.getByRole("dialog",{name:"Agent settings"});
     await dialog.getByRole("heading",{name:"Remote services",exact:true}).waitFor();
     await dialog.getByRole("heading",{name:"On this device",exact:true}).waitFor();
     assert.match(await dialog.innerText(),/outside Axiom’s attested environment/);
     assert.match(await dialog.innerText(),/mcp.example.com/);
+    assert.equal(await dialog.getByText("search issues",{exact:true}).count(),0,"Agent settings should not list individual MCP tools");
+    assert.equal(await dialog.getByText("create issue",{exact:true}).count(),0,"Agent settings should not list individual MCP tools");
     await dialog.getByRole("checkbox",{name:"Use Project tracker in this conversation"}).check();
     assert.equal(await dialog.getByRole("button",{name:"Save changes",exact:true}).count(),0);
     assert.equal(await dialog.getByRole("button",{name:"Close Agent settings",exact:true}).evaluate(element=>{
@@ -47,6 +50,7 @@ for(const theme of ["light","dark"])test(`remote tools expose destinations and r
     await capture(page,`${theme}-agent-connections`);
     await dialog.getByRole("button",{name:"Close Agent settings",exact:true}).click();await dialog.waitFor({state:"hidden"});
     assert.equal((await page.evaluate(()=>(window as any).__remoteMcpTest.selection())).mcpTools.length,2);
+    assert.equal(await agent.locator("span").textContent(),"1","enabling all tools of one MCP still displays 1 enabled MCP in the composer");
     assert.equal(await page.getByRole("button",{name:"Agent",exact:true}).getAttribute("aria-pressed"),"false");
     await page.getByRole("button",{name:/View privacy proof$/}).click();const proof=page.getByRole("dialog",{name:"Privacy proof",exact:true});
     const external=proof.getByRole("region",{name:"External services"});

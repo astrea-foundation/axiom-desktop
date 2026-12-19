@@ -25,7 +25,9 @@ use rmcp::{
     },
     transport::TokioChildProcess,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -882,11 +884,7 @@ pub(crate) async fn connect_tools_cancellable(
             collect_oauth_secrets(config, &mut secrets).await?;
 
             for descriptor in descriptors.into_values() {
-                let public_name = format!(
-                    "mcp__{}__{}",
-                    sanitize_name(&config.name),
-                    sanitize_name(&descriptor.remote_name)
-                );
+                let public_name = mcp_public_name(&config.name, &descriptor.remote_name);
                 if !public_names.insert(public_name.clone()) {
                     return Err(AxiomError::Protocol(format!(
                         "duplicate MCP tool namespace `{public_name}`"
@@ -1160,9 +1158,13 @@ fn normalize_descriptor(server_name: &str, tool: RemoteTool) -> Result<ToolDescr
     }
     let raw_description = tool.description.as_deref().unwrap_or("No description");
     let description = clean_and_truncate(raw_description, MAX_DESCRIPTION_BYTES);
+    let combined_description = clean_and_truncate(
+        &format!("MCP {server_name} / {remote_name}: {description}"),
+        axiom_inference::MAX_TOOL_DESCRIPTION_BYTES,
+    );
     Ok(ToolDescriptor {
         remote_name: remote_name.clone(),
-        description: format!("MCP {server_name} / {remote_name}: {description}"),
+        description: combined_description,
         schema,
     })
 }
@@ -1230,6 +1232,261 @@ pub fn sanitize_name(input: &str) -> String {
         .collect::<String>()
         .trim_matches('_')
         .to_owned()
+}
+
+/// Name of the built-in read-only metadata tool used when connected MCP
+/// servers advertise more tools than fit inline in one inference request.
+pub(crate) const SEARCH_MCP_TOOLS_NAME: &str = "search_mcp_tools";
+
+/// Build a deterministic, collision-resistant MCP tool identifier bounded by
+/// `axiom_inference::MAX_FUNCTION_NAME_CHARS` (64 ASCII characters).
+#[must_use]
+pub(crate) fn mcp_public_name(server_name: &str, remote_name: &str) -> String {
+    let max_len = axiom_inference::MAX_FUNCTION_NAME_CHARS;
+    let server_slug = sanitize_name(server_name);
+    let tool_slug = sanitize_name(remote_name);
+    let prefix = format!("mcp__{server_slug}__");
+    if prefix.len() + tool_slug.len() <= max_len {
+        return format!("{prefix}{tool_slug}");
+    }
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{server_slug}\0{remote_name}").as_bytes())
+    );
+    // Keep the `mcp__{server}__` prefix intact whenever a 10-char hash fits.
+    if prefix.len() + 11 <= max_len {
+        let hash_suffix = &digest[..10];
+        let max_tool = max_len - prefix.len() - 11;
+        let kept = tool_slug[..tool_slug.len().min(max_tool)].trim_end_matches('_');
+        return if kept.is_empty() {
+            format!("{prefix}{hash_suffix}")
+        } else {
+            format!("{prefix}{kept}_{hash_suffix}")
+        };
+    }
+    let hash_suffix = &digest[..12];
+    let max_server = max_len - "mcp____".len() - hash_suffix.len();
+    let kept_server = server_slug[..server_slug.len().min(max_server)].trim_end_matches('_');
+    format!("mcp__{kept_server}__{hash_suffix}")
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DeferredMcpEntry {
+    pub public_name: String,
+    pub server_display: String,
+    pub server_slug: String,
+    pub remote_name: String,
+    pub description: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchMcpToolsArgs {
+    query: String,
+    #[serde(default)]
+    server: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Pure local metadata search over MCP tools already enabled for this turn.
+/// Matched tool names are recorded so `AgentEngine` activates their full JSON
+/// schemas into the next inference request while staying within `MAX_TOOLS`.
+pub(crate) struct SearchMcpTools {
+    entries: Arc<Vec<DeferredMcpEntry>>,
+    activated: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl SearchMcpTools {
+    #[must_use]
+    pub(crate) fn new(
+        entries: Vec<DeferredMcpEntry>,
+        activated: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> Self {
+        Self {
+            entries: Arc::new(entries),
+            activated,
+        }
+    }
+}
+
+fn tokenize_search_query(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn score_deferred_entry(entry: &DeferredMcpEntry, query_lower: &str, tokens: &[String]) -> u32 {
+    if query_lower.is_empty() || query_lower == "*" {
+        return 1;
+    }
+    let remote_lower = entry.remote_name.to_ascii_lowercase();
+    let public_lower = entry.public_name.to_ascii_lowercase();
+    let server_lower = entry.server_display.to_ascii_lowercase();
+    let slug_lower = entry.server_slug.to_ascii_lowercase();
+    let desc_lower = entry.description.to_ascii_lowercase();
+    let mut score = 0_u32;
+    if remote_lower == query_lower || public_lower == query_lower {
+        score = score.saturating_add(120);
+    } else if remote_lower.contains(query_lower) || public_lower.contains(query_lower) {
+        score = score.saturating_add(50);
+    }
+    if server_lower == query_lower || slug_lower == query_lower {
+        score = score.saturating_add(30);
+    }
+    for token in tokens {
+        if remote_lower == *token {
+            score = score.saturating_add(40);
+        } else if remote_lower.contains(token) || public_lower.contains(token) {
+            score = score.saturating_add(18);
+        }
+        if server_lower.contains(token) || slug_lower.contains(token) {
+            score = score.saturating_add(10);
+        }
+        if desc_lower.contains(token) {
+            score = score.saturating_add(6);
+        }
+    }
+    score
+}
+
+#[async_trait]
+impl Tool for SearchMcpTools {
+    fn name(&self) -> &'static str {
+        SEARCH_MCP_TOOLS_NAME
+    }
+
+    fn access(&self) -> ToolAccess {
+        ToolAccess::Read
+    }
+
+    fn description(&self) -> &'static str {
+        "Search enabled MCP tools by keyword or server name and load their full schemas so you can call them directly on the next step. Pass query \"*\" to browse available tools."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Keywords, tool name, or \"*\" to browse enabled MCP tools."
+                },
+                "server": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Optional MCP server name to narrow the search."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 25,
+                    "description": "Maximum number of matching tools to load (default 15, max 25)."
+                }
+            }
+        })
+    }
+
+    fn effects(&self, _context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
+        let _: SearchMcpToolsArgs = serde_json::from_value(arguments.clone()).map_err(|error| {
+            AxiomError::Tool(format!("invalid search_mcp_tools arguments: {error}"))
+        })?;
+        Ok(Vec::new())
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext,
+        arguments: Value,
+        _cancellation: CancellationToken,
+    ) -> Result<ToolResult> {
+        let args: SearchMcpToolsArgs = serde_json::from_value(arguments).map_err(|error| {
+            AxiomError::Tool(format!("invalid search_mcp_tools arguments: {error}"))
+        })?;
+        let limit = args.limit.unwrap_or(15).clamp(1, 25);
+        let server_filter = args
+            .server
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let query_trimmed = args.query.trim();
+        let query_lower = query_trimmed.to_ascii_lowercase();
+        let tokens = tokenize_search_query(query_trimmed);
+
+        let candidates: Vec<&DeferredMcpEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                server_filter.as_deref().is_none_or(|filter| {
+                    entry.server_slug.contains(filter)
+                        || entry.server_display.to_ascii_lowercase().contains(filter)
+                })
+            })
+            .collect();
+
+        let mut scored: Vec<(u32, &DeferredMcpEntry)> = candidates
+            .iter()
+            .filter_map(|entry| {
+                let score = score_deferred_entry(entry, &query_lower, &tokens);
+                (score > 0).then_some((score, *entry))
+            })
+            .collect();
+        scored.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.public_name.cmp(&right.1.public_name))
+        });
+
+        let fallback = scored.is_empty();
+        let chosen: Vec<&DeferredMcpEntry> = if fallback {
+            candidates.iter().copied().take(limit).collect()
+        } else {
+            scored.iter().take(limit).map(|(_, entry)| *entry).collect()
+        };
+
+        {
+            let mut active = self
+                .activated
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for entry in &chosen {
+                active.push(entry.public_name.clone());
+            }
+        }
+
+        let loaded_tools: Vec<Value> = chosen
+            .iter()
+            .map(|entry| {
+                json!({
+                    "name": entry.public_name,
+                    "server": entry.server_display,
+                    "remote_name": entry.remote_name,
+                    "description": clean_and_truncate(&entry.description, 280),
+                })
+            })
+            .collect();
+        let payload = json!({
+            "query": query_trimmed,
+            "total_available_tools": candidates.len(),
+            "matched_count": if fallback { 0 } else { scored.len() },
+            "loaded_count": loaded_tools.len(),
+            "fallback_sample": fallback,
+            "loaded_tools": loaded_tools,
+            "note": if fallback {
+                "No exact keyword matches; loaded a sample of available tools. Try broader keywords or query \"*\" to browse."
+            } else {
+                "Matched tools are now loaded with their full schemas and can be called directly in your next step."
+            }
+        });
+        Ok(ToolResult::success(serde_json::to_string_pretty(&payload)?))
+    }
 }
 
 fn connection_closed(service: &McpService) -> bool {
@@ -1951,6 +2208,89 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("maximum images")
+        );
+    }
+
+    #[test]
+    fn mcp_public_name_stays_within_inference_limit_without_collisions() {
+        assert_eq!(
+            mcp_public_name("sume", "assets_search"),
+            "mcp__sume__assets_search"
+        );
+
+        let long_a = mcp_public_name(
+            "very_long_remote_mcp_service_name",
+            "extremely_long_tool_name_that_exceeds_sixty_four_characters_alpha",
+        );
+        let long_b = mcp_public_name(
+            "very_long_remote_mcp_service_name",
+            "extremely_long_tool_name_that_exceeds_sixty_four_characters_beta",
+        );
+        assert!(long_a.len() <= axiom_inference::MAX_FUNCTION_NAME_CHARS);
+        assert!(long_b.len() <= axiom_inference::MAX_FUNCTION_NAME_CHARS);
+        assert_ne!(long_a, long_b);
+        assert!(long_a.starts_with("mcp__very_long_remote_mcp_service_name__"));
+        assert!(
+            long_a
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        );
+
+        // Even a 48-character server slug stays bounded at <= 64 chars.
+        let max_server = "a".repeat(48);
+        let max_server_tool = mcp_public_name(&max_server, "very_long_operation_name");
+        assert!(max_server_tool.len() <= axiom_inference::MAX_FUNCTION_NAME_CHARS);
+        assert!(max_server_tool.starts_with("mcp__"));
+    }
+
+    #[tokio::test]
+    async fn search_mcp_tools_matches_keywords_and_records_activated_names() {
+        let activated = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let entries = vec![
+            DeferredMcpEntry {
+                public_name: "mcp__sume__assets_search".into(),
+                server_display: "Sume".into(),
+                server_slug: "sume".into(),
+                remote_name: "assets_search".into(),
+                description: "Search generation history and assets library".into(),
+            },
+            DeferredMcpEntry {
+                public_name: "mcp__sume__archive_project".into(),
+                server_display: "Sume".into(),
+                server_slug: "sume".into(),
+                remote_name: "archive_project".into(),
+                description: "Archive a project".into(),
+            },
+        ];
+        let tool = SearchMcpTools::new(entries, Arc::clone(&activated));
+        let context = ToolContext {
+            session_id: crate::app::SessionId::new(),
+            model_id: "test".into(),
+            cwd: std::env::temp_dir(),
+            permission_profile: crate::app::PermissionProfile::Web,
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+        };
+        let result = tool
+            .execute(
+                &context,
+                json!({"query": "sume history", "limit": 5}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("search");
+        assert!(result.success);
+        let parsed: Value = serde_json::from_str(&result.content).expect("json");
+        assert_eq!(
+            parsed["loaded_tools"][0]["name"],
+            "mcp__sume__assets_search"
+        );
+        assert!(
+            activated
+                .lock()
+                .unwrap()
+                .contains(&"mcp__sume__assets_search".to_string())
         );
     }
 }

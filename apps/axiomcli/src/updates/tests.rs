@@ -693,12 +693,40 @@ fn linux_sh_install_staged_rediscovers_astrea_binary() {
         .output()
         .unwrap();
     assert!(archive.status.success());
-    let header = include_str!("../../../../scripts/cli-installer.sh.in")
-        .replace("@VERSION@", &next)
-        .replace(
-            "bin_dir=\"${XDG_BIN_HOME:-$HOME/.local/bin}\"",
-            &format!("bin_dir='{}'", root.path().join("commands").display()),
-        );
+    // Simulate a Stage 2 AstreaCLI self-extracting installer that installs
+    // `astrea` and `astrea-proxy` under the updated prefix so the Stage 1
+    // Bridge helper exercises binary rediscovery across the rename.
+    let header = format!(
+        r#"#!/bin/sh
+set -eu
+prefix="${{XDG_DATA_HOME:-$HOME/.local/share}}/astrea-cli"
+if [ "${{1:-}}" = --prefix ] && [ "$#" = 2 ]; then prefix=$2
+elif [ "$#" != 0 ]; then echo 'usage: installer [--prefix DIRECTORY]' >&2; exit 1; fi
+version='{next}'
+mkdir -p "$prefix/versions" "$prefix/bin"
+stage=$(mktemp -d "$prefix/versions/.install.XXXXXX")
+trap 'rm -rf "$stage"' EXIT HUP INT TERM
+sed '1,/^__AXIOM_PAYLOAD__$/d' "$0" | base64 -d | tar -xz -C "$stage"
+test "$("$stage/bin/astrea" --version)" = "astrea $version"
+mv "$stage" "$prefix/versions/$version"
+link="$prefix/.current.$$"
+ln -s "versions/$version" "$link"
+mv -Tf "$link" "$prefix/current"
+for program in astrea astrea-proxy; do
+  ln -sfn "../current/bin/$program" "$prefix/bin/$program"
+done
+ln -sfn "../current/bin/astrea" "$prefix/bin/axiomcli"
+ln -sfn "../current/bin/astrea-proxy" "$prefix/bin/axiom-proxy"
+bin_dir='{}'
+mkdir -p "$bin_dir"
+for program in astrea axiomcli astrea-proxy axiom-proxy; do
+  ln -sfn "$prefix/bin/$program" "$bin_dir/$program"
+done
+exit 0
+__AXIOM_PAYLOAD__
+"#,
+        root.path().join("commands").display()
+    );
     let bytes = format!("{header}{}\n", STANDARD.encode(archive.stdout)).into_bytes();
     let (mut release, _) = signed_fixture();
     let previous = release.version.clone();

@@ -70,6 +70,11 @@ pub(crate) fn describe_tool(
             phase,
             QueryAction::Web,
         ),
+        "search_mcp_tools" => describe_query_action(
+            argument_text(arguments, "query").as_deref(),
+            phase,
+            QueryAction::McpTools,
+        ),
         "fetch_url" => describe_query_action(
             argument_text(arguments, "url").as_deref(),
             phase,
@@ -172,6 +177,7 @@ enum QueryAction {
     Workspace,
     Context,
     Web,
+    McpTools,
     Fetch,
 }
 
@@ -266,6 +272,28 @@ fn describe_query_action(
                         "Searching the web for",
                         "Searched the web for",
                         "Failed to search the web for"
+                    )
+                )
+            },
+        ),
+        QueryAction::McpTools => target.map_or_else(
+            || {
+                phased(
+                    phase,
+                    "Searching MCP tools",
+                    "Searched MCP tools",
+                    "Failed to search MCP tools",
+                )
+                .into()
+            },
+            |target| {
+                format!(
+                    "{} {target}",
+                    phased(
+                        phase,
+                        "Searching MCP tools for",
+                        "Searched MCP tools for",
+                        "Failed to search MCP tools for"
                     )
                 )
             },

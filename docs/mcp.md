@@ -83,23 +83,36 @@ exposing saved tokens or raw server bodies. Testing and turn initialization have
 30-second overall deadline; credential-store waits are bounded to five seconds.
 
 An account supports up to 32 connections, 512 discovered tools and 4 MiB of
-configuration; a conversation can select up to 256 tools. New credentials use
+configuration; a conversation can enable connections totaling up to 512 tools.
+When enabled connections expose more tools than fit inline in a single inference
+request (above the 40-tool inline threshold or the 128-tool provider protocol
+limit), AxiomCLI automatically switches to on-demand MCP tool loading: the model
+receives a compact server summary and uses the built-in `search_mcp_tools`
+metadata search tool to load matching MCP tool schemas for subsequent steps.
+Public MCP tool names are deterministically bounded to 64 ASCII characters so
+long server and remote tool names remain valid across all inference providers.
+New credentials use
 immutable references so a failed save cannot replace an existing connection's
 credentials. Retired credentials are removed after a successful configuration
 change when the credential store is available. Routine OAuth refresh for the
 same issuer, client and scopes preserves tool selections; changed grants require
 reconnection and review. Concurrent turns share token-refresh coordination.
 
-## Choose tools per conversation
+## Choose connections per conversation
 
 Open **Agent** beside the composer and use **MCP connections**. Connections are
-grouped as **Remote services** and **On this device**. Select a connection's tools
-together or individual tools from enabled, tested connections, then close the
-dialog. The close button, Escape and clicking the backdrop save the choices
-automatically. Failed saves keep the dialog open for retry or explicit discard.
-Selections persist with that conversation. Other and new conversations start
-without those tools; tools can also be selected before a new conversation's
-first message.
+grouped as **Remote services** and **On this device**. Enable or disable any
+tested connection to include all of its tools for this conversation, then close
+the dialog. Individual tools can still be inspected under **Settings → MCP
+connections**. The close button, Escape and clicking the backdrop save the
+choices automatically. Failed saves keep the dialog open for retry or explicit
+discard. Selections persist with that conversation. Other and new conversations
+start without those connections; connections can also be enabled before a new
+conversation's first message.
+
+The **Agent** control beside the composer shows the count of enabled MCP
+connections (not the total individual tool count) alongside a globe indicator
+whenever a remote service is enabled.
 
 Tools work with Agent mode off. Agent's shell/filesystem permissions, MCP tool
 selection and Web consent are independent. **Full access** does not automatically

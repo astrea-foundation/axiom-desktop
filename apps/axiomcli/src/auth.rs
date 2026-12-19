@@ -6059,6 +6059,7 @@ mod tests {
         t2.join().unwrap();
     }
 
+    #[cfg(all(debug_assertions, unix))]
     #[test]
     fn local_development_store_migrates_legacy_token_and_cleans_up_on_logout() {
         let temp = tempfile::tempdir().unwrap();
