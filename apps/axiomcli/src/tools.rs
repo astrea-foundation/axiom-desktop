@@ -2819,7 +2819,10 @@ mod tests {
         assert_eq!(png_result.images.len(), 1);
         assert_eq!(png_result.images[0].mime_type, "image/webp");
         let parsed: Value = serde_json::from_str(&png_result.content).expect("json metadata");
-        assert_eq!(parsed["path"], "assets/chart.png");
+        assert_eq!(
+            PathBuf::from(parsed["path"].as_str().expect("path")),
+            PathBuf::from("assets").join("chart.png")
+        );
         assert_eq!(parsed["mime_type"], "image/png");
         assert_eq!(parsed["width"], 32);
         assert_eq!(parsed["height"], 16);
