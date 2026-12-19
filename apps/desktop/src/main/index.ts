@@ -25,7 +25,7 @@ import { updateIdentity } from "./update-identity";
 import { nativeUpdates } from "./native-updates";
 import { claimFirstLaunchUpdate } from "./first-launch-update";
 import { claimAstreaBanner } from "./astrea-banner";
-import { localProfile } from "./local-profile";
+import { localProfile, shouldPinSystemUserData } from "./local-profile";
 import { installPageContextMenu } from "./page-context-menu";
 import { FactoryResetController, checkFactoryResetSupport, factoryResetError, factoryResetRelaunch } from "./factory-reset";
 
@@ -113,7 +113,15 @@ if (LOCAL_PROFILE.userDataName) {
   app.setPath("userData", join(app.getPath("appData"), LOCAL_PROFILE.userDataName));
 }
 if (!IS_STAGING_PROFILE && !LOCAL_PROFILE.userDataName) {
-  app.setPath("userData", join(app.getPath("appData"), "Axiom"));
+  if (shouldPinSystemUserData({
+    appData: app.getPath("appData"),
+    userData: app.getPath("userData"),
+    appName: app.getName(),
+    hasUserDataDirSwitch: app.commandLine.hasSwitch("user-data-dir"),
+    platform: process.platform,
+  })) {
+    app.setPath("userData", join(app.getPath("appData"), "Axiom"));
+  }
 }
 // Electron 37 derives X11 WM_CLASS from this name, not --class. Keep it stable
 // across profiles; staging already has isolated userData above.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { join, resolve } from "node:path";
-import { localProfile } from "../src/main/local-profile";
+import { localProfile, shouldPinSystemUserData } from "../src/main/local-profile";
 
 const home = resolve("test-user-profile");
 const environment = {
@@ -91,6 +91,51 @@ test("local profile rejects remote audiences, mixed profiles and relative trust 
   }
 });
 
+test("system userData pinning only overrides Electron's default path and preserves explicit userData overrides", () => {
+  assert.equal(shouldPinSystemUserData({
+    appData: "C:\\Users\\runneradmin\\AppData\\Roaming",
+    userData: "C:\\Users\\runneradmin\\AppData\\Roaming\\Astrea",
+    appName: "Astrea",
+    hasUserDataDirSwitch: false,
+    platform: "win32",
+  }), true);
+  assert.equal(shouldPinSystemUserData({
+    appData: "C:\\Users\\runneradmin\\AppData\\Roaming",
+    userData: "c:\\users\\runneradmin\\appdata\\roaming\\axiom\\",
+    appName: "Axiom",
+    hasUserDataDirSwitch: false,
+    platform: "win32",
+  }), true);
+  assert.equal(shouldPinSystemUserData({
+    appData: "C:\\Users\\runneradmin\\AppData\\Roaming",
+    userData: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\axiom-interface-size-123\\profile",
+    appName: "Electron",
+    hasUserDataDirSwitch: false,
+    platform: "win32",
+  }), false);
+  assert.equal(shouldPinSystemUserData({
+    appData: "/Users/alice/Library/Application Support",
+    userData: "/Users/alice/Library/Application Support/Astrea",
+    appName: "Astrea",
+    hasUserDataDirSwitch: false,
+    platform: "darwin",
+  }), true);
+  assert.equal(shouldPinSystemUserData({
+    appData: "/Users/alice/Library/Application Support",
+    userData: "/Users/alice/Library/Application Support/Astrea",
+    appName: "Astrea",
+    hasUserDataDirSwitch: true,
+    platform: "darwin",
+  }), false);
+  assert.equal(shouldPinSystemUserData({
+    appData: "/home/alice/.config",
+    userData: "/tmp/custom-profile",
+    appName: "axiom-desktop",
+    hasUserDataDirSwitch: false,
+    platform: "linux",
+  }), false);
+});
+
 test("desktop main pins system userData to Axiom before app.setName without altering staging or local profiles", () => {
   const source = readFileSync(new URL("../src/main/index.ts", import.meta.url), "utf8");
   const pinIndex = source.indexOf('app.setPath("userData", join(app.getPath("appData"), "Axiom"))');
@@ -98,4 +143,5 @@ test("desktop main pins system userData to Axiom before app.setName without alte
   assert.ok(pinIndex !== -1, "expected system userData pin to Axiom");
   assert.ok(setNameIndex !== -1 && pinIndex < setNameIndex, "userData must be pinned before app.setName(APP_NAME)");
   assert.match(source, /if\s*\(\s*!IS_STAGING_PROFILE\s*&&\s*!LOCAL_PROFILE\.userDataName\s*\)/);
+  assert.match(source, /shouldPinSystemUserData\s*\(/);
 });
