@@ -1,5 +1,27 @@
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, posix, win32 } from "node:path";
 import { resolveServiceOrigins, STAGING_API_ORIGIN, STAGING_AUTH_ORIGIN } from "./service-origins";
+
+/**
+ * Only converge Electron's default userData path onto `Axiom`. Preserve any
+ * explicit `--user-data-dir` flag or caller-applied `app.setPath("userData", ...)`
+ * such as isolated smoke harnesses.
+ */
+export function shouldPinSystemUserData(options: {
+  appData: string;
+  userData: string;
+  appName: string;
+  hasUserDataDirSwitch: boolean;
+  platform?: NodeJS.Platform;
+}): boolean {
+  if (options.hasUserDataDirSwitch) return false;
+  const platform = options.platform ?? process.platform;
+  const pathApi = platform === "win32" ? win32 : posix;
+  const expectedDefault = pathApi.resolve(pathApi.join(options.appData, options.appName));
+  const current = pathApi.resolve(options.userData);
+  return platform === "win32"
+    ? current.toLowerCase() === expectedDefault.toLowerCase()
+    : current === expectedDefault;
+}
 
 /** Trusted startup configuration, never renderer input or an inherited key. */
 export function localProfile(options: {

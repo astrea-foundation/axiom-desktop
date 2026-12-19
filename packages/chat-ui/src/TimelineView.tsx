@@ -12,10 +12,11 @@ import { InteractionCard } from "./InteractionCard";
 import { DismissibleNotice } from "./DismissibleNotice";
 import { useChatLocale } from "./ChatLocale";
 import { FreeLimitHistory } from "./FreeLimitNotice";
-import { hasActiveResponse, messageRevisionSources, presentTimeline } from "./timelinePresentation";
+import { hasActiveResponse, messageRevisionSources, presentTimeline, resolveTimelineErrorCode } from "./timelinePresentation";
 
-function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
+function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem }: {
   item: ClientTimelineItem;
+  requestUsage?: ClientSessionState["requestUsage"];
   onRetry?: () => Promise<void>;
   onUpgrade?: () => void;
   onReportProblem?: (context: { errorCode?: string }) => void;
@@ -43,6 +44,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
     <span>{t("timeline.tdxOutdated")}</span>
   </div>;
   const failure = error ? replyErrorPresentation(item.text) : null;
+  const errorCode = error ? resolveTimelineErrorCode(item, requestUsage, failure) : undefined;
   if (failure) return (
     <DismissibleNotice data-timeline-kind="activity" role={failure.interrupted ? "status" : "alert"} className={`flex items-start gap-2 rounded-lg px-3 py-2 text-[12.5px] ${failure.interrupted ? "bg-[var(--wash-row)] text-[var(--color-text-secondary)]" : "bg-[var(--color-danger-soft)] text-[var(--color-danger-strong)]"}`}>
       <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
@@ -51,7 +53,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
         {onRetry || onReportProblem ? (
           <div className="mt-2 flex flex-wrap gap-2">
             {onRetry ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
-            {onReportProblem ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: failure.interrupted ? "reply_interrupted" : "reply_failed" })}>{t("feedback.reportError")}</button> : null}
+            {onReportProblem ? <button type="button" data-preserve-follow data-error-code={errorCode} className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode })}>{t("feedback.reportError")}</button> : null}
           </div>
         ) : null}
         <details data-preserve-follow className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
@@ -66,7 +68,7 @@ function ActivityRow({ item, onRetry, onUpgrade, onReportProblem }: {
     <span className="min-w-0 break-words">
       <span>{item.text}</span>
       {onRetry ? <button type="button" data-preserve-follow className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
-      {onReportProblem ? <button type="button" data-preserve-follow className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode: "activity_error" })}>{t("feedback.reportError")}</button> : null}
+      {onReportProblem ? <button type="button" data-preserve-follow data-error-code={errorCode} className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode })}>{t("feedback.reportError")}</button> : null}
     </span>
   </DismissibleNotice>;
   return (
@@ -159,6 +161,7 @@ export const TimelineView = memo(function TimelineView({
     }
     if (row.item.kind === "error" && row.item.id === activeLimitId) return null;
     return <ActivityRow key={JSON.stringify([session.sessionId, row.key, row.item.text])} item={row.item}
+      requestUsage={session.requestUsage}
       onRetry={!responseActive && row.item.kind === "error" && row.item.turnId === latestReplyTurn ? onContinue : undefined}
       onUpgrade={onUpgrade}
       onReportProblem={row.item.kind === "error" ? onReportProblem : undefined} />;

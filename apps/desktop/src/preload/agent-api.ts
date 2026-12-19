@@ -114,7 +114,7 @@ export interface AgentApi {
   nativeLoginStart: (methodHint?: LoginMethod) => Promise<NativeLoginStartResponse>;
   nativeLoginComplete: (loginId: string) => Promise<AccountStatusResponse>;
   nativeLoginCancel: (loginId: string) => Promise<AccountStatusResponse>;
-  openAccountPortal: (section?: "subscriptions") => Promise<void>;
+  openAccountPortal: (section?: "subscriptions" | "plans") => Promise<void>;
   announcements?: () => Promise<unknown>;
   logout: () => Promise<AccountStatusResponse>;
   prewarmSecurity: (modelId: string, refresh?: boolean) => Promise<VerifySecurityResponse>;

@@ -511,6 +511,9 @@ fn pool_error(error: &anyhow::Error, detail: &'static str) -> SecureClientError 
             axiom_pool_client::FreeTierLimitKind::ConcurrentVideo => {
                 crate::error::SecureErrorCode::FreeConcurrentVideoLimit
             }
+            axiom_pool_client::FreeTierLimitKind::MediaTier => {
+                crate::error::SecureErrorCode::FreeMediaTierRequired
+            }
         };
         SecureClientError::free_tier_limit(code)
     } else if let Some(capacity) = error.downcast_ref::<axiom_pool_client::TrialCapacity>() {

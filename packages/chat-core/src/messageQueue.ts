@@ -10,6 +10,7 @@ export interface QueuedMessage {
   attachments?: PromptAttachment[];
   payloadId?: string;
   webEnabled: boolean;
+  excludePreviousAttachments?: boolean;
   agentRevision: number;
   mcpRevision?: number;
   status: "queued" | "sending" | "stopping";
@@ -19,6 +20,7 @@ export interface QueuedMessage {
 export interface QueueApi {
   getState(): Promise<ClientState>;
   promptWithWebConsent(thread: string, text: string, id: string, web: boolean, agentRevision: number, mcpRevision?: number): Promise<PromptResult>;
+  promptExcludingPreviousAttachments?(thread: string, text: string, id: string, web: boolean, agentRevision: number, attachments: PromptAttachment[], mcpRevision?: number): Promise<PromptResult>;
   promptWithAttachments?(thread: string, text: string, id: string, web: boolean, agentRevision: number, attachments: PromptAttachment[], mcpRevision?: number): Promise<PromptResult>;
   cancel(threadId: string): Promise<void>;
   /** Hosts with asynchronous encrypted storage commit the outbox before network dispatch. */
@@ -126,12 +128,14 @@ export class MessageQueue {
           const restore = (value: QueuedMessage) => {
             if (!value || typeof value !== "object" || typeof value.id !== "string" || !value.id || value.id.length > 128
               || typeof value.threadId !== "string" || !value.threadId || value.threadId.length > 128
+              || (value.excludePreviousAttachments !== undefined && typeof value.excludePreviousAttachments !== "boolean")
               || typeof value.webEnabled !== "boolean" || this.items.some((item) => item.id === value.id)
               || !Number.isSafeInteger(value.agentRevision ?? 0) || (value.agentRevision ?? 0) < 0
               || (value.mcpRevision !== undefined && (!Number.isSafeInteger(value.mcpRevision) || value.mcpRevision < 0))) throw new Error("invalid queue");
             validatePrompt(value.text, value.attachments ?? [], true);
             if (!this.queueStore && this.items.reduce((sum, item) => sum + promptBytes(item.text, item.attachments ?? []), promptBytes(value.text, value.attachments ?? [])) > MAX_QUEUE_BYTES) throw new Error("invalid queue size");
             this.items.push({ id: value.id, threadId: value.threadId, text: value.text, attachments: value.attachments,
+              ...(value.excludePreviousAttachments ? { excludePreviousAttachments: true } : {}),
               payloadId: value.payloadId, webEnabled: value.webEnabled, agentRevision: value.agentRevision ?? 0, mcpRevision: value.mcpRevision,
               preparing: value.preparing === true, status: "queued", error: `${value.error ? value.error + " " : ""}Restored after reconnect. Review and send when ready.` });
             this.paused.add(value.threadId);
@@ -184,7 +188,7 @@ export class MessageQueue {
     this.ready(id, threadId);
     return id;
   }
-  async reserveDurable(threadId: string | null, text: string, webEnabled: boolean, attachments: PromptAttachment[] = []): Promise<string> {
+  async reserveDurable(threadId: string | null, text: string, webEnabled: boolean, attachments: PromptAttachment[] = [], excludePreviousAttachments = false): Promise<string> {
     const generation = this.generation;
     await this.restoring;
     if (generation !== this.generation || !this.account) throw new Error("The account or connection changed. Your draft was kept.");
@@ -195,7 +199,7 @@ export class MessageQueue {
     let reserved = false;
     try {
       if (generation !== this.generation) throw new Error("The account or connection changed. Your draft was kept.");
-      this.reserve(threadId, text, webEnabled, attachments, id);
+      this.reserve(threadId, text, webEnabled, attachments, id, excludePreviousAttachments);
       reserved = true;
       await this.flush();
       if (generation !== this.generation) throw new Error("The account or connection changed. Your draft was kept.");
@@ -218,7 +222,7 @@ export class MessageQueue {
       void committed.then(() => this.payloads.remove(account, item.payloadId!)).catch(() => undefined);
     }
   }
-  reserve(threadId: string | null, text: string, webEnabled: boolean, attachments: PromptAttachment[] = [], payloadId?: string): string {
+  reserve(threadId: string | null, text: string, webEnabled: boolean, attachments: PromptAttachment[] = [], payloadId?: string, excludePreviousAttachments = false): string {
     if (!this.account || !this.api || !this.state?.connected) throw new Error("Connect to Axiom before sending.");
     if (this.items.length >= MAX_MESSAGES) throw new Error("The message queue is full. Send or remove a queued message first.");
     if (this.loading || this.restoreFailed) throw new Error("Wait for your saved messages to load, or reconnect to retry.");
@@ -226,6 +230,7 @@ export class MessageQueue {
     if (this.items.reduce((sum, item) => sum + promptBytes(item.text, item.attachments ?? []), promptBytes(text, attachments)) > MAX_QUEUE_BYTES) throw new Error("The local queue is full (64 MiB). Send or remove a queued message first.");
     const id = payloadId ?? crypto.randomUUID();
     const item: QueuedMessage = { id, threadId: threadId ?? `pending:${id}`, text, attachments, payloadId, webEnabled,
+      ...(excludePreviousAttachments ? { excludePreviousAttachments: true } : {}),
       mcpRevision: this.state.mcp?.revision,
       agentRevision: threadId ? this.state.sessions[threadId]?.desktopAgent?.revision ?? 0 : 0,
       preparing: true, status: "sending" };
@@ -423,7 +428,10 @@ export class MessageQueue {
         if (generation !== this.generation) return;
       }
       if (item.attachments?.length && !api.promptWithAttachments) throw new Error("Restart Axiom to enable attachments.");
-      const result = item.attachments?.length
+      if (item.excludePreviousAttachments && !api.promptExcludingPreviousAttachments) throw new Error("Restart Axiom to skip earlier files. Nothing was sent.");
+      const result = item.excludePreviousAttachments
+        ? await api.promptExcludingPreviousAttachments!(item.threadId, item.text, item.id, item.webEnabled, item.agentRevision, item.attachments ?? [], item.mcpRevision)
+        : item.attachments?.length
         ? await api.promptWithAttachments!(item.threadId, item.text, item.id, item.webEnabled, item.agentRevision, item.attachments, item.mcpRevision)
         : await api.promptWithWebConsent(item.threadId, item.text, item.id, item.webEnabled, item.agentRevision, item.mcpRevision);
       if (generation !== this.generation) return;

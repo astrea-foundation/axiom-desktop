@@ -3,6 +3,7 @@ use super::*;
 fn isolated_plan(root: &Path) -> ResetPlan {
     let paths = AxiomPaths::from_roots(root.join("config/axiom"), root.join("data/axiom"));
     ResetPlan {
+        marked: HashMap::new(),
         directories: BTreeSet::from([
             paths.config_root().to_owned(),
             paths.data_root().to_owned(),
@@ -326,9 +327,97 @@ fn named_development_reset_targets_only_the_selected_profile() {
 }
 
 #[test]
+fn production_reset_never_matches_named_or_default_staging_logins() {
+    let system = ResetPlan::discover(Profile::System, None, None).unwrap();
+    let (production, _) = credential_scopes(&system).unwrap();
+    assert_eq!(production.len(), 2);
+    for name in [None, Some("independent")] {
+        let staging = ResetPlan::discover(Profile::Staging, name, None).unwrap();
+        let (logins, _) = credential_scopes(&staging).unwrap();
+        assert_eq!(logins.len(), 2);
+        assert!(logins.is_disjoint(&production));
+        for host in [
+            "https://api-staging.axiom.stream",
+            "https://api-staging.ai.astrea.systems",
+        ] {
+            let api = url::Url::parse(host).unwrap();
+            let (account, _) =
+                auth::DeploymentScope::Staging.credential(&api, &staging.paths.identity_path());
+            assert!(logins.contains(&account));
+            assert!(!production.contains(&account));
+        }
+    }
+}
+
+#[test]
 fn invalid_profile_names_fail_before_any_mutation() {
     for name in ["", "../Axiom", "UPPER", "with spaces", "-leading", "a/b"] {
         assert!(ResetPlan::discover(Profile::Local, Some(name), None).is_err());
     }
     assert!(ResetPlan::discover(Profile::System, Some("other"), None).is_err());
+}
+
+#[test]
+fn system_profile_accepts_pinned_desktop_user_data_only() {
+    let base = BaseDirs::new().unwrap();
+    for folder in ["Axiom", "axiom-desktop"] {
+        let user_data = base.config_dir().join(folder);
+        let plan = ResetPlan::discover(Profile::System, None, Some(&user_data)).unwrap();
+        assert!(plan.directories.contains(&user_data));
+        assert!(plan.directories.contains(&base.cache_dir().join(folder)));
+        for non_system in [Profile::Staging, Profile::Local] {
+            assert!(
+                ResetPlan::discover(non_system, None, Some(&user_data)).is_err(),
+                "{folder} must not be accepted as a non-system profile directory"
+            );
+        }
+    }
+}
+
+#[test]
+fn reset_preserves_unrelated_astrea_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Astrea");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("sentinel"), "unrelated").unwrap();
+    let mut plan = isolated_plan(temp.path());
+    include_marked_desktop(&mut plan.marked, root.clone()).unwrap();
+    assert!(plan.marked.is_empty());
+    plan.erase(|| Ok(())).unwrap();
+    assert_eq!(fs::read(root.join("sentinel")).unwrap(), b"unrelated");
+    fs::write(root.join(".stream.axiom.desktop"), "stream.axiom.desktop").unwrap();
+    include_marked_desktop(&mut plan.marked, root.clone()).unwrap();
+    assert!(plan.marked.contains_key(&root));
+    plan.erase(|| Ok(())).unwrap();
+    assert!(!root.exists());
+}
+
+#[test]
+fn reset_rechecks_marker_and_directory_identity_after_credential_erasure() {
+    for replacement in ["unmarked", "copied marker", "marker removed"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut plan = isolated_plan(temp.path());
+        let root = temp.path().join("Astrea");
+        let marker = root.join(".stream.axiom.desktop");
+        fs::create_dir(&root).unwrap();
+        fs::write(&marker, "stream.axiom.desktop").unwrap();
+        include_marked_desktop(&mut plan.marked, root.clone()).unwrap();
+        let error = plan
+            .erase(|| {
+                if replacement == "marker removed" {
+                    fs::remove_file(&marker)?;
+                } else {
+                    fs::rename(&root, temp.path().join("original"))?;
+                    fs::create_dir(&root)?;
+                    if replacement == "copied marker" {
+                        fs::write(&marker, "stream.axiom.desktop")?;
+                    }
+                }
+                fs::write(root.join("sentinel"), "preserve")?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("ownership changed"));
+        assert_eq!(fs::read(root.join("sentinel")).unwrap(), b"preserve");
+    }
 }

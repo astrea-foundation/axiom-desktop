@@ -10,7 +10,7 @@ case "$payload" in
       if [ -L "$link" ] && [ "$(readlink "$link")" = "$payload/bin/$name" ]; then rm -- "$link"; fi
     done
     # The legacy runtime directory remains after upgrades from releases through 0.1.20.
-    rm -rf -- "$payload/bin" "$payload/licenses" "$payload/chutes"
+    rm -rf -- "$payload/bin" "$payload/licenses" "$payload/chutes" "$payload/direct"
     rm -f -- "$payload/axiom-install.json" "$payload/uninstall.sh"
     rmdir -- "$payload"
     /usr/sbin/pkgutil --forget stream.axiom.cli
@@ -21,12 +21,18 @@ case "$payload" in
     bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
     for name in axiomcli axiom-proxy; do
       link="$bin_dir/$name"
-      if [ -L "$link" ] && [ "$(readlink "$link")" = "$prefix/bin/$name" ]; then rm -- "$link"; fi
+      if [ -L "$link" ]; then
+        target=$(readlink "$link")
+        # A launcher may spell a symlinked home differently from pwd -P.
+        if [ "${target##*/}" = "$name" ] && [ "${target%/*}" -ef "$prefix/bin" ]; then
+          rm -- "$link"
+        fi
+      fi
     done
     for version in "$prefix"/versions/*; do
-      [ -d "$version" ] && [ -f "$version/axiom-install.json" ] || continue
+      [ ! -L "$version" ] && [ -d "$version" ] && [ -f "$version/axiom-install.json" ] || continue
       # Versions through 0.1.20 also installed the retired provider runtime.
-      rm -rf -- "$version/bin" "$version/licenses" "$version/chutes"
+      rm -rf -- "$version/bin" "$version/licenses" "$version/chutes" "$version/direct"
       rm -f -- "$version/axiom-install.json" "$version/uninstall.sh"
       rmdir -- "$version"
     done

@@ -14,7 +14,7 @@ import { AgentSidecar, resolveSidecar } from "./agent-sidecar";
 import { ProxySupervisor } from "./proxy-supervisor";
 import { desktopMcpRequest } from "./desktop-mcp-settings";
 import { agentRevision, desktopAgentRequest } from "./desktop-agent-settings";
-import { requirePaymentAccount, resolveServiceOrigins, STAGING_API_ORIGIN } from "./service-origins";
+import { requirePaymentAccount, resolveServiceOrigins, sidecarOrigins, STAGING_API_ORIGIN } from "./service-origins";
 import { platformWindowChrome } from "./window-chrome";
 import { InterfaceSizeController } from "./interface-size";
 import { installMacCli } from "./install-cli";
@@ -25,7 +25,7 @@ import { updateIdentity } from "./update-identity";
 import { nativeUpdates } from "./native-updates";
 import { claimFirstLaunchUpdate } from "./first-launch-update";
 import { claimAstreaBanner } from "./astrea-banner";
-import { localProfile } from "./local-profile";
+import { localProfile, shouldPinSystemUserData } from "./local-profile";
 import { installPageContextMenu } from "./page-context-menu";
 import { FactoryResetController, checkFactoryResetSupport, factoryResetError, factoryResetRelaunch } from "./factory-reset";
 
@@ -45,7 +45,8 @@ const proxy = new ProxySupervisor(async (port, accountId, token) => {
   return spawn(command, ["desktop-proxy", "--account-id", accountId, "--bind", `127.0.0.1:${port}`, "--axiom-base-url", origins.api], {
     cwd: app.getPath("home"), windowsHide: true, stdio: "pipe",
     env: createChildEnvironment(process.env, {
-      AXIOM_AUTH_URL: origins.auth, AXIOM_BASE_URL: origins.api, AXIOM_PROXY_TOKEN: token,
+      ...sidecarOrigins(origins, !app.isPackaged && process.env.AXIOM_BASE_URL !== undefined),
+      AXIOM_PROXY_TOKEN: token,
       ...LOCAL_PROFILE.sidecarEnv,
     }, ["AXIOM_API_KEY"], DESKTOP_SIDECAR_INHERITED_ENV),
   });
@@ -110,6 +111,17 @@ if (IS_STAGING_PROFILE) {
 }
 if (LOCAL_PROFILE.userDataName) {
   app.setPath("userData", join(app.getPath("appData"), LOCAL_PROFILE.userDataName));
+}
+if (!IS_STAGING_PROFILE && !LOCAL_PROFILE.userDataName) {
+  if (shouldPinSystemUserData({
+    appData: app.getPath("appData"),
+    userData: app.getPath("userData"),
+    appName: app.getName(),
+    hasUserDataDirSwitch: app.commandLine.hasSwitch("user-data-dir"),
+    platform: process.platform,
+  })) {
+    app.setPath("userData", join(app.getPath("appData"), "Axiom"));
+  }
 }
 // Electron 37 derives X11 WM_CLASS from this name, not --class. Keep it stable
 // across profiles; staging already has isolated userData above.
@@ -319,6 +331,16 @@ function installAgentIpc(): void {
     const request = value as Record<string, unknown>;
     if (request.kind !== "image" && request.kind !== "video") throw new Error("Invalid composer media kind");
     const references = parseComposerReferences(request.references);
+    const imageQuality = request.imageQuality === undefined ? undefined
+      : request.imageQuality === "fast" || request.imageQuality === "quality" || request.imageQuality === "ultra"
+        ? request.imageQuality
+        : (() => { throw new Error("Invalid image quality"); })();
+    const videoDurationSeconds = request.videoDurationSeconds === undefined ? undefined
+      : typeof request.videoDurationSeconds === "number"
+        && Number.isInteger(request.videoDurationSeconds)
+        && [3, 5, 8, 10].includes(request.videoDurationSeconds)
+        ? request.videoDurationSeconds
+        : (() => { throw new Error("Invalid video duration"); })();
     return sidecar.generateComposerMedia(event.sender, {
       requestId: boundedString(request.requestId, "request ID", 128),
       kind: request.kind,
@@ -326,6 +348,8 @@ function installAgentIpc(): void {
       aspectRatio: boundedString(request.aspectRatio, "aspect ratio", 16),
       references,
       ...(request.modelId !== undefined ? { modelId: boundedString(request.modelId, "model ID", 256) } : {}),
+      ...(imageQuality !== undefined ? { imageQuality } : {}),
+      ...(videoDurationSeconds !== undefined ? { videoDurationSeconds } : {}),
     });
   });
   agentHandle("agent:composer-cancel", (_event, requestId: unknown) =>
@@ -575,7 +599,7 @@ function installAgentIpc(): void {
     sidecar.nativeLoginCancel(boundedString(loginId, "login ID", 128)),
   );
   agentHandle("agent:account-open", (_event, section: unknown) =>
-    sidecar.openAccountPortal(section === "subscriptions" ? section : undefined),
+    sidecar.openAccountPortal(section === "subscriptions" || section === "plans" ? section : undefined),
   );
   agentHandle("agent:announcements", () => sidecar.fetchAnnouncements());
   agentHandle("agent:logout", () => localLifecycle.account(async () => { await proxy.stop(); return sidecar.logout(); }));

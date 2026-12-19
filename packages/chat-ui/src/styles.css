@@ -1871,6 +1871,31 @@ input {
 .cm-field-button[aria-expanded="true"] .cm-field-button-chevron { transform: rotate(90deg); }
 .cm-ratio-glyph-box { display: inline-grid; flex-shrink: 0; place-items: center; }
 .cm-ratio-glyph { display: block; border: 1.6px solid currentColor; border-radius: 3px; }
+.cm-segmented-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px 14px; }
+.cm-segmented { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.cm-segment {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 32px; padding: 0 10px;
+  border: 0; border-radius: 9px; background: var(--wash-chip); color: var(--color-text-secondary);
+  font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums;
+  transition: background-color 150ms, color 150ms, box-shadow 150ms;
+}
+.cm-segment:hover:not([aria-pressed="true"]) { background: var(--wash-chip-hover); color: var(--color-text-primary); }
+.cm-segment[aria-pressed="true"] {
+  background: var(--color-brand); color: var(--color-on-brand); font-weight: 600;
+}
+:root[data-theme="dark"] .cm-segment[aria-pressed="true"] {
+  background: var(--color-cherry); color: var(--color-on-accent);
+}
+.cm-segment[data-locked="true"] {
+  opacity: 0.72; color: var(--color-text-muted, var(--color-text-secondary));
+}
+.cm-segment[data-locked="true"]:hover {
+  opacity: 0.92; background: var(--wash-chip-hover); color: var(--color-text-primary);
+}
+.cm-segment-lock { flex: none; opacity: 0.8; }
+.cm-segmented-hint {
+  margin: 0; font-size: 11.5px; line-height: 1.35; color: var(--color-text-secondary);
+}
 
 .cm-generate {
   display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 48px;
@@ -1915,6 +1940,9 @@ input {
 }
 .cm-tile-media { position: relative; width: 100%; overflow: hidden; background: var(--wash-chip); }
 .cm-tile-media img, .cm-tile-media video { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Author-level object-fit: cover overrides the UA :fullscreen rule; preserve full frame with letterboxing in fullscreen. */
+.cm-tile-media video:fullscreen { object-fit: contain; background: #000; }
+.cm-tile-media video:-webkit-full-screen { object-fit: contain; background: #000; }
 .cm-tile-play { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; background: linear-gradient(to top, rgba(0, 0, 0, 0.28), transparent 45%); }
 .cm-tile-play-icon {
   display: grid; place-items: center; width: 46px; height: 46px; padding-left: 3px; border-radius: 999px;

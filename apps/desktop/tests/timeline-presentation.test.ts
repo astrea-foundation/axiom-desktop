@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ClientTimelineItem } from "@axiom/axiom-acp-client";
-import { messageRevisionSources, presentTimeline } from "../src/renderer/src/components/timelinePresentation";
+import {
+  FEEDBACK_ERROR_CODES,
+  feedbackErrorCode,
+  messageRevisionSources,
+  presentTimeline,
+  requestUsageFeedbackCode,
+  resolveTimelineErrorCode,
+  summaryFeedbackCode,
+} from "../src/renderer/src/components/timelinePresentation";
 
 function item(
   kind: ClientTimelineItem["kind"],
@@ -155,4 +163,81 @@ test("permission cards own pending decisions; redundant approval notices stay ou
     { ...item("error", "denied-permission", "", "You denied this action", "failed"), raw: { kind: "notice", metadata: { code: "permission", allowed: false } } },
   ];
   assert.deepEqual(presentTimeline(timeline).map((row) => row.key), ["denied-permission"]);
+});
+
+test("feedback error code resolution preserves allowlisted codes and rejects arbitrary metadata", () => {
+  assert.equal(summaryFeedbackCode({ metadata: { code: "summary_output_limit" } }), "summary_output_limit");
+  assert.equal(summaryFeedbackCode({ metadata: { code: "gateway_rate_limited" } }), undefined);
+  assert.equal(feedbackErrorCode({ metadata: { code: "gateway_rate_limited", file: "secret.png" } }), "gateway_rate_limited");
+  assert.equal(feedbackErrorCode({ metadata: { code: "vault_sync_conflict" } }), "vault_sync_conflict");
+  assert.equal(feedbackErrorCode({ metadata: { code: "secret.png" } }), undefined);
+  assert.equal(feedbackErrorCode({ metadata: { code: "provider_status" } }), undefined);
+  assert.equal(requestUsageFeedbackCode("RATE_LIMITED"), "gateway_rate_limited");
+  assert.equal(requestUsageFeedbackCode("PROVIDER_REQUEST_FAILED"), "provider_request_failed");
+  assert.equal(requestUsageFeedbackCode("secret_user_prompt"), undefined);
+  assert.equal(requestUsageFeedbackCode("toString"), undefined);
+  for (const code of FEEDBACK_ERROR_CODES) {
+    assert.match(code, /^[a-z0-9_]{1,80}$/);
+  }
+});
+
+test("resolveTimelineErrorCode prefers metadata, then failed turn usage, then reply/banner classification, then activity_error", () => {
+  const errItem: ClientTimelineItem = {
+    ...item("error", "err-1", "turn-1", "Something broke", "failed"),
+    raw: { metadata: { code: "vault_sync_conflict", detail: "private-thread" } },
+  };
+  assert.equal(
+    resolveTimelineErrorCode(errItem, [{ turnId: "turn-1", state: "failed", errorCode: "RATE_LIMITED" }]),
+    "vault_sync_conflict",
+  );
+
+  // Provider status error banner on Desktop
+  const providerErr: ClientTimelineItem = {
+    ...item("error", "err-provider", "", "Connection failed", "failed"),
+    raw: { kind: "notice", metadata: { code: "provider_status", connected: false } },
+  };
+  assert.equal(resolveTimelineErrorCode(providerErr), "provider_status_failed");
+
+  // Desktop/Web failed turn usage correlation when item.raw carries no allowlisted code
+  const usageErr: ClientTimelineItem = {
+    ...item("error", "err-usage", "turn-2", "Temporary failure", "failed"),
+    raw: { kind: "notice", metadata: { code: "error" } },
+  };
+  assert.equal(
+    resolveTimelineErrorCode(usageErr, [
+      { turnId: "turn-1", state: "failed", errorCode: "INVALID_RESPONSE" },
+      { turnId: "turn-2", state: "completed", errorCode: null },
+      { turnId: "turn-2", state: "failed", errorCode: "CONTEXT_LENGTH_EXCEEDED" },
+    ]),
+    "gateway_context_length_exceeded",
+  );
+
+  // Known reply failure fallback
+  assert.equal(
+    resolveTimelineErrorCode(item("error", "err-reply", "turn-3", "Tinfoil response timed out", "failed"), [], { interrupted: true }),
+    "reply_interrupted",
+  );
+  assert.equal(
+    resolveTimelineErrorCode(item("error", "err-reply-2", "turn-3", "Tinfoil encrypted exchange failed", "failed"), [], { interrupted: false }),
+    "reply_failed",
+  );
+
+  // Legacy persisted banner fallback without leaking raw text
+  assert.equal(
+    resolveTimelineErrorCode(item("error", "err-sync", "turn-4", "Your chats changed on another device", "failed")),
+    "vault_sync_conflict",
+  );
+  assert.equal(
+    resolveTimelineErrorCode(item("error", "err-vid", "turn-5", "At most one video can be generated per message", "failed")),
+    "tool_video_limit",
+  );
+
+  // Unclassified errors still safely fall back to activity_error
+  assert.equal(
+    resolveTimelineErrorCode({
+      ...item("error", "err-unknown", "turn-6", "Unhandled private error mentioning /Users/alice/secret.txt", "failed"),
+      raw: { metadata: { code: "/Users/alice/secret.txt" } },
+    }),
+    "activity_error",
+  );
 });

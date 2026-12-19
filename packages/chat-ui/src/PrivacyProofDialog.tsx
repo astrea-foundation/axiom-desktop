@@ -176,7 +176,7 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
             <p className="mt-0.5 flex flex-wrap gap-x-3 text-[12px] text-[var(--color-text-secondary)] [overflow-wrap:anywhere]"><span>{model?.shortLabel ?? modelId}</span>{providerLabel ? <span>{providerLabel}</span> : null}</p>
           </div>
         </div>
-        <p id={`${id}-description`} className="mb-2 mt-4 text-[13px] leading-[21px] text-[var(--color-text-secondary)]">{gateway && state === "verified" ? t("privacy.gatewayVerifiedBody") : t(explanationKeys[state])}</p>
+        <p id={`${id}-description`} className="mb-2 mt-4 text-[13px] leading-[21px] text-[var(--color-text-secondary)]">{evidence?.attestationProtocol.startsWith("chutes-") && state === "verified" ? t("privacy.chutesScope") : gateway && state === "verified" ? t("privacy.gatewayVerifiedBody") : t(explanationKeys[state])}</p>
         {evidence ? <p className="mb-4 text-[11.5px] text-[var(--color-text-tertiary)]">
           {t(verified || state === "degraded" ? "privacy.reportCheckedLocal" : "privacy.reportCheckedPrev")}{" "}
           <time dateTime={new Date(evidence.verifiedAtUnixSeconds * 1000).toISOString()} title={new Date(evidence.verifiedAtUnixSeconds * 1000).toLocaleString(dateLocale)}>{verificationAge(evidence.verifiedAtUnixSeconds, now, t)}</time>

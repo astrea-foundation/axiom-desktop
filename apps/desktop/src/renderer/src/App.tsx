@@ -38,7 +38,7 @@ import { FirstLaunchUpdate } from "./components/FirstLaunchUpdate";
 import { desktopMessages } from "./lib/desktopMessages";
 import { setThemePreference, useTheme } from "./lib/theme";
 import { isMac, MAC_TRAFFIC_LIGHT_INSET_CLASS, useFullScreen } from "./lib/window-chrome";
-import { announcementKey, formatDollars, nudgeKey, parseAnnouncements, readDismissed, trialMilestone, visibleAnnouncement, writeDismissed } from "./notices";
+import { announcementKey, formatDollars, isFreeTierBilling, nudgeKey, parseAnnouncements, readDismissed, trialMilestone, visibleAnnouncement, writeDismissed } from "./notices";
 import { useDesktopUpdates } from "./useDesktopUpdates";
 import { useChatFileDrop } from "./useChatFileDrop";
 import { useComposerMode } from "./useComposerMode";
@@ -709,7 +709,7 @@ export function App() {
                   onLoadHistoryMedia={composer.onLoadHistoryMedia}
                   onCancelPendingItem={composer.onCancelPendingItem}
                   hostManagesPending
-                  visible={composerMode}
+                  visible={composerMode && !accountScreenOpen}
                   onRewritePrompt={composer.onRewritePrompt}
                   onGenerate={composer.onGenerate ? async (request, options) => {
                     const result = await composer.onGenerate!(request, options);
@@ -718,9 +718,18 @@ export function App() {
                   } : undefined}
                   limitNotice={composerMode ? limitNotice : undefined}
                   onLimitHit={setMediaLimit}
+                  freeTier={isFreeTierBilling(
+                    agentState.billing,
+                    creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null,
+                  )}
                   supportedKinds={composer.supportedKinds}
                   aspectRatios={composer.aspectRatios}
                   priceLabels={composer.priceLabels}
+                  imageQualityModes={composer.imageQualityModes}
+                  imageUltraEnabled={composer.imageUltraEnabled}
+                  imageMicrousdPerMegapixelStep={composer.imageMicrousdPerMegapixelStep}
+                  videoDurationsSeconds={composer.videoDurationsSeconds}
+                  videoPriceMicrousdPerSecond={composer.videoPriceMicrousdPerSecond}
                   onKindChange={setComposerKind}
                 />
               </div>

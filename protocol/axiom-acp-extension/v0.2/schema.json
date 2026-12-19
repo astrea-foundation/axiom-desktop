@@ -5959,6 +5959,20 @@
           "format": "uint64",
           "minimum": 0
         },
+        "imageQualityModes": {
+          "type": "boolean"
+        },
+        "imageUltraEnabled": {
+          "type": "boolean"
+        },
+        "imageMicrousdPerMegapixelStep": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "videoGeneration": {
           "type": "boolean"
         },
@@ -5977,7 +5991,23 @@
           "format": "uint32",
           "minimum": 0
         },
+        "videoDurationsSeconds": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
         "videoPriceMicrousd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "videoPriceMicrousdPerSecond": {
           "type": [
             "integer",
             "null"
@@ -6338,6 +6368,24 @@
             "string",
             "null"
           ]
+        },
+        "imageQuality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComposerImageQuality"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "videoDurationSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "additionalProperties": false,
@@ -6346,6 +6394,14 @@
         "kind",
         "prompt",
         "aspectRatio"
+      ]
+    },
+    "ComposerImageQuality": {
+      "type": "string",
+      "enum": [
+        "fast",
+        "quality",
+        "ultra"
       ]
     },
     "ComposerGenerateResponse": {

@@ -19,13 +19,39 @@ export interface AgentControlOptions {
   onChooseDirectory(current?: string): Promise<string | null>;
 }
 
+export function countEnabledMcpServers(
+  servers: DesktopMcpServer[] | undefined,
+  selectedTools: string[] | undefined,
+): number {
+  if (!selectedTools?.length) return 0;
+  const selected = new Set(selectedTools);
+  const enabledServers = new Set<string>();
+  const coveredTools = new Set<string>();
+  for (const server of servers ?? []) {
+    let hasAny = false;
+    for (const tool of server.tools) {
+      if (selected.has(tool.name)) {
+        hasAny = true;
+        coveredTools.add(tool.name);
+      }
+    }
+    if (hasAny) enabledServers.add(server.name);
+  }
+  for (const toolName of selected) {
+    if (coveredTools.has(toolName)) continue;
+    const match = /^mcp__([^_](?:.*?))__/.exec(toolName);
+    enabledServers.add(match ? `unknown:${match[1]}` : `unknown:${toolName}`);
+  }
+  return enabledServers.size;
+}
+
 export function AgentModeControl({ options, open, onOpenChange }: {
   options: AgentControlOptions; open: boolean; onOpenChange(open: boolean): void;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const count = options.selection.mcpTools?.length ?? 0;
+  const count = countEnabledMcpServers(options.mcpServers, options.selection.mcpTools);
   const remote = options.mcpServers?.some(server => server.remote && server.tools.some(tool => options.selection.mcpTools?.includes(tool.name)));
-  const description = `${count} MCP ${count === 1 ? "tool" : "tools"} selected${remote ? ", including remote tools" : ""}`;
+  const description = `${count} MCP ${count === 1 ? "connection" : "connections"} enabled${remote ? ", including remote services" : ""}`;
   return <>
     <button ref={trigger} type="button" data-agent-toggle aria-label="Agent" aria-description={description} title={description} aria-haspopup="dialog" aria-expanded={open} aria-pressed={options.selection.enabled}
       onClick={() => onOpenChange(true)}

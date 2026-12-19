@@ -386,3 +386,41 @@ test("completed final reply never flashes Generating while the turn is finalizin
   nextTurnStarting.running = true;
   assert.equal(renderToStaticMarkup(createElement(TimelineView, { session: nextTurnStarting })).match(/Generating/g)?.length, 1);
 });
+
+test("TimelineView Report error button carries allowlisted structured error codes instead of activity_error", () => {
+  const s = session([
+    user,
+    {
+      id: "err-meta", turnId: "turn-1", kind: "error", status: "failed",
+      text: "Gateway request failed during upstream_exchange (RATE_LIMITED)",
+      raw: { metadata: { code: "gateway_rate_limited" } },
+    },
+    {
+      id: "err-usage", turnId: "turn-2", kind: "error", status: "failed",
+      text: "Unexpected provider error",
+      raw: { kind: "notice", metadata: { code: "error" } },
+    },
+    {
+      id: "err-tinfoil", turnId: "turn-3", kind: "error", status: "failed",
+      text: "Tinfoil response timed out",
+    },
+    {
+      id: "err-fallback", turnId: "turn-4", kind: "error", status: "failed",
+      text: "Unclassified local failure",
+      raw: { metadata: { code: "private_filename.png" } },
+    },
+  ]);
+  s.running = false;
+  s.requestUsage = [
+    { requestId: "req-2", modelId: "m1", turnId: "turn-2", state: "failed", errorCode: "INVALID_RESPONSE" },
+  ];
+  const html = renderToStaticMarkup(createElement(TimelineView, {
+    session: s,
+    onReportProblem: () => {},
+  }));
+  assert.match(html, /data-error-code="gateway_rate_limited"/);
+  assert.match(html, /data-error-code="gateway_invalid_response"/);
+  assert.match(html, /data-error-code="reply_interrupted"/);
+  assert.match(html, /data-error-code="activity_error"/);
+  assert.doesNotMatch(html, /private_filename\.png/);
+});

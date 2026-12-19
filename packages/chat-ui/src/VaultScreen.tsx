@@ -3,6 +3,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useChatLocale } from './ChatLocale';
 import { Check, Circle, Copy, Download, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
 
+export function vaultRecoveryCode(error: unknown) {
+  if (!error || typeof error !== 'object' || !('code' in error)) return null;
+  return error.code === 'session_expired' || error.code === 'unsynced_data' ? error.code : null;
+}
+
 type Mode = 'setup' | 'unlock' | 'recover' | 'change-password' | 'reset';
 export interface VaultScreenProps {
   initialMode: 'setup' | 'unlock' | 'change-password';
@@ -32,7 +37,12 @@ export function VaultScreen(props: VaultScreenProps) {
   const [password, setPassword] = useState(''), [confirmation, setConfirmation] = useState('');
   const [recovery, setRecovery] = useState(''), [code, setCode] = useState('');
   const [acknowledged, setAcknowledged] = useState(false), [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [busy, setBusy] = useState(false), [failure, setFailure] = useState<unknown>(null);
+  const recoveryCode = vaultRecoveryCode(failure);
+  const error = recoveryCode === 'session_expired' ? t('vault.sessionExpired')
+    : recoveryCode === 'unsynced_data' ? t('vault.unsyncedData')
+    : failure instanceof Error ? failure.message : failure ? t('vault.continueFailed') : '';
+  const setError = (message: string) => setFailure(message ? new Error(message) : null);
   const [remaining, setRemaining] = useState(5), [phrase, setPhrase] = useState('');
   const [backupSaved, setBackupSaved] = useState(false), [discardConfirmed, setDiscardConfirmed] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -75,7 +85,7 @@ export function VaultScreen(props: VaultScreenProps) {
     const scope = lifetime.current;
     if (clearError) setError(''); setBusy(true);
     try { await action(); }
-    catch (failure) { if (scope === lifetime.current) setError(failure instanceof Error ? failure.message : t('vault.continueFailed')); }
+    catch (failure) { if (scope === lifetime.current) setFailure(() => failure ?? new Error(t('vault.continueFailed'))); }
     finally { if (scope === lifetime.current) { operation.current = false; setBusy(false); } }
   };
   useEffect(() => {
@@ -116,7 +126,7 @@ export function VaultScreen(props: VaultScreenProps) {
     : mode === 'change-password' ? recovered ? t('vault.recoveredDescription') : t('vault.changeDescription') : '';
   const meetsLength = password.length >= 12;
   const passwordsMatch = password.length > 0 && password === confirmation;
-  const sessionExpired = /session expired/i.test(error);
+  const sessionExpired = recoveryCode === 'session_expired';
   const download = () => {
     const url = URL.createObjectURL(new Blob([code + '\n'], { type: 'text/plain;charset=utf-8' }));
     const link = document.createElement('a'); link.href = url; link.download = 'axiom-recovery-code.txt'; link.click();
@@ -190,7 +200,7 @@ export function VaultScreen(props: VaultScreenProps) {
         <button type="submit" disabled={busy || (mode === 'recover' ? !recovery.trim() : !password) || (newPassword && (password.length < 12 || password !== confirmation))} className={buttonClass + ' w-full'}>{busy ? mode === 'unlock' ? t('vault.unlocking') : mode === 'recover' ? t('vault.checkingCode') : t('vault.creatingCode') : mode === 'unlock' ? t('vault.unlock') : mode === 'recover' ? t('vault.recover') : t('vault.continue')}</button>
       </form>}
       {error && <p role="alert" className="mt-4 text-[12px] text-[var(--color-danger-strong)]">{error} {sessionExpired && props.onSignIn && <button type="button" disabled={busy} onClick={props.onSignIn} className="underline">{t('action.signIn')}</button>}</p>}
-      {error.includes('encrypted local copy was kept') && props.onDownloadUnsynced && props.onUseSynced && <div className="mt-4 space-y-3 text-[12px]">
+      {recoveryCode === 'unsynced_data' && props.onDownloadUnsynced && props.onUseSynced && <div className="mt-4 space-y-3 text-[12px]">
         <button type="button" disabled={busy} className={inputClass} onClick={() => void perform(async () => { await props.onDownloadUnsynced!(); setBackupSaved(true); }, false)}>{t('vault.downloadUnsynced')}</button>
         <label className="flex items-start gap-2"><input type="checkbox" checked={discardConfirmed} onChange={event => setDiscardConfirmed(event.target.checked)} />{t('vault.confirmDiscard')}</label>
         <button type="button" disabled={busy || !backupSaved || !discardConfirmed} className={inputClass} onClick={() => void perform(props.onUseSynced!, false)}>{t('vault.useSynced')}</button>

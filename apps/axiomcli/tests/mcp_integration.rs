@@ -134,6 +134,22 @@ impl ServerHandler for FixtureServer {
             )
             .unwrap();
         }
+        if self.mode == "image" {
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                20,
+                10,
+                image::Rgba([80, 140, 240, 255]),
+            ))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+            let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png);
+            return Ok(CallToolResult::success(vec![
+                ContentBlock::text("screenshot captured"),
+                ContentBlock::image(data, "image/png"),
+            ])
+            .into());
+        }
         let value = request
             .arguments
             .as_ref()
@@ -241,6 +257,7 @@ fn context(temp: &TempDir) -> ToolContext {
     ToolContext {
         model_id: "test-model".into(),
         images: axiomcli::image_tool::ImageCatalog::default(),
+        videos: axiomcli::video_tool::VideoCatalog::default(),
         progress: None,
         session_id: axiomcli::app::SessionId::new(),
         cwd: temp.path().to_path_buf(),
@@ -521,4 +538,34 @@ async fn reconnect_revalidates_sibling_schema_and_removal() {
         assert!(!marker.with_extension("dispatched").exists());
         a.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn stdio_mcp_image_result_populates_vision_images_without_dumping_base64() {
+    let temp = TempDir::new().expect("temp");
+    let tools = connect_tools(&[config("image", None, false)], 4096)
+        .await
+        .expect("connect");
+    let tool = &tools[0];
+    let result = tool
+        .execute(
+            &context(&temp),
+            json!({"value": "capture"}),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("execute mcp image tool");
+
+    assert!(result.success);
+    assert!(!result.truncated);
+    assert_eq!(result.images.len(), 1);
+    assert_eq!(result.images[0].mime_type, "image/webp");
+    let payload: Value = serde_json::from_str(&result.content).expect("valid json");
+    let blocks = payload["result"]["content"].as_array().expect("content");
+    assert_eq!(blocks[0]["text"], "screenshot captured");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["mimeType"], "image/png");
+    assert_eq!(blocks[1]["visualObservationIndex"], 1);
+    assert!(blocks[1].get("data").is_none());
+    tool.shutdown().await;
 }

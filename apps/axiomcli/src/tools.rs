@@ -33,6 +33,7 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     pub permission_profile: PermissionProfile,
     pub images: crate::image_tool::ImageCatalog,
+    pub videos: crate::video_tool::VideoCatalog,
     pub progress: Option<ToolProgress>,
 }
 
@@ -47,6 +48,8 @@ pub struct ToolResult {
     pub content: String,
     /// Visual observations for the next model step, separate from display text.
     pub images: Vec<axiom_inference::ImageContent>,
+    /// Optional description included inside the user-role visual observation message.
+    pub image_observation_note: Option<String>,
     pub success: bool,
     pub truncated: bool,
     pub changed_paths: Vec<PathBuf>,
@@ -62,6 +65,7 @@ impl std::fmt::Debug for ToolResult {
         f.debug_struct("ToolResult")
             .field("content", &self.content)
             .field("image_count", &self.images.len())
+            .field("image_observation_note", &self.image_observation_note)
             .field("success", &self.success)
             .field("truncated", &self.truncated)
             .field("changed_paths", &self.changed_paths)
@@ -80,6 +84,7 @@ impl ToolResult {
         Self {
             content: content.into(),
             images: Vec::new(),
+            image_observation_note: None,
             success: true,
             truncated: false,
             changed_paths: Vec::new(),
@@ -759,6 +764,7 @@ pub fn registry_with_search(
     registry.register(Arc::new(GlobFiles))?;
     registry.register(Arc::new(SearchText))?;
     registry.register(Arc::new(ReadFile))?;
+    registry.register(Arc::new(ReadImage))?;
     registry.register(Arc::new(InspectMetadata))?;
     registry.register(Arc::new(SelectContext {
         max_bytes: max_output_bytes,
@@ -1145,6 +1151,7 @@ impl Tool for InspectGit {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&inspection)?,
             success: true,
             truncated: inspection.truncated,
@@ -1210,6 +1217,7 @@ impl Tool for ViewSessionDiff {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&json!({
                 "paths": paths,
                 "diff": diff,
@@ -1348,6 +1356,7 @@ impl Tool for ReadFile {
         )?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&read)?,
             success: true,
             truncated: read.truncated,
@@ -1358,6 +1367,69 @@ impl Tool for ReadFile {
             events: Vec::new(),
             questions: None,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadImageArgs {
+    path: PathBuf,
+}
+
+struct ReadImage;
+
+#[async_trait]
+impl Tool for ReadImage {
+    fn name(&self) -> &'static str {
+        "read_image"
+    }
+    fn access(&self) -> ToolAccess {
+        ToolAccess::Read
+    }
+    fn description(&self) -> &'static str {
+        "Read a local PNG, JPEG, WebP, or GIF image file inside the workspace for visual inspection by a vision-capable model. Returns image metadata and supplies a bounded visual copy after the tool responses."
+    }
+    fn parameters(&self) -> Value {
+        schema(
+            json!({
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Path to a PNG, JPEG, WebP, or GIF image file inside the workspace."
+                }
+            }),
+            &["path"],
+        )
+    }
+    fn effects(&self, context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
+        let args: ReadImageArgs = parse(self.name(), arguments.clone())?;
+        Ok(vec![Effect::FileRead {
+            path: workspace(context)?.resolve_existing(args.path)?,
+        }])
+    }
+    async fn execute(
+        &self,
+        context: &ToolContext,
+        arguments: Value,
+        cancellation: CancellationToken,
+    ) -> Result<ToolResult> {
+        let args: ReadImageArgs = parse(self.name(), arguments)?;
+        let ws = workspace(context)?;
+        let path = args.path;
+        let (metadata, raw_image) = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+            result = tokio::task::spawn_blocking(move || ws.read_image(path)) => {
+                result.map_err(|_| AxiomError::Tool("Could not read the image file.".into()))??
+            }
+        };
+        let vision = context
+            .images
+            .prepare_vision(raw_image, cancellation)
+            .await?;
+        let mut result = ToolResult::success(serde_json::to_string_pretty(&metadata)?);
+        result.images.push(vision);
+        Ok(result)
     }
 }
 
@@ -1483,6 +1555,7 @@ impl Tool for ApplyPatch {
             .collect();
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&outcome)?,
             success: true,
             truncated: outcome.diff_truncated,
@@ -1555,6 +1628,7 @@ impl Tool for ReplaceText {
         };
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&result)?,
             success: true,
             truncated: false,
@@ -1729,6 +1803,7 @@ impl Tool for RunCommand {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&outcome)?,
             success: outcome.exit_code == Some(0),
             truncated: outcome.truncated,
@@ -1812,6 +1887,7 @@ impl Tool for RunShell {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&outcome)?,
             success: outcome.exit_code == Some(0),
             truncated: outcome.truncated,
@@ -1868,6 +1944,7 @@ impl Tool for StartBackground {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: json!({"task_id": id, "state": "running"}).to_string(),
             success: true,
             truncated: false,
@@ -1967,6 +2044,7 @@ impl Tool for BackgroundStatus {
         let snapshot = self.processes.snapshot(&args.task_id).await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&snapshot)?,
             success: true,
             truncated: snapshot.truncated,
@@ -2030,6 +2108,7 @@ impl Tool for WaitBackground {
         };
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&snapshot)?,
             success: snapshot
                 .outcome
@@ -2155,6 +2234,7 @@ impl Tool for FetchUrl {
             .await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: serde_json::to_string_pretty(&result)?,
             success: true,
             truncated: result.truncated,
@@ -2199,6 +2279,7 @@ impl Tool for StopBackground {
         self.processes.stop(&args.task_id).await?;
         Ok(ToolResult {
             images: Vec::new(),
+            image_observation_note: None,
             content: json!({"task_id": args.task_id, "state": "stopping"}).to_string(),
             success: true,
             truncated: false,
@@ -2624,6 +2705,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Confirm,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let mut registry = ToolRegistry::new();
@@ -2660,6 +2742,7 @@ mod tests {
             "inspect_git",
             "list_files",
             "read_file",
+            "read_image",
             "search_text",
             "update_progress",
         ] {
@@ -2682,6 +2765,139 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_image_reads_workspace_images_and_rejects_invalid_and_escaped_paths() {
+        let root = tempdir().expect("root");
+        let outside = tempdir().expect("outside");
+        let png_path = root.path().join("assets").join("chart.png");
+        let jpg_path = root.path().join("photo.jpg");
+        let txt_path = root.path().join("notes.txt");
+        let outside_png = outside.path().join("secret.png");
+        std::fs::create_dir_all(png_path.parent().unwrap()).expect("assets dir");
+
+        let img = image::RgbaImage::from_pixel(32, 16, image::Rgba([40, 120, 220, 255]));
+        img.save_with_format(&png_path, image::ImageFormat::Png)
+            .expect("save png");
+        image::DynamicImage::ImageRgba8(img.clone())
+            .to_rgb8()
+            .save_with_format(&jpg_path, image::ImageFormat::Jpeg)
+            .expect("save jpg");
+        img.save_with_format(&outside_png, image::ImageFormat::Png)
+            .expect("save outside png");
+        std::fs::write(&txt_path, "plain text").expect("write txt");
+
+        let registry = test_registry(4096).expect("registry");
+        let context = ToolContext {
+            model_id: "vision-model".into(),
+            session_id: SessionId::new(),
+            cwd: root.path().to_path_buf(),
+            permission_profile: PermissionProfile::Observe,
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+        };
+
+        let effects = registry
+            .effects("read_image", &context, &json!({"path": "assets/chart.png"}))
+            .expect("effects");
+        assert_eq!(
+            effects,
+            vec![Effect::FileRead {
+                path: png_path.canonicalize().expect("canonical png")
+            }]
+        );
+
+        let png_result = registry
+            .execute(
+                "read_image",
+                &context,
+                json!({"path": "assets/chart.png"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read png");
+        assert!(png_result.success);
+        assert_eq!(png_result.images.len(), 1);
+        assert_eq!(png_result.images[0].mime_type, "image/webp");
+        let parsed: Value = serde_json::from_str(&png_result.content).expect("json metadata");
+        assert_eq!(
+            PathBuf::from(parsed["path"].as_str().expect("path")),
+            PathBuf::from("assets").join("chart.png")
+        );
+        assert_eq!(parsed["mime_type"], "image/png");
+        assert_eq!(parsed["width"], 32);
+        assert_eq!(parsed["height"], 16);
+        assert!(parsed["sha256"].as_str().is_some_and(|s| s.len() == 64));
+
+        let jpg_result = registry
+            .execute(
+                "read_image",
+                &context,
+                json!({"path": "photo.jpg"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read jpg");
+        assert_eq!(jpg_result.images.len(), 1);
+        assert_eq!(jpg_result.images[0].mime_type, "image/webp");
+
+        let read_file_err = registry
+            .execute(
+                "read_file",
+                &context,
+                json!({"path": "assets/chart.png"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("read_file rejects binary image");
+        assert!(
+            read_file_err
+                .to_string()
+                .contains("binary file cannot be read as text")
+        );
+        assert!(read_file_err.to_string().contains("read_image"));
+
+        let unsupported = registry
+            .execute(
+                "read_image",
+                &context,
+                json!({"path": "notes.txt"}),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("text rejected");
+        assert!(unsupported.to_string().contains("unsupported image format"));
+
+        assert!(
+            registry
+                .execute(
+                    "read_image",
+                    &context,
+                    json!({"path": outside_png.to_string_lossy()}),
+                    CancellationToken::new(),
+                )
+                .await
+                .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            let link = root.path().join("escape.png");
+            std::os::unix::fs::symlink(&outside_png, &link).expect("symlink");
+            assert!(
+                registry
+                    .execute(
+                        "read_image",
+                        &context,
+                        json!({"path": "escape.png"}),
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn real_workspace_tools_read_and_edit() {
         let root = tempdir().expect("root");
         std::fs::write(root.path().join("hello.txt"), "hello\n").expect("fixture");
@@ -2691,6 +2907,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Confirm,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -2782,6 +2999,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::FullAccess,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -2878,6 +3096,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Observe,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -2951,6 +3170,7 @@ mod tests {
                 cwd: root.path().into(),
                 permission_profile: profile,
                 images: crate::image_tool::ImageCatalog::default(),
+                videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
             };
             for action in [RuleAction::Deny, RuleAction::Ask] {
@@ -3043,6 +3263,7 @@ mod tests {
                 cwd: root.path().into(),
                 permission_profile: profile,
                 images: crate::image_tool::ImageCatalog::default(),
+                videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
             };
             let approval = Arc::new(FileApproval::default());
@@ -3154,6 +3375,7 @@ mod tests {
                 cwd: root.path().into(),
                 permission_profile: PermissionProfile::FullAccess,
                 images: crate::image_tool::ImageCatalog::default(),
+                videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
             };
             let approval = Arc::new(FileApproval::default());
@@ -3293,6 +3515,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::Observe,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");
@@ -3351,6 +3574,7 @@ mod tests {
             cwd: root.path().to_path_buf(),
             permission_profile: PermissionProfile::FullAccess,
             images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
         let registry = test_registry(4096).expect("registry");

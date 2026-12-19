@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ToolActivity } from "@axiom/axiom-acp-client";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
 import { ToolCallCard } from "../src/renderer/src/components/ToolCallCard";
-import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, videoLengthSeconds, videoRequestSummary, viewedImageId } from "../src/renderer/src/components/toolPresentation";
+import { ViewedVideoFramesDetails } from "@axiom/chat-ui/ImageToolDetails";
+import { imageRequestSummary, toolFailureReason, toolLabel, toolSearchSources, videoLengthSeconds, videoRequestSummary, viewedImageId, viewedVideoFramesSummary } from "../src/renderer/src/components/toolPresentation";
 
 const search: ToolActivity = {
   callId: "search", title: "web_search", kind: "search", status: "completed",
@@ -223,6 +224,99 @@ test("video failures name the cause once instead of a generic action failure", (
   assert.equal(toolLabel({ ...tool, status: "cancelled" }), "Video generation failed: Cancelled");
 });
 
+test("view_video_frames summarizes inspected frames, localizes labels, and hides raw payloads", () => {
+  const videoId = `vid_${"c".repeat(32)}`;
+  const tool: ToolActivity = {
+    callId: "vf-1",
+    name: "view_video_frames",
+    title: "view_video_frames",
+    kind: "read",
+    status: "completed",
+    input: { video_id: videoId, frame_indices: [0, 6] },
+    content: [{
+      type: "text",
+      text: JSON.stringify({
+        video_id: videoId,
+        width: 64,
+        height: 64,
+        total_frames: 12,
+        fps: 24,
+        duration_seconds: 0.5,
+        frames: [
+          { frame_index: 0, timestamp_seconds: 0 },
+          { frame_index: 6, timestamp_seconds: 0.25 },
+        ],
+        viewed: true,
+      }),
+    }],
+    locations: [],
+  };
+  const summary = viewedVideoFramesSummary(tool);
+  assert.deepEqual(summary, {
+    videoId,
+    requestedFrameIndices: [0, 6],
+    requestedTimestampsSeconds: null,
+    requestedCount: null,
+    startSeconds: null,
+    endSeconds: null,
+    frames: [
+      { frameIndex: 0, timestampSeconds: 0 },
+      { frameIndex: 6, timestampSeconds: 0.25 },
+    ],
+    width: 64,
+    height: 64,
+    totalFrames: 12,
+    fps: 24,
+  });
+
+  assert.equal(toolLabel(tool, "en"), `Inspected video frames · 2 frames · ${videoId}`);
+  assert.equal(toolLabel(tool, "ja"), `動画フレームを確認しました · 2 フレーム · ${videoId}`);
+  const singleFrame: ToolActivity = {
+    ...tool,
+    content: [{ type: "text", text: JSON.stringify({ video_id: videoId, width: 64, height: 64, total_frames: 12, fps: 24, frames: [{ frame_index: 0, timestamp_seconds: 0 }], viewed: true }) }],
+  };
+  assert.equal(toolLabel(singleFrame, "en"), `Inspected video frames · 1 frame · ${videoId}`);
+  assert.equal(toolLabel(singleFrame, "ja"), `動画フレームを確認しました · 1 フレーム · ${videoId}`);
+  assert.equal(toolLabel({ ...tool, status: "in_progress" }, "en"), `Inspecting video frames · ${videoId}`);
+  assert.equal(toolLabel({ ...tool, status: "in_progress" }, "ja"), `動画フレームを確認中 · ${videoId}`);
+
+  const failure = (error: string, status: ToolActivity["status"] = "failed") =>
+    toolLabel({ ...tool, status, content: [{ type: "text", text: JSON.stringify({ error }) }] }, "en");
+  assert.equal(failure("This model cannot inspect video frames."), "Video frame inspection failed: Inspection unavailable");
+  assert.equal(failure("Video is not available in this conversation."), "Video frame inspection failed: Video not found");
+  assert.equal(failure("Requested frame index 99 is outside this video's 12 frames."), "Video frame inspection failed: Frame out of range");
+  assert.equal(failure("Specify at most one selection mode."), "Video frame inspection failed: Invalid frame selection");
+  assert.equal(failure("Corrupt H.264 stream"), "Video frame inspection failed: Action failed");
+  assert.equal(failure("", "cancelled"), "Video frame inspection failed: Cancelled");
+
+  const cardHtml = renderToStaticMarkup(createElement(ChatLocaleProvider, { locale: "ja" },
+    createElement(ToolCallCard, { tool, threadId: "thread" })));
+  assert.match(cardHtml, /動画フレームを確認しました/);
+  assert.match(cardHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(cardHtml, /frame_indices|timestamps_seconds|&quot;viewed&quot;:true/);
+
+  const failedCardHtml = renderToStaticMarkup(createElement(ToolCallCard, { tool: { ...tool, status: "failed", content: [] }, threadId: "thread" }));
+  assert.doesNotMatch(failedCardHtml, /aria-expanded/, "failed video frame inspection hides raw payload details");
+
+  const detailsHtml = renderToStaticMarkup(createElement(ChatLocaleProvider, { locale: "en" },
+    createElement(ViewedVideoFramesDetails, { summary: summary! })));
+  assert.match(detailsHtml, new RegExp(videoId));
+  assert.match(detailsHtml, /64 × 64 · 24 fps/);
+  assert.match(detailsHtml, /#0 \(0\.00s\)/);
+  assert.match(detailsHtml, /#6 \(0\.25s\)/);
+
+  const requestedOnlySummary = viewedVideoFramesSummary({
+    ...tool,
+    status: "in_progress",
+    input: { video_id: videoId, count: 4, start_seconds: 0, end_seconds: 2.5 },
+    content: [],
+  });
+  const requestedHtml = renderToStaticMarkup(createElement(ChatLocaleProvider, { locale: "en" },
+    createElement(ViewedVideoFramesDetails, { summary: requestedOnlySummary! })));
+  assert.match(requestedHtml, /Requested selection/);
+  assert.match(requestedHtml, /4 frames \(0\.00s–2\.50s\)/);
+});
+
 test("web tools use phase-aware TUI-style action and target labels", () => {
   assert.equal(toolLabel(search), "Searched the web for “current news”");
   assert.equal(toolLabel({ ...search, status: "in_progress" }), "Searching the web for “current news”");
@@ -230,6 +324,7 @@ test("web tools use phase-aware TUI-style action and target labels", () => {
   assert.equal(toolLabel({ ...search, title: "Searching the web for `current news` · web_search" }), "Searched the web for “current news”");
   assert.equal(toolLabel({ ...search, title: "fetch_url", input: { url: "https://user:password@example.com/story?token=secret#private" } }), "Fetched example.com/story");
   assert.equal(toolLabel({ ...search, title: "Read `src/main.rs`", name: "read_file" }), "Read src/main.rs");
+  assert.equal(toolLabel({ ...search, title: "Viewed `assets/chart.png`", name: "read_image" }), "Viewed assets/chart.png");
 });
 
 const fetch: ToolActivity = {

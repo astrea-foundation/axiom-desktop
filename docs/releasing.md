@@ -109,7 +109,10 @@ The tag-triggered [release workflow](../.github/workflows/release.yml):
    and the existing budgeted live E2EE gate.
 2. Builds Linux Desktop/CLI and native macOS/Windows x64/ARM64 inputs. One
    signing job per OS combines the two architectures into Desktop and CLI installers.
-3. Collects the complete 8-installer matrix. `download-manifest.mjs` hashes
+3. Collects the complete 8-installer matrix. Before signing an Astrea inventory,
+   the generator verifies the signed Bridge at the legacy release API and requires
+   both a higher version and a higher sequence. Unsigned package previews remain offline.
+   `download-manifest.mjs` hashes
    final signed/notarized bytes, writes `SHA256SUMS`, and signs `manifest.json`.
 4. Publishes signed installers and checksums in `axiom-desktop`’s Releases tab using
    the workflow token, then creates or verifies the public distribution draft.
@@ -248,8 +251,8 @@ Production setup builds require `AXIOM_UPDATE_PUBLIC_KEYS` and the existing
 Windows signing publisher. `--build-only` creates a receipt-bound input for the
 protected signing job; `--input DIRECTORY` signs that exact captured input.
 Unsigned previews compile no stable-feed trust and cannot install a stable app.
-Packaging embeds the project license and locked Rust dependency notices in the
-standalone EXE; its Licenses button opens that bundle without networking. Stable
+Packaging embeds `LICENSE`, `NOTICE` and locked Rust dependency notices in the
+standalone EXE. Its Licenses button opens that bundle without networking. Stable
 setup builds fail if the bundle is missing, and native signing checks its presence.
 The website setup requires Windows 10+ on x64 or Windows 11 on ARM64.
 
@@ -438,7 +441,9 @@ node scripts/verify-candidate.mjs apps/desktop/dist linux x64 "$(git rev-parse H
 Use `--mac --arm64|--x64` or `--win --arm64|--x64` on native hosts. Windows needs
 NSIS 3.11 and the Visual C++ runtime files. Linux packaging uses Ubuntu 22.04,
 `libarchive-tools`, `rpm`, FUSE and Bubblewrap. The builders verify native binary
-architecture/version and include project and Rust dependency license notices.
+architecture/version. Check that `licenses/NOTICE` matches the [project notice](../NOTICE)
+in both Desktop resources and the standalone CLI installation, alongside
+`licenses/LICENSE` and the Rust dependency notices.
 The Desktop NSIS include is compiled separately for installer and uninstaller
 by electron-builder's bundled compiler. Guard installer-only global variables
 with `!ifndef BUILD_UNINSTALLER`; unused variables fail packaging because warnings

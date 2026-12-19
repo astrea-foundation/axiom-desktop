@@ -21,3 +21,13 @@ test('setup metadata cannot redirect to other hosts, name mutable files, or add 
     const altered=structuredClone(metadata);change(altered);assert.throws(()=>parseSetup(altered));
   }
 });
+test('setup contract accepts AstreaSetup and cdn.ai.astrea.systems alongside AxiomSetup',()=>{
+  const {metadata,pem,key}=setupFixture();
+  const astreaName=metadata.artifact.name.replace(/^AxiomSetup-/,'AstreaSetup-');
+  const next=structuredClone(metadata);
+  next.artifact.name=astreaName;
+  next.artifact.url=`https://cdn.ai.astrea.systems/downloads/setup/${next.revision}/${astreaName}`;
+  next.artifact.githubUrl=`https://github.com/astrea-foundation/axiom-releases/releases/download/v${next.releaseVersion}/${astreaName}`;
+  const signed=signSetup(next,pem,key);
+  assert.equal(verifySetup(signed,key).artifact.name,astreaName);
+});

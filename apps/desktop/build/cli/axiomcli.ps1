@@ -15,7 +15,15 @@ function Invoke-AxiomNative([string]$File, [string[]]$Values) {
     $child = [Diagnostics.Process]::Start($start)
     try { $child.WaitForExit(); return $child.ExitCode } finally { $child.Dispose() }
 }
-$runtime = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../bin/axiomcli.exe'))
+function Resolve-AxiomCliBinary([string]$LaunchersDir) {
+    foreach ($name in @('astrea.exe', 'axiomcli.exe')) {
+        $candidate = [IO.Path]::GetFullPath((Join-Path $LaunchersDir ("../bin/" + $name)))
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    return [IO.Path]::GetFullPath((Join-Path $LaunchersDir '../bin/axiomcli.exe'))
+}
 $arguments = @($args)
 $directory = Join-Path ([IO.Path]::GetTempPath()) ('axiom-console-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($directory) | Out-Null
@@ -23,6 +31,7 @@ $oldHandoff = $env:AXIOM_UPDATE_HANDOFF
 $env:AXIOM_UPDATE_HANDOFF = Join-Path $directory 'handoff'
 try {
     while ($true) {
+        $runtime = Resolve-AxiomCliBinary $PSScriptRoot
         $result = Invoke-AxiomNative $runtime $arguments
         if ($result -ne 85) { exit $result }
         $jobPath = (Get-Content -LiteralPath $env:AXIOM_UPDATE_HANDOFF -Raw).Trim()

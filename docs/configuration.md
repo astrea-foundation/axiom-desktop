@@ -93,8 +93,11 @@ leaves files available for retry; deletion can be partial if the filesystem fail
 after credential cleanup. Desktop displays an error after reopening if reset did
 not finish. Unlock the vault or close remaining processes and retry. Development
 staging/local profiles, including named profiles, reset their isolated files and
-scoped credentials. A production reset clears Axiom credential services,
-including retired secrets.
+scoped credentials. A production reset targets both production login origins,
+isolated sign-ins belonging to the selected storage roots, and MCP secrets for
+the profile's account directories. It preserves staging logins. An explicit
+`AXIOM_BASE_URL` uses a separate credential and journal even at the default URL.
+Desktop supplies its production default separately.
 
 See [troubleshooting](troubleshooting.md#completely-reset-local-data) for manual
 recovery on versions that predate the factory reset command.
@@ -374,6 +377,26 @@ unavailable. **Ask for permission** prompts for the destination. Destinations
 outside the working directory require one-time approval in either mode. Configured
 file-write rules still apply.
 
+### Viewing image files on disk
+
+Vision-capable chat models can inspect local PNG, JPEG, WebP and GIF image files
+inside the Agent working directory with `read_image` without manually uploading
+them to the composer. `read_image` is independent of the AstreaAI image
+generation service: it is exposed whenever the selected chat model supports
+vision and the active permission profile allows workspace reads (`observe`,
+**Ask for permission**/`confirm`, or **Full access**/`full_access`). It is
+withheld and rejected for chat models without vision and when Agent mode is off.
+
+`read_image` enforces the same canonical workspace boundary, symlink checks and
+configured `file_read` policy rules as `read_file`. Files are bounded to 20 MiB
+and 16 megapixels (8192×8192 maximum dimensions), sniffed by magic bytes rather
+than filename extension, orientation-corrected, stripped of metadata, and
+encoded into a cached bounded vision WebP copy (up to 1 megapixel and 512 KiB)
+supplied as visual input after the tool responses. Its text result returns
+structured metadata (`path`, `mime_type`, `width`, `height`, `size_bytes`,
+`sha256`). `read_file` remains strictly for UTF-8 text files and points binary
+image reads toward `read_image`.
+
 ## Limits
 
 | Key | Accepted values | Default |
@@ -399,7 +422,8 @@ per-message limits. Exceeding a memory or provider transport limit returns an
 error while preserving the conversation. Base64 byte length is not a text-token
 count. Ten uploads is a per-message limit; later messages can add ten more.
 History, views, generation and retained asset catalogs have no image-count cap.
-Uploads, automatic generated previews and successful `view_image` observations
+Uploads, automatic generated previews, `read_image` observations, MCP image
+observations and successful `view_image` observations
 use the selected model's visual allowance for new context before the provider
 reports usage. Existing context
 uses the provider count, including after reload when the report still covers the

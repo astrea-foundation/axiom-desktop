@@ -238,7 +238,7 @@ test("Desktop lets the customer review a card upgrade in Account Subscriptions",
     const dialog = page.getByRole("dialog", {name: "Confirm subscription plan"});
     await dialog.getByRole("button", {name: "Review upgrade in browser"}).click();
     const recorded = await page.evaluate(() => (window as any).__billingTest);
-    assert.deepEqual(recorded.accountSections, ["subscriptions"]);
+    assert.deepEqual(recorded.accountSections, ["plans"]);
     assert(!recorded.calls.some((entry: any) => entry.action.kind === "change"));
     assert.deepEqual(errors, []);
   } finally {await page.close();}

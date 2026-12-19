@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser } from "playwright";
@@ -75,6 +78,7 @@ test("Enhance shows Enhancing only on the wand button and forwards attached refe
       "Generate stays disabled while enhancing",
     );
 
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.equal(rewrites[0].modelId, "near:deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", "prefers vision-capable model when references are attached");
@@ -130,6 +134,7 @@ test("Composer normalizes dropped PNG/JPEG files with missing MIME types and rej
 
     await page.getByLabel("Prompt").fill("describe this reference");
     await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.deepEqual(rewrites[0].referenceNames, ["dropped.JPG"]);
@@ -228,6 +233,7 @@ test("History + image attaches onto Video tab without fetching blob URLs, and pa
     // Trigger Enhance to verify the pasted file received a valid filename and MIME type.
     await page.getByRole("textbox", { name: "Prompt", exact: true }).fill("animate these references");
     await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
     const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
     assert.equal(rewrites.length, 1);
     assert.deepEqual(rewrites[0].referenceNames, ["clipboard.png"]);
@@ -742,6 +748,252 @@ test("Delete all button hides when empty, confirms before clearing history, and 
     assert.equal(await page.locator('.cm-tile[data-status="ready"]').count(), 0);
     assert.deepEqual(errors, []);
   } finally {
+    await page.close();
+  }
+});
+
+test("Fullscreen Composer video preserves aspect ratio with object-fit: contain instead of cropping (ASTAI-69)", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    await page.evaluate(() => {
+      // Minimal valid MP4 header is unnecessary for CSS fullscreen styling checks; a ready video tile mounts <video>.
+      (window as any).__composerTest.setHistory([
+        {
+          id: "vid-fullscreen-1",
+          kind: "video",
+          prompt: "Portrait clip in widescreen viewport",
+          aspectRatio: "9:16",
+          status: "ready",
+          url: "data:video/mp4;base64,",
+          createdAt: Date.now(),
+        },
+      ]);
+    });
+
+    const video = page.locator(".cm-tile-media video").first();
+    await video.waitFor();
+
+    // Inline tile keeps object-fit: cover.
+    assert.equal(await video.evaluate((el) => getComputedStyle(el).objectFit), "cover");
+
+    // Click the play overlay (provides user activation), then enter fullscreen on the <video>.
+    await page.getByRole("button", { name: "Play video", exact: true }).click();
+    const entered = await video.evaluate(async (el) => {
+      await el.requestFullscreen();
+      return {
+        isFullscreen: document.fullscreenElement === el,
+        objectFit: getComputedStyle(el).objectFit,
+        backgroundColor: getComputedStyle(el).backgroundColor,
+      };
+    });
+    assert.equal(entered.isFullscreen, true, "video should enter fullscreen");
+    assert.equal(entered.objectFit, "contain", "fullscreen video must preserve aspect ratio instead of cropping");
+    assert.equal(entered.backgroundColor, "rgb(0, 0, 0)", "fullscreen video should letterbox against black");
+
+    // Exiting fullscreen restores inline object-fit: cover.
+    const exited = await video.evaluate(async (el) => {
+      await document.exitFullscreen();
+      return {
+        isFullscreen: document.fullscreenElement === el,
+        objectFit: getComputedStyle(el).objectFit,
+      };
+    });
+    assert.equal(exited.isFullscreen, false);
+    assert.equal(exited.objectFit, "cover");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("hiding ComposerModeView pauses playing videos, blocks hidden resume, and keeps them paused on return", async () => {
+  const { page, errors } = await openHarnessPage();
+  try {
+    // Generate a real playable WebM clip in Chromium so <video>.play() / .pause() execute natively.
+    const videoUrl = await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 32;
+      const ctx = canvas.getContext("2d")!;
+      let frame = 0;
+      const draw = () => {
+        ctx.fillStyle = frame++ % 2 === 0 ? "#2255aa" : "#aa5522";
+        ctx.fillRect(0, 0, 32, 32);
+      };
+      draw();
+      const timer = window.setInterval(draw, 40);
+      const stream = canvas.captureStream(25);
+      const chunks: Blob[] = [];
+      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+      const done = new Promise<string>((resolve) => {
+        recorder.onstop = () => {
+          window.clearInterval(timer);
+          for (const track of stream.getTracks()) track.stop();
+          resolve(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
+        };
+      });
+      recorder.start();
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      recorder.stop();
+      return done;
+    });
+
+    await page.evaluate((url) => {
+      (window as any).__composerTest.setHistory([
+        { id: "vid-playing", kind: "video", prompt: "Ocean waves", aspectRatio: "16:9", status: "ready", url, createdAt: 2 },
+        { id: "vid-idle", kind: "video", prompt: "Quiet forest", aspectRatio: "16:9", status: "ready", url, createdAt: 1 },
+      ]);
+    }, videoUrl);
+
+    const playButtons = page.getByRole("button", { name: "Play video" });
+    await playButtons.first().waitFor();
+    assert.equal(await playButtons.count(), 2);
+
+    // Start only the first video; mute it so headless autoplay/playback policies never interfere.
+    await page.evaluate(() => {
+      const first = document.querySelectorAll("video")[0] as HTMLVideoElement;
+      first.muted = true;
+    });
+    await playButtons.first().click();
+
+    await page.waitForFunction(() => {
+      const first = document.querySelectorAll("video")[0] as HTMLVideoElement | undefined;
+      return Boolean(first && !first.paused && first.readyState >= 2);
+    });
+
+    // Track whether the idle video gets touched when hiding.
+    const hiddenCheck = await page.evaluate(async () => {
+      const [first, second] = Array.from(document.querySelectorAll("video")) as HTMLVideoElement[];
+      let idlePauseCalls = 0;
+      const origPause = second.pause.bind(second);
+      second.pause = () => {
+        idlePauseCalls += 1;
+        return origPause();
+      };
+      (window as any).__composerTest.setVisible(false);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pausedAfterHide = first.paused;
+      const timeAfterHide = first.currentTime;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const timeStillStopped = first.currentTime;
+
+      // Attempting to resume while hidden must be immediately paused again.
+      await first.play().catch(() => undefined);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pausedAfterHiddenPlay = first.paused;
+
+      return {
+        pausedAfterHide,
+        timeAfterHide,
+        timeStillStopped,
+        pausedAfterHiddenPlay,
+        idlePauseCalls,
+      };
+    });
+
+    assert.equal(hiddenCheck.pausedAfterHide, true, "playing video should pause when ComposerModeView hides");
+    assert.equal(hiddenCheck.timeStillStopped, hiddenCheck.timeAfterHide, "video playback should not advance while hidden");
+    assert.equal(hiddenCheck.pausedAfterHiddenPlay, true, "video must not stay playing if play is triggered while hidden");
+    assert.equal(hiddenCheck.idlePauseCalls, 0, "already-paused videos should not have pause() invoked unnecessarily");
+
+    // Returning to Composer Mode keeps the video paused until the user resumes it.
+    await page.evaluate(() => (window as any).__composerTest.setVisible(true));
+    await page.waitForTimeout(100);
+    const afterReturn = await page.evaluate(async () => {
+      const first = document.querySelectorAll("video")[0] as HTMLVideoElement;
+      const pausedOnReturn = first.paused;
+      await first.play();
+      const playingAfterManualResume = !first.paused;
+      first.pause();
+      return { pausedOnReturn, playingAfterManualResume };
+    });
+    assert.equal(afterReturn.pausedOnReturn, true, "video must stay paused when returning to Composer Mode");
+    assert.equal(afterReturn.playingAfterManualResume, true, "user should be able to resume playback after returning");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("Attached Composer reference survives source file deletion/mutation without NotReadableError on Rewrite and Generate (ASTAI-70)", async () => {
+  const { page, errors } = await openHarnessPage();
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "axiom-composer-ref-"));
+  const tempFile = path.join(tempDir, "ephemeral-ref.png");
+  fs.writeFileSync(tempFile, TINY_PNG);
+
+  try {
+    // Attach a real disk-backed file via the file picker input.
+    await page.locator('input[type="file"]').setInputFiles(tempFile);
+    await page.getByRole("img", { name: "Reference 1" }).waitFor();
+
+    // Delete the underlying file on disk to invalidate any lazy OS File handle (reproduces NotReadableError).
+    fs.unlinkSync(tempFile);
+
+    // Rewrite must still read the exact snapshotted bytes without NotReadableError.
+    await page.getByLabel("Prompt").fill("turn this into a painted scene");
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.getByText("Enhancing…", { exact: true }).waitFor();
+
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
+    const rewrites = await page.evaluate(() => (window as any).__composerTest.rewrites());
+    assert.equal(rewrites.length, 1);
+    assert.deepEqual(rewrites[0].referenceNames, ["ephemeral-ref.png"]);
+    assert.deepEqual(rewrites[0].referenceTypes, ["image/png"]);
+    assert.deepEqual(rewrites[0].referenceByteLengths, [TINY_PNG.length]);
+
+    await page.evaluate(() => (window as any).__composerTest.finishRewrite("A rich painted scene referencing <image1>."));
+    assert.equal(await page.getByText(/Couldn’t rewrite the prompt/).count(), 0);
+
+    // Generate must also read the snapshotted bytes cleanly after the source file is gone.
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.generateRefByteLengths().length === 1);
+    assert.deepEqual(
+      await page.evaluate(() => (window as any).__composerTest.generateRefByteLengths()),
+      [[TINY_PNG.length]],
+    );
+
+    // Unreadable file at attach time is rejected immediately with a clear notice instead of breaking later.
+    await page.evaluate(() => {
+      const dropzone = document.querySelector(".cm-references")!;
+      const broken = new File([new Uint8Array([1, 2, 3])], "revoked.png", { type: "image/png" });
+      Object.defineProperty(broken, "arrayBuffer", {
+        value: () => Promise.reject(new DOMException(
+          "The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.",
+          "NotReadableError",
+        )),
+      });
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { types: ["Files"], files: [broken] },
+      });
+      dropzone.dispatchEvent(event);
+    });
+    await page.getByText("Couldn’t read that image. Please select it again.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("img", { name: "Reference 2" }).count(), 0);
+
+    // Oversized (>20 MB) file is rejected at attach time without reading it into memory.
+    await page.evaluate(() => {
+      const dropzone = document.querySelector(".cm-references")!;
+      const huge = new File([new Uint8Array([1])], "huge.png", { type: "image/png" });
+      Object.defineProperty(huge, "size", { value: 25 * 1024 * 1024 });
+      Object.defineProperty(huge, "arrayBuffer", {
+        value: () => { throw new Error("should not read oversized file into memory"); },
+      });
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { types: ["Files"], files: [huge] },
+      });
+      dropzone.dispatchEvent(event);
+    });
+    await page.getByText("Reference images must be 20 MB or smaller.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("img", { name: "Reference 2" }).count(), 0);
+
+    assert.deepEqual(errors, []);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
     await page.close();
   }
 });

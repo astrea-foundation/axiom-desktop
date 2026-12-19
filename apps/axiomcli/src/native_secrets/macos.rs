@@ -169,7 +169,7 @@ mod tests {
             .add_generic_password(
                 crate::auth::KEYRING_SERVICE,
                 "production",
-                b"original-synthetic-token",
+                b"original-synthetic-refresh-token-for-keychain-test",
             )
             .unwrap();
         backend
@@ -201,7 +201,7 @@ mod tests {
                 &backend,
                 crate::auth::KEYRING_SERVICE,
                 "production",
-                b"rotated-synthetic-token",
+                b"rotated-synthetic-refresh-token-for-keychain-test",
             )
             .unwrap();
         assert_ne!(backend.revision().unwrap().unwrap(), initial);
@@ -212,7 +212,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .as_slice(),
-            b"rotated-synthetic-token"
+            b"rotated-synthetic-refresh-token-for-keychain-test"
         );
         assert_eq!(
             reopened

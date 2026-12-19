@@ -115,6 +115,16 @@ export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chat
       passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
     }));
   }
+  const chutesRelease = evidence.attestationProtocol === "chutes-tdx-nvidia-release-v1";
+  if (chutesRelease || evidence.attestationProtocol === "chutes-hardware-development-v1") {
+    return [
+      { id: "hardware" as const, title: t("privacy.group.hardware"), explanation: t("privacy.group.nearHardwareDesc"), names: ["Intel TDX", "NVIDIA GPU"] },
+      { id: "keyFreshness" as const, title: t("privacy.group.keyFreshness"), explanation: t("privacy.group.chutesFreshnessDesc"), names: ["Chutes encryption key and fresh challenge"] },
+      { id: "workload" as const, title: t(chutesRelease ? "privacy.chutesRelease" : "privacy.chutesProvenance"),
+        explanation: t("privacy.chutesScope"), names: [chutesRelease ? "Repository release authorization" : "Application provenance"] },
+    ].map(group => ({ ...group, checks: evidence.checks.filter(check => group.names.includes(check.name)),
+      passed: group.names.every(name => evidence.checks.some(check => check.name === name && check.passed)) }));
+  }
   if (evidence.attestationProtocol === "chutes-intel-tdx-nvidia-v1") {
     return [
       { id: "hardware" as ProofGroupId, title: t("privacy.group.hardware"), explanation: t("privacy.group.chutesHardwareDesc"), names: ["Intel TDX", "NVIDIA GPU evidence"] },
@@ -125,9 +135,17 @@ export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chat
       passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
     }));
   }
-  const nearSession = evidence.attestationProtocol === "near-tdx-nvidia-v2";
+  const gateway = evidence.attestationProtocol === "near-tdx-nvidia-gateway-v1"
+    || evidence.attestationProtocol === "near-tdx-nvidia-gateway-v2";
+  const nearSession = gateway || evidence.attestationProtocol === "near-tdx-nvidia-v2";
   if (!nearSession && evidence.attestationProtocol !== "near-tdx-nvidia-v1") return [];
   return [
+    ...(gateway ? [{
+      id: "gatewayHardware" as const,
+      title: t("privacy.group.gatewayHardware"),
+      explanation: t("privacy.group.nearGatewayDesc"),
+      names: ["NEAR gateway (Intel TDX)", "Attested gateway TLS key", "Gateway workload manifest"],
+    }] : []),
     {
       id: "hardware" as ProofGroupId,
       title: t("privacy.group.hardware"),
@@ -138,7 +156,7 @@ export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chat
       id: "encryptionKey" as ProofGroupId,
       title: t("privacy.group.encryptionKey"),
       explanation: t("privacy.group.encryptionKeyDesc"),
-      names: ["Model encryption key", "Model identity", nearSession ? "Attested worker TLS key" : "Live TLS endpoint"],
+      names: ["Model encryption key", "Model identity", nearSession ? "Attested worker TLS key" : "Live TLS endpoint", ...(gateway ? ["Workload manifest"] : [])],
     },
     {
       id: "freshness" as ProofGroupId,

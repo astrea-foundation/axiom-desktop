@@ -220,53 +220,97 @@ pub(crate) async fn prepare_near_request(
     cache: Arc<VisionCache>,
     cancellation: &CancellationToken,
 ) -> Result<InferenceRequest> {
-    let current = request.messages.last().cloned();
-    let mut prepared = prepare_vision_request(request, Arc::clone(&cache), cancellation).await?;
-    let Some(source) = current.filter(|message| !message.images.is_empty()) else {
-        return Ok(prepared);
-    };
-    let mut messages = prepared
+    let start = request.messages.len().saturating_sub(1);
+    prepare_near_turn(model, request, cache, cancellation, start).await
+}
+
+/// Budget the complete current exchange, even when the last message is a
+/// continuation, a tool result, or a separate user-role visual observation.
+/// History never takes a share of the current turn's image allowance.
+pub(crate) async fn prepare_near_turn(
+    model: &axiom_inference::ModelInfo,
+    request: InferenceRequest,
+    cache: Arc<VisionCache>,
+    cancellation: &CancellationToken,
+    start: usize,
+) -> Result<InferenceRequest> {
+    let sources = request
         .messages
         .iter()
-        .filter(|message| {
-            matches!(
-                message.role,
-                axiom_inference::ChatRole::System | axiom_inference::ChatRole::Developer
-            )
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    messages.push(prepared.messages.last().expect("current message").clone());
-    let mut fresh = InferenceRequest {
-        model: prepared.model.clone(),
-        request_id: prepared.request_id.clone(),
-        messages,
-        tools: prepared.tools.clone(),
-        tool_choice: prepared.tool_choice.clone(),
-        parallel_tool_calls: prepared.parallel_tool_calls,
-        reasoning_effort: prepared.reasoning_effort,
-        thinking_mode: prepared.thinking_mode,
-        max_output_tokens: prepared.max_output_tokens,
-        sampling: prepared.sampling.clone(),
-        response_format: prepared.response_format.clone(),
-        stream: prepared.stream,
-    };
-    if crate::near_request_bytes(model, &fresh)? <= crate::NEAR_REQUEST_BUDGET_BYTES {
+        .skip(start)
+        .flat_map(|m| m.images.iter().cloned())
+        .collect();
+    let prepared = prepare_vision_request(request, Arc::clone(&cache), cancellation).await?;
+    fit_near_turn(model, prepared, cache, cancellation, start, sources).await
+}
+
+async fn fit_near_turn(
+    model: &axiom_inference::ModelInfo,
+    mut prepared: InferenceRequest,
+    cache: Arc<VisionCache>,
+    cancellation: &CancellationToken,
+    start: usize,
+    sources: Vec<ImageContent>,
+) -> Result<InferenceRequest> {
+    if sources.is_empty()
+        || crate::near_request_bytes(model, &prepared)? <= crate::NEAR_REQUEST_BUDGET_BYTES
+    {
         return Ok(prepared);
     }
-    // Plan only the current upload against its actual text/tool overhead.
-    // Older images keep stable variants and trigger history compaction instead
-    // of taking an ever-smaller equal share of a global allowance.
-    let last = fresh.messages.last_mut().expect("current message");
-    let sizes = last
-        .images
+    let mut all = std::mem::take(&mut prepared.messages);
+    prepared.messages = all
         .iter()
-        .map(|image| image.data.len() / 4 * 3)
-        .collect::<Vec<_>>();
-    for image in &mut last.images {
+        .enumerate()
+        .filter(|(i, m)| {
+            *i >= start
+                || matches!(
+                    m.role,
+                    axiom_inference::ChatRole::System | axiom_inference::ChatRole::Developer
+                )
+        })
+        .map(|(_, m)| m.clone())
+        .collect();
+    if crate::near_request_bytes(model, &prepared)? <= crate::NEAR_REQUEST_BUDGET_BYTES {
+        prepared.messages = all;
+        return Ok(prepared);
+    }
+    let mut sizes = Vec::with_capacity(sources.len());
+    for image in prepared.messages.iter_mut().flat_map(|m| &mut m.images) {
+        sizes.push(image.data.len() / 4 * 3);
         image.data.clear();
     }
-    let base = crate::near_request_bytes(model, &fresh)?;
+    let base = crate::near_request_bytes(model, &prepared)?;
+    if sizes.len() != sources.len()
+        || base.saturating_add(4096 + sources.len() * 3072) >= crate::NEAR_REQUEST_BUDGET_BYTES
+    {
+        return Err(crate::SecureClientError::with_code(
+            ProviderFailureKind::InvalidRequest,
+            crate::SecureErrorCode::ContextLengthExceeded,
+            "The active request exceeds the image budget.",
+            false,
+        ));
+    }
+    let limits = image_limits(&sizes, base);
+    let worker_cancel = cancellation.child_token();
+    let _cancel_on_drop = worker_cancel.clone().drop_guard();
+    let task = tokio::task::spawn_blocking(move || {
+        let targets = all.iter_mut().skip(start).flat_map(|m| &mut m.images);
+        for ((target, source), limit) in targets.zip(sources).zip(limits) {
+            if target.data.len() / 4 * 3 > limit {
+                *target = cache.prepare_bounded(&source, limit, &worker_cancel)?;
+            }
+        }
+        prepared.messages = all;
+        Ok(prepared)
+    });
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => Err(SecureClientError::cancelled()),
+        result = task => result.map_err(|_| invalid_image())?,
+    }
+}
+
+fn image_limits(sizes: &[usize], base: usize) -> Vec<usize> {
     let mut remaining = crate::NEAR_REQUEST_BUDGET_BYTES
         .saturating_sub(base)
         .saturating_sub(4096)
@@ -283,27 +327,7 @@ pub(crate) async fn prepare_near_request(
         limits[index] = budget;
         remaining = remaining.saturating_sub(budget);
     }
-    let worker_cancel = cancellation.child_token();
-    let _cancel_on_drop = worker_cancel.clone().drop_guard();
-    let task = tokio::task::spawn_blocking(move || {
-        let images = source
-            .images
-            .iter()
-            .zip(limits)
-            .map(|(image, limit)| cache.prepare_bounded(image, limit, &worker_cancel))
-            .collect::<Result<Vec<_>>>()?;
-        prepared
-            .messages
-            .last_mut()
-            .expect("current message")
-            .images = images;
-        Ok(prepared)
-    });
-    tokio::select! {
-        biased;
-        () = cancellation.cancelled() => Err(SecureClientError::cancelled()),
-        result = task => result.map_err(|_| invalid_image())?,
-    }
+    limits
 }
 
 pub(crate) async fn prepare_request(
@@ -446,6 +470,46 @@ pub(crate) mod tests {
         assert!(total <= 6 * MAX_VISION_BYTES);
         assert_eq!(prepared.messages[0].content, request.messages[0].content);
         assert_eq!(request.messages[0].images[0], original);
+    }
+
+    #[tokio::test]
+    async fn active_turn_stays_bounded_after_tools_inspection_and_continuation() {
+        let model = axiom_inference::ModelInfo {
+            id: "near-vision".into(),
+            provider_id: "near".into(),
+            upstream_model: "provider/vision".into(),
+            supports_images: true,
+            ..Default::default()
+        };
+        let source = noisy_png(1024, 768);
+        let mut current = ChatMessage::text(ChatRole::User, "Compare these.");
+        current.images = vec![source; 10];
+        let cache = Arc::new(VisionCache::default());
+        let token = CancellationToken::new();
+        let mut request = InferenceRequest::streaming(&model.id, vec![current], vec![]);
+        let first = prepare_near_turn(&model, request.clone(), Arc::clone(&cache), &token, 0)
+            .await
+            .unwrap();
+        assert!(
+            crate::near_request_bytes(&model, &first).unwrap() <= crate::NEAR_REQUEST_BUDGET_BYTES
+        );
+        request
+            .messages
+            .push(ChatMessage::text(ChatRole::Assistant, "Partial answer"));
+        request
+            .messages
+            .push(ChatMessage::text(ChatRole::User, "Continue."));
+        let mut view = ChatMessage::text(ChatRole::User, "Tool output.");
+        view.images = vec![noisy_png(32, 32)];
+        request.messages.push(view);
+        let follow = prepare_near_turn(&model, request, cache, &token, 0)
+            .await
+            .unwrap();
+        assert_eq!(follow.messages[0].images, first.messages[0].images);
+        assert_eq!(follow.messages[3].images.len(), 1);
+        assert!(
+            crate::near_request_bytes(&model, &follow).unwrap() <= crate::NEAR_REQUEST_BUDGET_BYTES
+        );
     }
 
     #[tokio::test]

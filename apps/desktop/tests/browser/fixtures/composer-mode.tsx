@@ -53,7 +53,9 @@ const recordedRewrites: Array<{
   referenceCount: number;
   referenceNames: string[];
   referenceTypes: string[];
+  referenceByteLengths?: number[];
 }> = [];
+const recordedGenerateRefByteLengths: number[][] = [];
 const recordedHistoryLoads: string[] = [];
 const recordedMediaLoads: string[] = [];
 const recordedEnsuredIds: string[] = [];
@@ -86,6 +88,7 @@ let setHarnessExtraModels: ((count: number) => void) | null = null;
 
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
+  generateRefByteLengths: () => [...recordedGenerateRefByteLengths],
   historyLoads: () => [...recordedHistoryLoads],
   mediaLoads: () => [...recordedMediaLoads],
   ensuredIds: () => [...recordedEnsuredIds],
@@ -325,12 +328,16 @@ function Harness() {
             />
           ) : undefined}
           onLimitHit={setLimit}
-          onGenerate={(request, options) => {
+          onGenerate={async (request, options) => {
             if (nextGenerateError) {
               const message = nextGenerateError;
               nextGenerateError = null;
-              return Promise.reject(new Error(message));
+              throw new Error(message);
             }
+            const refByteLengths = await Promise.all(
+              (request.references ?? []).map(async (file) => (await file.arrayBuffer()).byteLength),
+            );
+            recordedGenerateRefByteLengths.push(refByteLengths);
             const index = generateAbortCounts.length;
             generateAbortCounts.push(false);
             options?.signal?.addEventListener("abort", () => {
@@ -370,7 +377,10 @@ function Harness() {
             }, ...cur]);
             return Promise.resolve({ id, url });
           }}
-          onRewritePrompt={(request, options) => {
+          onRewritePrompt={async (request, options) => {
+            const referenceByteLengths = await Promise.all(
+              (request.references ?? []).map(async (file) => (await file.arrayBuffer()).byteLength),
+            );
             recordedRewrites.push({
               kind: request.kind,
               prompt: request.prompt,
@@ -379,6 +389,7 @@ function Harness() {
               referenceCount: request.referenceCount,
               referenceNames: (request.references ?? []).map((file) => file.name),
               referenceTypes: (request.references ?? []).map((file) => file.type),
+              referenceByteLengths,
             });
             return new Promise<string>((resolve, reject) => {
               resolveRewrite = resolve;

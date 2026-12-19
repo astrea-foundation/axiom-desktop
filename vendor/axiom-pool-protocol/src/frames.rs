@@ -326,12 +326,18 @@ impl FrameVerifier {
                 let step = f.data["step"]
                     .as_u64()
                     .ok_or_else(|| anyhow::anyhow!("missing video step"))?;
+                let expected_steps = self
+                    .binding
+                    .limits
+                    .video
+                    .map(|spec| spec.preset.steps())
+                    .unwrap_or(crate::video::STEPS);
                 ensure!(
                     self.binding.operation == crate::types::Operation::Video
                         && self.artifact.is_none()
-                        && (self.video_steps..=crate::video::STEPS).contains(&step)
+                        && (self.video_steps..=expected_steps).contains(&step)
                         && f.data
-                            == json!({"provisional":true, "step":step, "steps":crate::video::STEPS}),
+                            == json!({"provisional":true, "step":step, "steps":expected_steps}),
                     "invalid video progress"
                 );
                 self.video_steps = step;

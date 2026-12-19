@@ -2,7 +2,7 @@
  * Interface size is the window's zoom, in percent: text, icons and spacing
  * scale together. The main process owns the stored choice.
  */
-export const INTERFACE_SIZES = [100, 110, 125, 150] as const;
+export const INTERFACE_SIZES = [80, 90, 100, 110, 125, 150] as const;
 export type InterfaceSize = typeof INTERFACE_SIZES[number];
 
 export type InterfaceSizeApi = {

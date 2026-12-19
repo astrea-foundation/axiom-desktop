@@ -124,8 +124,33 @@ pub fn self_check() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn desktop_executable_in(root: &Path) -> PathBuf {
+    let astrea = root.join("Astrea.exe");
+    if astrea.exists() {
+        astrea
+    } else {
+        root.join("Axiom.exe")
+    }
+}
+
+fn cli_executable_in(root: &Path) -> PathBuf {
+    let astrea = root.join("resources/bin/astrea.exe");
+    if astrea.exists() {
+        astrea
+    } else {
+        root.join("resources/bin/axiomcli.exe")
+    }
+}
+
+fn strip_cli_version_prefix(reported: &str) -> Option<&str> {
+    let trimmed = reported.trim();
+    trimmed
+        .strip_prefix("astrea ")
+        .or_else(|| trimmed.strip_prefix("axiomcli "))
+}
+
 fn installed(windows: &Windows, registered: &Registered) -> anyhow::Result<(Installation, String)> {
-    let installation = discover_at(&registered.root.join("resources/bin/axiomcli.exe"), None)?;
+    let installation = discover_at(&cli_executable_in(&registered.root), None)?;
     ensure!(
         installation.product == "desktop"
             && installation.format == "exe"
@@ -142,10 +167,7 @@ fn installed(windows: &Windows, registered: &Registered) -> anyhow::Result<(Inst
         "Couldn’t read the installed Axiom version"
     );
     let reported = String::from_utf8(output.stdout)?;
-    let version = reported
-        .trim()
-        .strip_prefix("axiomcli ")
-        .context("Unknown installed Axiom version")?;
+    let version = strip_cli_version_prefix(&reported).context("Unknown installed Axiom version")?;
     axiom_update_client::manifest::version_parts(version)?;
     Ok((installation, version.to_owned()))
 }
@@ -240,7 +262,9 @@ pub async fn install_latest(
                 notify(Event::Cancelled);
                 return Ok(());
             }
-            if !windows.running(&root.join("Axiom.exe"))? && lease.try_lock_exclusive().is_ok() {
+            if !windows.running(&desktop_executable_in(&root))?
+                && lease.try_lock_exclusive().is_ok()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -253,7 +277,7 @@ pub async fn install_latest(
                 .context("Missing registered installation")?,
         )?;
         if !needs_install(&release, Some(&version))? {
-            notify(Event::Complete(root.join("Axiom.exe")));
+            notify(Event::Complete(desktop_executable_in(&root)));
             return Ok(());
         }
     }

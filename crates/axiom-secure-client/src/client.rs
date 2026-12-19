@@ -231,6 +231,24 @@ impl SecureClient {
         .await
     }
 
+    /// Prepare NEAR images using the first user message of the active turn.
+    pub async fn prepare_turn_vision_request(
+        &self,
+        model: &ModelInfo,
+        request: axiom_inference::InferenceRequest,
+        start: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<axiom_inference::InferenceRequest> {
+        crate::vision::prepare_near_turn(
+            model,
+            request,
+            Arc::clone(&self.vision_cache),
+            cancellation,
+            start,
+        )
+        .await
+    }
+
     pub async fn request_accounting(
         &self,
         ids: &[String],
@@ -282,6 +300,7 @@ impl SecureClient {
                 prompt,
                 references: &references,
                 dimensions,
+                quality: None,
                 allow_long_queue: true,
             },
             progress,
@@ -347,7 +366,14 @@ impl SecureClient {
         &self,
         cancellation: CancellationToken,
     ) -> Result<Vec<ModelInfo>> {
-        self.load_models(true, cancellation).await
+        let mut models = self.load_models(true, cancellation).await?;
+        // Discovery can be cached, but a Direct offering can be revoked
+        // independently by a different frontend sharing the journal.
+        models.retain(|model| {
+            model.provider_id != crate::providers::direct::ID
+                || self.providers.resolve(model).is_ok()
+        });
+        Ok(models)
     }
 
     async fn load_models(

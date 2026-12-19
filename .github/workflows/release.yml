@@ -339,6 +339,7 @@ jobs:
     env:
       AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
       AXIOM_SIGNING_PUBLISHER: ${{ vars.AXIOM_SIGNING_PUBLISHER }}
+      AXIOM_QUALIFIED_BRIDGE_SHA256: ${{ vars.AXIOM_QUALIFIED_BRIDGE_SHA256 }}
       AXIOM_SETUP_DIRECTORY: setup
     steps:
       - uses: actions/checkout@v4

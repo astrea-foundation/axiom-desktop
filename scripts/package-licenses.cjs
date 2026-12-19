@@ -4,7 +4,7 @@ const path = require('node:path');
 module.exports = async function(workspace, destination) {
   const notices = destination;
   await mkdir(notices, { recursive: true });
-  for (const file of ['LICENSE', 'THIRD_PARTY.md']) {
+  for (const file of ['LICENSE', 'NOTICE', 'THIRD_PARTY.md']) {
     await copyFile(path.join(workspace,file),path.join(notices,file));
     await chmod(path.join(notices,file),0o644);
   }

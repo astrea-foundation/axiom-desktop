@@ -2,14 +2,22 @@
 set -eu
 app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export APPDIR="$app_dir"
+cli_bin="$app_dir/resources/bin/axiomcli"
+if [ -x "$app_dir/resources/bin/astrea" ]; then
+  cli_bin="$app_dir/resources/bin/astrea"
+fi
+desktop_bin="$app_dir/axiom-desktop"
+if [ -x "$app_dir/astrea-desktop" ]; then
+  desktop_bin="$app_dir/astrea-desktop"
+fi
 case "${1:-}" in
-  --axiom-cli)
+  --axiom-cli|--astrea-cli)
     shift
-    exec "$app_dir/resources/bin/axiomcli" "$@"
+    exec "$cli_bin" "$@"
     ;;
   --install)
     shift
     exec "$app_dir/resources/install-appimage.sh" "$@"
     ;;
 esac
-exec "$app_dir/axiom-desktop" "$@"
+exec "$desktop_bin" "$@"

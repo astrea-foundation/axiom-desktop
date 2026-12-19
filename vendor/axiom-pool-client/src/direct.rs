@@ -57,6 +57,10 @@ pub struct DirectConfig {
     pub reference_webp: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binary_exchange: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_quality_modes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_ultra_enabled: bool,
 }
 
 fn default_chat() -> bool {
@@ -139,6 +143,8 @@ impl DirectConfig {
         updated.video_presets = parsed.video_presets.clone();
         updated.reference_webp = parsed.reference_webp;
         updated.binary_exchange = parsed.binary_exchange;
+        updated.image_quality_modes = parsed.image_quality_modes;
+        updated.image_ultra_enabled = parsed.image_ultra_enabled;
         updated.account = Some(AccountAuthority {
             origin: installed_account.origin.clone(),
             issuer_key: installed_account.issuer_key.clone(),
@@ -160,6 +166,34 @@ pub struct ExecutionOptions<'a> {
     pub request_id: Option<&'a str>,
     pub image_queue_deadline: Option<tokio::time::Instant>,
     pub video_queue_deadline: Option<tokio::time::Instant>,
+}
+
+const fn execution_deadline_limit(operation: Operation) -> u64 {
+    match operation {
+        Operation::Video => 480,
+        Operation::Image => 300,
+        Operation::Chat => 180,
+    }
+}
+
+const fn is_long_media_execution(operation: Operation, deadline: u64, now_secs: u64) -> bool {
+    matches!(operation, Operation::Video)
+        || (matches!(operation, Operation::Image) && deadline > now_secs.saturating_add(180))
+}
+
+fn execution_proof_horizon(operation: Operation, deadline: u64, now_secs: u64) -> u64 {
+    if is_long_media_execution(operation, deadline, now_secs) {
+        deadline.min(now_secs.saturating_add(90))
+    } else {
+        deadline
+    }
+}
+const fn exchange_proof_floor(long_media: bool, deadline: u64, now_secs: u64) -> u64 {
+    if long_media {
+        now_secs.saturating_add(5)
+    } else {
+        deadline
+    }
 }
 
 fn execution_request_id(value: Option<&str>) -> Result<String> {
@@ -465,6 +499,14 @@ impl DirectClient {
             !config.reference_webp || config.image_generation || config.video_generation,
             "WebP references require image or video generation"
         );
+        ensure!(
+            !config.image_quality_modes || config.image_generation,
+            "image quality modes require image generation"
+        );
+        ensure!(
+            !config.image_ultra_enabled || config.image_quality_modes,
+            "image ultra mode requires image quality modes"
+        );
         axiom_pool_protocol::origin(&config.origin, false)?;
         axiom_pool_protocol::hex_bytes(&config.model_manifest, 32)?;
         if let Some(account) = &config.account {
@@ -482,14 +524,7 @@ impl DirectClient {
                     .video_price
                     .as_ref()
                     .context("video price required")?;
-                video_price.validate()?;
-                ensure!(
-                    video_price.input_microusd_per_million == 0
-                        && video_price.cached_input_microusd_per_million == 0
-                        && video_price.output_microusd_per_million == 0
-                        && video_price.image_microusd_per_megapixel_step == 0,
-                    "fixed per-preset video price required"
-                );
+                video_price.validate_video()?;
             }
             account.image_price.validate()?;
             ensure!(
@@ -962,15 +997,13 @@ impl DirectClient {
             );
         }
         let image_operation = operation == Operation::Image;
+        let started_secs = now();
         ensure!(
-            limits.deadline <= now() + if video_operation { 480 } else { 180 },
+            limits.deadline <= started_secs.saturating_add(execution_deadline_limit(operation)),
             "direct execution deadline exceeds limit"
         );
-        let proof_horizon = if video_operation {
-            limits.deadline.min(now() + 90)
-        } else {
-            limits.deadline
-        };
+        let long_media = is_long_media_execution(operation, limits.deadline, started_secs);
+        let proof_horizon = execution_proof_horizon(operation, limits.deadline, started_secs);
         ensure!(
             options.image_queue_deadline.is_none() || image_operation && self.account.is_some(),
             "invalid image queue offer"
@@ -1172,11 +1205,7 @@ impl DirectClient {
         let plaintext = Zeroizing::new(serde_json::to_vec(&envelope)?);
         ensure!(
             verified.expires_at()
-                > if video_operation {
-                    now() + 5
-                } else {
-                    grant.binding.limits.deadline
-                },
+                > exchange_proof_floor(long_media, grant.binding.limits.deadline, now()),
             "fresh evidence required for the complete bounded request"
         );
         let (wire, context, response) = if cfg.binary_exchange {
@@ -1228,14 +1257,15 @@ impl DirectClient {
         loop {
             let deadline = grant.binding.limits.deadline;
             ensure!(deadline > now(), "execution expired");
-            if video_operation {
+            if long_media {
+                let required_capability = if video_operation { "video" } else { "image" };
                 if verified.expires_at() <= now() + 60 {
                     let (fresh, _, _) = self.verified_until(now() + 90, cancel).await?;
                     ensure!(
                         fresh.identity() == &expected
                             && fresh.policy_sequence() >= verified.policy_sequence()
-                            && fresh.supports("video"),
-                        "worker changed during video"
+                            && fresh.supports(required_capability),
+                        "worker changed during media execution"
                     );
                     verified = fresh;
                 }
@@ -1246,7 +1276,7 @@ impl DirectClient {
             }
             let next = tokio::select! {
                 next = stream.next() => next,
-                _ = tokio::time::sleep(Duration::from_secs(5)), if video_operation => continue,
+                _ = tokio::time::sleep(Duration::from_secs(5)), if long_media => continue,
             };
             let Some(bytes) = next else { break };
             ensure!(verified.expires_at() > now(), "proof expired during stream");
@@ -1809,7 +1839,7 @@ mod tests {
         let signing = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
         let publisher_key = hex::encode(signing.verifying_key().as_bytes());
         let base: DirectConfig = serde_json::from_value(json!({
-            "origin": "https://worker.axiom.stream:8443",
+            "origin": "https://worker.ai.astrea.systems:8443",
             "connect_ip": "95.133.254.84",
             "model_manifest": "70".repeat(32),
             "verifier": {
@@ -1819,7 +1849,7 @@ mod tests {
                 "minimum_policy_sequence": 23
             },
             "account": {
-                "origin": "https://api.axiom.stream",
+                "origin": "https://api.ai.astrea.systems",
                 "issuer_key": "17".repeat(32),
                 "chat_price": {
                     "version": "astreaai-chat-v1", "currency": "USD",
@@ -1846,11 +1876,11 @@ mod tests {
             sequence: 1,
             issued_at: now - 5,
             expires_at: None,
-            origin: "https://media.axiom.stream:8443".into(),
+            origin: "https://media.ai.astrea.systems:8443".into(),
             connect_ip: None,
             model_manifest: "98".repeat(32),
             minimum_policy_sequence: 24,
-            account_origin: "https://api.axiom.stream".into(),
+            account_origin: "https://api.ai.astrea.systems".into(),
             account_issuer_key: "17".repeat(32),
             chat_price: None,
             image_price: Price {
@@ -1861,6 +1891,7 @@ mod tests {
                 output_microusd_per_million: 0,
                 image_microusd_per_megapixel_step: 0,
                 request_microusd: 8000,
+                video_microusd_per_second: 0,
             },
             video_price: Some(Price {
                 version: "astreaai-video-v1".into(),
@@ -1870,6 +1901,7 @@ mod tests {
                 output_microusd_per_million: 0,
                 image_microusd_per_megapixel_step: 0,
                 request_microusd: 25000,
+                video_microusd_per_second: 0,
             }),
             maximum_charge_microusd: 150_000,
             chat: false,
@@ -1881,11 +1913,13 @@ mod tests {
             video_presets: axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec(),
             reference_webp: true,
             binary_exchange: true,
+            image_quality_modes: false,
+            image_ultra_enabled: false,
         };
         let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
         let (parsed, updated) = base.apply_signed_update(&signed, 1, now, false).unwrap();
         assert_eq!(parsed, doc);
-        assert_eq!(updated.origin, "https://media.axiom.stream:8443");
+        assert_eq!(updated.origin, "https://media.ai.astrea.systems:8443");
         assert_eq!(updated.connect_ip, None);
         assert_eq!(updated.model_manifest, "98".repeat(32));
         assert!(!updated.chat && !updated.vision && !updated.tools);
@@ -1904,7 +1938,7 @@ mod tests {
         assert_eq!(updated.verifier.minimum_policy_sequence, 24);
         assert_eq!(
             updated.account.as_ref().unwrap().origin,
-            "https://api.axiom.stream"
+            "https://api.ai.astrea.systems"
         );
         assert_eq!(
             updated
@@ -1942,6 +1976,163 @@ mod tests {
             base.apply_signed_update(&wrong_issuer_signed, 1, now, false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn dual_origin_migration_matrix_enforces_exact_account_authority_and_pins() {
+        use axiom_pool_protocol::{
+            DIRECT_CONFIG_DOMAIN, direct_config::DirectClientConfigDocument, pricing::Price, sign,
+        };
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let publisher_key = hex::encode(signing.verifying_key().as_bytes());
+        let now = 1_800_000_000;
+        let chat_price = Price {
+            version: "astreaai-chat-v1".into(),
+            currency: "USD".into(),
+            input_microusd_per_million: 250_000,
+            cached_input_microusd_per_million: 50_000,
+            output_microusd_per_million: 1_500_000,
+            image_microusd_per_megapixel_step: 0,
+            request_microusd: 0,
+            video_microusd_per_second: 0,
+        };
+        let image_price = Price {
+            version: "astreaai-image-v2".into(),
+            currency: "USD".into(),
+            input_microusd_per_million: 0,
+            cached_input_microusd_per_million: 0,
+            output_microusd_per_million: 0,
+            image_microusd_per_megapixel_step: 0,
+            request_microusd: 8_000,
+            video_microusd_per_second: 0,
+        };
+        let video_price = Price {
+            version: "astreaai-video-v1".into(),
+            currency: "USD".into(),
+            input_microusd_per_million: 0,
+            cached_input_microusd_per_million: 0,
+            output_microusd_per_million: 0,
+            image_microusd_per_megapixel_step: 0,
+            request_microusd: 25_000,
+            video_microusd_per_second: 0,
+        };
+
+        let installed = |worker_origin: &str, account_origin: &str| -> DirectConfig {
+            serde_json::from_value(json!({
+                "origin": worker_origin,
+                "model_manifest": "70".repeat(32),
+                "verifier": {
+                    "binary": "/usr/local/bin/axiom-direct-verify",
+                    "binary_sha256": "aa".repeat(32),
+                    "publisher_key": publisher_key,
+                    "minimum_policy_sequence": 23
+                },
+                "account": {
+                    "origin": account_origin,
+                    "issuer_key": "17".repeat(32),
+                    "chat_price": chat_price,
+                    "image_price": image_price,
+                    "maximum_charge_microusd": 100_000
+                },
+                "vision": true,
+                "tools": true,
+                "image_generation": true
+            }))
+            .unwrap()
+        };
+
+        let build_doc = |worker_origin: &str,
+                         account_origin: &str,
+                         media: bool|
+         -> DirectClientConfigDocument {
+            DirectClientConfigDocument {
+                schema: DIRECT_CONFIG_DOMAIN.into(),
+                sequence: 2,
+                issued_at: now - 5,
+                expires_at: None,
+                origin: worker_origin.into(),
+                connect_ip: None,
+                model_manifest: "98".repeat(32),
+                minimum_policy_sequence: 24,
+                account_origin: account_origin.into(),
+                account_issuer_key: "17".repeat(32),
+                chat_price: (!media).then(|| chat_price.clone()),
+                image_price: image_price.clone(),
+                video_price: media.then(|| video_price.clone()),
+                maximum_charge_microusd: if media { 150_000 } else { 100_000 },
+                chat: !media,
+                vision: !media,
+                tools: !media,
+                image_generation: true,
+                video_generation: media,
+                video_multi_aspect: media,
+                video_presets: if media {
+                    axiom_pool_protocol::video::VideoPreset::ALL_FIVE_SECOND.to_vec()
+                } else {
+                    Vec::new()
+                },
+                reference_webp: media,
+                binary_exchange: true,
+                image_quality_modes: true,
+                image_ultra_enabled: false,
+            }
+        };
+
+        let legacy_api = "https://api.axiom.stream";
+        let astrea_api = "https://api.ai.astrea.systems";
+        let legacy_worker = "https://worker.axiom.stream:8443";
+        let astrea_worker = "https://worker.ai.astrea.systems:8443";
+        let astrea_media = "https://media.ai.astrea.systems:8443";
+
+        // Matching installed authority migrates both legacy and canonical clients to *.ai.astrea.systems.
+        for (installed_worker, account_origin, new_worker, media) in [
+            (legacy_worker, legacy_api, astrea_worker, false),
+            (legacy_worker, legacy_api, astrea_media, true),
+            (astrea_worker, astrea_api, astrea_worker, false),
+            (astrea_worker, astrea_api, astrea_media, true),
+        ] {
+            let base = installed(installed_worker, account_origin);
+            let doc = build_doc(new_worker, account_origin, media);
+            let signed = sign(&doc, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+            let (parsed, updated) = base.apply_signed_update(&signed, 2, now, false).unwrap();
+            assert_eq!(parsed, doc);
+            assert_eq!(updated.origin, new_worker);
+            assert_eq!(updated.account.as_ref().unwrap().origin, account_origin);
+            assert_eq!(updated.verifier.minimum_policy_sequence, 24);
+        }
+
+        // Cross-authority switches, changed issuer keys, and lowered policy floors are always rejected.
+        for (installed_worker, installed_api, doc_api) in [
+            (legacy_worker, legacy_api, astrea_api),
+            (astrea_worker, astrea_api, legacy_api),
+        ] {
+            let base = installed(installed_worker, installed_api);
+            for (new_worker, media) in [(astrea_worker, false), (astrea_media, true)] {
+                let cross_origin = sign(
+                    &build_doc(new_worker, doc_api, media),
+                    &signing,
+                    DIRECT_CONFIG_DOMAIN,
+                )
+                .unwrap();
+                assert!(
+                    base.apply_signed_update(&cross_origin, 2, now, false)
+                        .is_err()
+                );
+
+                let mut changed_issuer = build_doc(new_worker, installed_api, media);
+                changed_issuer.account_issuer_key = "18".repeat(32);
+                let bad_issuer = sign(&changed_issuer, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+                assert!(
+                    base.apply_signed_update(&bad_issuer, 2, now, false)
+                        .is_err()
+                );
+
+                let mut lowered_floor = build_doc(new_worker, installed_api, media);
+                lowered_floor.minimum_policy_sequence = 22;
+                let bad_floor = sign(&lowered_floor, &signing, DIRECT_CONFIG_DOMAIN).unwrap();
+                assert!(base.apply_signed_update(&bad_floor, 2, now, false).is_err());
+            }
+        }
     }
 
     #[tokio::test]
@@ -2030,5 +2221,155 @@ mod tests {
         .unwrap();
         assert!(!submit_receipt(&client, &receipt, &CancellationToken::new()).await);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn quality_image_deadline_and_proof_horizon_allow_300s_within_240s_proof() {
+        let t = 1_800_000_000;
+        assert_eq!(execution_deadline_limit(Operation::Chat), 180);
+        assert_eq!(execution_deadline_limit(Operation::Image), 300);
+        assert_eq!(execution_deadline_limit(Operation::Video), 480);
+
+        // Fast 8-step image (180s) keeps full-deadline proof coverage.
+        assert!(!is_long_media_execution(Operation::Image, t + 180, t));
+        assert_eq!(
+            execution_proof_horizon(Operation::Image, t + 180, t),
+            t + 180
+        );
+        assert_eq!(exchange_proof_floor(false, t + 180, t), t + 180);
+
+        // Quality / Ultra 25-step image (300s) exceeds a 240s attestation proof,
+        // so it uses the 90s horizon and 5s pre-exchange floor with mid-stream
+        // proof renewal just like video.
+        assert!(is_long_media_execution(Operation::Image, t + 300, t));
+        assert_eq!(
+            execution_proof_horizon(Operation::Image, t + 300, t),
+            t + 90
+        );
+        assert_eq!(exchange_proof_floor(true, t + 300, t), t + 5);
+
+        // Video (480s) continues using the 90s horizon and 5s pre-exchange floor.
+        assert!(is_long_media_execution(Operation::Video, t + 480, t));
+        assert_eq!(
+            execution_proof_horizon(Operation::Video, t + 480, t),
+            t + 90
+        );
+        assert_eq!(exchange_proof_floor(true, t + 480, t), t + 5);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quality_image_300s_reaches_exchange_with_240s_worker_proof() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reached_exchange = Arc::new(AtomicBool::new(false));
+        let reached_flag = Arc::clone(&reached_exchange);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut hello = [0u8; 16];
+            if stream.read(&mut hello).unwrap_or(0) > 0 {
+                reached_flag.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let mut pkcs8_der = hex::decode("302e020100300506032b657004220420").unwrap();
+        pkcs8_der.extend_from_slice(&[7u8; 32]);
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            STANDARD.encode(&pkcs8_der)
+        );
+        let key_path = std::env::temp_dir().join(format!(
+            "axiom-quality-image-test-{}.pem",
+            axiom_pool_protocol::random_id()
+        ));
+        std::fs::write(&key_path, pem.as_bytes()).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let worker_enc = axiom_pool_protocol::crypto::Identity::from_bytes(&[9u8; 32]).unwrap();
+        let worker_id_key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let worker_origin = format!("https://127.0.0.1:{}", addr.port());
+        let expected_worker = WorkerIdentity {
+            worker_id: "11".repeat(16),
+            boot_id: "12".repeat(32),
+            encryption_key: worker_enc.public_key,
+            identity_key: hex::encode(worker_id_key.verifying_key().as_bytes()),
+            model_manifest: "15".repeat(32),
+            logical_origin: worker_origin.clone(),
+            evidence_profile: "axiom-snp-nvidia-v1".into(),
+            deployment_digest: "16".repeat(32),
+        };
+
+        let cfg: DirectConfig = serde_json::from_value(json!({
+            "origin": worker_origin,
+            "connect_ip": "127.0.0.1",
+            "model_manifest": "15".repeat(32),
+            "issuer_key_file": key_path.to_str().unwrap(),
+            "image_generation": true,
+            "binary_exchange": true,
+            "verifier": {
+                "binary": "/not-run",
+                "binary_sha256": "22".repeat(32),
+                "publisher_key": "33".repeat(32),
+                "minimum_policy_sequence": 1
+            }
+        }))
+        .unwrap();
+        let client = DirectClient::new(cfg).unwrap();
+        let expiry = now() + 240;
+        *client.connection.write().await = Some((
+            VerifiedWorker::for_cache_test_with_capabilities(
+                expected_worker.clone(),
+                expiry,
+                vec!["image".into()],
+            ),
+            reqwest::Client::new(),
+        ));
+        *client.admission.write().await = Some((expected_worker, expiry));
+
+        let result = client
+            .execute_with_options(
+                Input::Image {
+                    prompt: "a detailed architectural blueprint".into(),
+                    references: Vec::new(),
+                    uncensored: false,
+                    width: 1280,
+                    height: 1280,
+                    steps: 25,
+                    seed: 42,
+                },
+                Limits {
+                    context_tokens: 8192,
+                    output_tokens: 1,
+                    input_bytes: 1024 * 1024,
+                    output_bytes: 64 * 1024 * 1024,
+                    image_pixels: 1280 * 1280,
+                    image_steps: 25,
+                    input_image_pixels: 0,
+                    video: None,
+                    deadline: now() + 300,
+                },
+                ExecutionOptions::default(),
+                |_| async { Ok(()) },
+                CancellationToken::new(),
+            )
+            .await;
+        let _ = std::fs::remove_file(&key_path);
+        server.join().unwrap();
+        let Err(err) = result else {
+            panic!("expected mock worker 503 after reaching /v1/exchange");
+        };
+        assert!(
+            reached_exchange.load(Ordering::SeqCst),
+            "300s quality image failed before /v1/exchange: {err:#}"
+        );
     }
 }

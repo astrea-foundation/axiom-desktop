@@ -53,7 +53,7 @@ function McpCheckbox({
   );
 }
 
-function serverStatusBadge(server: DesktopMcpServer, selectedCount: number) {
+function serverStatusBadge(server: DesktopMcpServer, isSelected: boolean) {
   if (!server.enabled) {
     return (
       <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-tertiary)]">
@@ -62,17 +62,11 @@ function serverStatusBadge(server: DesktopMcpServer, selectedCount: number) {
     );
   }
   if (server.tools.length > 0) {
-    return (
-      <span
-        className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-          selectedCount > 0
-            ? "bg-brand/15 text-[var(--color-text-primary)] dark:bg-[var(--wash-chip)]"
-            : "bg-[var(--wash-chip)] text-[var(--color-text-tertiary)]"
-        }`}
-      >
-        {selectedCount}/{server.tools.length}
+    return isSelected ? (
+      <span className="inline-flex shrink-0 items-center rounded-full bg-brand/15 px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-primary)] dark:bg-[var(--wash-chip)]">
+        Enabled
       </span>
-    );
+    ) : null;
   }
   if (server.status === "needs_auth") {
     return (
@@ -109,6 +103,7 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
   const remote = servers.filter(server => !!server.remote);
   const local = servers.filter(server => !server.remote);
   const hasRemote = remote.some(server => server.tools.some(tool => selected.includes(tool.name)));
+  const enabledCount = servers.filter(server => server.tools.length > 0 && server.tools.some(tool => selected.includes(tool.name))).length;
 
   function emptyStatus(server: DesktopMcpServer) {
     if (server.status === "needs_auth") {
@@ -178,9 +173,9 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
     const displayName = server.displayName ?? server.name;
     const allChecked = server.tools.length > 0 && server.tools.every(tool => selected.includes(tool.name));
     const someChecked = server.tools.some(tool => selected.includes(tool.name)) && !allChecked;
-    const selectedCount = server.tools.filter(tool => selected.includes(tool.name)).length;
+    const isEnabled = allChecked || someChecked;
     const toggleDisabled = disabled || !server.enabled || !server.tools.length;
-    const toolDisabled = disabled || !server.enabled;
+    const hasFooter = Boolean(host || !server.tools.length);
 
     return (
       <div
@@ -189,7 +184,7 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
         aria-label={displayName}
         className="overflow-hidden rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)]"
       >
-        <div className={`flex items-start justify-between gap-3 px-3.5 py-3 ${server.tools.length || host || server.status !== "tested" ? "border-b border-[var(--color-border)]" : ""}`}>
+        <div className={`flex items-start justify-between gap-3 px-3.5 py-3 ${hasFooter ? "border-b border-[var(--color-border)]" : ""}`}>
           <label className={`flex min-w-0 flex-1 items-start gap-2.5 ${toggleDisabled ? "cursor-not-allowed" : "cursor-pointer"}`}>
             <McpCheckbox
               checked={allChecked}
@@ -214,54 +209,16 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
               </span>
             </span>
           </label>
-          {serverStatusBadge(server, selectedCount)}
+          {serverStatusBadge(server, isEnabled)}
         </div>
 
         {host ? (
-          <p className="border-b border-[var(--color-border)] bg-[var(--surface-track)] px-3.5 py-2 text-[11.5px] leading-4 text-[var(--color-text-secondary)]">
+          <p className={`${!server.tools.length ? "border-b border-[var(--color-border)] " : ""}bg-[var(--surface-track)] px-3.5 py-2 text-[11.5px] leading-4 text-[var(--color-text-secondary)]`}>
             Tool inputs are shared with this service outside Axiom’s attested environment.
           </p>
         ) : null}
 
-        {!server.tools.length ? (
-          emptyStatus(server)
-        ) : (
-          <div className="space-y-0.5 p-1.5">
-            {server.tools.map(tool => {
-              const isChecked = selected.includes(tool.name);
-              return (
-                <label
-                  key={tool.name}
-                  className={`flex items-start gap-2.5 rounded-lg px-2 py-2 text-[12px] transition-colors ${
-                    toolDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-[var(--wash-hover)]"
-                  }`}
-                >
-                  <McpCheckbox
-                    checked={isChecked}
-                    disabled={toolDisabled}
-                    onChange={(checked) =>
-                      onChange(
-                        checked
-                          ? [...new Set([...selected, tool.name])]
-                          : selected.filter(name => name !== tool.name),
-                      )
-                    }
-                  />
-                  <span className="min-w-0">
-                    <span className="block break-all font-medium leading-[17px] text-[var(--color-text-primary)]">
-                      {tool.name.replace(`mcp__${server.name}__`, "").replaceAll("_", " ")}
-                    </span>
-                    {tool.description ? (
-                      <span className="mt-0.5 block leading-[17px] text-[var(--color-text-tertiary)]">
-                        {tool.description}
-                      </span>
-                    ) : null}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        )}
+        {!server.tools.length ? emptyStatus(server) : null}
       </div>
     );
   }
@@ -272,7 +229,7 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
         <div>
           <h3 className="text-[13px] font-medium text-[var(--color-text-secondary)]">MCP connections</h3>
           <p className="mt-1 text-[12px] leading-5 text-[var(--color-text-tertiary)]">
-            Choose tools for this thread. Connections work with Agent mode off. Calls ask for approval unless you grant access for this conversation.
+            Choose connections for this thread. Enabling a connection enables all of its tools. Connections work with Agent mode off. Calls ask for approval unless you grant access for this conversation.
           </p>
         </div>
         {onManageConnections && servers.length > 0 ? (
@@ -318,9 +275,9 @@ export function McpToolSelection({ servers = [], selected, disabled, error, onCh
           </p>
         </section>
       ) : null}
-      {servers.length || selected.length ? (
+      {servers.length || enabledCount ? (
         <p className="text-[12px] text-[var(--color-text-tertiary)]">
-          {selected.length} {selected.length === 1 ? "tool" : "tools"} selected
+          {enabledCount} MCP {enabledCount === 1 ? "connection" : "connections"} enabled
         </p>
       ) : null}
     </section>

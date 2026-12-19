@@ -6,6 +6,23 @@ import { hasWeeklyAllowance, type CreditBalanceSummary } from "@axiom/chat-core/
 export const TRIAL_EARLY_PERCENT = 20;
 export const TRIAL_LOW_PERCENT = 80;
 
+/** True when billing is loaded and the account has no active subscription or spendable paid balance. */
+export function isFreeTierBilling(
+  billing: BillingStatus | null,
+  creditSummary?: CreditBalanceSummary | null,
+): boolean {
+  if (!billing) return false;
+  const credits = creditSummary ?? billing.credits ?? null;
+  if (credits) {
+    const state = credits.subscription?.state;
+    if (state === "active" || state === "past_due") return false;
+    if (hasWeeklyAllowance(credits)) return false;
+    const purchasedAvailable = credits.purchased?.available_units;
+    if (typeof purchasedAvailable === "string" && /^[1-9]\d{0,15}$/.test(purchasedAvailable)) return false;
+  }
+  return microusd(billing.paidMicrousd) <= 0;
+}
+
 /**
  * Trial nudges are for people on the free trial only: anyone with a plan or
  * Added credit can keep chatting, so "choose a plan to keep chatting" would be false.
@@ -18,9 +35,7 @@ export function trialMilestone(
 ): UsageNudgeMilestone | null {
   const granted = microusd(grantedMicrousd);
   if (!billing || !granted) return null;
-  const credits = creditSummary ?? billing.credits ?? null;
-  if (credits && (credits.subscription || hasWeeklyAllowance(credits))) return null;
-  if (microusd(billing.paidMicrousd) > 0) return null;
+  if (!isFreeTierBilling(billing, creditSummary)) return null;
   const spent = Math.max(0, granted - microusd(billing.trialMicrousd));
   if (spent * 100 >= granted * TRIAL_LOW_PERCENT) return "trial-low";
   if (spent * 100 >= granted * TRIAL_EARLY_PERCENT) return "trial-early";

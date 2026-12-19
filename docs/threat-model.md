@@ -133,7 +133,10 @@ fallback. Catalog freshness never bypasses attestation or endpoint validation. S
 ## Local tools and processes
 
 Native file tools canonicalize/recheck workspace paths and bound their input and
-output. Permissions combine profile rules, normalized effects and explicit deny
+output. `read_image` enforces the same workspace boundary, `O_NOFOLLOW`/path
+verification, `file_read` policy rules, magic-byte validation and bounded
+metadata-stripping vision encoding as other native read and vision paths.
+Permissions combine profile rules, normalized effects and explicit deny
 rules. Confirm asks for each invocation. Full access skips routine prompts but
 does not bypass structural validation. Repository configuration cannot launch
 MCP servers or grant broader authority.

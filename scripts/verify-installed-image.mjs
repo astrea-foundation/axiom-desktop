@@ -88,11 +88,12 @@ export async function verifyInstalledImage(binary, installer, output, version, s
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('A stable release version is required');
   output = path.resolve(output);
   mkdirSync(output, { recursive: true, mode: 0o700 });
-  const frontend = path.basename(installer).startsWith('AxiomCLI-') ? 'cli' : 'desktop-chat';
+  const installerName = path.basename(installer);
+  const frontend = installerName.startsWith('AxiomCLI-') || installerName.startsWith('AstreaCLI-') ? 'cli' : 'desktop-chat';
   const environment = installedEnvironment(source, output);
   const nativeQa = prepareNativeReleaseQa(installedQaSource(source, output, frontend), environment, version);
   const installedVersion = execFileSync(binary, ['--version'], { env: environment, encoding: 'utf8', timeout: 30000 }).trim();
-  if (installedVersion !== `axiomcli ${version}`) throw new Error('Installed CLI version does not match the release');
+  if (installedVersion !== `axiomcli ${version}` && installedVersion !== `astrea ${version}`) throw new Error('Installed CLI version does not match the release');
   const child = spawn(binary, ['acp', '--frontend', frontend, ...(process.platform === 'darwin' ? ['--no-keychain-ui'] : [])],
     { cwd: output, env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
   let buffer = '', sequence = 0, sessionId, closed = false;

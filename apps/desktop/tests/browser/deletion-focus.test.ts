@@ -453,7 +453,7 @@ test("a free generation limit has one set of actions and returns on the next den
     const notice = page.locator("[data-free-limit]");
     await notice.waitFor();
     assert.equal(await page.getByRole("button", { name: "See plans" }).count(), 1);
-    assert.equal(await page.getByRole("button", { name: "Top up" }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Buy credits" }).count(), 1);
     const history = page.getByText("Free image limit (10 total) reached.", { exact: true });
     assert.equal(await history.count(), 0);
     await notice.getByRole("button", { name: "Dismiss" }).click();
@@ -476,7 +476,7 @@ test("a free generation limit has one set of actions and returns on the next den
       await notice.waitFor({ state: "detached" });
     }
     await generate.click();
-    await notice.getByRole("button", { name: "Top up" }).click();
+    await notice.getByRole("button", { name: "Buy credits" }).click();
     await page.getByRole("region", { name: "Balance and payments" }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
@@ -5592,15 +5592,15 @@ test("Agent autosave can undo an acknowledged MCP selection after the access-lev
     await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
     await page.getByRole("button", { name: "Agent", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Agent settings", exact: true });
-    const echo = dialog.getByRole("checkbox", { name: /echo Echo from a local server/ });
-    await echo.check();
+    const fixtureServer = dialog.getByRole("checkbox", { name: "Use fixture in this conversation", exact: true });
+    await fixtureServer.check();
     await dialog.getByText("Full access", { exact: true }).click();
     await page.evaluate(() => (window as any).__deletionTest.failAgent(true));
     await dialog.getByRole("button", { name: "Close Agent settings", exact: true }).click();
     await dialog.getByRole("alert").filter({ hasText: "MCP tools were saved" }).waitFor();
     const selectedTools = () => page.evaluate(async () => (await (window as any).axiomDesktop.agent.desktopMcp({ threadId: "old-thread", action: { kind: "list" } })).selectedTools);
     assert.equal((await selectedTools()).length, 1);
-    await echo.uncheck();
+    await fixtureServer.uncheck();
     await dialog.getByText("Off", { exact: true }).click();
     await dialog.getByRole("button", { name: "Close Agent settings", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
@@ -5670,7 +5670,7 @@ test("composer has no separate Tools control, including with configured MCP conn
     await page.getByRole("button", { name: "Agent", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Agent settings", exact: true });
     await dialog.waitFor();
-    await dialog.getByRole("region", { name: "MCP connections", exact: true }).getByRole("checkbox", { name: /echo Echo from a local server/ }).waitFor();
+    await dialog.getByRole("region", { name: "MCP connections", exact: true }).getByRole("checkbox", { name: "Use fixture in this conversation", exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Close Agent settings", exact: true }).click();
     await page.evaluate(() => (window as any).axiomDesktop.agent.desktopMcp({ expectedRevision: 1, action: { kind: "delete", name: "fixture" } }));
     assert.equal(await tools.count(), 0);
@@ -5686,16 +5686,16 @@ test("MCP selection under Agent applies only to that thread with Agent off", asy
     await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
     await page.getByRole("button", { name: "Agent", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Agent settings" });
-    await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).check();
+    await dialog.getByRole("checkbox", { name: "Use fixture in this conversation", exact: true }).check();
     assert.equal(await page.getByRole("button", { name: "Agent", exact: true }).getAttribute("aria-pressed"), "false");
     await dialog.getByRole("button", { name: "Close Agent settings", exact: true }).click();
     await dialog.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Agent", exact: true }).click();
-    assert.equal(await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).isChecked(), true);
+    assert.equal(await dialog.getByRole("checkbox", { name: "Use fixture in this conversation", exact: true }).isChecked(), true);
     await dialog.getByRole("button", { name: "Close Agent settings", exact: true }).click();
     await page.getByRole("button", { name: "New thread", exact: true }).click();
     await page.getByRole("button", { name: "Agent", exact: true }).click();
-    assert.equal(await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).isChecked(), false);
+    assert.equal(await dialog.getByRole("checkbox", { name: "Use fixture in this conversation", exact: true }).isChecked(), false);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -5708,7 +5708,7 @@ test("MCP settings shortcut saves the thread selection and returns focus to Agen
     const agent = page.getByRole("button", { name: "Agent", exact: true });
     await agent.click();
     const dialog = page.getByRole("dialog", { name: "Agent settings" });
-    await dialog.getByRole("checkbox", { name: /echo Echo from a local server/ }).check();
+    await dialog.getByRole("checkbox", { name: "Use fixture in this conversation", exact: true }).check();
     await dialog.getByRole("button", { name: "Manage connections" }).click();
     await dialog.waitFor({ state: "hidden" });
     const settings = page.getByRole("region", { name: "Settings", exact: true });

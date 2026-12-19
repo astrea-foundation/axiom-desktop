@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod appimage;
 use super::{Job, Restart, cache, installation, read_job, staging};
 use anyhow::{Context as _, ensure};
 use fs2::FileExt as _;
@@ -150,21 +152,17 @@ fn exclusive(job: &Job) -> anyhow::Result<File> {
     }
 }
 
-fn install(job: &Job, artifact: &Path) -> anyhow::Result<()> {
+fn install(job: &mut Job, artifact: &Path) -> anyhow::Result<()> {
     let owner = &job.installation;
     match owner.format.as_str() {
+        #[cfg(unix)]
         "AppImage" => {
             let destination = owner.app_image.as_ref().context("Missing AppImage path")?;
-            let directory = destination.parent().context("Invalid AppImage path")?;
-            let temporary = tempfile::NamedTempFile::new_in(directory)?;
-            std::fs::copy(artifact, temporary.path())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o755))?;
-            }
-            temporary.as_file().sync_all()?;
-            temporary.persist(destination)?;
+            let home = directories::BaseDirs::new().context("Home is unavailable")?;
+            let installed =
+                appimage::update(home.home_dir(), destination, artifact, job.astrea_release())?;
+            job.installation.root.clone_from(&installed);
+            job.installation.app_image = Some(installed);
         }
         "sh" => {
             ensure!(
@@ -288,7 +286,8 @@ fn relaunch(job: &Job) -> anyhow::Result<()> {
 }
 
 pub fn run(path: &Path, parent: Option<u32>, ready_file: bool) -> anyhow::Result<()> {
-    let job = read_job(path)?;
+    let mut job = read_job(path)?;
+    let previous_installation = job.installation.clone();
     let directory = path.parent().context("Invalid update job")?;
     let lease = staging::lock(directory)?;
     // A bounded acknowledgement is written only after the copied helper has
@@ -300,31 +299,70 @@ pub fn run(path: &Path, parent: Option<u32>, ready_file: bool) -> anyhow::Result
             .open(path.with_file_name("ready"))?
             .sync_all()?;
     }
+    let mut updated_installation = None;
     let result = (|| {
         wait_parent(parent)?;
-        install_staged(path, super::TRUSTED_KEYS)?;
+        let updated = install_staged_with_installation(path, super::TRUSTED_KEYS)?;
+        updated_installation = Some(updated.clone());
+        if updated.root != previous_installation.root {
+            super::seed_accepted_after_rename(
+                &previous_installation,
+                &updated,
+                &job.release,
+                super::TRUSTED_KEYS,
+            )?;
+        }
         Ok::<(), anyhow::Error>(())
     })();
-    let recorded = record_outcome(&job, &result);
+    let recorded = record_outcome_across(
+        &previous_installation,
+        updated_installation.as_ref(),
+        &job,
+        &result,
+    );
     staging::finish(directory, lease);
-    recorded?;
+    if let Err(error) = &recorded {
+        eprintln!("Could not record update outcome: {error}");
+    }
     if let Err(error) = &result {
         eprintln!("Axiom update failed: {error}");
     }
     // A failed install also returns the user to their app where possible. The
     // persistent outcome explains failure; it never claims the target ran.
+    if let Some(updated) = updated_installation {
+        job.installation = updated;
+    }
     if let Err(error) = relaunch(&job) {
         let failed = Err(error.context("Axiom could not restart"));
-        record_outcome(&job, &failed)?;
+        record_outcome_across(
+            &previous_installation,
+            Some(&job.installation),
+            &job,
+            &failed,
+        )?;
         return failed;
     }
-    result
+    result.and(recorded)
 }
 
+pub(super) fn version_matches(reported: &str, expected_version: &str) -> bool {
+    let trimmed = reported.trim();
+    trimmed == format!("axiomcli {expected_version}")
+        || trimmed == format!("astrea {expected_version}")
+}
+
+#[cfg(test)]
 pub(super) fn install_staged(path: &Path, trusted_keys: &str) -> anyhow::Result<()> {
+    install_staged_with_installation(path, trusted_keys).map(|_| ())
+}
+
+fn install_staged_with_installation(
+    path: &Path,
+    trusted_keys: &str,
+) -> anyhow::Result<installation::Installation> {
     let guard = exclusive(&super::read_job_with_keys(path, trusted_keys)?)?;
     // Reverify after waiting: never install stale or changed staging bytes.
-    let checked = super::read_job_with_keys(path, trusted_keys)?;
+    let mut checked = super::read_job_with_keys(path, trusted_keys)?;
     let artifact = path
         .parent()
         .context("Missing update directory")?
@@ -335,32 +373,63 @@ pub(super) fn install_staged(path: &Path, trusted_keys: &str) -> anyhow::Result<
         current.status.success(),
         "The installed CLI could not start"
     );
-    if current_version.trim() != format!("axiomcli {}", checked.release.version) {
+    if !version_matches(&current_version, &checked.release.version) {
         ensure!(
-            current_version.trim() == format!("axiomcli {}", env!("CARGO_PKG_VERSION")),
+            version_matches(&current_version, env!("CARGO_PKG_VERSION")),
             "The installation changed while waiting; check for updates again"
         );
-        install(&checked, &artifact)?;
+        install(&mut checked, &artifact)?;
     }
-    let output = cli_command(&checked).arg("--version").output()?;
-    ensure!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).trim()
-                == format!("axiomcli {}", checked.release.version),
-        "Installed version did not pass its startup check"
-    );
+    let candidates =
+        installation::rediscover_target(&checked.installation, checked.astrea_release())?;
+    let mut verified_installation = None;
+    for candidate in candidates {
+        let mut probe_job = checked.clone();
+        probe_job.installation = candidate.clone();
+        if let Ok(output) = cli_command(&probe_job).arg("--version").output()
+            && output.status.success()
+            && version_matches(
+                &String::from_utf8_lossy(&output.stdout),
+                &checked.release.version,
+            )
+        {
+            verified_installation = Some(candidate);
+            break;
+        }
+    }
+    let verified =
+        verified_installation.context("Installed version did not pass its startup check")?;
     drop(guard);
-    Ok(())
+    Ok(verified)
 }
 
-fn record_outcome(job: &Job, result: &anyhow::Result<()>) -> anyhow::Result<()> {
+fn record_outcome_at(
+    installation: &installation::Installation,
+    job: &Job,
+    result: &anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let outcome = json!({"version":job.release.version, "success":result.is_ok(), "error":result.as_ref().err().map(ToString::to_string), "restartArguments":restart_arguments(&job.restart).iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>()});
-    let directory = cache(&job.installation)?;
+    let directory = cache(installation)?;
     let mut pending = tempfile::NamedTempFile::new_in(&directory)?;
     pending.write_all(&serde_json::to_vec(&outcome)?)?;
     pending.as_file().sync_all()?;
     pending.persist(directory.join("last-update.json"))?;
     Ok(())
+}
+
+pub(super) fn record_outcome_across(
+    previous: &installation::Installation,
+    updated: Option<&installation::Installation>,
+    job: &Job,
+    result: &anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let previous_record = record_outcome_at(previous, job, result);
+    if let Some(target) = updated
+        && target.root != previous.root
+    {
+        record_outcome_at(target, job, result)?;
+    }
+    previous_record
 }
 
 #[cfg(all(test, windows))]

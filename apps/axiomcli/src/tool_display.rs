@@ -35,8 +35,16 @@ pub(crate) fn describe_tool(
             "Failed to view image",
         )
         .into(),
+        "view_video_frames" => phased(
+            phase,
+            "Inspecting video frames",
+            "Inspected video frames",
+            "Failed to inspect video frames",
+        )
+        .into(),
         "save_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::SaveImage),
         "read_file" => describe_path_action(arguments, "path", phase, cwd, PathAction::Read),
+        "read_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::ViewImage),
         "list_files" => describe_path_action(arguments, "path", phase, cwd, PathAction::List),
         "inspect_metadata" => {
             describe_path_action(arguments, "path", phase, cwd, PathAction::Inspect)
@@ -61,6 +69,11 @@ pub(crate) fn describe_tool(
             argument_text(arguments, "query").as_deref(),
             phase,
             QueryAction::Web,
+        ),
+        "search_mcp_tools" => describe_query_action(
+            argument_text(arguments, "query").as_deref(),
+            phase,
+            QueryAction::McpTools,
         ),
         "fetch_url" => describe_query_action(
             argument_text(arguments, "url").as_deref(),
@@ -122,6 +135,7 @@ pub(crate) fn describe_tool(
 #[derive(Clone, Copy)]
 enum PathAction {
     Read,
+    ViewImage,
     List,
     Inspect,
     Edit,
@@ -137,6 +151,7 @@ fn describe_path_action(
 ) -> String {
     let (active, completed, failed) = match action {
         PathAction::Read => ("Reading", "Read", "Failed to read"),
+        PathAction::ViewImage => ("Viewing", "Viewed", "Failed to view"),
         PathAction::List => ("Listing", "Listed", "Failed to list"),
         PathAction::Inspect => ("Inspecting", "Inspected", "Failed to inspect"),
         PathAction::Edit => ("Editing", "Edited", "Failed to edit"),
@@ -147,7 +162,7 @@ fn describe_path_action(
         || {
             let fallback = match action {
                 PathAction::Inspect => "file metadata",
-                PathAction::SaveImage => "image",
+                PathAction::ViewImage | PathAction::SaveImage => "image",
                 PathAction::Read | PathAction::List | PathAction::Edit => "files",
             };
             format!("{verb} {fallback}")
@@ -162,6 +177,7 @@ enum QueryAction {
     Workspace,
     Context,
     Web,
+    McpTools,
     Fetch,
 }
 
@@ -256,6 +272,28 @@ fn describe_query_action(
                         "Searching the web for",
                         "Searched the web for",
                         "Failed to search the web for"
+                    )
+                )
+            },
+        ),
+        QueryAction::McpTools => target.map_or_else(
+            || {
+                phased(
+                    phase,
+                    "Searching MCP tools",
+                    "Searched MCP tools",
+                    "Failed to search MCP tools",
+                )
+                .into()
+            },
+            |target| {
+                format!(
+                    "{} {target}",
+                    phased(
+                        phase,
+                        "Searching MCP tools for",
+                        "Searched MCP tools for",
+                        "Failed to search MCP tools for"
                     )
                 )
             },
@@ -687,6 +725,15 @@ mod tests {
             ),
             format!("Read `{}`", outside.display())
         );
+        assert_eq!(
+            describe_tool(
+                "read_image",
+                &json!({"path": cwd.join("assets/chart.png")}),
+                ToolDisplayPhase::Completed,
+                Some(&cwd),
+            ),
+            "Viewed `assets/chart.png`"
+        );
     }
 
     #[test]
@@ -757,6 +804,33 @@ mod tests {
                 None,
             ),
             "Calling MCP github: create issue for `astrea/axiomai`"
+        );
+        assert_eq!(
+            describe_tool(
+                "view_video_frames",
+                &json!({"video_id": format!("vid_{}", "aa".repeat(16))}),
+                ToolDisplayPhase::Running,
+                None,
+            ),
+            "Inspecting video frames"
+        );
+        assert_eq!(
+            describe_tool(
+                "view_video_frames",
+                &json!({"video_id": format!("vid_{}", "aa".repeat(16))}),
+                ToolDisplayPhase::Completed,
+                None,
+            ),
+            "Inspected video frames"
+        );
+        assert_eq!(
+            describe_tool(
+                "view_video_frames",
+                &json!({"video_id": format!("vid_{}", "aa".repeat(16))}),
+                ToolDisplayPhase::Failed,
+                None,
+            ),
+            "Failed to inspect video frames"
         );
     }
 }

@@ -325,7 +325,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
           <div className="mt-3 flex flex-wrap gap-2">{payingFromBalance && balanceQuote
             ? <button className={button} disabled={busy || !renewalConsent || !balanceOptions || spendable < balanceCost || summary.payment_review_required} onClick={purchaseFromBalance}>Pay {money(balanceQuote.plan.amount_cents)} and subscribe</button>
             : reviewingUpgrade ? <button className={button} disabled={busy || summary.payment_review_required} onClick={() => void perform(async () => {
-              await window.axiomDesktop!.agent.openAccountPortal("subscriptions");
+              await window.axiomDesktop!.agent.openAccountPortal("plans");
               setChosen(null);
             })}>Review upgrade in browser</button>
             : <button className={button} disabled={busy || !cardCanPay} onClick={() => void perform(async () => {

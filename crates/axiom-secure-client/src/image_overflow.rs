@@ -219,6 +219,7 @@ fn eligible(request: &ImageGenerationRequest<'_>) -> Option<ImageDimensions> {
     let size = request.dimensions?;
     (request.allow_long_queue
         && request.references.is_empty()
+        && request.quality.unwrap_or_default() == axiom_inference::ImageQuality::Fast
         && !request.prompt.trim().is_empty()
         && request.prompt.len() <= 8192
         && !request.chat_model_id.trim().is_empty()
@@ -691,9 +692,13 @@ mod tests {
             prompt: "A quiet lake",
             references: &[],
             dimensions: Some(SIZE),
+            quality: None,
             allow_long_queue: true,
         };
         assert!(eligible(&request).is_some());
+        request.quality = Some(axiom_inference::ImageQuality::Quality);
+        assert!(eligible(&request).is_none());
+        request.quality = None;
         request.references = &references;
         assert!(eligible(&request).is_none());
         request.references = &[];

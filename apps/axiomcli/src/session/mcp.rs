@@ -89,7 +89,7 @@ impl SessionStore {
                 .filter(|s| s.enabled)
                 .flat_map(|s| s.tools.iter().map(|t| &t.name))
                 .collect();
-            if tools.len() > 256 || tools.iter().any(|t| !available.contains(t)) {
+            if tools.len() > 512 || tools.iter().any(|t| !available.contains(t)) {
                 return Err(AxiomError::Config(
                     "select only tools from enabled, tested MCP connections".into(),
                 ));
@@ -98,7 +98,7 @@ impl SessionStore {
         } else {
             // Only changed server authority invalidates its tools; other threads'
             // connections and selections survive unrelated edits.
-            let changed: Vec<_> = previous
+            let changed_servers: Vec<_> = previous
                 .values()
                 .filter(|old| {
                     state.servers.get(&old.name).is_none_or(|new| {
@@ -110,7 +110,14 @@ impl SessionStore {
                             || new.tools != old.tools
                     })
                 })
+                .collect();
+            let changed_prefixes: Vec<_> = changed_servers
+                .iter()
                 .map(|s| format!("mcp__{}__", s.name))
+                .collect();
+            let changed_tool_names: std::collections::BTreeSet<&str> = changed_servers
+                .iter()
+                .flat_map(|s| s.tools.iter().map(|t| t.name.as_str()))
                 .collect();
             let rows = {
                 let mut statement = transaction
@@ -124,7 +131,12 @@ impl SessionStore {
             };
             for (id, text) in rows {
                 let mut selected: Vec<String> = serde_json::from_str(&text)?;
-                selected.retain(|tool| !changed.iter().any(|prefix| tool.starts_with(prefix)));
+                selected.retain(|tool| {
+                    !changed_tool_names.contains(tool.as_str())
+                        && !changed_prefixes
+                            .iter()
+                            .any(|prefix| tool.starts_with(prefix))
+                });
                 transaction
                     .execute(
                         "UPDATE desktop_mcp_threads SET tools=?2 WHERE thread_id=?1",

@@ -1,4 +1,5 @@
 export const RELEASE_API = 'https://axiom.stream/api/releases/latest';
+export const ASTREA_RELEASE_API = 'https://ai.astrea.systems/api/releases/latest';
 export const VERSION_PATTERN = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 export const FORMATS = { mac: ['pkg'], win: ['exe'], linux: ['AppImage', 'deb', 'pacman'] };
 export const CLI_FORMATS = { mac: ['pkg'], win: ['exe'], linux: ['sh'] };
@@ -21,6 +22,12 @@ export function canonicalJson(value) {
   return JSON.stringify(value);
 }
 export function unsignedManifest(value) { const {signature, ...manifest} = value; return manifest; }
+export function validArtifactName(product, format, name) {
+  if (product === 'cli') return name.startsWith('AstreaCLI-') || name.startsWith('AxiomCLI-');
+  if (product !== 'desktop') return false;
+  if (name.startsWith('Astrea-') || name.startsWith('Axiom-')) return true;
+  return format === 'pacman' && (name.startsWith('axiom-desktop-') || name.startsWith('astrea-desktop-'));
+}
 export function parseRelease(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.version !== 'string' || typeof value.revision !== 'string' || ![2, 3].includes(value.schemaVersion) || !VERSION_PATTERN.test(value.version ?? '')
     || !/^[a-f0-9]{40}$/.test(value.revision ?? '') || !['signed', 'unsigned'].includes(value.signing)
@@ -46,7 +53,8 @@ export function parseRelease(value) {
         || file.format !== format || namedArch !== file.arch || seen.has(key)
         || !Number.isSafeInteger(file.bytes) || file.bytes < 1 || file.bytes > 2 * 1024 ** 3
         || !/^[a-f0-9]{64}$/.test(file.sha256 ?? '')
-        || file.url !== `https://cdn.axiom.stream/downloads/${value.version}/${file.name}`
+        || !validArtifactName(file.product, format, file.name)
+        || (file.url !== `https://cdn.ai.astrea.systems/downloads/${value.version}/${file.name}` && file.url !== `https://cdn.axiom.stream/downloads/${value.version}/${file.name}`)
         || file.githubUrl !== `${GITHUB_RELEASES}/download/v${value.version}/${file.name}`) throw new Error('Invalid release artifact');
       seen.add(key);
     }

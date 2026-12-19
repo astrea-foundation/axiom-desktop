@@ -36,6 +36,17 @@ function run(program,args,options={}) {
   return result;
 }
 
+function legacyConfig(config) {
+  return {...config, account: {...config.account, origin: 'https://api.axiom.stream'}};
+}
+
+async function writeConfigs(root, config) {
+  await fs.writeFile(path.join(root, 'native.json'), JSON.stringify(config, null, 2) + '\n');
+  if (config.account?.origin === 'https://api.ai.astrea.systems') {
+    await fs.writeFile(path.join(root, 'native-legacy.json'), JSON.stringify(legacyConfig(config), null, 2) + '\n');
+  }
+}
+
 async function inspectBundle(root,target,options={}) {
   if (!targets.has(target)) throw new Error('Unsupported AstreaAI runtime target');
   const manifest = JSON.parse(await fs.readFile(path.join(root,'bundle.json'),'utf8'));
@@ -43,7 +54,12 @@ async function inspectBundle(root,target,options={}) {
   if (manifest.schemaVersion !== 1 || manifest.provider !== 'axiom-direct' || manifest.target !== target || manifest.nativeClean !== true) throw new Error('Unrecognized AstreaAI bundle');
   if (JSON.stringify(await inventory(root)) !== JSON.stringify(manifest.files)) throw new Error('AstreaAI bundle inventory mismatch');
   const executable = 'runtime/axiom-direct-verify' + (target.startsWith('win32-')?'.exe':'');
-  if (config.verifier?.binary !== executable || config.issuer_key_file || config.account?.origin !== 'https://api.axiom.stream') throw new Error('Installed AstreaAI account configuration required');
+  const allowedAccountOrigins = new Set(['https://api.axiom.stream', 'https://api.ai.astrea.systems']);
+  if (config.verifier?.binary !== executable || config.issuer_key_file || !allowedAccountOrigins.has(config.account?.origin)) throw new Error('Installed AstreaAI account configuration required');
+  if (config.account.origin === 'https://api.ai.astrea.systems') {
+    const legacy = JSON.parse(await fs.readFile(path.join(root,'native-legacy.json'),'utf8'));
+    if (!require('node:util').isDeepStrictEqual(legacy, legacyConfig(config))) throw new Error('Legacy Direct bundle pin mismatch');
+  }
   const binary = path.join(root,executable);
   if (digest(await fs.readFile(binary)) !== config.verifier.binary_sha256) throw new Error('AstreaAI verifier digest mismatch');
   require('./native-binary.cjs')(binary,{darwin:'mac',win32:'win',linux:'linux'}[target.split('-')[0]],target.split('-')[1]);
@@ -126,7 +142,7 @@ async function signMacBundles(source,output,identity,teamId) {
     }
     for (const file of await frameworks(path.join(destination,'runtime'))) run('codesign',[...command,file]);
     config.verifier.binary_sha256=digest(await fs.readFile(path.join(destination,config.verifier.binary)));
-    await fs.writeFile(path.join(destination,'native.json'),JSON.stringify(config,null,2)+'\n');
+    await writeConfigs(destination,config);
     manifest.files=await inventory(destination);
     await fs.writeFile(path.join(destination,'bundle.json'),JSON.stringify(manifest,null,2)+'\n');
     await inspectBundle(destination,target,{signed:true,teamId});
@@ -162,7 +178,7 @@ async function signWindowsBundles(source,output,signScript) {
       } finally { await fs.rm(listDir,{recursive:true,force:true}); }
     }
     config.verifier.binary_sha256 = digest(await fs.readFile(path.join(destination,config.verifier.binary)));
-    await fs.writeFile(path.join(destination,'native.json'),JSON.stringify(config,null,2)+'\n');
+    await writeConfigs(destination,config);
     if (target === `win32-${process.arch}`) {
       const executable = path.join(destination,config.verifier.binary);
       const clean = Object.fromEntries(['SystemRoot','WINDIR','USERPROFILE','LOCALAPPDATA','TEMP','TMP'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
@@ -180,4 +196,4 @@ async function signWindowsBundles(source,output,signScript) {
   }
 }
 
-module.exports={inventory,inspectBundle,copyBundles,verifyBundles,signMacBundles,signWindowsBundles,digest};
+module.exports={writeConfigs,inventory,inspectBundle,copyBundles,verifyBundles,signMacBundles,signWindowsBundles,digest};

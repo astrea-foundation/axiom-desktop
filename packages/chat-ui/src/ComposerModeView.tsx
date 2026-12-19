@@ -11,6 +11,7 @@ import {
   ImageIcon,
   ImagePlus,
   LoaderCircle,
+  Lock,
   Play,
   Plus,
   Search,
@@ -35,8 +36,10 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { MAX_IMAGE_BYTES } from "@axiom/chat-core/attachmentValidation";
 import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useChatLocale } from "./ChatLocale";
+import { usdFromMicrousd } from "./currency";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import type { ChatMessageKey } from "./messages";
 import { ModelBrandIcon } from "./ModelBrandIcon";
@@ -47,6 +50,13 @@ import type { ProviderModel } from "./types";
 import { COARSE_POINTER_QUERY, useMediaQuery } from "./useMediaQuery";
 
 export type MediaKind = "image" | "video";
+export type ImageQuality = "fast" | "quality" | "ultra";
+
+const IMAGE_QUALITY_CONFIG: Record<ImageQuality, { steps: number; maxPixels: number }> = {
+  fast: { steps: 8, maxPixels: 1280 * 1280 },
+  quality: { steps: 25, maxPixels: 1280 * 1280 },
+  ultra: { steps: 25, maxPixels: 2048 * 2048 },
+};
 
 /** The ratios the image tool accepts today. */
 export const COMPOSER_IMAGE_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1", "9:21", "21:9"] as const;
@@ -66,17 +76,39 @@ const REFERENCE_EXTENSIONS = new Map<string, "image/png" | "image/jpeg">([
   ["jpeg", "image/jpeg"],
 ]);
 
-function normalizeReferenceFile(file: File): File | null {
+function inferReferenceType(file: File): "image/png" | "image/jpeg" | null {
   const rawType = file.type.toLowerCase();
   const inferred: "image/png" | "image/jpeg" | undefined =
     rawType === "image/png" ? "image/png"
       : rawType === "image/jpeg" || rawType === "image/jpg" ? "image/jpeg"
       : rawType === "" ? REFERENCE_EXTENSIONS.get(file.name.toLowerCase().split(".").at(-1) ?? "")
       : undefined;
-  if (!inferred) return null;
-  if (file.name && file.type === inferred) return file;
+  return inferred ?? null;
+}
+
+/**
+ * Eagerly copy an attached File's bytes into memory at selection/drop/paste time so
+ * later Rewrite or Generate calls cannot fail with NotReadableError if the browser/OS
+ * revokes temporary picker permissions or the underlying file changes on disk.
+ */
+async function snapshotReferenceFile(
+  file: File,
+  inferred: "image/png" | "image/jpeg",
+): Promise<{ ok: true; file: File } | { ok: false; reason: "tooLarge" | "unreadable" }> {
+  if (file.size > MAX_IMAGE_BYTES) return { ok: false, reason: "tooLarge" };
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await file.arrayBuffer();
+  } catch {
+    return { ok: false, reason: "unreadable" };
+  }
+  if (buffer.byteLength === 0) return { ok: false, reason: "unreadable" };
+  if (buffer.byteLength > MAX_IMAGE_BYTES) return { ok: false, reason: "tooLarge" };
   const fallbackName = inferred === "image/jpeg" ? "pasted-image.jpg" : "pasted-image.png";
-  return new File([file], file.name || fallbackName, { type: inferred, lastModified: file.lastModified });
+  return {
+    ok: true,
+    file: new File([buffer], file.name || fallbackName, { type: inferred, lastModified: file.lastModified }),
+  };
 }
 
 function clipboardFiles(data: DataTransfer | null): File[] {
@@ -97,6 +129,8 @@ export interface MediaGenerationRequest {
   aspectRatio: string;
   /** In order: the prompt can refer to them as reference 1, 2, … */
   references: File[];
+  imageQuality?: ImageQuality;
+  videoDurationSeconds?: number;
 }
 
 export type { MediaGenerationProgress } from "./queueWait";
@@ -114,6 +148,7 @@ export interface MediaGenerationResult {
 }
 
 export interface MediaHistoryItem {
+  providerId?: string;
   id: string;
   kind: MediaKind;
   prompt: string;
@@ -179,8 +214,13 @@ export interface ComposerModeViewProps {
   /** Exact price text from the host's pricing, such as "$0.50". Omitted when unknown. */
   priceLabels?: Partial<Record<MediaKind, string>>;
   aspectRatios?: Partial<Record<MediaKind, readonly string[]>>;
+  imageQualityModes?: boolean;
+  imageUltraEnabled?: boolean;
+  imageMicrousdPerMegapixelStep?: number;
+  videoDurationsSeconds?: readonly number[];
+  videoPriceMicrousdPerSecond?: number;
   onKindChange?: (kind: MediaKind) => void;
-  /** Whether Composer Mode is currently visible; hiding closes portalled menus. */
+  /** Whether Composer Mode is currently visible; hiding closes portalled menus and pauses playing media. */
   visible?: boolean;
   /** True when the host manages pending/failed generation items in history. */
   hostManagesPending?: boolean;
@@ -190,6 +230,8 @@ export interface ComposerModeViewProps {
   limitNotice?: ReactNode;
   /** Called when generation fails due to a free-tier daily or concurrency quota. */
   onLimitHit?: (limit: FreeTierLimitInfo) => void;
+  /** True when the signed-in account is on the free trial (no active plan or paid credits). */
+  freeTier?: boolean;
 }
 
 interface Reference {
@@ -202,6 +244,8 @@ interface Draft {
   prompt: string;
   references: Reference[];
   aspectRatio: string;
+  imageQuality: ImageQuality;
+  videoDurationSeconds: number;
   /** The prompt before the last rewrite, until the user edits the rewrite. */
   beforeRewrite: string | null;
   notice: ChatMessageKey | null;
@@ -220,6 +264,24 @@ function ratioParts(ratio: string): [number, number] {
 function ratioShape(ratio: string): "square" | "portrait" | "landscape" {
   const [width, height] = ratioParts(ratio);
   return width === height ? "square" : width < height ? "portrait" : "landscape";
+}
+
+function estimateImageMicrousd(aspectRatio: string, quality: ImageQuality, ratePerMpStep: number): number {
+  const [rw, rh] = ratioParts(aspectRatio);
+  let a = rw;
+  let b = rh;
+  while (b !== 0) [a, b] = [b, a % b];
+  const w = rw / a;
+  const h = rh / a;
+  const { steps, maxPixels } = IMAGE_QUALITY_CONFIG[quality];
+  const scale = Math.floor(Math.sqrt(maxPixels / (1024 * w * h)));
+  const pixels = scale > 0 ? (w * scale * 32) * (h * scale * 32) : maxPixels;
+  return Math.ceil((pixels * steps * ratePerMpStep) / 1_000_000);
+}
+
+function formatMediaPrice(microusd: number): string {
+  const digits = microusd < 10_000 ? 4 : microusd % 10_000 === 0 ? 2 : 3;
+  return usdFromMicrousd(microusd, digits);
 }
 
 function RatioGlyph({ ratio, size = 14 }: { ratio: string; size?: number }) {
@@ -578,7 +640,7 @@ function ReferencePicker({ kind, references, dragging, onAdd, onRemove, notice }
   kind: MediaKind;
   references: Reference[];
   dragging: boolean;
-  onAdd: (files: File[]) => void;
+  onAdd: (files: File[]) => void | Promise<void>;
   onRemove: (id: string) => void;
   notice: ChatMessageKey | null;
 }) {
@@ -591,7 +653,13 @@ function ReferencePicker({ kind, references, dragging, onAdd, onRemove, notice }
     <section className="cm-card cm-references" data-dragging={dragging && room ? "true" : undefined}
       aria-label={t("composerMode.references")}>
       <input ref={input} type="file" hidden multiple accept={REFERENCE_TYPES.join(",")} aria-label={t("composerMode.chooseReferences")}
-        onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; onAdd(files); }} />
+        onChange={(event) => {
+          const inputEl = event.currentTarget;
+          const files = Array.from(inputEl.files ?? []);
+          void Promise.resolve(onAdd(files)).finally(() => {
+            inputEl.value = "";
+          });
+        }} />
       {references.length === 0 ? (
         <button type="button" className="cm-dropzone" onClick={() => input.current?.click()}>
           <span className="cm-dropzone-plus" aria-hidden="true"><Plus size={18} strokeWidth={2.2} /></span>
@@ -771,7 +839,9 @@ function HistoryTile({
         ) : null}
       </div>
       <div className="cm-tile-foot">
-        <p className="cm-tile-prompt" title={item.prompt}>{item.prompt}</p>
+        <p className="cm-tile-prompt" title={item.prompt}>
+          {item.providerId === "chutes" && <strong title={t("privacy.chutesScope")}>Chutes · </strong>}{item.prompt}
+        </p>
         <div className="cm-tile-actions">
           <ActionTooltip label={t("composerMode.reusePrompt")}>
             {(tooltipProps) => (
@@ -1102,7 +1172,15 @@ export function BackToChatButton({ onClick, className }: { onClick: () => void; 
   );
 }
 
-const emptyDraft = (aspectRatio: string): Draft => ({ prompt: "", references: [], aspectRatio, beforeRewrite: null, notice: null });
+const emptyDraft = (aspectRatio: string): Draft => ({
+  prompt: "",
+  references: [],
+  aspectRatio,
+  imageQuality: "fast",
+  videoDurationSeconds: 5,
+  beforeRewrite: null,
+  notice: null,
+});
 
 function cleanRewriteError(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
@@ -1133,12 +1211,18 @@ export function ComposerModeView({
   supportedKinds,
   priceLabels = {},
   aspectRatios = {},
+  imageQualityModes = false,
+  imageUltraEnabled = false,
+  imageMicrousdPerMegapixelStep,
+  videoDurationsSeconds,
+  videoPriceMicrousdPerSecond,
   onKindChange,
   visible = true,
   hostManagesPending = false,
   onCancelPendingItem,
   limitNotice,
   onLimitHit,
+  freeTier = false,
 }: ComposerModeViewProps) {
   const { t } = useChatLocale();
   const idPrefix = useId();
@@ -1171,17 +1255,26 @@ export function ComposerModeView({
   const [chosenRewriteModelId, setChosenRewriteModelId] = useState<string | null>(null);
   const hasReferences = draft.references.length > 0;
   const preferredRewriteDefault = rewriteModels.find((model) => model.id === defaultRewriteModelId);
-  const rewriteModel = rewriteModels.find((model) => model.id === chosenRewriteModelId)
-    ?? (hasReferences
+  const selectRewriteModel = (withReferences: boolean) =>
+    rewriteModels.find((model) => model.id === chosenRewriteModelId)
+    ?? (withReferences
       ? (preferredRewriteDefault?.supportsImages ? preferredRewriteDefault : rewriteModels.find((model) => model.supportsImages))
       : preferredRewriteDefault)
     ?? preferredRewriteDefault
     ?? rewriteModels[0];
+  const rewriteModel = selectRewriteModel(hasReferences);
 
+  const containerRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<"rewrite-model" | "aspect" | { kind: "tile"; itemId: string; anchor: HTMLElement } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   useEffect(() => {
-    if (!visible) setMenu(null);
+    if (visible) return;
+    setMenu(null);
+    for (const media of containerRef.current?.querySelectorAll("video, audio") ?? []) {
+      if (media instanceof HTMLMediaElement && !media.paused) {
+        media.pause();
+      }
+    }
   }, [visible]);
   const modelMenuAnchor = useRef<HTMLButtonElement>(null);
   const aspectAnchor = useRef<HTMLButtonElement>(null);
@@ -1295,24 +1388,69 @@ export function ComposerModeView({
     generationControllers.current.clear();
   }, []);
 
-  const addReferences = (target: MediaKind, files: File[]) => {
+  const pendingReferenceReads = useRef<Record<MediaKind, Set<Promise<void>>>>({
+    image: new Set(),
+    video: new Set(),
+  });
+  const waitForPendingReferences = async (target: MediaKind) => {
+    while (pendingReferenceReads.current[target].size > 0) {
+      await Promise.allSettled([...pendingReferenceReads.current[target]]);
+    }
+  };
+
+  const addReferences = (target: MediaKind, files: File[]): Promise<void> => {
+    if (files.length === 0) return Promise.resolve();
     const limits = REFERENCE_LIMITS[target];
-    const current = latestDrafts.current[target].references;
-    const images = files.map(normalizeReferenceFile).filter((file): file is File => file !== null);
-    const accepted = images.slice(0, Math.max(0, limits.max - current.length));
-    const notice: ChatMessageKey | null = images.length < files.length ? "composerMode.unsupportedFile"
-      : accepted.length < images.length ? "composerMode.tooManyReferences" : null;
-    const added = accepted.map((file) => {
-      const url = URL.createObjectURL(file);
-      objectUrls.current.add(url);
-      return { id: localId(), file, url };
-    });
-    const references = [...current, ...added];
-    latestDrafts.current = {
-      ...latestDrafts.current,
-      [target]: { ...latestDrafts.current[target], references, notice },
-    };
-    updateDraft(target, { references, notice });
+    const candidates: Array<{ file: File; type: "image/png" | "image/jpeg" }> = [];
+    let hadUnsupported = false;
+    for (const file of files) {
+      const inferred = inferReferenceType(file);
+      if (!inferred) {
+        hadUnsupported = true;
+        continue;
+      }
+      candidates.push({ file, type: inferred });
+    }
+    const currentRoom = Math.max(0, limits.max - latestDrafts.current[target].references.length);
+    const toRead = candidates.slice(0, currentRoom);
+    let hadTooMany = toRead.length < candidates.length;
+
+    const task = (async () => {
+      const results = await Promise.all(toRead.map(({ file, type }) => snapshotReferenceFile(file, type)));
+      if (!mounted.current) return;
+      let hadUnreadable = false;
+      let hadTooLarge = false;
+      const readyFiles: File[] = [];
+      for (const result of results) {
+        if (result.ok) readyFiles.push(result.file);
+        else if (result.reason === "tooLarge") hadTooLarge = true;
+        else hadUnreadable = true;
+      }
+      const current = latestDrafts.current[target].references;
+      const accepted = readyFiles.slice(0, Math.max(0, limits.max - current.length));
+      if (accepted.length < readyFiles.length) hadTooMany = true;
+      const notice: ChatMessageKey | null = hadUnreadable ? "composerMode.unreadableFile"
+        : hadTooLarge ? "composerMode.referenceTooLarge"
+        : hadUnsupported ? "composerMode.unsupportedFile"
+        : hadTooMany ? "composerMode.tooManyReferences"
+        : null;
+      const added = accepted.map((file) => {
+        const url = URL.createObjectURL(file);
+        objectUrls.current.add(url);
+        return { id: localId(), file, url };
+      });
+      const references = [...current, ...added];
+      latestDrafts.current = {
+        ...latestDrafts.current,
+        [target]: { ...latestDrafts.current[target], references, notice },
+      };
+      updateDraft(target, { references, notice });
+    })();
+
+    const bucket = pendingReferenceReads.current[target];
+    bucket.add(task);
+    void task.finally(() => { bucket.delete(task); });
+    return task;
   };
 
   const removeReference = (id: string) => {
@@ -1348,10 +1486,15 @@ export function ComposerModeView({
     setRewriteError(null);
     setMenu(null);
     try {
-      const references = drafts[target].references.map((reference) => reference.file);
+      await waitForPendingReferences(target);
+      if (controller.signal.aborted) return;
+      const latest = latestDrafts.current[target];
+      const references = latest.references.map((reference) => reference.file);
+      const selectedModel = selectRewriteModel(references.length > 0);
+      if (!selectedModel) return;
       const result = await onRewritePrompt(
         {
-          kind: target, prompt: original, modelId: rewriteModel.id, aspectRatio: drafts[target].aspectRatio,
+          kind: target, prompt: original, modelId: selectedModel.id, aspectRatio: latest.aspectRatio,
           referenceCount: references.length, references,
         },
         { signal: controller.signal, onText: (text) => { if (!controller.signal.aborted) updateDraft(target, { prompt: text }); } },
@@ -1380,10 +1523,39 @@ export function ComposerModeView({
 
   const generate = async () => {
     if (generateBlocker || !onGenerate) return;
+    const target = kind;
+    await waitForPendingReferences(target);
+    if (!mounted.current) return;
+    const latest = latestDrafts.current[target];
+    const prompt = latest.prompt.trim();
+    const references = latest.references.map((reference) => reference.file);
+    if (!prompt || references.length < REFERENCE_LIMITS[target].min) return;
+    const resolvedQuality = freeTier
+      ? "fast"
+      : latest.imageQuality === "ultra" && !imageUltraEnabled
+        ? "quality"
+        : latest.imageQuality;
+    const allowedDurations = freeTier && videoDurationsSeconds?.length
+      ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
+      : videoDurationsSeconds;
+    const resolvedDuration = allowedDurations?.length
+      ? (allowedDurations.includes(latest.videoDurationSeconds)
+          ? latest.videoDurationSeconds
+          : (allowedDurations.includes(5) ? 5 : allowedDurations[0]!))
+      : undefined;
     const request: MediaGenerationRequest = {
-      kind, prompt: draft.prompt.trim(), aspectRatio: draft.aspectRatio, references: draft.references.map((reference) => reference.file),
+      kind: target,
+      prompt,
+      aspectRatio: latest.aspectRatio,
+      references,
+      ...(target === "image" && imageQualityModes
+        ? { imageQuality: resolvedQuality }
+        : {}),
+      ...(target === "video" && resolvedDuration !== undefined
+        ? { videoDurationSeconds: resolvedDuration }
+        : {}),
     };
-    updateDraft(kind, { beforeRewrite: null });
+    updateDraft(target, { beforeRewrite: null });
     if (hostManagesPending) {
       try {
         await onGenerate(request);
@@ -1397,7 +1569,7 @@ export function ComposerModeView({
     const id = localId();
     const controller = new AbortController();
     generationControllers.current.set(id, controller);
-    setSessionItems((current) => [{ id, kind, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
+    setSessionItems((current) => [{ id, kind: target, prompt: request.prompt, aspectRatio: request.aspectRatio, status: "pending", createdAt: Date.now() }, ...current]);
     try {
       const result = await onGenerate(request, {
         signal: controller.signal,
@@ -1584,8 +1756,14 @@ export function ComposerModeView({
 
   return (
     <div
+      ref={containerRef}
       className="cm-container"
       data-has-limit={limitNotice ? "true" : undefined}
+      onPlayCapture={(event) => {
+        if (!visible && event.target instanceof HTMLMediaElement) {
+          event.target.pause();
+        }
+      }}
       onDragEnterCapture={(event) => {
         if (!hasComposerFiles(event)) return;
         event.preventDefault();
@@ -1738,15 +1916,139 @@ export function ComposerModeView({
               <AspectRatioMenu anchor={aspectAnchor} ratios={ratios[kind]} value={draft.aspectRatio}
                 onSelect={(ratio) => updateDraft(kind, { aspectRatio: ratio })} onClose={closeMenu} />
             ) : null}
+
+            {kind === "image" && imageQualityModes ? (() => {
+              const qualityOptions: readonly ImageQuality[] = imageUltraEnabled
+                ? ["fast", "quality", "ultra"]
+                : ["fast", "quality"];
+              const selectedQuality: ImageQuality = freeTier
+                ? "fast"
+                : draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              return (
+                <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.quality")}>
+                  <span className="cm-field-label">{t("composerMode.quality")}</span>
+                  <div className="cm-segmented">
+                    {qualityOptions.map((option) => {
+                      const locked = freeTier && option !== "fast";
+                      const label = t(
+                        option === "fast"
+                          ? "composerMode.qualityFast"
+                          : option === "quality"
+                            ? "composerMode.qualityQuality"
+                            : "composerMode.qualityUltra",
+                      );
+                      const lockedTitle = locked ? t("composerMode.paidOption", { label }) : undefined;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          className="cm-segment"
+                          data-locked={locked ? "true" : undefined}
+                          aria-pressed={!locked && selectedQuality === option}
+                          aria-label={lockedTitle}
+                          title={lockedTitle}
+                          onClick={() => {
+                            if (locked) {
+                              onLimitHit?.({ kind: "media_tier" });
+                              return;
+                            }
+                            updateDraft("image", { imageQuality: option });
+                          }}
+                        >
+                          {locked ? <Lock size={11} aria-hidden="true" className="cm-segment-lock" /> : null}
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {freeTier ? (
+                    <p className="cm-segmented-hint">
+                      {t(imageUltraEnabled ? "composerMode.freeQualityUltraHint" : "composerMode.freeQualityHint")}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })() : null}
+
+            {kind === "video" && videoDurationsSeconds && videoDurationsSeconds.length > 1 ? (() => {
+              const selectableDurations = freeTier
+                ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
+                : videoDurationsSeconds;
+              const fallbackDuration = selectableDurations.includes(5)
+                ? 5
+                : (selectableDurations[0] ?? videoDurationsSeconds[0]!);
+              const selectedDuration = selectableDurations.includes(draft.videoDurationSeconds)
+                ? draft.videoDurationSeconds
+                : fallbackDuration;
+              const hasLockedDurations = freeTier && videoDurationsSeconds.some((seconds) => seconds > 5);
+              return (
+                <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.duration")}>
+                  <span className="cm-field-label">{t("composerMode.duration")}</span>
+                  <div className="cm-segmented">
+                    {videoDurationsSeconds.map((seconds) => {
+                      const locked = freeTier && seconds > 5;
+                      const label = t("composerMode.durationSeconds", { seconds });
+                      const lockedTitle = locked ? t("composerMode.paidOption", { label }) : undefined;
+                      return (
+                        <button
+                          key={seconds}
+                          type="button"
+                          className="cm-segment"
+                          data-locked={locked ? "true" : undefined}
+                          aria-pressed={!locked && selectedDuration === seconds}
+                          aria-label={lockedTitle}
+                          title={lockedTitle}
+                          onClick={() => {
+                            if (locked) {
+                              onLimitHit?.({ kind: "media_tier" });
+                              return;
+                            }
+                            updateDraft("video", { videoDurationSeconds: seconds });
+                          }}
+                        >
+                          {locked ? <Lock size={11} aria-hidden="true" className="cm-segment-lock" /> : null}
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {hasLockedDurations ? (
+                    <p className="cm-segmented-hint">{t("composerMode.freeDurationHint")}</p>
+                  ) : null}
+                </div>
+              );
+            })() : null}
           </div>
 
           <div className="cm-generate-dock">
-            <button type="button" className="cm-generate" onClick={() => void generate()}
-              aria-disabled={generateBlocker ? true : undefined} title={generateBlocker ?? (shortcut ? `${t(`composerMode.generate${kind === "image" ? "Image" : "Video"}`)} (${shortcut})` : undefined)}>
-              <Sparkles size={16} aria-hidden="true" />
-              <span>{t(kind === "image" ? "composerMode.generateImage" : "composerMode.generateVideo")}</span>
-              {priceLabels[kind] ? <span className="cm-generate-price">{priceLabels[kind]}</span> : null}
-            </button>
+            {(() => {
+              const activeQuality: ImageQuality = freeTier
+                ? "fast"
+                : draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              const availableDurations = freeTier && videoDurationsSeconds?.length
+                ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
+                : videoDurationsSeconds;
+              const activeDuration = availableDurations?.length
+                ? (availableDurations.includes(draft.videoDurationSeconds)
+                    ? draft.videoDurationSeconds
+                    : (availableDurations.includes(5) ? 5 : availableDurations[0]!))
+                : 5;
+              const livePrice = kind === "image"
+                ? (imageMicrousdPerMegapixelStep && imageMicrousdPerMegapixelStep > 0
+                    ? formatMediaPrice(estimateImageMicrousd(draft.aspectRatio, imageQualityModes ? activeQuality : "fast", imageMicrousdPerMegapixelStep))
+                    : priceLabels.image)
+                : (videoPriceMicrousdPerSecond && videoPriceMicrousdPerSecond > 0
+                    ? formatMediaPrice(videoPriceMicrousdPerSecond * activeDuration)
+                    : priceLabels.video);
+              return (
+                <button type="button" className="cm-generate" onClick={() => void generate()}
+                  aria-disabled={generateBlocker ? true : undefined} title={generateBlocker ?? (shortcut ? `${t(`composerMode.generate${kind === "image" ? "Image" : "Video"}`)} (${shortcut})` : undefined)}>
+                  <Sparkles size={16} aria-hidden="true" />
+                  <span>{t(kind === "image" ? "composerMode.generateImage" : "composerMode.generateVideo")}</span>
+                  {livePrice ? <span className="cm-generate-price">{livePrice}</span> : null}
+                </button>
+              );
+            })()}
             {generateBlocker && (!onGenerate || !kindSupported || (!missingPrompt && (missingReference || !rewritingHere)))
               ? <p className="cm-generate-hint">{generateBlocker}</p> : null}
           </div>

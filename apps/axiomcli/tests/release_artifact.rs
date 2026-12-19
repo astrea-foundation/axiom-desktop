@@ -134,6 +134,10 @@ fn release_archive_is_reproducible_signed_installable_and_cleanly_uninstalled() 
         .expect("proxy version output"),
         "axiom-proxy 0.1.0\n"
     );
+    assert_eq!(
+        std::fs::read(prefix.join("share/doc/axiomcli/NOTICE")).expect("installed project notice"),
+        std::fs::read(workspace_root().join("NOTICE")).expect("project notice")
+    );
     assert!(
         prefix
             .join("share/doc/axiomcli/third-party/MANIFEST.tsv")

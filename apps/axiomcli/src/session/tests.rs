@@ -1,6 +1,8 @@
 //! Storage, account ownership and recovery regressions.
 
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+#[cfg(unix)]
+use std::ffi::OsString;
+use std::{path::PathBuf, sync::Arc};
 
 use chrono::Utc;
 use rusqlite::{Connection, params};
