@@ -7,7 +7,7 @@
     "examples/generate_vectors.rs": "574e4cfdbec81f69484b922d2b3d0acf21c61ba3f7894216e302f79812c13fdb",
     "src/authorization.rs": "1a20925fcab17c0093a9aee1d8b33707c3369a51d6aa0331702458dc633dcd16",
     "src/crypto.rs": "9bc5cf4fbd23af3218daae5b486631e14f009b3d788491c4661ccf0ff02f7820",
-    "src/direct_config.rs": "9d5fd780a0981db2f30a14970d1e40dc5cedec89931b5d2e824351cadcfb9c8a",
+    "src/direct_config.rs": "2a937022c4d285d44e2e980034bf4b110ed47baab43e9a10e764dd2e145b1c4f",
     "src/frames.rs": "e162ba54bff548f0b31bd506ffd954dd41a93387a1565cbb3f4e3156e0138344",
     "src/lib.rs": "af78eeebbdb50804f72612d7db327041d98fb43eda80ddaa8ca6f84097244f87",
     "src/pricing.rs": "3ee13314e83814616b386e7ffa7ad82af01b38b65854a60f6fd63c7b674674ca",

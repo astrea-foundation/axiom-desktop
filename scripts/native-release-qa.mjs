@@ -4,7 +4,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const service = 'stream.axiom.axiomcli';
-const account = 'native-refresh-token-v1-' + createHash('sha256').update('https://api.axiom.stream').digest('base64url');
+const apiOrigin = 'https://api.axiom.stream';
+
+// Mirrors DeploymentScope::Isolated for the two XDG roots used by the
+// installed-image acceptance runner. macOS paths are encoded as UTF-8.
+function profileAccount(environment, temporary) {
+  const roots = [environment.XDG_CONFIG_HOME, environment.XDG_DATA_HOME].map(root => {
+    if (!root || !path.isAbsolute(root) || !path.resolve(root).startsWith(path.resolve(temporary) + path.sep)) {
+      throw new Error('Native release QA profile must stay inside the disposable runner temporary directory');
+    }
+    return path.join(root, 'axiom');
+  });
+  const hash = input => createHash('sha256').update(input).digest('base64url');
+  return `native-refresh-token-v1-isolated-${hash(roots.join('\0'))}-${hash(apiOrigin)}`;
+}
+
 const quoted = value => {
   if (/[\r\n\0]/.test(value)) throw new Error('Invalid native QA argument');
   return '"' + value.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"';
@@ -27,21 +41,18 @@ export function nativeQaFixture(source) {
   return fixture;
 }
 
-// The production account is origin scoped, so use a separate keychain only on
-// this disposable runner. Both products reuse the rotating entry; never seed
-// the original refresh token again after the first installed process uses it.
+// Each product has a separate disposable profile and Keychain. Never seed
+// a profile's original refresh token again after the first process uses it.
 export function prepareNativeReleaseQa(source, environment, version, run = (args, input) => execFileSync('/usr/bin/security', args, { input, stdio: ['pipe', 'pipe', 'pipe'] })) {
   const fixture = nativeQaFixture(source);
   if (fixture.version !== version) throw new Error('The native QA credential belongs to a different release');
   const marker = path.join(source.RUNNER_TEMP, 'axiom-installed-native-qa.json');
   const keychain = path.join(source.RUNNER_TEMP, 'axiom-installed-native-qa.keychain-db');
   const identity = path.join(environment.XDG_DATA_HOME, 'axiom/shared/identity/client-id');
-  if (!path.isAbsolute(environment.XDG_DATA_HOME) || !identity.startsWith(path.resolve(source.RUNNER_TEMP) + path.sep)) {
-    throw new Error('Native release QA profile must stay inside the disposable runner temporary directory');
-  }
+  const account = profileAccount(environment, source.RUNNER_TEMP);
   if (existsSync(marker)) {
     const previous = JSON.parse(readFileSync(marker, 'utf8'));
-    if (previous.clientId !== fixture.clientId || previous.accountId !== fixture.accountId || previous.sessionId !== fixture.sessionId) {
+    if (previous.account !== account || previous.clientId !== fixture.clientId || previous.accountId !== fixture.accountId || previous.sessionId !== fixture.sessionId) {
       throw new Error('A different native QA session already owns this runner');
     }
   } else {
@@ -62,7 +73,7 @@ export function prepareNativeReleaseQa(source, environment, version, run = (args
       for (const command of commands) run(['-i'], command + '\n');
       run(['find-generic-password', '-a', account, '-s', service, keychain]);
     } catch { throw new Error('Could not prepare the isolated native-session QA keychain'); }
-    writeFileSync(marker, JSON.stringify({ clientId: fixture.clientId, accountId: fixture.accountId, sessionId: fixture.sessionId }) + '\n', { mode: 0o600 });
+    writeFileSync(marker, JSON.stringify({ account, clientId: fixture.clientId, accountId: fixture.accountId, sessionId: fixture.sessionId }) + '\n', { mode: 0o600 });
   }
   mkdirSync(path.dirname(identity), { recursive: true, mode: 0o700 });
   if (existsSync(identity) && readFileSync(identity, 'utf8').trim() !== fixture.clientId) throw new Error('The native QA installation identity changed');

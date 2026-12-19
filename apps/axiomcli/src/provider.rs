@@ -321,7 +321,10 @@ impl SecureAxiomProvider {
         let paths = AxiomPaths::discover()?;
         config.request_timeout = timeout;
         config.trust_policy_cache_path = Some(paths.trust_policy_cache_path());
-        config.direct_config_cache_path = Some(paths.direct_config_cache_path());
+        config.direct_config_cache_path = Some(
+            crate::auth::DeploymentScope::resolve(&config.relay_base_url, &paths)
+                .journal(paths.direct_config_cache_path()),
+        );
         config.shared_direct_config = config
             .build_shared_direct_config()
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;
@@ -339,7 +342,10 @@ impl SecureAxiomProvider {
         config.client_kind = auth.client_kind();
         config.request_timeout = timeout;
         config.trust_policy_cache_path = Some(paths.trust_policy_cache_path());
-        config.direct_config_cache_path = Some(paths.direct_config_cache_path());
+        config.direct_config_cache_path = Some(
+            crate::auth::DeploymentScope::resolve(&config.relay_base_url, &paths)
+                .journal(paths.direct_config_cache_path()),
+        );
         config.shared_direct_config = config
             .build_shared_direct_config()
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;

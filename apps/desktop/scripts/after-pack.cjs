@@ -40,6 +40,7 @@ module.exports = async function afterPack(context) {
     // 7-Zip's automatic BCJ2/ARM64 filters and silently skips executable files.
     // https://github.com/electron-userland/electron-builder/issues/9983
     process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
+    context.packager.computeInstallerDefines = require('./windows-payload.cjs');
     await require('./bundle-windows-runtime.cjs')(resources, process.env.AXIOM_NATIVE_INPUT);
     if (context.packager.config.forceCodeSigning) {
       // Batch-sign root Electron DLLs/modules plus our copied native payload,

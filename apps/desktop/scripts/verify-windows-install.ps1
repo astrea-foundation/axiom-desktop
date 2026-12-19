@@ -2,6 +2,8 @@ param(
     [Parameter(Mandatory)][string] $Installers,
     [Parameter(Mandatory)][string] $Version,
     [Parameter(Mandatory)][ValidateSet('x64','arm64')][string] $Arch,
+    [string] $HistoricalInstaller,
+    [switch] $AllUsers,
     [string] $Publisher
 )
 $ErrorActionPreference = 'Stop'
@@ -11,6 +13,36 @@ $Installers = (Resolve-Path $Installers).Path
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('axiom-install-check-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temporary | Out-Null
 . "$PSScriptRoot/windows-signature.ps1"
+
+# Use disposable Windows processes with the real conflicting executable names.
+$ownership = Join-Path $PSScriptRoot '../build/windows-desktop-ownership.ps1'
+foreach ($brand in @('Axiom','Astrea')) {
+    $root = Join-Path $temporary $brand
+    $bin = Join-Path $temporary ($brand + 'CLI\bin')
+    New-Item -ItemType Directory -Path $root,$bin -Force | Out-Null
+    $exe = Join-Path $root "$brand.exe"
+    $cli = Join-Path $bin "$brand.exe"
+    Copy-Item "$env:SystemRoot\System32\ping.exe" $exe
+    Copy-Item $exe $cli
+    $owned = Start-Process $exe -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+    $sibling = Start-Process $cli -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+    try {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Check -Root $root
+        if ($LASTEXITCODE -ne 10) { throw 'Desktop was not detected' }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Stop -Root $root
+        if ($LASTEXITCODE -ne 0 -or -not $owned.HasExited -or $sibling.HasExited) { throw 'Desktop process ownership mismatch' }
+        $link = Join-Path $root 'Axiom.lnk'
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        foreach ($target in @($cli, (Join-Path $root 'Axiom.exe'))) {
+            $shortcut.TargetPath = $target
+            $shortcut.Save()
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Shortcut -Root $root -Link $link
+            if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw 'Legacy shortcut ownership mismatch' }
+        }
+    } finally {
+        foreach ($item in @($owned,$sibling)) { if (-not $item.HasExited) { $item.Kill() } }
+    }
+}
 
 function Invoke-Installer([string] $file, [string[]] $arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
@@ -24,6 +56,91 @@ function Assert-Cli([string] $file) {
     if ($LASTEXITCODE -ne 0 -or $reported -cne "axiomcli $Version") { throw 'Installed CLI version mismatch' }
     $keys = & $file update --trust-keys
     if ($LASTEXITCODE -ne 0 -or -not $env:AXIOM_UPDATE_PUBLIC_KEYS -or $keys -cne $env:AXIOM_UPDATE_PUBLIC_KEYS) { throw 'Installed update trust mismatch' }
+}
+
+# Run on a disposable VM, once per scope. Use the actual 0.1.38 installer,
+# whose old uninstaller kills sibling CLI processes by path prefix.
+if ($HistoricalInstaller) {
+    if ($Publisher) { Assert-AxiomSignature -FilePath $HistoricalInstaller -Publisher $Publisher }
+    $scope = if ($AllUsers) { '/allusers' } else { '/currentuser' }
+    $hive = if ($AllUsers) { 'HKLM:' } else { 'HKCU:' }
+    $programs = if ($AllUsers) { 'CommonPrograms' } else { 'Programs' }
+    $menu = [Environment]::GetFolderPath($programs)
+    $key = "$hive\Software\2fdd6a83-7dae-5442-aa32-e7c956c0a096"
+    $root = Join-Path $temporary 'Programs\Axiom'
+    $legacyLink = Join-Path $menu 'Axiom.lnk'
+    if ((Test-Path $key) -or (Test-Path $legacyLink)) { throw 'Historical upgrade requires a clean VM' }
+    Invoke-Installer $HistoricalInstaller @('/S',$scope,"/D=$root")
+    if ((Get-ItemProperty $key).InstallLocation -ine $root) { throw 'Wrong historical install scope' }
+    $product = 'Axiom'
+    $next = Join-Path $Installers "$product-$Version-win-universal.exe"
+    if ($Publisher) { Assert-AxiomSignature -FilePath $next -Publisher $Publisher }
+    $cli = Join-Path $temporary 'Programs\AxiomCLI\bin\axiomcli.exe'
+    New-Item -ItemType Directory -Path (Split-Path $cli) -Force | Out-Null
+    Copy-Item "$env:SystemRoot\System32\ping.exe" $cli
+    $sibling = Start-Process $cli -ArgumentList '-t 127.0.0.1' -WindowStyle Hidden -PassThru
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($legacyLink)
+    $shortcut.TargetPath = $cli
+    $shortcut.Save()
+    try {
+        if ($product -eq 'Axiom') {
+            $attempt = Start-Process $next -ArgumentList @('/S',$scope) -PassThru -Wait
+            if ($attempt.ExitCode -eq 0 -or $shell.CreateShortcut($legacyLink).TargetPath -ine $cli) { throw 'Foreign link was overwritten' }
+            if (-not (Test-Path "$root\Uninstall Axiom.exe")) { throw 'Abort damaged old install' }
+            $shortcut.TargetPath = Join-Path $root 'Axiom.exe'
+            $shortcut.Save()
+        }
+        Invoke-Installer $next @('/S',$scope)
+        foreach ($file in @("$product.exe", 'resources/bin/vcruntime140.dll', 'resources/app.asar', 'icudtl.dat', 'resources.pak')) {
+            if ((Get-Item -LiteralPath (Join-Path $root $file)).Length -eq 0) { throw "Empty runtime file $file" }
+        }
+        if ($sibling.HasExited) { throw 'Upgrade killed the sibling CLI' }
+        if ($product -eq 'Astrea' -and $shell.CreateShortcut($legacyLink).TargetPath -ine $cli) { throw 'Lost foreign link' }
+        if ($shell.CreateShortcut((Join-Path $menu "$product.lnk")).TargetPath -ine "$root\$product.exe") { throw 'Wrong shortcut scope' }
+        $uninstaller = "$root\Uninstall $product.exe"
+        if ((Get-ItemProperty $key).OwnershipUninstallerSHA256 -ine (Get-FileHash $uninstaller).Hash) { throw 'Upgrade did not record the patched uninstaller' }
+        # A second upgrade uses the hash-matched branch. Hold the live
+        # uninstaller open so replacement fails after staging.
+        $before = (Get-FileHash $uninstaller).Hash
+        $busy = [IO.File]::Open($uninstaller,'Open','Read','Read')
+        try {
+            $failed = Start-Process $next -ArgumentList @('/S',$scope,"/D=$root") -PassThru -Wait
+            if ($failed.ExitCode -eq 0) { throw 'Busy upgrade reported success' }
+        } finally { $busy.Dispose() }
+        if ((Get-FileHash $uninstaller).Hash -ine $before -or
+            (Get-ItemProperty $key).InstallLocation -ine $root -or
+            (Get-ItemProperty $key).OwnershipUninstallerSHA256 -ine $before -or
+            -not (Test-Path "$root\$product.exe") -or
+            $shell.CreateShortcut((Join-Path $menu "$product.lnk")).TargetPath -ine "$root\$product.exe") {
+            throw 'Busy upgrade damaged the installed copy'
+        }
+        Invoke-Installer $next @('/S',$scope,"/D=$root")
+        if ($AllUsers) {
+            # Reproduce an in-app /S /D update from each of two live scopes.
+            $userRoot = Join-Path $temporary 'Current User\Axiom'
+            $userKey = 'HKCU:\Software\2fdd6a83-7dae-5442-aa32-e7c956c0a096'
+            if (Test-Path $userKey) { throw 'Expected a clean current-user scope' }
+            Invoke-Installer $next @('/S','/currentuser',"/D=$userRoot")
+            $userLink = Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"
+            foreach ($destination in @($userRoot,$root)) {
+                Invoke-Installer $next @('/S',"/D=$destination")
+                if ((Get-ItemProperty $userKey).InstallLocation -ine $userRoot -or
+                    (Get-ItemProperty $key).InstallLocation -ine $root -or
+                    $shell.CreateShortcut($userLink).TargetPath -ine "$userRoot\$product.exe" -or
+                    $shell.CreateShortcut((Join-Path $menu "$product.lnk")).TargetPath -ine "$root\$product.exe") {
+                    throw 'In-app update crossed installation scopes'
+                }
+            }
+            Invoke-Installer "$userRoot\Uninstall $product.exe" @('/S','/currentuser',"_?=$userRoot")
+            if (-not (Test-Path $uninstaller)) { throw 'User uninstall damaged machine scope' }
+        }
+        Invoke-Installer $uninstaller @('/S',$scope,"_?=$root")
+        if ($sibling.HasExited) { throw 'Uninstall killed the sibling CLI' }
+    } finally {
+        if (-not $sibling.HasExited) { $sibling.Kill() }
+        if ($shell.CreateShortcut($legacyLink).TargetPath -ieq $cli) { Remove-Item -LiteralPath $legacyLink }
+    }
 }
 
 foreach ($product in @('Axiom','AxiomCLI')) {
@@ -50,7 +167,7 @@ foreach ($product in @('Axiom','AxiomCLI')) {
         if ($link.TargetPath -ine (Join-Path $destination 'Axiom.exe')) { throw 'Upgrade created a broken Start menu target' }
         $uninstaller = Join-Path $destination 'Uninstall Axiom.exe'
         # Earlier clients persisted canonical paths too. A default-path upgrade
-        # must repair registration before it invokes the previous uninstaller.
+        # must replace the registration only after the payload is installed.
         $installKey = 'HKCU:\Software\2fdd6a83-7dae-5442-aa32-e7c956c0a096'
         $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\2fdd6a83-7dae-5442-aa32-e7c956c0a096'
         if ((Get-ItemProperty $installKey).InstallLocation -ine $destination) { throw 'Installation registration mismatch before regression check' }

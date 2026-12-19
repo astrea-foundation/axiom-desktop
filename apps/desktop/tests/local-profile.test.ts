@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { join, resolve } from "node:path";
 import { localProfile } from "../src/main/local-profile";
@@ -88,4 +89,13 @@ test("local profile rejects remote audiences, mixed profiles and relative trust 
   ]) {
     assert.throws(() => localProfile({ packaged: false, environment: { ...environment, ...replacement }, home: "/test-user" }));
   }
+});
+
+test("desktop main pins system userData to Axiom before app.setName without altering staging or local profiles", () => {
+  const source = readFileSync(new URL("../src/main/index.ts", import.meta.url), "utf8");
+  const pinIndex = source.indexOf('app.setPath("userData", join(app.getPath("appData"), "Axiom"))');
+  const setNameIndex = source.indexOf("app.setName(APP_NAME)");
+  assert.ok(pinIndex !== -1, "expected system userData pin to Axiom");
+  assert.ok(setNameIndex !== -1 && pinIndex < setNameIndex, "userData must be pinned before app.setName(APP_NAME)");
+  assert.match(source, /if\s*\(\s*!IS_STAGING_PROFILE\s*&&\s*!LOCAL_PROFILE\.userDataName\s*\)/);
 });

@@ -93,8 +93,11 @@ leaves files available for retry; deletion can be partial if the filesystem fail
 after credential cleanup. Desktop displays an error after reopening if reset did
 not finish. Unlock the vault or close remaining processes and retry. Development
 staging/local profiles, including named profiles, reset their isolated files and
-scoped credentials. A production reset clears Axiom credential services,
-including retired secrets.
+scoped credentials. A production reset targets both production login origins,
+isolated sign-ins belonging to the selected storage roots, and MCP secrets for
+the profile's account directories. It preserves staging logins. An explicit
+`AXIOM_BASE_URL` uses a separate credential and journal even at the default URL.
+Desktop supplies its production default separately.
 
 See [troubleshooting](troubleshooting.md#completely-reset-local-data) for manual
 recovery on versions that predate the factory reset command.

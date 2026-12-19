@@ -33,6 +33,10 @@ use crate::{ApiCredential, Result, SecureClientConfig, SecureClientError};
 struct PersistedDirectConfig {
     highest_sequence: u64,
     signed_config: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_floor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migrated_origin: Option<String>,
 }
 
 struct DirectConfigState {
@@ -88,6 +92,18 @@ impl SharedDirectConfig {
     /// Return the currently active verified `DirectConfig`. Fails closed if a
     /// previously accepted timed signed configuration has expired.
     pub fn current(&self) -> Result<DirectConfig> {
+        self.current_if_fresh()?.ok_or_else(|| {
+            SecureClientError::attestation(
+                "signed direct configuration has expired; refresh required",
+            )
+        })
+    }
+
+    // Registration may wait for a refresh. Invalid journals still fail startup.
+    pub(super) fn current_if_fresh(&self) -> Result<Option<DirectConfig>> {
+        // All admission paths, including pre-resolved chat models and warm
+        // sessions, must observe other frontends' durable policy changes.
+        self.reconcile_journal()?;
         let now = now_unix();
         let state = self
             .state
@@ -96,11 +112,9 @@ impl SharedDirectConfig {
         if let Some(doc) = &state.document
             && !doc.is_valid_at(now)
         {
-            return Err(SecureClientError::attestation(
-                "signed direct configuration has expired; refresh required",
-            ));
+            return Ok(None);
         }
-        Ok(state.effective.clone())
+        Ok(Some(state.effective.clone()))
     }
 
     #[must_use]
@@ -129,18 +143,22 @@ impl SharedDirectConfig {
         if self.base.account.is_none() {
             return self.current();
         }
-        let now = now_unix();
-        if let Some(cached) = self.fresh_cached(now, config.direct_config_refresh_interval) {
-            return Ok(cached);
-        }
         let _guard = tokio::select! {
             () = cancellation.cancelled() => return Err(SecureClientError::cancelled()),
             guard = self.refresh_lock.lock() => guard,
         };
         let now = now_unix();
-        if let Some(cached) = self.fresh_cached(now, config.direct_config_refresh_interval) {
-            return Ok(cached);
+        // The TTL bounds network traffic only. A second frontend can raise
+        // the durable policy floor or advance the signed document at any time.
+        if self.fresh_cached(now, config.direct_config_refresh_interval) {
+            return self.current();
         }
+        let fetched = crate::relay::client::RelayClient::new(config, credential)
+            .signed_direct_config(cancellation)
+            .await;
+
+        self.reconcile_journal()?;
+        let now = now_unix();
         let (current_sequence, current_doc, current_effective) = {
             let state = self
                 .state
@@ -152,10 +170,6 @@ impl SharedDirectConfig {
                 state.effective.clone(),
             )
         };
-
-        let fetched = crate::relay::client::RelayClient::new(config, credential)
-            .signed_direct_config(cancellation)
-            .await;
 
         let refresh_result: Result<DirectConfig> = (|| match fetched? {
             None => {
@@ -182,27 +196,16 @@ impl SharedDirectConfig {
                         "signed direct configuration schema is invalid",
                     )
                 })?;
-                let (candidate_doc, effective) = self
-                    .base
-                    .apply_signed_update(&signed, current_sequence.max(1), now, false)
+                let (candidate_doc, effective) = current_effective
+                    .apply_signed_update(&signed, current_sequence.max(1), now_unix(), false)
                     .map_err(|_| {
                         SecureClientError::attestation(
                             "signed direct configuration verification failed",
                         )
                     })?;
-                if candidate_doc.sequence == current_sequence
-                    && current_doc
-                        .as_ref()
-                        .is_some_and(|existing| existing != &candidate_doc)
-                {
-                    return Err(SecureClientError::attestation(
-                        "direct configuration sequence equivocation was rejected",
-                    ));
-                }
-                if candidate_doc.sequence > current_sequence
-                    && let Some(path) = &self.cache_path
-                {
-                    persist_config(path, &raw, candidate_doc.sequence, self.limit_bytes)?;
+                check_successor(current_doc.as_ref(), &candidate_doc)?;
+                if let Some(path) = &self.cache_path {
+                    persist_config(path, &raw, &candidate_doc, &self.base, self.limit_bytes)?;
                 }
                 let mut state = self.state.write().map_err(|_| {
                     SecureClientError::configuration("direct config state unavailable")
@@ -216,10 +219,11 @@ impl SharedDirectConfig {
         })();
 
         match refresh_result {
-            Ok(effective) => Ok(effective),
+            Ok(_) => self.current(),
             Err(error) if !cancellation.is_cancelled() => {
-                let still_valid = current_doc.as_ref().is_none_or(|doc| doc.is_valid_at(now));
-                if still_valid {
+                // A competing process may have advanced the signed sequence or
+                // the installed policy floor while we attempted persistence.
+                if let Ok(active) = self.current() {
                     tracing::warn!(
                         detail = error.safe_detail(),
                         sequence = current_sequence,
@@ -228,7 +232,7 @@ impl SharedDirectConfig {
                     if let Ok(mut state) = self.state.write() {
                         state.refreshed_at = Some(Instant::now());
                     }
-                    return Ok(current_effective);
+                    return Ok(active);
                 }
                 Err(error)
             }
@@ -236,17 +240,40 @@ impl SharedDirectConfig {
         }
     }
 
-    fn fresh_cached(&self, now: u64, interval: std::time::Duration) -> Option<DirectConfig> {
-        let state = self.state.read().ok()?;
-        let valid = state
-            .document
-            .as_ref()
-            .is_none_or(|doc| doc.is_valid_at(now));
-        if valid && state.refreshed_at.is_some_and(|at| at.elapsed() < interval) {
-            Some(state.effective.clone())
-        } else {
-            None
+    fn reconcile_journal(&self) -> Result<()> {
+        let Some(path) = &self.cache_path else {
+            return Ok(());
+        };
+        let disk = load_initial(&self.base, Some(path), self.limit_bytes)?;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| SecureClientError::configuration("direct config state unavailable"))?;
+        if let Some(doc) = &disk.document {
+            check_successor(state.document.as_ref(), doc)?;
         }
+        if disk.sequence < state.sequence
+            || disk.effective.verifier.minimum_policy_sequence
+                < state.effective.verifier.minimum_policy_sequence
+        {
+            return Err(SecureClientError::attestation(
+                "direct config rollback was rejected",
+            ));
+        }
+        let refreshed_at = state.refreshed_at;
+        *state = disk;
+        state.refreshed_at = refreshed_at;
+        Ok(())
+    }
+
+    fn fresh_cached(&self, now: u64, interval: std::time::Duration) -> bool {
+        self.state.read().is_ok_and(|state| {
+            state
+                .document
+                .as_ref()
+                .is_none_or(|doc| doc.is_valid_at(now))
+                && state.refreshed_at.is_some_and(|at| at.elapsed() < interval)
+        })
     }
 }
 
@@ -323,53 +350,120 @@ fn load_initial(
     let Some(path) = cache_path else {
         return Ok(baseline);
     };
-    let Some(persisted) = read_persisted(path, limit_bytes)? else {
+    let _lock = journal_lock(path)?;
+    let Some(mut persisted) = read_persisted(path, limit_bytes)? else {
         return Ok(baseline);
     };
-    let signed: SignedDocument =
-        strict::decode(persisted.signed_config.as_bytes()).map_err(|_| {
-            SecureClientError::configuration("direct config rollback journal is invalid")
-        })?;
-    // Allow recovering an expired signed update so its sequence floor cannot
-    // be rolled back to the bundled baseline. If the user upgraded to a newer
-    // app installation with a higher minimum_policy_sequence or rotated
-    // account/publisher pins, ignore the incompatible prior journal.
-    if let Ok((doc, effective)) =
-        base.apply_signed_update(&signed, persisted.highest_sequence.max(1), now_unix(), true)
+    let state = recover(base, &persisted)?;
+    let floor = state.effective.verifier.minimum_policy_sequence;
+    let doc = state.document.as_ref().expect("verified journal");
+    let origin = &base.account.as_ref().expect("account mode").origin;
+    let migrating = doc.account_origin != *origin && persisted.migrated_origin.is_none();
+    if migrating
+        || floor
+            > persisted
+                .policy_floor
+                .unwrap_or(doc.minimum_policy_sequence)
     {
-        if doc.sequence != persisted.highest_sequence {
-            return Err(SecureClientError::configuration(
-                "direct config rollback journal is inconsistent",
-            ));
+        if migrating {
+            persisted.migrated_origin = Some(origin.clone());
         }
-        Ok(DirectConfigState {
-            effective,
-            sequence: doc.sequence,
-            document: Some(doc),
-            refreshed_at: None,
-        })
-    } else {
-        // If the bundled install raised minimum_policy_sequence above the
-        // cached update, fall back cleanly to the newer bundled install
-        // while refusing corrupted signatures when pins still match.
-        let Ok(unpinned) = axiom_pool_protocol::direct_config::verify_direct_client_config(
-            &signed,
-            &base.verifier.publisher_key,
-            persisted.highest_sequence.max(1),
-            now_unix(),
-            true,
-        ) else {
-            return Err(SecureClientError::configuration(
-                "direct config rollback journal signature is invalid",
-            ));
-        };
-        if unpinned.minimum_policy_sequence < base.verifier.minimum_policy_sequence {
-            return Ok(baseline);
-        }
-        Err(SecureClientError::configuration(
-            "direct config rollback journal does not match installed authority",
-        ))
+        persisted.policy_floor = Some(floor);
+        write_journal(path, &persisted, limit_bytes)?;
     }
+    Ok(state)
+}
+
+fn legacy_transition(from: &str, to: &str) -> bool {
+    from == "https://api.axiom.stream" && to == "https://api.ai.astrea.systems"
+}
+
+// An equal sequence may be reissued once for the canonical audience. Only the
+// audience and forward-moving validity window can change, never worker pins,
+// prices, capabilities, issuer or policy. A canonical document closes this path.
+fn check_successor(
+    previous: Option<&DirectClientConfigDocument>,
+    next: &DirectClientConfigDocument,
+) -> Result<()> {
+    let Some(old) = previous else { return Ok(()) };
+    let mut expected = old.clone();
+    if legacy_transition(&old.account_origin, &next.account_origin)
+        && next.issued_at >= old.issued_at
+        && next.expires_at >= old.expires_at
+    {
+        expected.account_origin.clone_from(&next.account_origin);
+        expected.issued_at = next.issued_at;
+        expected.expires_at = next.expires_at;
+    }
+    if next.sequence < old.sequence
+        || next.minimum_policy_sequence < old.minimum_policy_sequence
+        || (next.sequence == old.sequence && *next != expected)
+    {
+        return Err(SecureClientError::attestation(
+            "direct configuration rollback or equivocation was rejected",
+        ));
+    }
+    Ok(())
+}
+
+fn recover(base: &DirectConfig, persisted: &PersistedDirectConfig) -> Result<DirectConfigState> {
+    let invalid = || SecureClientError::configuration("direct config rollback journal is invalid");
+    let signed: SignedDocument =
+        strict::decode(persisted.signed_config.as_bytes()).map_err(|_| invalid())?;
+    let doc = axiom_pool_protocol::direct_config::verify_direct_client_config(
+        &signed,
+        &base.verifier.publisher_key,
+        persisted.highest_sequence.max(1),
+        now_unix(),
+        true,
+    )
+    .map_err(|_| invalid())?;
+    let installed = base.account.as_ref().ok_or_else(invalid)?;
+    let transition = legacy_transition(&doc.account_origin, &installed.origin);
+    if doc.sequence != persisted.highest_sequence
+        || doc.account_issuer_key != installed.issuer_key
+        || !(doc.account_origin == installed.origin || transition)
+        || persisted
+            .migrated_origin
+            .as_ref()
+            .is_some_and(|origin| !transition || *origin != installed.origin)
+    {
+        return Err(invalid());
+    }
+    let floor = base
+        .verifier
+        .minimum_policy_sequence
+        .max(doc.minimum_policy_sequence)
+        .max(persisted.policy_floor.unwrap_or_default());
+    // Retain signed identity even when only the installed endpoints qualify.
+    let mut effective = if doc.minimum_policy_sequence < floor {
+        base.clone()
+    } else {
+        let mut pinned = base.clone();
+        pinned
+            .account
+            .as_mut()
+            .ok_or_else(invalid)?
+            .origin
+            .clone_from(&doc.account_origin);
+        let (_, mut updated) = pinned
+            .apply_signed_update(&signed, doc.sequence, now_unix(), true)
+            .map_err(|_| invalid())?;
+        updated
+            .account
+            .as_mut()
+            .ok_or_else(invalid)?
+            .origin
+            .clone_from(&installed.origin);
+        updated
+    };
+    effective.verifier.minimum_policy_sequence = floor;
+    Ok(DirectConfigState {
+        effective,
+        sequence: doc.sequence,
+        document: Some(doc),
+        refreshed_at: None,
+    })
 }
 
 fn read_persisted(path: &Path, limit: usize) -> Result<Option<PersistedDirectConfig>> {
@@ -396,7 +490,39 @@ fn read_persisted(path: &Path, limit: usize) -> Result<Option<PersistedDirectCon
     Ok(Some(persisted))
 }
 
-fn persist_config(path: &Path, signed_config: &str, sequence: u64, limit: usize) -> Result<()> {
+fn persist_config(
+    path: &Path,
+    raw: &str,
+    candidate: &DirectClientConfigDocument,
+    base: &DirectConfig,
+    limit: usize,
+) -> Result<()> {
+    let _lock = journal_lock(path)?;
+    if let Some(existing) = read_persisted(path, limit)? {
+        let prior = recover(base, &existing)?;
+        check_successor(prior.document.as_ref(), candidate)?;
+        if candidate.minimum_policy_sequence < prior.effective.verifier.minimum_policy_sequence {
+            return Err(SecureClientError::attestation(
+                "direct config policy rollback was rejected",
+            ));
+        }
+        if prior.document.as_ref() == Some(candidate) {
+            return Ok(());
+        }
+    }
+    write_journal(
+        path,
+        &PersistedDirectConfig {
+            highest_sequence: candidate.sequence,
+            signed_config: raw.to_owned(),
+            policy_floor: None,
+            migrated_origin: None,
+        },
+        limit,
+    )
+}
+
+fn journal_lock(path: &Path) -> Result<fs::File> {
     let parent = path
         .parent()
         .ok_or_else(|| SecureClientError::configuration("direct config cache path is invalid"))?;
@@ -423,53 +549,47 @@ fn persist_config(path: &Path, signed_config: &str, sequence: u64, limit: usize)
     lock_file.lock_exclusive().map_err(|_| {
         SecureClientError::configuration("direct config rollback lock is unavailable")
     })?;
-    let result = (|| {
-        if let Some(existing) = read_persisted(path, limit)?
-            && existing.highest_sequence > sequence
-        {
-            return Err(SecureClientError::attestation(
-                "direct config rollback was rejected",
-            ));
-        }
-        let encoded = serde_json::to_vec(&PersistedDirectConfig {
-            highest_sequence: sequence,
-            signed_config: signed_config.to_owned(),
-        })
+    Ok(lock_file)
+}
+
+fn write_journal(path: &Path, persisted: &PersistedDirectConfig, limit: usize) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| SecureClientError::configuration("invalid cache path"))?;
+    let encoded = serde_json::to_vec(persisted)
         .map_err(|_| SecureClientError::configuration("direct config cache encoding failed"))?;
-        if encoded.len() > limit {
-            return Err(SecureClientError::configuration(
-                "direct config cache exceeds limit",
-            ));
-        }
-        let mut suffix = [0u8; 8];
-        OsRng.fill_bytes(&mut suffix);
-        let temp_name = format!(
-            ".{}.tmp-{}",
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("direct-config"),
-            hex::encode(suffix)
-        );
-        let temp_path = parent.join(temp_name);
-        let mut file = create_new_private(&temp_path)?;
-        file.write_all(&encoded)
-            .and_then(|()| file.sync_all())
-            .map_err(|_| {
-                let _ = fs::remove_file(&temp_path);
-                SecureClientError::configuration("direct config cache write failed")
-            })?;
-        drop(file);
-        fs::rename(&temp_path, path).map_err(|_| {
+    if encoded.len() > limit {
+        return Err(SecureClientError::configuration(
+            "direct config cache exceeds limit",
+        ));
+    }
+    let mut suffix = [0u8; 8];
+    OsRng.fill_bytes(&mut suffix);
+    let temp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("direct-config"),
+        hex::encode(suffix)
+    );
+    let temp_path = parent.join(temp_name);
+    let mut file = create_new_private(&temp_path)?;
+    file.write_all(&encoded)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| {
             let _ = fs::remove_file(&temp_path);
-            SecureClientError::configuration("direct config cache rename failed")
+            SecureClientError::configuration("direct config cache write failed")
         })?;
-        if let Ok(dir) = fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
-    })();
-    let _ = lock_file.unlock();
-    result
+    drop(file);
+    fs::rename(&temp_path, path).map_err(|_| {
+        let _ = fs::remove_file(&temp_path);
+        SecureClientError::configuration("direct config cache rename failed")
+    })?;
+    #[cfg(unix)]
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| SecureClientError::configuration("direct config journal sync failed"))?;
+    Ok(())
 }
 
 fn open_private(path: &Path) -> Result<fs::File> {
@@ -499,7 +619,7 @@ fn create_new_private(path: &Path) -> Result<fs::File> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::SecureClient;
     use axiom_pool_protocol::{
@@ -682,14 +802,8 @@ mod tests {
         (origin, handle)
     }
 
-    #[tokio::test]
-    async fn live_signed_direct_config_rotates_client_to_media_worker_and_protects_rollback() {
-        let (publisher_key, publisher_hex) = test_publisher();
-        let dir = tempfile::tempdir().unwrap();
-        let cache_path = dir.path().join("direct-config.json");
-        let direct_response: Arc<std::sync::Mutex<Option<(String, String)>>> =
-            Arc::new(std::sync::Mutex::new(None));
-        let near_model = serde_json::json!([{
+    fn near_catalog() -> String {
+        serde_json::json!([{
             "relay_contract_version": 2, "id": "near-model", "label": "NEAR model",
             "short_label": "NEAR model", "model": "model/upstream",
             "base_url": "https://worker.near.ai/v1", "provider": "near",
@@ -698,8 +812,18 @@ mod tests {
             "context_window_tokens": 32768, "max_output_tokens": 4096,
             "input_price_microusd_per_million_tokens": 250_000,
             "output_price_microusd_per_million_tokens": 1_500_000
-        }]);
-        let (relay, server) = mock_api(Arc::clone(&direct_response), near_model.to_string()).await;
+        }])
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn live_signed_direct_config_rotates_client_to_media_worker_and_protects_rollback() {
+        let (publisher_key, publisher_hex) = test_publisher();
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("direct-config.json");
+        let direct_response: Arc<std::sync::Mutex<Option<(String, String)>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let (relay, server) = mock_api(Arc::clone(&direct_response), near_catalog()).await;
 
         let mut config = base_account_config(&relay, &publisher_hex);
         config.direct_config_cache_path = Some(cache_path.clone());
@@ -808,6 +932,369 @@ mod tests {
         assert_eq!(shared.sequence(), 2);
         assert!(active_v3.reference_webp && active_v3.binary_exchange);
 
+        server.abort();
+    }
+
+    #[test]
+    fn direct_config_migrates_legacy_origin_only_with_matching_keys_and_monotonic_floors() {
+        let (publisher_key, pub_hex) = test_publisher();
+        let temp = tempfile::tempdir().unwrap();
+        let cache_path = temp.path().join("shared/direct-config.json");
+        let limit = 64 * 1024;
+
+        // Persist a legacy api.axiom.stream journal at sequence=7, min_policy=25.
+        let legacy_signed = signed_media_doc(
+            &publisher_key,
+            7,
+            "https://rotated-worker.example:8443",
+            now_unix() + 86_400,
+        );
+        fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        fs::write(
+            &cache_path,
+            serde_json::to_vec(&PersistedDirectConfig {
+                highest_sequence: 7,
+                policy_floor: None,
+                migrated_origin: None,
+                signed_config: legacy_signed,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut base = base_account_config("http://127.0.0.1:8080", &pub_hex)
+            .direct
+            .unwrap();
+        base.account.as_mut().unwrap().origin = "https://api.ai.astrea.systems".into();
+        base.verifier.minimum_policy_sequence = 20;
+
+        // 1. Matching issuer_key + publisher_key + api.axiom.stream -> api.ai.astrea.systems migrates cleanly.
+        let migrated = load_initial(&base, Some(&cache_path), limit).unwrap();
+        assert_eq!(migrated.sequence, 7);
+        assert_eq!(
+            migrated.effective.origin,
+            "https://rotated-worker.example:8443"
+        );
+        assert_eq!(
+            migrated.effective.account.as_ref().unwrap().origin,
+            "https://api.ai.astrea.systems"
+        );
+        assert_eq!(migrated.effective.verifier.minimum_policy_sequence, 25);
+
+        // 2. Installed bundle raising minimum_policy_sequence keeps higher floor AND preserves persisted sequence floor.
+        let mut stricter = base.clone();
+        stricter.verifier.minimum_policy_sequence = 30;
+        let bumped = load_initial(&stricter, Some(&cache_path), limit).unwrap();
+        assert_eq!(
+            bumped.sequence, 7,
+            "sequence rollback floor must stay >= persisted"
+        );
+        assert_eq!(bumped.effective.origin, base.origin);
+        assert_eq!(bumped.effective.verifier.minimum_policy_sequence, 30);
+
+        // 3. Mismatched issuer_key is rejected even when bundled minimum_policy_sequence is higher.
+        let mut wrong_issuer = stricter.clone();
+        wrong_issuer.account.as_mut().unwrap().issuer_key = "22".repeat(32);
+        assert!(load_initial(&wrong_issuer, Some(&cache_path), limit).is_err());
+
+        // 4. Mismatched publisher_key fails closed.
+        let other_publisher = SigningKey::from_bytes(&[0x44; 32]);
+        let mut wrong_pub = base.clone();
+        wrong_pub.verifier.publisher_key = hex::encode(other_publisher.verifying_key().to_bytes());
+        assert!(load_initial(&wrong_pub, Some(&cache_path), limit).is_err());
+
+        // 5. Reverse or arbitrary origin transitions are rejected.
+        let mut downgrade = base.clone();
+        downgrade.account.as_mut().unwrap().origin = "https://other.example".into();
+        assert!(load_initial(&downgrade, Some(&cache_path), limit).is_err());
+
+        let mut reverse_base = base_account_config("http://127.0.0.1:8080", &pub_hex)
+            .direct
+            .unwrap();
+        let astrea_journal = temp.path().join("shared/astrea-direct-config.json");
+        let astrea_doc = DirectClientConfigDocument {
+            schema: DIRECT_CONFIG_DOMAIN.into(),
+            sequence: 9,
+            issued_at: now_unix().saturating_sub(60),
+            expires_at: Some(now_unix() + 86_400),
+            origin: "https://media.ai.astrea.systems:8443".into(),
+            connect_ip: None,
+            model_manifest: "dd".repeat(32),
+            minimum_policy_sequence: 25,
+            account_origin: "https://api.ai.astrea.systems".into(),
+            account_issuer_key: "11".repeat(32),
+            chat_price: None,
+            image_price: Price {
+                version: "img-v2".into(),
+                currency: "USD".into(),
+                input_microusd_per_million: 0,
+                cached_input_microusd_per_million: 0,
+                output_microusd_per_million: 0,
+                image_microusd_per_megapixel_step: 1500,
+                request_microusd: 0,
+                video_microusd_per_second: 0,
+            },
+            video_price: None,
+            maximum_charge_microusd: 5_000_000,
+            chat: false,
+            vision: false,
+            tools: false,
+            image_generation: true,
+            image_quality_modes: false,
+            image_ultra_enabled: false,
+            video_generation: false,
+            video_multi_aspect: false,
+            video_presets: vec![],
+            reference_webp: false,
+            binary_exchange: false,
+        };
+        let signed_astrea = sign(&astrea_doc, &publisher_key, DIRECT_CONFIG_DOMAIN).unwrap();
+        fs::write(
+            &astrea_journal,
+            serde_json::to_vec(&PersistedDirectConfig {
+                highest_sequence: 9,
+                policy_floor: None,
+                migrated_origin: None,
+                signed_config: serde_json::to_string(&signed_astrea).unwrap(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        reverse_base.account.as_mut().unwrap().origin = "https://api.axiom.stream".into();
+        assert!(
+            load_initial(&reverse_base, Some(&astrea_journal), limit).is_err(),
+            "downgrade from api.ai.astrea.systems back to api.axiom.stream must fail"
+        );
+    }
+
+    pub(in crate::providers) fn media_fixture(path: &Path, expiry: u64) -> SharedDirectConfig {
+        let (key, publisher) = test_publisher();
+        let base = base_account_config("http://127.0.0.1:8080", &publisher)
+            .direct
+            .unwrap();
+        let persisted = PersistedDirectConfig {
+            highest_sequence: 7,
+            signed_config: signed_media_doc(&key, 7, "https://media.example:8443", expiry),
+            policy_floor: None,
+            migrated_origin: None,
+        };
+        write_journal(path, &persisted, 64 * 1024).unwrap();
+        SharedDirectConfig::new(base, Some(path.to_owned()), 64 * 1024).unwrap()
+    }
+
+    pub(in crate::providers) fn shared_chat_fixture(
+        path: &Path,
+    ) -> (SecureClientConfig, impl FnOnce()) {
+        let (key, publisher) = test_publisher();
+        let mut config = base_account_config("http://127.0.0.1:8080", &publisher);
+        config.direct_config_cache_path = Some(path.to_owned());
+        let revoke = move || {
+            let raw = signed_media_doc(&key, 7, "https://media.example:8443", now_unix() + 600);
+            fs::write(
+                path,
+                serde_json::to_vec(&serde_json::json!({
+                    "highest_sequence":7, "signed_config":raw
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        (config, revoke)
+    }
+
+    #[tokio::test]
+    async fn cached_and_pre_resolved_chat_observe_another_clients_revocation() {
+        let (key, publisher) = test_publisher();
+        let dir = tempfile::tempdir().unwrap();
+        let response = Arc::new(std::sync::Mutex::new(None));
+        let (relay, server) = mock_api(Arc::clone(&response), "[]".into()).await;
+        let mut config = base_account_config(&relay, &publisher);
+        config.direct_config_cache_path = Some(dir.path().join("direct-config.json"));
+        config.direct_config_refresh_interval = std::time::Duration::from_secs(300);
+        let a = SecureClient::new(config.clone(), ApiCredential::new("a")).unwrap();
+        let b = SecureClient::new(config, ApiCredential::new("b")).unwrap();
+        let cancel = CancellationToken::new();
+        let model = a
+            .models_for_inference(cancel.clone())
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(model.id, "direct:qwen3.8-27b");
+        assert_eq!(
+            a.refresh_direct_config(&cancel)
+                .await
+                .unwrap()
+                .unwrap()
+                .verifier
+                .minimum_policy_sequence,
+            20
+        );
+        let raw = signed_media_doc(&key, 7, "https://media.example:8443", now_unix() + 600);
+        *response.lock().unwrap() = Some(("200 OK".into(), raw));
+        b.refresh_direct_config(&cancel).await.unwrap();
+        server.abort();
+        let error = a
+            .establish(&model, &crate::TrustPolicy::default(), cancel.clone())
+            .await
+            .err()
+            .expect("stale model admitted");
+        assert!(
+            error
+                .safe_detail()
+                .contains("unconfigured direct worker contract")
+        );
+        assert!(
+            a.models_for_inference(cancel.clone())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            a.refresh_direct_config(&cancel)
+                .await
+                .unwrap()
+                .unwrap()
+                .verifier
+                .minimum_policy_sequence,
+            25
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_network_cache_observes_other_frontends_policy_floor() {
+        let (key, publisher) = test_publisher();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("direct-config.json");
+        let raw = signed_media_doc(&key, 7, "https://media.example:8443", now_unix() + 600);
+        let response = Arc::new(std::sync::Mutex::new(Some(("200 OK".into(), raw))));
+        let (relay, server) = mock_api(response, "[]".into()).await;
+        let mut config = base_account_config(&relay, &publisher);
+        config.direct_config_refresh_interval = std::time::Duration::from_secs(300);
+        let mut base = config.direct.clone().unwrap();
+        let first = SharedDirectConfig::new(base.clone(), Some(path.clone()), 64 * 1024).unwrap();
+        let credential = ApiCredential::new("test");
+        let cancel = CancellationToken::new();
+        let before = first.refresh(&config, &credential, &cancel).await.unwrap();
+        assert_eq!(before.verifier.minimum_policy_sequence, 25);
+        assert!(first.fresh_cached(now_unix(), config.direct_config_refresh_interval));
+        base.verifier.minimum_policy_sequence = 30;
+        let second = SharedDirectConfig::new(base, Some(path.clone()), 64 * 1024).unwrap();
+        assert_eq!(
+            second.current().unwrap().verifier.minimum_policy_sequence,
+            30
+        );
+        for _ in 0..2 {
+            let active = first.refresh(&config, &credential, &cancel).await.unwrap();
+            assert_eq!(active.verifier.minimum_policy_sequence, 30);
+            assert!(first.fresh_cached(now_unix(), config.direct_config_refresh_interval));
+        }
+        fs::write(path, "corrupt").unwrap();
+        assert!(first.refresh(&config, &credential, &cancel).await.is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn expired_migration_reissues_once_and_resists_concurrent_and_policy_rollback() {
+        let (key, publisher) = test_publisher();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("direct-config.json");
+        let response = Arc::new(std::sync::Mutex::new(None));
+        let (relay, server) = mock_api(Arc::clone(&response), near_catalog()).await;
+        let mut config = base_account_config(&relay, &publisher);
+        let legacy = config.direct.clone().unwrap();
+        let base = config.direct.as_mut().unwrap();
+        base.account.as_mut().unwrap().origin = "https://api.ai.astrea.systems".into();
+        let raw = signed_media_doc(&key, 7, "https://media.example:8443", now_unix() - 1);
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"highest_sequence":7,"signed_config":raw}))
+                .unwrap(),
+        )
+        .unwrap();
+        let limit = 64 * 1024;
+        let shared = SharedDirectConfig::new(base.clone(), Some(path.clone()), limit).unwrap();
+        assert!(shared.current().is_err());
+        assert!(load_initial(&legacy, Some(&path), limit).is_err());
+        let mut candidate = recover(base, &read_persisted(&path, limit).unwrap().unwrap())
+            .unwrap()
+            .document
+            .unwrap();
+        candidate.account_origin = base.account.as_ref().unwrap().origin.clone();
+        candidate.expires_at = Some(now_unix() + 600);
+        let encode = |doc: &DirectClientConfigDocument| {
+            serde_json::to_string(&sign(doc, &key, DIRECT_CONFIG_DOMAIN).unwrap()).unwrap()
+        };
+        let publish = |doc: &DirectClientConfigDocument| {
+            *response.lock().unwrap() = Some(("200 OK".into(), encode(doc)));
+        };
+        let credential = ApiCredential::new("test");
+        let cancel = CancellationToken::new();
+        // Construct the actual production registry before any raw refresh.
+        // Expiry must neither unlock the installed baseline nor strand startup.
+        config.direct_config_cache_path = Some(path.clone());
+        config.shared_direct_config = config.build_shared_direct_config().unwrap();
+        let client = SecureClient::new(config.clone(), ApiCredential::new("test")).unwrap();
+        assert!(client.refresh_direct_config(&cancel).await.is_err());
+        let models = client.models_for_inference(cancel.clone()).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "near-model");
+        assert_eq!(
+            client.current_direct_capabilities(),
+            DirectMediaCapabilities::default()
+        );
+        assert!(shared.current().is_err());
+        publish(&candidate);
+        let reissued = client
+            .refresh_direct_config(&cancel)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reissued.verifier.minimum_policy_sequence, 25);
+        assert_eq!(shared.current().unwrap(), reissued);
+        assert_eq!(
+            client.current_direct_capabilities(),
+            capabilities_of(&reissued)
+        );
+        let base = config.direct.as_ref().unwrap();
+        assert_eq!(
+            load_initial(base, Some(&path), limit)
+                .unwrap()
+                .document
+                .as_ref(),
+            Some(&candidate)
+        );
+        let mut other = candidate.clone();
+        other.origin = "https://different.example:8443".into();
+        // Competing writer also started at sequence 7. Recheck under the lock.
+        assert!(persist_config(&path, &encode(&other), &other, base, limit).is_err());
+        candidate.sequence = 8;
+        candidate.minimum_policy_sequence = 24;
+        publish(&candidate);
+        let active = shared.refresh(&config, &credential, &cancel).await.unwrap();
+        assert_eq!(active.verifier.minimum_policy_sequence, 25);
+        assert_eq!(shared.sequence(), 7);
+        let mut stricter = base.clone();
+        stricter.verifier.minimum_policy_sequence = 30;
+        assert!(
+            load_initial(&stricter, Some(&path), limit)
+                .unwrap()
+                .document
+                .is_some()
+        );
+        assert_eq!(
+            load_initial(base, Some(&path), limit)
+                .unwrap()
+                .effective
+                .verifier
+                .minimum_policy_sequence,
+            30
+        );
+        candidate.minimum_policy_sequence = 26;
+        assert!(persist_config(&path, &encode(&candidate), &candidate, base, limit).is_err());
+        publish(&candidate);
+        let after_race = shared.refresh(&config, &credential, &cancel).await.unwrap();
+        assert_eq!(after_race.verifier.minimum_policy_sequence, 30);
+        assert_eq!(shared.sequence(), 7);
         server.abort();
     }
 }

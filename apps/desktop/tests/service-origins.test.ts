@@ -7,6 +7,7 @@ import {
   STAGING_API_ORIGIN,
   STAGING_AUTH_ORIGIN,
   resolveServiceOrigins,
+  sidecarOrigins,
   requirePaymentAccount,
   trustedNativeAuthorizationUrl,
 } from "../src/main/service-origins";
@@ -82,4 +83,15 @@ test("native authorization URLs require the exact resolved auth origin and route
   assert.throws(() => trustedNativeAuthorizationUrl(`${valid}#fragment`, PRODUCTION_AUTH_ORIGIN));
   assert.throws(() => trustedNativeAuthorizationUrl(`${valid}&state=${"x".repeat(64)}`, PRODUCTION_AUTH_ORIGIN));
   assert.throws(() => trustedNativeAuthorizationUrl(`${valid}&next=https://evil.example`, PRODUCTION_AUTH_ORIGIN));
+});
+
+test("internal Desktop defaults and explicit operator API selection stay distinct", () => {
+  const production = resolveServiceOrigins({ packaged: true });
+  const internal = sidecarOrigins(production, false);
+  assert.equal(internal.AXIOM_BASE_URL, undefined);
+  assert.equal(internal.AXIOM_DESKTOP_PRODUCTION, "1");
+  assert.equal(internal.AXIOM_AUTH_URL, PRODUCTION_AUTH_ORIGIN);
+  assert.equal(sidecarOrigins(production, true).AXIOM_BASE_URL, PRODUCTION_API_ORIGIN);
+  const staging = { auth: STAGING_AUTH_ORIGIN, api: STAGING_API_ORIGIN };
+  assert.equal(sidecarOrigins(staging, false).AXIOM_BASE_URL, STAGING_API_ORIGIN);
 });

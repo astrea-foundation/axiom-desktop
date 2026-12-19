@@ -633,9 +633,12 @@ shortcuts. Signed native checks include that legacy update argument format.
 VM qualification also exercises a previously persisted canonical installation
 path, rather than only passing one to a new installer. Setup normalizes that
 registry path before using Windows PowerShell's path provider. Desktop normalizes
-the equivalent installation location and quoted uninstall command before running
-the old uninstaller, preserving its arguments. Signed native checks cover both
-Setup inspection and a default-destination upgrade from that registration.
+the installation location and checks the quoted uninstall command and scope.
+Exercise an interactive upgrade at the existing Axiom directory and cancel a
+staged extraction. Verify the old app, links and registration survive. Repeat
+with the patched uninstaller locked. With both scopes present, exercise each
+in-app update and verify the other scope remains unchanged. Signed native checks
+also cover Setup inspection and a default-destination upgrade.
 
 - Fresh standard-user silent offline install at the default destination on x64
   and ARM64; shortcuts, Add/Remove Programs, no installer-triggered app launch,
@@ -743,3 +746,20 @@ macOS automation permission error -1743 during this batch, so no Windows run was
 performed. Ambiguous direct/pool exchanges and invalid response authentication
 remain ineligible for automatic fresh inference; do not enable replay to work
 around a provider's missing recovery evidence.
+
+## Bridge migration checks
+
+Run `bash scripts/install-release.test.sh` for equivalent prefixes and removal
+failure recovery. A failed removal must retain the manifest for retry.
+The Windows ownership suite uses PowerShell for file replacement and rollback.
+It cannot qualify Windows shell integration or elevation on another OS.
+
+On clean x64 and ARM64 Windows VMs run `verify-windows-install.ps1` with
+`-HistoricalInstaller` pointing to the shipped signed 0.1.38 installer,
+first per user and then with `-AllUsers` from a fresh snapshot. Repeat for
+both Bridge and Astrea. Confirm the independent AxiomCLI process survives,
+a foreign Axiom shortcut is preserved, cancellation leaves registration
+intact, and silent and interactive UAC elevation check the machine destinations.
+Also test the real patched Bridge to Astrea path, including a locked-file
+abort, profile preservation and a clean retry. Keep these native checks open
+until verified with signed artifacts.

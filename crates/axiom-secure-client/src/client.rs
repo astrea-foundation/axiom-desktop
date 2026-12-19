@@ -366,7 +366,14 @@ impl SecureClient {
         &self,
         cancellation: CancellationToken,
     ) -> Result<Vec<ModelInfo>> {
-        self.load_models(true, cancellation).await
+        let mut models = self.load_models(true, cancellation).await?;
+        // Discovery can be cached, but a Direct offering can be revoked
+        // independently by a different frontend sharing the journal.
+        models.retain(|model| {
+            model.provider_id != crate::providers::direct::ID
+                || self.providers.resolve(model).is_ok()
+        });
+        Ok(models)
     }
 
     async fn load_models(

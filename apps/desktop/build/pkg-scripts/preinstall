@@ -4,8 +4,15 @@ volume=${3:-/}
 link="$volume/usr/local/bin/axiomcli"
 target=/Applications/Axiom.app/Contents/Resources/bin/axiomcli
 if [ -e "$link" ] || [ -L "$link" ]; then
-  if [ ! -L "$link" ] || [ "$(readlink "$link")" != "$target" ]; then
+  if [ ! -L "$link" ]; then
     echo "A different axiomcli already exists at $link. Remove or relocate that installation first." >&2
     exit 1
   fi
+  case "$(readlink "$link" 2>/dev/null || true)" in
+    "$target"|/Applications/Astrea.app/Contents/Resources/bin/astrea|/Applications/Astrea.app/Contents/Resources/bin/axiomcli) ;;
+    *)
+      echo "A different axiomcli already exists at $link. Remove or relocate that installation first." >&2
+      exit 1
+      ;;
+  esac
 fi

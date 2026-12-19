@@ -31,7 +31,7 @@ switch ($Action) {
                         } elseif ($root.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
                             $root = $root.Substring(4)
                         }
-                        if (-not (Test-Path -LiteralPath (Join-Path $root 'Axiom.exe'))) { throw 'Registered Axiom installation is incomplete. Repair it with the offline installer.' }
+                        if (-not ((Test-Path -LiteralPath (Join-Path $root 'Astrea.exe')) -or (Test-Path -LiteralPath (Join-Path $root 'Axiom.exe')))) { throw 'Registered Axiom installation is incomplete. Repair it with the offline installer.' }
                         $found += @{root=$root;machine=($hive -eq [Microsoft.Win32.RegistryHive]::LocalMachine)}
                     } finally { $key.Dispose() }
                 } finally { $base.Dispose() }
@@ -53,7 +53,7 @@ switch ($Action) {
         # Include other users' sessions, whose per-user leases are separate.
         # An inaccessible process path is busy rather than proof it is safe.
         $root = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($FilePath)).TrimEnd('\') + '\'
-        $running = @(Get-Process -Name Axiom,axiomcli,axiom-proxy -ErrorAction SilentlyContinue | Where-Object {
+        $running = @(Get-Process -Name Astrea,Axiom,astrea,axiomcli,astrea-proxy,axiom-proxy -ErrorAction SilentlyContinue | Where-Object {
             -not $_.Path -or [IO.Path]::GetFullPath($_.Path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
         })
         if ($running.Count -gt 0) { 'true' } else { 'false' }

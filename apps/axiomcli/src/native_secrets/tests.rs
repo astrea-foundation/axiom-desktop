@@ -23,6 +23,7 @@ struct BackendFixture {
     deny_reads: AtomicBool,
     deny_legacy: AtomicBool,
     fail_writes: AtomicBool,
+    fail_cleanup: AtomicBool,
 }
 
 impl BackendFixture {
@@ -78,6 +79,9 @@ impl Backend for BackendFixture {
             .map(Zeroizing::new))
     }
     fn legacy_delete(&self, service: &str, account: &str) -> Result<()> {
+        if self.fail_cleanup.load(Ordering::SeqCst) {
+            return Err("synthetic Keychain delete failed".into());
+        }
         self.state
             .lock()
             .unwrap()
@@ -418,6 +422,31 @@ fn explicit_recovery_can_restore_a_missing_item_without_reviving_login_or_replac
 }
 
 #[test]
+fn committed_login_survives_cleanup_failure_and_retries_without_reimport() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = BackendFixture::default();
+    backend.legacy(LOGIN, "production", TOKEN);
+    backend.fail_cleanup.store(true, Ordering::SeqCst);
+    let read = || {
+        Store::new(root.path())
+            .unwrap()
+            .read(&backend, LOGIN, "production")
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(read().as_slice(), TOKEN);
+    assert!(backend.revision().unwrap().is_some());
+    assert!(backend.legacy_contains(LOGIN, "production").unwrap());
+    backend.legacy(LOGIN, "production", b"stale");
+    backend.deny_legacy.store(true, Ordering::SeqCst);
+    assert_eq!(read().as_slice(), TOKEN);
+    backend.fail_cleanup.store(false, Ordering::SeqCst);
+    assert_eq!(read().as_slice(), TOKEN);
+    assert!(!backend.legacy_contains(LOGIN, "production").unwrap());
+    assert_eq!(backend.legacy_reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn legacy_login_is_removed_only_after_a_verified_combined_copy() {
     let root = tempfile::tempdir().unwrap();
     let backend = BackendFixture::default();
@@ -462,4 +491,19 @@ fn profile_symlink_and_linked_coordination_files_fail_before_secret_access() {
     fs::hard_link(&outside, store.directory.join("native-secrets.lock")).unwrap();
     assert!(store.write(&backend, LOGIN, "production", TOKEN).is_err());
     assert_eq!(backend.reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn malformed_legacy_envelope_never_enters_combined_keychain_item() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = BackendFixture::default();
+    backend.legacy(
+        LOGIN,
+        "production",
+        b"axc1_not-a-real-envelope-but-over-32-bytes",
+    );
+    let store = Store::new(root.path()).unwrap();
+    assert!(store.read(&backend, LOGIN, "production").is_err());
+    assert!(backend.revision().unwrap().is_none());
+    assert!(backend.legacy_contains(LOGIN, "production").unwrap());
 }

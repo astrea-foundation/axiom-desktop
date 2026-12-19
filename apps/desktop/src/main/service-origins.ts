@@ -51,6 +51,14 @@ export function resolveServiceOrigins(environment: OriginEnvironment): ServiceOr
   return { auth: auth.origin, api: api.origin };
 }
 
+/** Pin packaged Desktop to production without turning a default into a CLI override. */
+export function sidecarOrigins(origins: ServiceOrigins, explicitApi: boolean): NodeJS.ProcessEnv {
+  const auth = { AXIOM_AUTH_URL: origins.auth };
+  return origins.api === PRODUCTION_API_ORIGIN && !explicitApi
+    ? { ...auth, AXIOM_DESKTOP_PRODUCTION: "1" }
+    : { ...auth, AXIOM_BASE_URL: origins.api };
+}
+
 export function trustedNativeAuthorizationUrl(value: string, authOrigin: string): string {
   const target = new URL(value);
   const entries = [...target.searchParams.entries()];

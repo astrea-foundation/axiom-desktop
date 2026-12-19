@@ -2,13 +2,57 @@
 set -euo pipefail
 
 prefix=${1:-/usr/local}
-if [[ -z $prefix || $prefix == / ]]; then
+while [[ $prefix == */ ]]; do prefix=${prefix%/}; done
+if [[ -z $prefix || $prefix == *$'\n'* ]]; then
   echo "installation prefix must be a specific directory, not /" >&2
   exit 1
 fi
 
-rm -f -- "$prefix/bin/axiomcli"
-rm -f -- "$prefix/bin/axiom-proxy"
+manifest="$prefix/share/axiomcli/install-manifest"
+if [[ ! -f $manifest || ! -s $manifest || -L $manifest ]]; then
+  echo "missing or invalid installation manifest" >&2
+  exit 1
+fi
+# Both installers write a complete, ordered inventory with a final doc entry.
+# Accept old redundant separators only at the prefix boundary. Validate the
+# entire record before removing even one file so a failed run is retryable.
+entries=()
+while IFS= read -r entry || [[ -n $entry ]]; do
+  if [[ $entry != "$prefix"/* ]]; then
+    echo "installation manifest does not match prefix: $entry" >&2
+    exit 1
+  fi
+  relative=${entry#"$prefix"/}
+  while [[ $relative == /* ]]; do relative=${relative#/}; done
+  entries+=("$relative")
+done < "$manifest"
+legacy=(bin/axiomcli bin/axiom-proxy share/doc/axiomcli)
+modern=(bin/astrea bin/astrea-proxy "${legacy[@]}")
+matches_inventory() {
+  [[ ${#entries[@]} == "$#" ]] || return 1
+  local expected i=0
+  for expected in "$@"; do
+    [[ ${entries[i]} == "$expected" ]] || return 1
+    i=$((i+1))
+  done
+}
+if matches_inventory "${modern[@]}"; then
+  owned=("$prefix/bin/astrea" "$prefix/bin/astrea-proxy")
+elif matches_inventory "${legacy[@]}" &&
+     [[ ! -L $prefix/bin/axiomcli && ! -L $prefix/bin/axiom-proxy ]]; then
+  owned=()
+else
+  echo "incomplete or invalid installation inventory" >&2
+  exit 1
+fi
+owned+=("$prefix/bin/axiomcli" "$prefix/bin/axiom-proxy")
+for binary in "${owned[@]}"; do
+  rm -f -- "$binary"
+  if [[ -e $binary || -L $binary ]]; then
+    echo "could not remove owned program: $binary" >&2
+    exit 1
+  fi
+done
 rm -rf -- "$prefix/share/doc/axiomcli/third-party"
 for document in \
   LICENSE NOTICE THIRD_PARTY.md THIRD_PARTY-LICENSES.tsv README.md acp-compatibility.md configuration.md \

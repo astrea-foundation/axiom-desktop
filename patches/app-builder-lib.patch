@@ -1,0 +1,82 @@
+diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -34,2 +34,5 @@
+ !else
++  !ifmacrodef customUpgrade
++    !insertmacro CHECK_APP_RUNNING
++  !else
+   ${ifNot} ${UAC_IsInnerInstance}
+@@ -37,2 +40,3 @@
+   ${endif}
++  !endif
+ !endif
+@@ -51,2 +55,5 @@
+-
++
++!ifmacrodef customUpgrade
++  !insertmacro customUpgrade
++!else
+ !insertmacro uninstallOldVersion SHELL_CONTEXT
+@@ -59,2 +66,3 @@
+-
++
++!endif
+ SetOutPath $INSTDIR
+@@ -66,2 +74,5 @@
+ !insertmacro installApplicationFiles
++!ifmacrodef customFinishUpgrade
++  !insertmacro customFinishUpgrade
++!endif
+ !insertmacro registryAddInstallInfo
+diff --git a/templates/nsis/assistedInstaller.nsh b/templates/nsis/assistedInstaller.nsh
+--- a/templates/nsis/assistedInstaller.nsh
++++ b/templates/nsis/assistedInstaller.nsh
+@@ -33,2 +33,5 @@
+     Function instFilesPre
++      !ifmacrodef customUpgradeDirectory
++        !insertmacro customUpgradeDirectory
++      !endif
+       ${StrContains} $0 "${APP_FILENAME}" $INSTDIR
+diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -109,1 +109,4 @@
+     IfErrors 0 DoneExtract7za
++    !ifmacrodef customCheckExtraction
++      !insertmacro customCheckExtraction
++    !endif
+diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
+--- a/templates/nsis/include/installUtil.nsh
++++ b/templates/nsis/include/installUtil.nsh
+@@ -19,1 +19,2 @@
++!ifmacrondef customUpgrade
+ Function GetInQuotes
+@@ -81,2 +82,3 @@
+     Exch $R0
+ FunctionEnd
++!endif
+@@ -96,1 +98,2 @@
++!ifmacrondef customUpgrade
+ !macro readReg VAR ROOT_KEY SUB_KEY NAME
+@@ -242,2 +245,3 @@
+     SetErrors
+ FunctionEnd
++!endif
+diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
+--- a/out/targets/nsis/NsisTarget.js
++++ b/out/targets/nsis/NsisTarget.js
+@@ -298,2 +298,5 @@
+             defines.UNINSTALLER_OUT_FILE = definesUninstaller.UNINSTALLER_OUT_FILE;
++            if (packager.computeInstallerDefines) {
++                Object.assign(defines, await packager.computeInstallerDefines(archs, defines.UNINSTALLER_OUT_FILE));
++            }
+             // Skip size verification for portable (NSIS recompresses the archive, installer < archive is normal)
+@@ -576,3 +579,5 @@
+-        scriptGenerator.include(path.join(nsisUtil_1.nsisTemplatesDir, "include", "StdUtils.nsh"));
+-        const includeDir = path.join(nsisUtil_1.nsisTemplatesDir, "include");
++        // makensis runs in nsisTemplatesDir. On macOS long absolute pnpm
++        // include paths can abort the compiler before it reads the installer.
++        const includeDir = process.platform === "darwin" ? "include" : path.join(nsisUtil_1.nsisTemplatesDir, "include");
++        scriptGenerator.include(path.join(includeDir, "StdUtils.nsh"));
+         scriptGenerator.addIncludeDir(includeDir);

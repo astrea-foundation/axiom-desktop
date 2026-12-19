@@ -31,7 +31,7 @@ import {
 } from "@axiom/axiom-acp-client";
 import { RestartPolicy } from "./restart-policy";
 import { actionableAcpError } from "./agent-errors";
-import { resolveServiceOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
+import { resolveServiceOrigins, sidecarOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
 import { localProfile } from "./local-profile";
 import { AgentStateTransport } from "./agent-state-transport";
 import type { AgentComposerAssetPacket } from "../shared/agent-state";
@@ -147,8 +147,7 @@ export class AgentSidecar {
         args: ["acp", "--frontend", "desktop-chat"],
         cwd: app.getPath("home"),
         env: {
-          AXIOM_AUTH_URL: this.origins.auth,
-          AXIOM_BASE_URL: this.origins.api,
+          ...sidecarOrigins(this.origins, !app.isPackaged && process.env.AXIOM_BASE_URL !== undefined),
           ...localProfile({ packaged: app.isPackaged, environment: process.env, home: app.getPath("home") }).sidecarEnv,
           ...(!app.isPackaged && process.platform === "darwin" ? { AXIOMCLI_USE_INSTALLED_IMAGE_RUNTIME: "1" } : {}),
         },

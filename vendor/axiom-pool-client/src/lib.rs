@@ -1026,6 +1026,18 @@ mod tests {
     }
 
     #[test]
+    fn user_facing_account_errors_use_axiom_branding() {
+        assert_eq!(
+            AuthenticationRejected.to_string(),
+            "Your Axiom session is no longer valid. Sign in again."
+        );
+        assert_eq!(
+            InsufficientCredit.to_string(),
+            "Insufficient balance. Top up your Axiom balance to continue."
+        );
+    }
+
+    #[test]
     fn only_payment_required_is_a_typed_balance_error() {
         let error =
             check_status(reqwest::StatusCode::PAYMENT_REQUIRED, "metadata rejected").unwrap_err();

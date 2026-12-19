@@ -733,6 +733,7 @@ dependencies = [
  "reqwest 0.13.4",
  "rmcp",
  "rusqlite",
+ "same-file",
  "secrecy",
  "security-framework",
  "serde",

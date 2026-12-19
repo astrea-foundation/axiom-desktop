@@ -66,6 +66,12 @@ inference is never replayed. Only zero-price preview grants are currently
 supported. Native chat supports text and low/medium/high reasoning; tools,
 attachments, arbitrary sampling and structured output are not advertised.
 
+Image and video requests recheck the signed configuration journal on every
+queue attempt, before contacting the worker and again before execution. If the
+authorization expires or the effective configuration changes, including the
+worker origin or minimum policy sequence, the request stops. A new request
+must obtain its own queue offer under the current configuration.
+
 ## Isolated Desktop development profile
 
 `AXIOM_DESKTOP_LOCAL_PROFILE=1` is limited to an unpackaged Desktop and a loopback

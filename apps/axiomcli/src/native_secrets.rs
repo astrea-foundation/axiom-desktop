@@ -305,7 +305,7 @@ impl Store {
                     })
                     .transpose()?;
                 if service == crate::auth::KEYRING_SERVICE {
-                    backend.legacy_delete(service, account)?;
+                    crate::auth::cleanup_after_commit(|| backend.legacy_delete(service, account));
                 }
                 return Ok(value);
             }
@@ -314,6 +314,11 @@ impl Store {
             }
             let value = backend.legacy_read(service, account)?;
             if let Some(value) = &value {
+                if service == crate::auth::KEYRING_SERVICE {
+                    crate::auth::validate_saved_credential(
+                        std::str::from_utf8(value).map_err(|_| invalid())?,
+                    )?;
+                }
                 // Keep the old protected item for recovery. Only a successful
                 // Keychain commit makes the combined copy authoritative.
                 self.commit(backend, snapshot, name, Some(value))?;
@@ -329,7 +334,7 @@ impl Store {
                     if !bool::from(saved.as_slice().ct_eq(expected.as_slice())) {
                         return Err(invalid());
                     }
-                    backend.legacy_delete(service, account)?;
+                    crate::auth::cleanup_after_commit(|| backend.legacy_delete(service, account));
                 }
             }
             Ok(value)
@@ -352,7 +357,9 @@ impl Store {
     fn delete(&self, backend: &impl Backend, service: &str, account: &str) -> Result<()> {
         let name = slot(service, account)?;
         let result = self.locked(backend, |snapshot| {
-            self.commit(backend, snapshot, name, None)?;
+            if !matches!(snapshot.secrets.entries.get(&name), Some(None)) {
+                self.commit(backend, snapshot, name, None)?;
+            }
             backend.legacy_delete(service, account)
         });
         // Sign-out/revocation also releases the unlocked profile snapshot.
