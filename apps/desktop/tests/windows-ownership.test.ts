@@ -41,7 +41,7 @@ test("both registered upgrade paths stage files before replacing the installatio
   assert.doesNotMatch(upgrade, /HKEY_CURRENT_USER|DeleteReg|Rename |ExecWait/);
   assert.match(include, /!macro customFinishUpgrade[\s\S]*-Action Upgrade[\s\S]*Abort/);
   const target = await readFile(builder.resolve("app-builder-lib/out/targets/nsis/NsisTarget.js"), "utf8");
-  assert.match(target, /computeScriptAndSignUninstaller[\s\S]*computeInstallerDefines\(archs, defines.UNINSTALLER_OUT_FILE\)[\s\S]*executeMakensis/);
+  assert.match(target, /computeScriptAndSignUninstaller[\s\S]*computeInstallerDefines\(archs, defines.UNINSTALLER_OUT_FILE, defines.UNINSTALLER_ICON\)[\s\S]*executeMakensis/);
   for (const arch of ["ARM64","64"]) {
     assert.ok(include.includes('$packageArch == "' + arch + '"'));
     assert.ok(include.includes('!insertmacro axiomPayload ' + arch));
@@ -96,9 +96,11 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
     const app = join(payload,brand+".exe");
     const dll = join(payload,"resources/bin/vcruntime140.dll");
     const uninstaller = join(temp,"Uninstall "+brand+".exe");
+    const uninstallerIcon = join(temp,brand+"-uninstaller.ico");
     const content = "patched "+brand;
     await mkdir(join(payload,"resources/installer"));
     await writeFile(uninstaller, content);
+    await writeFile(uninstallerIcon, "icon-"+brand);
     for (const name of [brand+".exe","resources/app.asar","resources/bin/"+cli,
       "icudtl.dat","resources.pak","ffmpeg.dll","libEGL.dll","libGLESv2.dll",
       "v8_context_snapshot.bin","resources/installer/windows-cli-path.ps1","extra.dat"]) {
@@ -109,7 +111,7 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
       getTempFile: () => join(temp,brand+".json"),
       computeInstallerDefines: createRequire(import.meta.url)("../scripts/windows-payload.cjs"),
     };
-    const inventory = () => packager.computeInstallerDefines(new Map([[1,payload]]),uninstaller);
+    const inventory = () => packager.computeInstallerDefines(new Map([[1,payload]]),uninstaller,uninstallerIcon);
     await assert.rejects(inventory(),/vcruntime140/);
     await writeFile(dll,content);
     await writeFile(app,"");
@@ -117,6 +119,7 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
     await writeFile(app,content);
     const {PAYLOAD_64, PAYLOAD_64_SHA256} = await inventory();
     await copyFile(uninstaller,join(payload,"Uninstall "+brand+".exe"));
+    await copyFile(uninstallerIcon,join(payload,"uninstallerIcon.ico"));
     const upgrade = () => spawnSync(host, ["-NoProfile","-ExecutionPolicy","Bypass","-File",
       fileURLToPath(new URL("../build/windows-desktop-ownership.ps1", import.meta.url)),
       "-Action","Upgrade","-Root",root,"-Payload",payload,"-Inventory",PAYLOAD_64,
@@ -160,6 +163,7 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
     const result = upgrade();
     assert.equal(result.status,0,result.stderr);
     assert.equal(await readFile(join(root,brand+".exe"),"utf8"),"patched "+brand);
+    assert.equal(await readFile(join(root,"uninstallerIcon.ico"),"utf8"),"icon-"+brand);
     assert.equal(await readFile(join(root,"unrelated"),"utf8"),"preserve");
     // A same-brand retry must roll back every overwritten file on late failure.
     const blocked = join(root,"resources/bin",cli);
