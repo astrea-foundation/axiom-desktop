@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 // @ts-expect-error Release scripts run directly in Node without generated declarations.
-import { installedEnvironment, installedQaSource, verifiedImageUsage, verifyImageTools, needsImageView, requiredReleaseDefault, verifyDefaultSelection, imageTestChatModel } from '../../../scripts/verify-installed-image.mjs';
+import { installedEnvironment, installedQaSource, verifiedImageUsage, verifyImageTools, needsImageView, requiredReleaseDefault, verifyDefaultSelection, imageTestChatModel, classifySafeAcpError } from '../../../scripts/verify-installed-image.mjs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -109,4 +109,26 @@ test('a proposed or failed image view cannot satisfy signed-installation accepta
     assert.equal(needsImageView([generation, { ...view, status }]), false);
   }
   assert.throws(() => verifyImageTools([{ ...generation, title: 'Creating image: regenerate' }, view]), /successfully complete/);
+});
+
+test('ACP acceptance error classification reports fixed safe categories without echoing raw text', () => {
+  assert.deepEqual(
+    classifySafeAcpError({ code: -32603, message: 'Astrea service is temporarily unavailable' }),
+    { code: -32603, dataCode: null, category: 'provider_transient' },
+  );
+  assert.deepEqual(
+    classifySafeAcpError({ code: -32603, message: 'Astrea is rate limited. Wait before trying again.' }),
+    { code: -32603, dataCode: null, category: 'rate_limited' },
+  );
+  assert.deepEqual(
+    classifySafeAcpError({ code: -32001, message: 'Sign in required', data: { code: 'unauthenticated' } }),
+    { code: -32001, dataCode: 'unauthenticated', category: 'authentication' },
+  );
+  const secretLeakAttempt = classifySafeAcpError({
+    code: -32603,
+    message: 'axr_secret_token_should_never_appear_in_logs',
+    data: { code: 'bad code with spaces / secret' },
+  });
+  assert.deepEqual(secretLeakAttempt, { code: -32603, dataCode: null, category: 'unknown' });
+  assert.doesNotMatch(JSON.stringify(secretLeakAttempt), /axr_secret|secret/);
 });

@@ -29,12 +29,17 @@ SetCompressor /SOLID lzma
   IfFileExists "$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
     StrCpy $R3 "$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe"
 !macroend
+!ifndef VERIFY_SCRIPT
+!define VERIFY_SCRIPT "${__FILEDIR__}\..\apps\desktop\build\windows-cli-verify.ps1"
+!endif
 !macro VerifyAstreaPayload cpu
 !ifdef ASTREA_CLI_${cpu}
   ; Check the exact packaged binaries after extraction and before retiring
   ; any old entry points. The launchers retain both command spellings.
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\windows-cli-verify.ps1" "${VERIFY_SCRIPT}"
   !insertmacro NativePowerShell
-  nsExec::ExecToStack /TIMEOUT=30000 '"$R3" -NoProfile -NonInteractive -Command "if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($\'$INSTDIR\bin\astrea.exe$\'))).Replace($\'-\',$\'\') -ne $\'${ASTREA_CLI_${cpu}}$\') -or ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($\'$INSTDIR\bin\astrea-proxy.exe$\'))).Replace($\'-\',$\'\') -ne $\'${ASTREA_PROXY_${cpu}}$\')) { exit 1 }"'
+  nsExec::ExecToStack /TIMEOUT=30000 '"$R3" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\windows-cli-verify.ps1" -InstallDir "$INSTDIR" -CliSha256 "${ASTREA_CLI_${cpu}}" -ProxySha256 "${ASTREA_PROXY_${cpu}}"'
   Pop $0
   Pop $1
   ${If} $0 != 0
