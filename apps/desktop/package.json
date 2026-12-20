@@ -2,7 +2,7 @@
   "name": "axiom-desktop",
   "productName": "Astrea",
   "desktopName": "stream.axiom.desktop.desktop",
-  "version": "0.1.40",
+  "version": "0.1.41",
   "private": true,
   "description": "Astrea private desktop chat driven by Astrea CLI over ACP",
   "homepage": "https://ai.astrea.systems",
