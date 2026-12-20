@@ -2209,7 +2209,7 @@ impl AgentEngine {
             .into_iter()
             .map(|effect| {
                 if desktop_mcp {
-                    policy.evaluate_desktop_mcp(effect)
+                    policy.evaluate_desktop_mcp(profile, effect)
                 } else {
                     policy.evaluate(profile, effect)
                 }

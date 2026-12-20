@@ -6,8 +6,8 @@ import { McpToolSelection } from "./McpToolSelection";
 
 const ACCESS_LEVELS = [
   { value: "off", label: "Off", description: "No local commands or file changes.", icon: Power },
-  { value: "approve_commands", label: "Ask for permission", description: "Ask before each local tool action.", icon: ShieldCheck },
-  { value: "full_access", label: "Full access", description: "Run local tools without asking.", icon: Terminal },
+  { value: "approve_commands", label: "Ask for permission", description: "Ask before each tool action.", icon: ShieldCheck },
+  { value: "full_access", label: "Full access", description: "Run tools without asking.", icon: Terminal },
 ] as const;
 
 function sameSelection(left: AgentSelection, right: AgentSelection): boolean {

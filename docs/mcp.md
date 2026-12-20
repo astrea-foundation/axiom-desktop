@@ -115,10 +115,11 @@ connections (not the total individual tool count) alongside a globe indicator
 whenever a remote service is enabled.
 
 Tools work with Agent mode off. Agent's shell/filesystem permissions, MCP tool
-selection and Web consent are independent. **Full access** does not automatically
-authorize MCP. Calls ask for approval unless narrow access has been granted
-for the conversation. Grants expire when the native runtime restarts or
-authority changes; configured deny/ask rules remain binding.
+selection and Web consent are independent. **Ask for permission** prompts with
+**Allow** and **Deny** before running each enabled MCP tool call. **Full
+access** and enabled MCP connections with Agent mode off run enabled MCP tools
+without routine approval prompts; explicit configured deny/ask rules remain
+binding.
 
 There is no separate Tools control. Built-in Web and image generation are
 independent of MCP connections.

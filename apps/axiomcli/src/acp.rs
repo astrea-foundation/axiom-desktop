@@ -1970,7 +1970,7 @@ impl ApprovalHandler for AcpApproval {
         );
         let mut options = vec![protocol::PermissionOption::new(
             "allow_once",
-            "Allow once",
+            "Allow",
             protocol::PermissionOptionKind::AllowOnce,
         )];
         if request.allow_session_grants {
