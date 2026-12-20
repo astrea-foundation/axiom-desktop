@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { ASTREA_RELEASE_API, parseRelease, RELEASE_API } from './manifest.mjs';
+import { ASTREA_RELEASE_API, LEGACY_RELEASE_API, parseRelease, RELEASE_API } from './manifest.mjs';
 
 const contract = JSON.parse(readFileSync(new URL('./contract-fixtures.json', import.meta.url), 'utf8'));
 for (const fixture of contract.cases) {
@@ -61,8 +61,9 @@ test('signing enforces the matching Ed25519 trust identity and complete publicat
   release.cliDownloads.pop();assert.throws(()=>requireCompleteRelease(release),/Incomplete/);
 });
 test('parses dual Astrea and Axiom artifact names and CDN hosts while rejecting wrong prefixes', () => {
-  assert.equal(RELEASE_API, 'https://axiom.stream/api/releases/latest');
+  assert.equal(RELEASE_API, 'https://ai.astrea.systems/api/releases/latest');
   assert.equal(ASTREA_RELEASE_API, 'https://ai.astrea.systems/api/releases/latest');
+  assert.equal(LEGACY_RELEASE_API, 'https://axiom.stream/api/releases/latest');
   const astrea = structuredClone(universal.release);
   astrea.downloads = astrea.downloads.map((file) => {
     const name = file.name.replace(/^Axiom-/, 'Astrea-');

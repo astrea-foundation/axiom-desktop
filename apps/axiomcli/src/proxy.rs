@@ -106,7 +106,7 @@ mod tests {
         let shutdown = CancellationToken::new();
         let source = NativeClient {
             provider: SecureAxiomProvider::with_auth(
-                "https://api.axiom.stream",
+                "https://api.ai.astrea.systems",
                 harness.auth.clone(),
                 timeout,
             )

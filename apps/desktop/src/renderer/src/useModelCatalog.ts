@@ -59,7 +59,7 @@ function providerModel(model: ListModelsResponse["models"][number]): ProviderMod
     || !providerId
     || !providerLabel
     || !model.upstreamModel.trim()
-  ) throw new Error("AxiomCLI returned incomplete provider model metadata");
+  ) throw new Error("Astrea CLI returned incomplete provider model metadata");
   const label = withoutProviderSuffix(model.label, providerId, providerLabel);
   const shortLabel = withoutProviderSuffix(model.shortLabel, providerId, providerLabel);
   const inputPrice = model.inputPriceMicrousdPerMillionTokens ?? null;
@@ -70,7 +70,7 @@ function providerModel(model: ListModelsResponse["models"][number]): ProviderMod
     !validPrice(inputPrice)
     || !validPrice(outputPrice)
     || (inputPrice === null) !== (outputPrice === null)
-  ) throw new Error("AxiomCLI returned invalid provider pricing metadata");
+  ) throw new Error("Astrea CLI returned invalid provider pricing metadata");
   return {
     id: model.id,
     label,
@@ -85,7 +85,7 @@ function providerModel(model: ListModelsResponse["models"][number]): ProviderMod
     supportsImages: model.supportsImages,
     fileMimeTypes: model.fileMimeTypes,
     autoCompactThresholdTokens: model.autoCompactThresholdTokens,
-    // AxiomCLI already validated and sorted these; the native runtime applies the uncensored tag's image policy.
+    // Astrea CLI already validated and sorted these; the native runtime applies the uncensored tag's image policy.
     tags: (model.tags ?? []).map((tag) => ({
       id: tag.id,
       label: tag.label,
@@ -251,7 +251,7 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
       }
     }).catch((error: unknown) => {
       if (cancelled) return;
-      const detail = desktopErrorMessage(error, "AxiomCLI could not load the model catalog.");
+      const detail = desktopErrorMessage(error, "Astrea CLI could not load the model catalog.");
       const next = resolveCatalogRefreshFailure(
         {
           loadedScope: catalogLoadedScope.current,

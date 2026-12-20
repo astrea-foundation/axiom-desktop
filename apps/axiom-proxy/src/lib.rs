@@ -29,21 +29,21 @@ const STREAM_CHANNEL_CAPACITY: usize = 32;
 const IGNORED_PARAMETERS_HEADER: &str = "x-axiom-ignored-parameters";
 
 #[derive(Debug, Parser)]
-#[command(name = "axiom-proxy", version, about = "Axiom secure loopback proxy")]
+#[command(name = "astrea-proxy", version, about = "Astrea secure loopback proxy")]
 pub struct Arguments {
     #[arg(long, env = "AXIOM_PROXY_BIND", default_value = "127.0.0.1:8484")]
     pub bind: SocketAddr,
     #[arg(
         long,
         env = "AXIOM_BASE_URL",
-        default_value = "https://api.axiom.stream"
+        default_value = "https://api.ai.astrea.systems"
     )]
     pub axiom_base_url: String,
     #[arg(long, env = "AXIOM_PROXY_MAX_CONCURRENCY", default_value_t = 8)]
     pub max_concurrency: usize,
     #[arg(long, env = "AXIOM_PROXY_REQUEST_TIMEOUT_SECS", default_value_t = 120)]
     pub request_timeout_secs: u64,
-    /// How to treat request parameters the Axiom relay cannot honor.
+    /// How to treat request parameters the Astrea relay cannot honor.
     #[arg(long, env = "AXIOM_PROXY_COMPAT", default_value = "lenient")]
     pub compat: CompatArgument,
 }
@@ -212,7 +212,7 @@ pub async fn serve(
             "security":"attestation_per_request"
         })
     );
-    eprintln!("axiom-proxy listening on loopback {address}");
+    eprintln!("astrea-proxy listening on loopback {address}");
 
     let shutdown = state.shutdown.clone();
     axum::serve(listener, app)
@@ -642,7 +642,7 @@ fn validate_local_token(value: &str) -> Result<(), &'static str> {
 
 fn validate_arguments(arguments: &Arguments) -> Result<(), &'static str> {
     if !arguments.bind.ip().is_loopback() {
-        return Err("axiom-proxy only accepts numeric loopback bind addresses");
+        return Err("astrea-proxy only accepts numeric loopback bind addresses");
     }
     if arguments.max_concurrency == 0 || arguments.max_concurrency > 256 {
         return Err("AXIOM_PROXY_MAX_CONCURRENCY must be between 1 and 256");
@@ -659,7 +659,7 @@ fn map_secure_error(error: axiom_secure_client::SecureClientError) -> ApiError {
         ProviderFailureKind::Authentication | ProviderFailureKind::LocalAuthentication => {
             ApiError {
                 status: StatusCode::BAD_GATEWAY,
-                message: "Axiom authentication failed",
+                message: "Astrea authentication failed",
                 kind: "authentication_error",
                 code: "upstream_authentication_failed",
             }
@@ -672,7 +672,7 @@ fn map_secure_error(error: axiom_secure_client::SecureClientError) -> ApiError {
         },
         ProviderFailureKind::RateLimited => ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
-            message: "Axiom request was rate limited",
+            message: "Astrea request was rate limited",
             kind: "rate_limit_error",
             code: "rate_limited",
         },
@@ -761,7 +761,7 @@ mod tests {
     fn rejects_non_loopback_bind_and_weak_tokens() {
         let unsafe_arguments = Arguments {
             bind: "0.0.0.0:8484".parse().unwrap(),
-            axiom_base_url: "https://api.axiom.stream".to_owned(),
+            axiom_base_url: "https://api.ai.astrea.systems".to_owned(),
             max_concurrency: 8,
             request_timeout_secs: 120,
             compat: CompatArgument::Lenient,

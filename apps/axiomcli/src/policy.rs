@@ -478,9 +478,16 @@ impl PolicyEngine {
         self.evaluate_with_defaults(profile, effect, false)
     }
 
-    /// Desktop selection exposes only MCP authority, with narrow session grants.
+    /// Desktop selection exposes only MCP authority. Approvals follow the
+    /// thread's permission profile: `Confirm` prompts with Allow/Deny, while
+    /// `FullAccess` and `Web` (enabled MCP with local tools off) execute
+    /// enabled MCP connections without routine approval prompts.
     #[must_use]
-    pub fn evaluate_desktop_mcp(&self, effect: Effect) -> PolicyDecision {
+    pub fn evaluate_desktop_mcp(
+        &self,
+        profile: PermissionProfile,
+        effect: Effect,
+    ) -> PolicyDecision {
         if !matches!(effect, Effect::Mcp { .. }) {
             return decision(
                 DecisionKind::Deny,
@@ -489,7 +496,7 @@ impl PolicyEngine {
                 false,
             );
         }
-        self.evaluate_with_defaults(PermissionProfile::Confirm, effect, true)
+        self.evaluate_with_defaults(profile, effect, true)
     }
 
     fn evaluate_with_defaults(
@@ -525,7 +532,26 @@ impl PolicyEngine {
         // Restricted tool profiles are hard intersections. A configured `ask`
         // rule must never turn a tool that is absent from the profile into an
         // approval prompt.
-        if matches!(
+        if desktop_mcp {
+            let restricted = match profile {
+                PermissionProfile::None => Some("tools are disabled"),
+                PermissionProfile::Observe
+                    if !matches!(
+                        &normalized,
+                        Effect::Mcp {
+                            side_effecting: false,
+                            ..
+                        }
+                    ) =>
+                {
+                    Some("observe profile permits only read tools")
+                }
+                _ => None,
+            };
+            if let Some(explanation) = restricted {
+                return decision(DecisionKind::Deny, explanation.into(), normalized, false);
+            }
+        } else if matches!(
             profile,
             PermissionProfile::None | PermissionProfile::Web | PermissionProfile::Observe
         ) {
@@ -574,7 +600,21 @@ impl PolicyEngine {
         }
 
         let (kind, explanation, grantable) = if desktop_mcp {
-            (DecisionKind::Ask, "MCP requires approval", true)
+            match profile {
+                PermissionProfile::None => (DecisionKind::Deny, "tools are disabled", false),
+                PermissionProfile::Observe => {
+                    (DecisionKind::Allow, "allowed by read-only profile", false)
+                }
+                PermissionProfile::Confirm => (DecisionKind::Ask, "MCP requires approval", false),
+                PermissionProfile::FullAccess => {
+                    (DecisionKind::Allow, "allowed by full-access profile", false)
+                }
+                PermissionProfile::Web => (
+                    DecisionKind::Allow,
+                    "allowed by enabled MCP connection",
+                    false,
+                ),
+            }
         } else {
             profile_default(profile, &normalized)
         };
@@ -1650,7 +1690,7 @@ mod tests {
 mod desktop_mcp_tests {
     use super::*;
     #[test]
-    fn mcp_approval_and_grants_do_not_enable_builtin_or_other_server_authority() {
+    fn mcp_approvals_follow_permission_profile_without_enabling_builtin_authority() {
         let root = tempfile::tempdir().unwrap();
         let policy = PolicyEngine::for_workspace(root.path()).unwrap();
         let effect = Effect::Mcp {
@@ -1658,40 +1698,50 @@ mod desktop_mcp_tests {
             tool: "echo".into(),
             side_effecting: true,
         };
-        let decision = policy.evaluate_desktop_mcp(effect.clone());
-        assert_eq!(decision.kind, DecisionKind::Ask);
-        let request = ApprovalRequest::new(&decision);
-        policy
-            .apply_approval(
-                &request,
-                ApprovalResponse {
-                    choice: ApprovalChoice::AllowExactSession,
-                },
-            )
-            .unwrap();
+        let confirm = policy.evaluate_desktop_mcp(PermissionProfile::Confirm, effect.clone());
+        assert_eq!(confirm.kind, DecisionKind::Ask);
+        assert!(!confirm.session_grant_allowed);
+        let request = ApprovalRequest::new(&confirm);
         assert_eq!(
-            policy.evaluate_desktop_mcp(effect).kind,
+            request.offered_choices(),
+            vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny]
+        );
+        assert_eq!(
+            policy
+                .evaluate_desktop_mcp(PermissionProfile::FullAccess, effect.clone())
+                .kind,
             DecisionKind::Allow
         );
         assert_eq!(
             policy
-                .evaluate_desktop_mcp(Effect::Mcp {
-                    server: "other".into(),
-                    tool: "echo".into(),
-                    side_effecting: true
-                })
+                .evaluate_desktop_mcp(PermissionProfile::Web, effect.clone())
                 .kind,
-            DecisionKind::Ask
+            DecisionKind::Allow
         );
         assert_eq!(
             policy
-                .evaluate_desktop_mcp(Effect::Mcp {
-                    server: "local".into(),
-                    tool: "delete".into(),
-                    side_effecting: true
-                })
+                .evaluate_desktop_mcp(PermissionProfile::Observe, effect.clone())
                 .kind,
-            DecisionKind::Ask
+            DecisionKind::Deny
+        );
+        assert_eq!(
+            policy
+                .evaluate_desktop_mcp(
+                    PermissionProfile::Observe,
+                    Effect::Mcp {
+                        server: "local".into(),
+                        tool: "read".into(),
+                        side_effecting: false,
+                    }
+                )
+                .kind,
+            DecisionKind::Allow
+        );
+        assert_eq!(
+            policy
+                .evaluate_desktop_mcp(PermissionProfile::None, effect)
+                .kind,
+            DecisionKind::Deny
         );
         assert_eq!(
             policy
@@ -1707,10 +1757,13 @@ mod desktop_mcp_tests {
         );
         assert_eq!(
             policy
-                .evaluate_desktop_mcp(Effect::ToolUse {
-                    name: "run_command".into(),
-                    access: ToolAccess::Write
-                })
+                .evaluate_desktop_mcp(
+                    PermissionProfile::FullAccess,
+                    Effect::ToolUse {
+                        name: "run_command".into(),
+                        access: ToolAccess::Write
+                    }
+                )
                 .kind,
             DecisionKind::Deny
         );

@@ -482,7 +482,7 @@ async fn axiom_extension_negotiates_and_exposes_typed_settings_security_and_comp
     let models = acp.response(3).await;
     assert_eq!(models["result"]["models"][0]["id"], "alternate-model");
     assert_eq!(models["result"]["models"][0]["providerId"], "axiom");
-    assert_eq!(models["result"]["models"][0]["providerLabel"], "Axiom");
+    assert_eq!(models["result"]["models"][0]["providerLabel"], "Astrea");
     assert_eq!(
         models["result"]["models"][0]["shortLabel"],
         "alternate-model"
@@ -1506,7 +1506,7 @@ async fn slash_commands_are_advertised_and_execute_outside_model_turns() {
             break;
         }
     }
-    assert!(update_help.contains("axiomcli update"));
+    assert!(update_help.contains("astrea update"));
     assert!(!update_help.contains("Echo:"));
     acp.close().await;
 }

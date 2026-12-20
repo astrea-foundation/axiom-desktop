@@ -1,6 +1,6 @@
-# Axiom Desktop
+# Astrea Desktop
 
-Electron presentation and native integration for AxiomCLI over ACP. The native
+Electron presentation and native integration for Astrea CLI over ACP. The native
 runtime owns authentication, local conversations, tools and provider E2EE.
 
 From the repository root:

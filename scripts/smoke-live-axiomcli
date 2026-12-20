@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 
-# Protected Lane F test: real ACP client -> real AxiomCLI policy/tool runtime ->
-# axiom-secure-client -> live Axiom. No localhost inference proxy participates.
+# Protected Lane F test: real ACP client -> real Astrea CLI policy/tool runtime ->
+# axiom-secure-client -> live Astrea. No localhost inference proxy participates.
 
 set +x
 set -euo pipefail
 
 fail() {
-  printf 'AxiomCLI live tool smoke failed: %s\n' "$1" >&2
+  printf 'Astrea CLI live tool smoke failed: %s\n' "$1" >&2
   exit 1
 }
 
@@ -19,7 +19,7 @@ done
 upstream_key="$AXIOM_API_KEY"
 repository="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cli_bin="${AXIOMCLI_BIN:-$repository/target/debug/axiomcli}"
-axiom_base_url="${AXIOM_BASE_URL:-https://api.axiom.stream}"
+axiom_base_url="${AXIOM_BASE_URL:-https://api.ai.astrea.systems}"
 requested_model="${AXIOM_LIVE_MODEL:-}"
 timeout_seconds="${AXIOMCLI_LIVE_TIMEOUT_SECONDS:-300}"
 keep_artifacts="${KEEP_LIVE_ARTIFACTS:-0}"
@@ -43,7 +43,7 @@ cleanup() {
   status=$?
   trap - EXIT INT TERM
   if ((status != 0)) || [[ "$keep_artifacts" == "1" ]]; then
-    printf 'AxiomCLI tool artifacts retained at %s\n' "$artifact_root" >&2
+    printf 'Astrea CLI tool artifacts retained at %s\n' "$artifact_root" >&2
   else
     rm -rf -- "$artifact_root"
   fi
@@ -97,7 +97,7 @@ run_acp confirm \
 
 unexpected="$(find "$workspace" -mindepth 1 -maxdepth 1 -type f \
   ! -name read-only.txt ! -name edit-target.txt -print -quit)"
-[[ -z "$unexpected" ]] || fail "AxiomCLI created an unexpected workspace file"
+[[ -z "$unexpected" ]] || fail "Astrea CLI created an unexpected workspace file"
 
 grep -Fq 'read_file' "$artifact_root/read.events.jsonl" \
   || fail "read-only events did not include read_file"
@@ -114,7 +114,7 @@ grep -Fq 'allow_once' "$artifact_root/edit.events.jsonl" \
   || fail "ACP client did not record the narrow approval"
 
 if grep -FRq -- "$upstream_key" "$artifact_root"; then
-  fail "Axiom credential appeared in a captured artifact"
+  fail "Astrea credential appeared in a captured artifact"
 fi
 if grep -RqE 'axm_[A-Za-z0-9_-]{20,}' "$artifact_root"; then
   fail "a credential-shaped value appeared in a captured artifact"
@@ -139,4 +139,4 @@ print(json.dumps({
     "plaintext_log_scan": "pass",
 }, separators=(",", ":")))
 PY
-printf 'AxiomCLI live tool smoke passed with model %s\n' "$model"
+printf 'Astrea CLI live tool smoke passed with model %s\n' "$model"

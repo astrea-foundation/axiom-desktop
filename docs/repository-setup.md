@@ -23,7 +23,7 @@ environment secrets. The names below match the workflow exactly.
 | `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for that Apple account. Reuse a valid retained value or generate a replacement if it is unavailable. |
 | `APPLE_TEAM_ID` | The developer team ID matching the signing identities. |
 | `AXIOM_UPDATE_SIGNING_KEY` | Existing Ed25519 update-signing private key in PKCS#8 PEM format. Preserve its relationship to the public key trusted by installed clients and the platform publisher. |
-| `AXIOM_EVAL_API_KEY` | An Axiom automation API key for the funded release evaluation account. It is not a NEAR or Tinfoil provider key. |
+| `AXIOM_EVAL_API_KEY` | An Astrea automation API key for the funded release evaluation account. It is not a NEAR or Tinfoil provider key. |
 | `AXIOM_EVAL_BASE_URL` | Relay HTTPS base URL used by the live release gate. The current workflow reads it as a secret even though the URL is not confidential. |
 | `AXIOM_EVAL_MODEL` | Available model ID for the live attested E2EE gate. The current workflow reads it as a secret even though the model ID is not confidential. |
 | `AXIOM_INSTALLED_NATIVE_QA` | Fresh dedicated Desktop QA native-session JSON: `version`, `accountId`, `clientId`, `refreshToken`, `sessionId`. Provision through normal native authorization before each release run; revoke after qualification. |

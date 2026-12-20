@@ -436,6 +436,7 @@ fn slash_help_describes_current_controls_and_usage_is_a_local_command() {
     assert!(help.contains("/usage"));
     assert!(!help.contains("crypto permission"));
     assert!(!help.contains("or use an Axiom API key"));
+    assert!(!help.contains("or use an Astrea API key"));
     assert!(matches!(
         crate::slash::parse("/usage"),
         Some(Ok(crate::slash::SlashCommand::Usage))

@@ -113,22 +113,22 @@ Stripe hosts. Customer Portal session URLs use `/p/session?secret=…` or
 `/p/session/…` on `https://billing.stripe.com`.
 
 ```sh
-axiomcli billing status
-axiomcli billing plans
-axiomcli billing prices
-axiomcli billing usage --period month --timezone America/Los_Angeles
-axiomcli billing subscribe --id UUID_V4 --plan starter --catalog-version plans-v3
-axiomcli billing change-plan --id UUID_V4 --plan standard --catalog-version plans-v3
-axiomcli billing top-up --id UUID_V4 --amount-cents 1000
-axiomcli billing save-card --id UUID_V4
-axiomcli billing cards
-axiomcli billing portal
-axiomcli billing auto-topup
-axiomcli billing enable-auto-topup --threshold-usd 1.00 \
+astrea billing status
+astrea billing plans
+astrea billing prices
+astrea billing usage --period month --timezone America/Los_Angeles
+astrea billing subscribe --id UUID_V4 --plan starter --catalog-version plans-v3
+astrea billing change-plan --id UUID_V4 --plan standard --catalog-version plans-v3
+astrea billing top-up --id UUID_V4 --amount-cents 1000
+astrea billing save-card --id UUID_V4
+astrea billing cards
+astrea billing portal
+astrea billing auto-topup
+astrea billing enable-auto-topup --threshold-usd 1.00 \
   --amount-cents 1000 --monthly-cap-cents 3000 --payment-method pm_CARD --consent
-axiomcli billing disable-auto-topup
-axiomcli billing operations
-axiomcli billing check --id OPERATION_UUID
+astrea billing disable-auto-topup
+astrea billing operations
+astrea billing check --id OPERATION_UUID
 ```
 
 Generate a UUID v4 for each new intentional payment/change and retain it to retry

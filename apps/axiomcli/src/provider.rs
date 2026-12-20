@@ -1402,7 +1402,7 @@ mod test_http_provider {
             events
                 .send(ProviderEvent::Status {
                     connected: true,
-                    detail: "Axiom development inference connected (UNATTESTED)".into(),
+                    detail: "Astrea development inference connected (UNATTESTED)".into(),
                 })
                 .await
                 .map_err(|_| AxiomError::Cancelled)?;
@@ -1795,7 +1795,7 @@ mod tests {
     #[test]
     fn installed_direct_configuration_exposes_image_service() {
         let mut provider = SecureAxiomProvider::new(
-            "https://api.axiom.stream",
+            "https://api.ai.astrea.systems",
             "synthetic-image-service-fixture".to_owned(),
             Duration::from_secs(1),
         )
@@ -2157,7 +2157,7 @@ mod tests {
     #[test]
     fn secure_provider_redacts_credentials_and_preserves_credit_classification() {
         let provider = SecureAxiomProvider::new(
-            "https://api.axiom.stream",
+            "https://api.ai.astrea.systems",
             "axm_secure_test_value".to_owned(),
             Duration::from_secs(30),
         )
@@ -2166,7 +2166,7 @@ mod tests {
 
         let error = map_secure_error(axiom_secure_client::SecureClientError::new(
             ProviderFailureKind::InsufficientCredit,
-            "Axiom credit is exhausted",
+            "Astrea credit is exhausted",
         ));
         assert_eq!(
             error.to_string(),
@@ -2185,7 +2185,7 @@ mod tests {
     #[tokio::test]
     async fn account_invalidation_drops_the_cached_secure_client() {
         let provider = SecureAxiomProvider::new(
-            "https://api.axiom.stream",
+            "https://api.ai.astrea.systems",
             "fixed-account-fixture".into(),
             Duration::from_secs(30),
         )
@@ -2243,7 +2243,7 @@ mod tests {
     async fn transient_refresh_failure_preserves_cached_secure_client() {
         let harness = crate::auth::AuthManager::test_signed_in().await;
         let provider = SecureAxiomProvider::with_auth(
-            "https://api.axiom.stream",
+            "https://api.ai.astrea.systems",
             harness.auth.clone(),
             Duration::from_secs(30),
         )

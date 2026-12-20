@@ -60,6 +60,10 @@ pub struct Config {
     /// project layer can never replace trusted-user restrictions.
     #[serde(skip)]
     pub project_policy_rules: Vec<PolicyRule>,
+    /// Notice emitted when a system-profile `config.toml` explicitly set the
+    /// legacy `https://api.axiom.stream` origin and was canonicalized to Astrea.
+    #[serde(skip)]
+    pub legacy_origin_notice: Option<String>,
     pub mcp_servers: Vec<McpServerConfig>,
 }
 
@@ -261,7 +265,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             model: "auto".into(),
-            base_url: "https://api.axiom.stream".into(),
+            base_url: "https://api.ai.astrea.systems".into(),
             permission_profile: PermissionProfile::Confirm,
             web_search_provider: "axiom".into(),
             max_agent_steps: None,
@@ -276,6 +280,7 @@ impl Default for Config {
             animation: true,
             policy_rules: Vec::new(),
             project_policy_rules: Vec::new(),
+            legacy_origin_notice: None,
             mcp_servers: Vec::new(),
         }
     }
@@ -288,6 +293,14 @@ impl Config {
     }
 
     pub fn load_for(frontend: FrontendKind, paths: &AxiomPaths) -> Result<Self> {
+        Self::load_for_with_env(frontend, paths, |name| std::env::var(name).ok())
+    }
+
+    pub(crate) fn load_for_with_env(
+        frontend: FrontendKind,
+        paths: &AxiomPaths,
+        lookup_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self> {
         let mut config = Self::default();
         let shared_path = paths.shared_config_path();
         if shared_path.exists() {
@@ -314,19 +327,31 @@ impl Config {
             layer.apply_trusted(&mut config);
         }
         if frontend == FrontendKind::DesktopChat
-            && let Ok(profile) = std::env::var("AXIOM_PERMISSION_PROFILE")
+            && let Some(profile) = lookup_env("AXIOM_PERMISSION_PROFILE")
             && profile != "web"
         {
             return Err(AxiomError::Config(
                 "AXIOM_PERMISSION_PROFILE cannot override desktop chat; use web".into(),
             ));
         }
+        let has_env_base_url = lookup_env("AXIOM_BASE_URL").is_some();
+        if !has_env_base_url
+            && is_system_profile_with(paths, &lookup_env)
+            && config.base_url.trim_end_matches('/') == "https://api.axiom.stream"
+        {
+            config.base_url = "https://api.ai.astrea.systems".into();
+            config.legacy_origin_notice = Some(
+                "Notice: config.toml targeted legacy https://api.axiom.stream; using https://api.ai.astrea.systems for the system profile."
+                    .into(),
+            );
+        }
+        // Inspect the file before applying Desktop's pinned account audience.
         if frontend == FrontendKind::DesktopChat
-            && std::env::var("AXIOM_DESKTOP_PRODUCTION").as_deref() == Ok("1")
+            && lookup_env("AXIOM_DESKTOP_PRODUCTION").as_deref() == Some("1")
         {
             config.base_url = Self::default().base_url;
         }
-        apply_environment(&mut config)?;
+        apply_environment_with(&mut config, &lookup_env)?;
         if frontend == FrontendKind::DesktopChat {
             // This is a product invariant, not a mutable user preference.
             config.permission_profile = PermissionProfile::Web;
@@ -521,7 +546,7 @@ impl Config {
                     axiom_acp_extension::McpAuthentication::Oauth => {
                         if server.oauth_credentials.is_none() {
                             return Err(AxiomError::Config(format!(
-                                "remote MCP server `{}` uses browser OAuth sign-in, which is managed in Axiom Desktop Settings; CLI config.toml supports auth = \"none\" or auth = \"bearer\" with bearer_token_env",
+                                "remote MCP server `{}` uses browser OAuth sign-in, which is managed in Astrea Desktop Settings; CLI config.toml supports auth = \"none\" or auth = \"bearer\" with bearer_token_env",
                                 server.name
                             )));
                         }
@@ -664,17 +689,40 @@ fn valid_endpoint(url: &reqwest::Url) -> bool {
         && url.password().is_none()
 }
 
+fn has_development_profile_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component.as_os_str().to_str(),
+            Some(".axiom-staging" | ".axiom-local")
+        )
+    })
+}
+
+fn is_system_profile_with(paths: &AxiomPaths, lookup_env: impl Fn(&str) -> Option<String>) -> bool {
+    lookup_env("AXIOM_DESKTOP_STAGING_PROFILE").as_deref() != Some("1")
+        && lookup_env("AXIOM_DESKTOP_LOCAL_PROFILE").as_deref() != Some("1")
+        && !has_development_profile_component(paths.config_root())
+        && !has_development_profile_component(paths.data_root())
+}
+
 fn apply_environment(config: &mut Config) -> Result<()> {
-    if let Ok(value) = std::env::var("AXIOM_BASE_URL") {
+    apply_environment_with(config, |name| std::env::var(name).ok())
+}
+
+fn apply_environment_with(
+    config: &mut Config,
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    if let Some(value) = lookup_env("AXIOM_BASE_URL") {
         config.base_url = value;
     }
-    if let Ok(value) = std::env::var("AXIOM_MODEL") {
+    if let Some(value) = lookup_env("AXIOM_MODEL") {
         config.model = value;
     }
-    if let Ok(value) = std::env::var("AXIOM_WEB_SEARCH_PROVIDER") {
+    if let Some(value) = lookup_env("AXIOM_WEB_SEARCH_PROVIDER") {
         config.web_search_provider = value;
     }
-    if let Ok(value) = std::env::var("AXIOM_PERMISSION_PROFILE") {
+    if let Some(value) = lookup_env("AXIOM_PERMISSION_PROFILE") {
         config.permission_profile = PermissionProfile::from_str(&value)?;
     }
     Ok(())
@@ -1108,5 +1156,106 @@ auth = "bearer"
                 "{invalid_toml} must fail validation"
             );
         }
+    }
+
+    #[test]
+    fn system_profile_canonicalizes_legacy_api_origin_while_preserving_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let system_paths = AxiomPaths::from_roots(
+            dir.path().join("config/axiom"),
+            dir.path().join("data/axiom"),
+        );
+        std::fs::create_dir_all(system_paths.config_root()).unwrap();
+
+        // Default config uses Astrea production origin and frozen web_search_provider.
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.base_url, "https://api.ai.astrea.systems");
+        assert_eq!(default_cfg.web_search_provider, "axiom");
+        assert!(default_cfg.legacy_origin_notice.is_none());
+
+        // Legacy shared/config.toml in system profile canonicalizes (with and without trailing slash)
+        // for both CLI and DesktopChat, and sets a clear notice.
+        for origin in ["https://api.axiom.stream", "https://api.axiom.stream/"] {
+            std::fs::write(
+                system_paths.shared_config_path(),
+                format!("base_url = \"{origin}\"\n"),
+            )
+            .unwrap();
+            for frontend in [FrontendKind::Cli, FrontendKind::DesktopChat] {
+                let loaded = Config::load_for_with_env(frontend, &system_paths, |_| None).unwrap();
+                assert_eq!(loaded.base_url, "https://api.ai.astrea.systems");
+                assert!(loaded.legacy_origin_notice.is_some());
+            }
+        }
+
+        let sidecar =
+            Config::load_for_with_env(FrontendKind::DesktopChat, &system_paths, |key| match key {
+                "AXIOM_DESKTOP_PRODUCTION" => Some("1".into()),
+                "AXIOM_AUTH_URL" => Some("https://auth.ai.astrea.systems".into()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(sidecar.base_url, default_cfg.base_url);
+        assert!(
+            sidecar
+                .legacy_origin_notice
+                .as_deref()
+                .unwrap()
+                .contains("api.axiom.stream")
+        );
+
+        // Explicit AXIOM_BASE_URL env override wins without canonicalization or notice.
+        std::fs::write(
+            system_paths.shared_config_path(),
+            "base_url = \"https://api.axiom.stream\"\n",
+        )
+        .unwrap();
+        let env_override = Config::load_for_with_env(FrontendKind::Cli, &system_paths, |name| {
+            (name == "AXIOM_BASE_URL").then(|| "https://api.axiom.stream".to_owned())
+        })
+        .unwrap();
+        assert_eq!(env_override.base_url, "https://api.axiom.stream");
+        assert!(env_override.legacy_origin_notice.is_none());
+
+        // Staging/Local profile env flags leave config.toml untouched.
+        for env_flag in [
+            "AXIOM_DESKTOP_STAGING_PROFILE",
+            "AXIOM_DESKTOP_LOCAL_PROFILE",
+        ] {
+            let dev_cfg = Config::load_for_with_env(FrontendKind::Cli, &system_paths, |name| {
+                (name == env_flag).then(|| "1".to_owned())
+            })
+            .unwrap();
+            assert_eq!(dev_cfg.base_url, "https://api.axiom.stream");
+            assert!(dev_cfg.legacy_origin_notice.is_none());
+        }
+
+        // .axiom-staging and .axiom-local roots leave config.toml untouched.
+        for dev_dir in [".axiom-staging", ".axiom-local"] {
+            let dev_paths = AxiomPaths::from_roots(
+                dir.path().join(dev_dir).join("config/axiom"),
+                dir.path().join(dev_dir).join("data/axiom"),
+            );
+            std::fs::create_dir_all(dev_paths.config_root()).unwrap();
+            std::fs::write(
+                dev_paths.shared_config_path(),
+                "base_url = \"https://api.axiom.stream\"\n",
+            )
+            .unwrap();
+            let loaded =
+                Config::load_for_with_env(FrontendKind::Cli, &dev_paths, |_| None).unwrap();
+            assert_eq!(loaded.base_url, "https://api.axiom.stream");
+            assert!(loaded.legacy_origin_notice.is_none());
+        }
+
+        // Custom URLs in system profile are never overwritten.
+        std::fs::write(
+            system_paths.shared_config_path(),
+            "base_url = \"https://custom.example\"\n",
+        )
+        .unwrap();
+        let custom = Config::load_for_with_env(FrontendKind::Cli, &system_paths, |_| None).unwrap();
+        assert_eq!(custom.base_url, "https://custom.example");
+        assert!(custom.legacy_origin_notice.is_none());
     }
 }

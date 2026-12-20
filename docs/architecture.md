@@ -1,6 +1,6 @@
 # Native architecture
 
-AxiomCLI owns model-message construction, the selected system prompt, tool
+Astrea CLI owns model-message construction, the selected system prompt, tool
 execution, provider verification/encryption/decryption, and durable conversations.
 Desktop presents and controls that runtime over local ACP. The proxy is a separate
 integration for clients that speak OpenAI-compatible HTTP.
@@ -11,7 +11,7 @@ integration for clients that speak OpenAI-compatible HTTP.
 |---|---|
 | `apps/axiomcli` | TUI, one-shot `exec`, ACP server, account authentication, tools and storage |
 | `apps/desktop` | Electron main supervises the sidecar; sandboxed renderer uses typed preload methods |
-| `apps/axiom-proxy` | Standalone authenticated loopback server and library used by `axiomcli desktop-proxy` |
+| `apps/axiom-proxy` | Standalone authenticated loopback server and library used by `astrea desktop-proxy` |
 | `crates/axiom-inference` | Transport-independent model, request, tool, usage and event types |
 | `crates/axiom-secure-client` | Catalog, registered providers, local attestation and authenticated E2EE |
 | `crates/axiom-openai-compat` | Pure OpenAI wire translation |
@@ -70,7 +70,7 @@ one-use device secret. The browser handles passkey, Google, password or wallet
 credentials. Polling completes authorization even if the loopback notification
 cannot reach the client.
 
-AxiomCLI holds access tokens in memory and rotating refresh tokens in the OS
+Astrea CLI holds access tokens in memory and rotating refresh tokens in the OS
 credential store. Desktop and CLI share installation identity and native login;
 token rotation and account transitions are coordinated. ACP and Electron receive
 bounded account metadata and opaque login handles, never native access/refresh
@@ -255,7 +255,7 @@ The native client verifies each protocol's complete trust chain and authenticate
 completion before persisting a successful verified outcome. See
 [security](threat-model.md#provider-contracts).
 
-Axiom-platform authenticates, routes ciphertext, accounts for usage and serves
+`axiom-platform` authenticates, routes ciphertext, accounts for usage and serves
 public metadata. It must not receive model-message plaintext or build model
 messages. Its authenticated search endpoint is the explicit non-inference
 exception: it accepts a bounded search query and returns results. Search queries
@@ -273,7 +273,7 @@ thread. Failure preserves the local fallback.
 ## Account credit and integrations
 
 The native billing client accepts account-bound status and deposit metadata
-from the backend. The Axiom Payments path uses persistent **mainnet ZEC** addresses,
+from the backend. The Astrea Payments path uses persistent **mainnet ZEC** addresses,
 exact integer receipt amounts, and optional backend-reported USD valuation.
 The client validates the valuation fields and does not perform a currency swap
 or hold payment-provider credentials. Testnet data is rejected in this path.

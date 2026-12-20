@@ -1,5 +1,6 @@
-export const RELEASE_API = 'https://axiom.stream/api/releases/latest';
-export const ASTREA_RELEASE_API = 'https://ai.astrea.systems/api/releases/latest';
+export const RELEASE_API = 'https://ai.astrea.systems/api/releases/latest';
+export const ASTREA_RELEASE_API = RELEASE_API;
+export const LEGACY_RELEASE_API = 'https://axiom.stream/api/releases/latest';
 export const VERSION_PATTERN = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 export const FORMATS = { mac: ['pkg'], win: ['exe'], linux: ['AppImage', 'deb', 'pacman'] };
 export const CLI_FORMATS = { mac: ['pkg'], win: ['exe'], linux: ['sh'] };

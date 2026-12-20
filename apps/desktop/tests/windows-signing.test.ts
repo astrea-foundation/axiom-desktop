@@ -79,11 +79,11 @@ test('afterPack batch-signs root DLLs, added Windows runtime and launcher files 
   const originalBundle = process.env.AXIOM_DIRECT_BUNDLE;
   try {
     for (const [id] of saved) require.cache[id]!.exports = async () => {};
-    writeFileSync(path.join(directory,'Axiom.exe'),'electron executable fixture');
+    writeFileSync(path.join(directory,'Astrea.exe'),'electron executable fixture');
     writeFileSync(path.join(directory,'ffmpeg.dll'),'electron dll fixture');
     mkdirSync(path.join(resources,'bin'), {recursive:true});
     writeFileSync(path.join(resources,'bin/vcruntime140.dll'),'runtime fixture');
-    writeFileSync(path.join(resources,'bin/axiomcli.exe'),'native executable fixture');
+    writeFileSync(path.join(resources,'bin/astrea.exe'),'native executable fixture');
     mkdirSync(path.join(resources,'installer'), {recursive:true});
     writeFileSync(path.join(resources,'installer/windows-cli-path.ps1'),'installer fixture');
     mkdirSync(path.join(resources,'direct/win32-x64/runtime'), {recursive:true});
@@ -102,7 +102,7 @@ test('afterPack batch-signs root DLLs, added Windows runtime and launcher files 
     const afterPack = require('../scripts/after-pack.cjs');
     await afterPack(context);
     assert.equal(batches.length, 1);
-    assert.deepEqual(batches[0]!.map(file=>path.basename(file)).sort(), ['axiomcli.exe','axiomcli.ps1','ffmpeg.dll','vcruntime140.dll','windows-cli-path.ps1']);
+    assert.deepEqual(batches[0]!.map(file=>path.basename(file)).sort(), ['astrea.exe','astrea.ps1','axiomcli.ps1','ffmpeg.dll','vcruntime140.dll','windows-cli-path.ps1']);
     signer.signFiles = () => { throw new Error('signing service rejected'); };
     await assert.rejects(afterPack(context), /signing service rejected/);
     context.packager.config.forceCodeSigning=false;

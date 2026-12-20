@@ -1,9 +1,9 @@
 import type { ClientState } from "@axiom/axiom-acp-client";
 
-export const PRODUCTION_AUTH_ORIGIN = "https://auth.axiom.stream";
-export const PRODUCTION_API_ORIGIN = "https://api.axiom.stream";
-export const STAGING_AUTH_ORIGIN = "https://auth-staging.axiom.stream";
-export const STAGING_API_ORIGIN = "https://api-staging.axiom.stream";
+export const PRODUCTION_AUTH_ORIGIN = "https://auth.ai.astrea.systems";
+export const PRODUCTION_API_ORIGIN = "https://api.ai.astrea.systems";
+export const STAGING_AUTH_ORIGIN = "https://auth-staging.ai.astrea.systems";
+export const STAGING_API_ORIGIN = "https://api-staging.ai.astrea.systems";
 
 export interface ServiceOrigins {
   auth: string;
@@ -33,7 +33,7 @@ function normalizedOrigin(value: string, label: string): { origin: string; kind:
     (url.protocol === "https:" || (label === "Authentication" && url.protocol === "http:")) &&
     (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
   if (!loopback) {
-    throw new Error(`${label} URL must use the matching Axiom deployment or a loopback origin${label === "API" ? " with HTTPS" : ""}`);
+    throw new Error(`${label} URL must use the matching Astrea deployment or a loopback origin${label === "API" ? " with HTTPS" : ""}`);
   }
   return { origin: url.origin, kind: "loopback" };
 }
@@ -76,7 +76,7 @@ export function trustedNativeAuthorizationUrl(value: string, authOrigin: string)
     states.length !== 1 ||
     !/^[A-Za-z0-9_-]{32,128}$/.test(states[0] ?? "")
   ) {
-    throw new Error("AxiomCLI returned an untrusted native authorization URL");
+    throw new Error("Astrea CLI returned an untrusted native authorization URL");
   }
   return target.toString();
 }

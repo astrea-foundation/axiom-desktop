@@ -1,5 +1,5 @@
 // Dev-only: give the local Electron.app the product's name so the macOS menu
-// bar, Dock label and Cmd-Tab switcher say "Axiom" instead of "Electron"
+// bar, Dock label and Cmd-Tab switcher say "Astrea" instead of "Electron"
 // while developing. Packaged builds get this from electron-builder; this only
 // touches the copy under node_modules. The plist is replaced (unlink + write)
 // rather than edited in place so pnpm's hard-linked store copy stays pristine.
@@ -14,7 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 export function productName() {
   const manifest = JSON.parse(readFileSync(resolve(here, "../package.json"), "utf8"));
-  return manifest.productName ?? "Axiom";
+  return manifest.productName ?? "Astrea";
 }
 
 export function electronBinary() {

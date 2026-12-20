@@ -1,4 +1,4 @@
-# Axiom Setup
+# Astrea Setup
 
 Small native Windows setup application. It fetches the latest signed release,
 verifies its complete Windows installer and installs Desktop with its matching

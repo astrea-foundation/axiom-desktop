@@ -39,7 +39,7 @@ if (sourceRelease) {
 const response = JSON.parse(gh(['api',`repos/${repository}/releases?per_page=100`]));
 let release = response.find(r=>r.tag_name === tag);
 if (!release) {
-  gh(['release','create',tag,'--repo',repository,...(sourceRelease ? ['--verify-tag'] : ['--target',repositoryInfo.default_branch]),'--draft','--title',`Axiom ${manifest.version}`,'--notes',`Signed Desktop and standalone AxiomCLI installers for macOS, Windows and Linux. SHA-256 checksums and the signed installer inventory are attached.\n\n${manifest.schemaVersion === 3 ? 'macOS packages support Intel and Apple Silicon. Windows installers select x64 or ARM64 automatically.\n\n' : ''}[Downloads](https://axiom.stream/downloads) · [Public release](https://github.com/astrea-foundation/axiom-releases/releases/tag/${tag})`]);
+  gh(['release','create',tag,'--repo',repository,...(sourceRelease ? ['--verify-tag'] : ['--target',repositoryInfo.default_branch]),'--draft','--title',`Astrea ${manifest.version}`,'--notes',`Signed Desktop and standalone Astrea CLI installers for macOS, Windows and Linux. SHA-256 checksums and the signed installer inventory are attached.\n\n${manifest.schemaVersion === 3 ? 'macOS packages support Intel and Apple Silicon. Windows installers select x64 or ARM64 automatically.\n\n' : ''}[Downloads](https://ai.astrea.systems/downloads) · [Public release](https://github.com/astrea-foundation/axiom-releases/releases/tag/${tag})`]);
   // The tag endpoint resolves published releases; new drafts are available to
   // the authenticated operator through the release listing instead.
   for (let attempt=0; attempt<5 && !release; attempt++) {

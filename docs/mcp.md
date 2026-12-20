@@ -1,6 +1,6 @@
 # MCP connections
 
-Axiom Desktop connects to remote Model Context Protocol services over Streamable
+Astrea Desktop connects to remote Model Context Protocol services over Streamable
 HTTP and local servers over stdio. Connections belong to the signed-in account.
 Each conversation chooses its own tools; adding a connection does not select
 its tools in every conversation.
@@ -8,20 +8,20 @@ its tools in every conversation.
 ## Connect a remote service
 
 Open **Settings → MCP connections → Add connection → Remote service**. Enter a
-name such as “Project tracker” and the service’s MCP endpoint URL. Axiom keeps a
+name such as “Project tracker” and the service’s MCP endpoint URL. Astrea keeps a
 stable internal identifier when the displayed name changes. The form shows the
 destination before connecting, with this notice:
 
-> **Remote tools share data outside Axiom’s attested environment**
+> **Remote tools share data outside Astrea’s attested environment**
 >
 > When a remote tool runs, its inputs are sent to the service domain. These
-> inputs may include content from your conversation or files. Axiom does not
+> inputs may include content from your conversation or files. Astrea does not
 > attest how this service processes or stores that data.
 
 Choose **Sign in with browser**, **API token**, or **No authentication**.
 Browser sign-in discovers OAuth metadata (including RFC 9728 `WWW-Authenticate` `resource_metadata` challenges and scopes), opens the service's OAuth authorization page, and completes in the native client through a loopback callback with PKCE, state, and issuer validation. Discovered OAuth endpoints must satisfy HTTPS and address-safety rules (with loopback HTTP permitted only when connecting to a loopback MCP endpoint). It expires after three minutes and can be cancelled in Settings.
 Advanced sign-in settings accept an existing public client ID or an HTTPS
-Client ID Metadata Document URL. Otherwise Axiom uses dynamic registration
+Client ID Metadata Document URL. Otherwise Astrea uses dynamic registration
 when the service supports it. A service without compatible client registration
 must supply a registered public native client ID.
 
@@ -35,20 +35,20 @@ service-side grants through that service's account settings when needed.
 
 URLs must use HTTPS, except that loopback HTTP is allowed for development.
 Embedded credentials, query strings and fragments are rejected. The native HTTP
-client does not inherit Axiom account headers or follow redirects. Current
+client does not inherit Astrea account headers or follow redirects. Current
 `2026-07-28` and older `2025-11-25` Streamable HTTP services are supported. The
 separate legacy HTTP+SSE transport is not supported.
 
 ## Connect a local process
 
 Choose **Add connection → Local process** and enter the executable and its
-arguments as a JSON array. Axiom launches the executable directly, without a
-shell command. The server and its runtime must already be installed; Axiom does
+arguments as a JSON array. Astrea launches the executable directly, without a
+shell command. The server and its runtime must already be installed; Astrea does
 not install Node, Python or other runtimes.
 
 Prefer absolute executable paths when a program is not on the sanitized PATH.
 Use absolute paths for file arguments too. MCP processes use the native
-sidecar's launch directory; Agent's working-directory setting controls Axiom's
+sidecar's launch directory; Agent's working-directory setting controls Astrea's
 builtin workspace tools. Windows Node `.cmd` launchers use the native launcher.
 
 Add credentials under **Environment variables**. Values are write-only OS
@@ -115,10 +115,11 @@ connections (not the total individual tool count) alongside a globe indicator
 whenever a remote service is enabled.
 
 Tools work with Agent mode off. Agent's shell/filesystem permissions, MCP tool
-selection and Web consent are independent. **Full access** does not automatically
-authorize MCP. Calls ask for approval unless narrow access has been granted
-for the conversation. Grants expire when the native runtime restarts or
-authority changes; configured deny/ask rules remain binding.
+selection and Web consent are independent. **Ask for permission** prompts with
+**Allow** and **Deny** before running each enabled MCP tool call. **Full
+access** and enabled MCP connections with Agent mode off run enabled MCP tools
+without routine approval prompts; explicit configured deny/ask rules remain
+binding.
 
 There is no separate Tools control. Built-in Web and image generation are
 independent of MCP connections.

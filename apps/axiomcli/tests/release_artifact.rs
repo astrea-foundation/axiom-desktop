@@ -49,14 +49,14 @@ fn package(
 fn release_archive_is_reproducible_signed_installable_and_cleanly_uninstalled() {
     let fixture = tempfile::tempdir().expect("fixture");
     let cli_stub = fixture.path().join("axiomcli");
-    std::fs::write(&cli_stub, "#!/usr/bin/bash\nprintf 'axiomcli 0.1.0\\n'\n")
+    std::fs::write(&cli_stub, "#!/usr/bin/bash\nprintf 'astrea 0.1.0\\n'\n")
         .expect("write executable fixture");
     std::fs::set_permissions(&cli_stub, std::fs::Permissions::from_mode(0o755))
         .expect("make fixture executable");
     let proxy_stub = fixture.path().join("axiom-proxy");
     std::fs::write(
         &proxy_stub,
-        "#!/usr/bin/bash\nprintf 'axiom-proxy 0.1.0\\n'\n",
+        "#!/usr/bin/bash\nprintf 'astrea-proxy 0.1.0\\n'\n",
     )
     .expect("write proxy executable fixture");
     std::fs::set_permissions(&proxy_stub, std::fs::Permissions::from_mode(0o755))
@@ -111,6 +111,13 @@ fn release_archive_is_reproducible_signed_installable_and_cleanly_uninstalled() 
         "install release",
     );
     let installed = prefix.join("bin/axiomcli");
+    assert_eq!(std::fs::read_link(&installed).unwrap(), Path::new("astrea"));
+    assert_eq!(
+        std::fs::read_link(prefix.join("bin/axiom-proxy")).unwrap(),
+        Path::new("astrea-proxy")
+    );
+    assert!(prefix.join("bin/astrea").is_file());
+    assert!(prefix.join("bin/astrea-proxy").is_file());
     assert_eq!(
         String::from_utf8(
             run(
@@ -120,7 +127,7 @@ fn release_archive_is_reproducible_signed_installable_and_cleanly_uninstalled() 
             .stdout
         )
         .expect("version output"),
-        "axiomcli 0.1.0\n"
+        "astrea 0.1.0\n"
     );
     let installed_proxy = prefix.join("bin/axiom-proxy");
     assert_eq!(
@@ -132,7 +139,7 @@ fn release_archive_is_reproducible_signed_installable_and_cleanly_uninstalled() 
             .stdout
         )
         .expect("proxy version output"),
-        "axiom-proxy 0.1.0\n"
+        "astrea-proxy 0.1.0\n"
     );
     assert_eq!(
         std::fs::read(prefix.join("share/doc/axiomcli/NOTICE")).expect("installed project notice"),
@@ -197,5 +204,9 @@ fn release_archive_is_reproducible_signed_installable_and_cleanly_uninstalled() 
     );
     assert!(!installed.exists());
     assert!(!installed_proxy.exists());
+    assert!(!installed.is_symlink());
+    assert!(!installed_proxy.is_symlink());
+    assert!(!prefix.join("bin/astrea").exists());
+    assert!(!prefix.join("bin/astrea-proxy").exists());
     assert!(!prefix.join("share/doc/axiomcli").exists());
 }

@@ -79,7 +79,7 @@ test("an unavailable development launcher refuses reset before stopping the app 
   for (const developmentRestart of [undefined, "bad json", "null", JSON.stringify({ executable: "relative", args: [entry, "vite", "dev"] }),
     JSON.stringify({ executable: process.execPath, args: [entry, "vite", "preview"] }),
     JSON.stringify({ executable: process.execPath, args: [entry + ".missing", "vite", "dev"] })]) {
-    assert.throws(() => factoryResetRelaunch({ ...options, developmentRestart }), /Restart Axiom with pnpm desktop/);
+    assert.throws(() => factoryResetRelaunch({ ...options, developmentRestart }), /Restart Astrea with pnpm desktop/);
   }
   // Installed/preview builds keep their native restart even if dev metadata is inherited.
   assert.doesNotThrow(() => factoryResetRelaunch({ ...options, development: false, developmentRestart: "bad json" }));

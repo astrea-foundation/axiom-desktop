@@ -26,7 +26,7 @@ const MINIMUM_SQLITE_VERSION: i32 = 3_054_001;
 pub(super) fn require_supported_sqlite_version(version: i32) -> Result<()> {
     if version < MINIMUM_SQLITE_VERSION {
         return Err(failure(
-            "Local storage requires SQLite 3.54.1 or newer. Update Axiom before opening this database; existing data was preserved",
+            "Local storage requires SQLite 3.54.1 or newer. Update Astrea before opening this database; existing data was preserved",
         ));
     }
     Ok(())
@@ -520,7 +520,7 @@ fn migrate(paths: &StorePaths, key: &StorageKey) -> Result<()> {
         .map_err(database_error)?;
     if !mode.eq_ignore_ascii_case("delete") {
         return Err(failure(
-            "Close other Axiom processes before migrating local storage",
+            "Close other Astrea processes before migrating local storage",
         ));
     }
     source

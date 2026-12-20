@@ -1,5 +1,5 @@
 #!/bin/sh
-# Explicit user installation: ./Axiom.AppImage --install
+# Explicit user installation: ./Astrea.AppImage --install
 set -eu
 if [ -z "${APPIMAGE:-}" ] || [ ! -f "$APPIMAGE" ]; then
   echo 'Run the downloaded AppImage with --install.' >&2
@@ -16,7 +16,7 @@ case "$HOME" in *'
 '*) echo 'Home directory contains an unsupported newline.' >&2; exit 1;; esac
 mkdir -p "$app_dir" "$bin_dir" "$applications"
 # Refuse to replace commands owned by another installation.
-for command in axiomcli axiom-desktop; do
+for command in astrea astrea-desktop axiomcli axiom-desktop; do
   link="$bin_dir/$command"
   if [ -e "$link" ] || [ -L "$link" ]; then
     if [ ! -L "$link" ] || [ "$(readlink "$link")" != "$app_dir/$command" ]; then
@@ -25,34 +25,45 @@ for command in axiomcli axiom-desktop; do
     fi
   fi
 done
-temporary=$(mktemp "$app_dir/.Axiom.AppImage.XXXXXX")
+temporary=$(mktemp "$app_dir/.Astrea.AppImage.XXXXXX")
 trap 'rm -f "$temporary"' EXIT HUP INT TERM
 cp -- "$APPIMAGE" "$temporary"
 chmod 755 "$temporary"
 # Rename replaces the file atomically; an already mounted image remains valid.
-mv -f -- "$temporary" "$app_dir/Axiom.AppImage"
+mv -f -- "$temporary" "$app_dir/Astrea.AppImage"
+rm -f -- "$app_dir/Axiom.AppImage"
+cat > "$app_dir/astrea" <<'LAUNCHER'
+#!/bin/sh
+exec "$HOME/.local/share/axiom-desktop/Astrea.AppImage" --astrea-cli "$@"
+LAUNCHER
 cat > "$app_dir/axiomcli" <<'LAUNCHER'
 #!/bin/sh
-exec "$HOME/.local/share/axiom-desktop/Axiom.AppImage" --axiom-cli "$@"
+exec "$HOME/.local/share/axiom-desktop/Astrea.AppImage" --astrea-cli "$@"
+LAUNCHER
+cat > "$app_dir/astrea-desktop" <<'LAUNCHER'
+#!/bin/sh
+exec "$HOME/.local/share/axiom-desktop/Astrea.AppImage" "$@"
 LAUNCHER
 cat > "$app_dir/axiom-desktop" <<'LAUNCHER'
 #!/bin/sh
-exec "$HOME/.local/share/axiom-desktop/Axiom.AppImage" "$@"
+exec "$HOME/.local/share/axiom-desktop/Astrea.AppImage" "$@"
 LAUNCHER
-chmod 755 "$app_dir/axiomcli" "$app_dir/axiom-desktop"
+chmod 755 "$app_dir/astrea" "$app_dir/axiomcli" "$app_dir/astrea-desktop" "$app_dir/axiom-desktop"
+ln -sfn "$app_dir/astrea" "$bin_dir/astrea"
 ln -sfn "$app_dir/axiomcli" "$bin_dir/axiomcli"
+ln -sfn "$app_dir/astrea-desktop" "$bin_dir/astrea-desktop"
 ln -sfn "$app_dir/axiom-desktop" "$bin_dir/axiom-desktop"
 # Desktop Exec quoting has different rules from shell quoting.
 escaped_home=$(printf '%s' "$HOME" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g; s/%/%%/g')
 cat > "$applications/stream.axiom.desktop.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Axiom
-Exec="$escaped_home/.local/share/axiom-desktop/Axiom.AppImage" %U
+Name=Astrea
+Exec="$escaped_home/.local/share/axiom-desktop/Astrea.AppImage" %U
 Icon=stream.axiom.desktop
 Terminal=false
 Categories=Utility;
-StartupWMClass=Axiom
+StartupWMClass=Astrea
 DESKTOP
 if [ -n "${APPDIR:-}" ] && [ -f "$APPDIR/resources/icon.png" ]; then
   mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
@@ -72,5 +83,5 @@ mkdir -p "$HOME/.config/fish/conf.d"
 if [ ! -e "$HOME/.config/fish/conf.d/axiom-cli.fish" ]; then
   printf '%s\n' '# Axiom CLI PATH' 'fish_add_path --path "$HOME/.local/bin"' > "$HOME/.config/fish/conf.d/axiom-cli.fish"
 fi
-echo 'Installed Axiom and axiomcli. Open a new terminal and run axiomcli.'
+echo 'Installed Astrea and astrea (with axiomcli compatibility alias). Open a new terminal and run astrea.'
 echo 'To upgrade, run the newer AppImage with --install again.'

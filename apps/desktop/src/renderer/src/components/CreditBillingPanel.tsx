@@ -75,9 +75,9 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
   const call = useCallback(async <K extends CreditBillingResult["kind"]>(action: CreditBillingAction, kind: K): Promise<BillingValues[K]> => {
     const api = window.axiomDesktop?.agent.creditBilling;
     if (!connected) throw new Error("Reconnect to manage billing.");
-    if (!api) throw new Error("Restart Axiom with the updated native app to manage billing.");
+    if (!api) throw new Error("Restart Astrea with the updated native app to manage billing.");
     const response = await api(action, accountId);
-    if (response.result.kind !== kind) throw new Error("Axiom returned an unexpected billing response.");
+    if (response.result.kind !== kind) throw new Error("Astrea returned an unexpected billing response.");
     return response.result.value as unknown as BillingValues[K];
   }, [accountId, connected]);
   const load = useCallback(async () => {
@@ -122,7 +122,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
       if (current === generation.current) setLoadError(null);
     } catch (e) {
       if (current === generation.current) {
-        if (e instanceof Error && /Restart Axiom with the updated native app/.test(e.message)) {
+        if (e instanceof Error && /Restart (?:Astrea|Axiom) with the updated native app/.test(e.message)) {
           unsupportedRef.current = true; setUnsupported(true); onSummary(false);
         } else setLoadError(desktopErrorMessage(e, "Could not load billing."));
       }
@@ -178,7 +178,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
     dirtyRef.current = false; setDirty(false); setConsent(false);
   };
   if (typeof window === "undefined" || !window.axiomDesktop?.agent.creditBilling) return <>{cryptoContent}</>;
-  if (unsupported) return <><p className="mt-4 text-[12px] text-[var(--color-text-secondary)]">Restart with the updated Axiom app to manage cards and subscriptions.</p>{cryptoContent}</>;
+  if (unsupported) return <><p className="mt-4 text-[12px] text-[var(--color-text-secondary)]">Restart with the updated Astrea app to manage cards and subscriptions.</p>{cryptoContent}</>;
   const subscription = summary?.subscription;
   const currentSubscription = subscription && !["canceled", "expired"].includes(subscription.state) ? subscription : null;
   const fromBalance = Boolean(subscription && subscription.id === balanceOptions?.balance_subscription_id);
@@ -314,10 +314,10 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
             <label className="mt-3 flex items-start gap-2">
               <input className="mt-1" type="checkbox" checked={renewalConsent} disabled={busy || spendable < balanceCost || !connected}
                 onChange={event => setRenewalConsent(event.target.checked)} />
-              <span>I authorize Axiom to charge {money(balanceQuote.plan.amount_cents)} from my purchased credit today and each month until I cancel.</span>
+              <span>I authorize Astrea to charge {money(balanceQuote.plan.amount_cents)} from my purchased credit today and each month until I cancel.</span>
             </label>
           </> : <>
-            <p>{reviewingUpgrade ? `Review the prorated ${chosen.name} upgrade in your Axiom account. Your higher weekly allowance starts when payment succeeds.`
+            <p>{reviewingUpgrade ? `Review the prorated ${chosen.name} upgrade in your Astrea account. Your higher weekly allowance starts when payment succeeds.`
               : canChangePlan ? `Change to ${chosen.name} at your next monthly renewal for ${money(chosen.amount_cents)} per month.`
               : `Subscribe to ${chosen.name} for ${money(chosen.amount_cents)} per month with ${creditAmount(chosen.weekly_units, true)} credits each week.`}</p>
             <p className="mt-2 text-[12px] text-[var(--color-text-secondary)]">Monthly total: {creditAmount(chosen.weekly_units, true, 4n)} credits.</p>

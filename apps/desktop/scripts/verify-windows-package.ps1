@@ -11,8 +11,8 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/windows-signature.ps1"
 if ($Version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'A stable version is required' }
 $Unpacked = (Resolve-Path -LiteralPath $Unpacked).Path
-$app = Join-Path $Unpacked 'Axiom.exe'
-$cli = Join-Path $Unpacked 'resources/bin/axiomcli.exe'
+$app = Join-Path $Unpacked 'Astrea.exe'
+$cli = Join-Path $Unpacked 'resources/bin/astrea.exe'
 $expectedMachine = if ($Arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
 foreach ($file in $app, $cli) {
     $stream = [IO.File]::OpenRead($file)
@@ -32,7 +32,7 @@ $versioned = @($app)
 if ($Installer) {
     $Installer = (Resolve-Path -LiteralPath $Installer).Path
     $installerArch = if ($Combined) { 'universal' } else { $Arch }
-    if ([IO.Path]::GetFileName($Installer) -cne "Axiom-$Version-win-$installerArch.exe") { throw 'Unexpected installer filename' }
+    if ([IO.Path]::GetFileName($Installer) -cne "Astrea-$Version-win-$installerArch.exe") { throw 'Unexpected installer filename' }
     if (-not (Test-Path -LiteralPath "$Installer.blockmap")) { throw 'Missing installer blockmap' }
     $dist = Split-Path $Installer -Parent
     if (@(Get-ChildItem -LiteralPath $dist -File -Filter '*.exe').Count -ne 1 -or

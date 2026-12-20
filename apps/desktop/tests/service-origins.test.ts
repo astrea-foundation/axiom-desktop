@@ -68,8 +68,8 @@ test("development overrides must form a coherent bounded deployment pair", () =>
   );
   for (const authUrl of [
     "https://evil.example",
-    "https://auth.axiom.stream/other",
-    "https://user@auth.axiom.stream",
+    "https://auth.ai.astrea.systems/other",
+    "https://user@auth.ai.astrea.systems",
   ]) {
     assert.throws(() => resolveServiceOrigins({ packaged: false, authUrl }));
   }

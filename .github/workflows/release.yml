@@ -18,7 +18,7 @@ jobs:
     environment: release
     timeout-minutes: 15
     env:
-      AXIOM_LIVE_BASE_URL: https://api.axiom.stream
+      AXIOM_LIVE_BASE_URL: https://api.ai.astrea.systems
       AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1017-abliterated
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -299,17 +299,18 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          desktop="apps/desktop/dist/Axiom-$version-mac-universal.pkg"
-          standalone="apps/desktop/dist/AxiomCLI-$version-mac-universal.pkg"
+          desktop="apps/desktop/dist/Astrea-$version-mac-universal.pkg"
+          standalone="apps/desktop/dist/AstreaCLI-$version-mac-universal.pkg"
           sudo installer -pkg "$desktop" -target /
-          node scripts/verify-installed-image.mjs /Applications/Axiom.app/Contents/Resources/bin/axiomcli "$desktop" "$RUNNER_TEMP/installed-image-desktop" "$version"
+          node scripts/verify-installed-image.mjs /Applications/Astrea.app/Contents/Resources/bin/astrea "$desktop" "$RUNNER_TEMP/installed-image-desktop" "$version"
           # Switch CLI registration only on this disposable acceptance runner.
-          link=/usr/local/bin/axiomcli
-          test -L "$link"
-          test "$(readlink "$link")" = /Applications/Axiom.app/Contents/Resources/bin/axiomcli
-          sudo rm "$link"
+          for link in /usr/local/bin/astrea /usr/local/bin/axiomcli; do
+            test -L "$link"
+            test "$(readlink "$link")" = /Applications/Astrea.app/Contents/Resources/bin/astrea
+          done
+          sudo rm /usr/local/bin/astrea /usr/local/bin/axiomcli
           sudo installer -pkg "$standalone" -target /
-          node scripts/verify-installed-image.mjs /usr/local/lib/axiom-cli/bin/axiomcli "$standalone" "$RUNNER_TEMP/installed-image-cli" "$version"
+          node scripts/verify-installed-image.mjs /usr/local/lib/astrea-cli/bin/astrea "$standalone" "$RUNNER_TEMP/installed-image-cli" "$version"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

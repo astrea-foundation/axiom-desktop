@@ -222,7 +222,7 @@ impl<'a> RelayClient<'a> {
             tracing::warn!(
                 path = "/api/v1/pool/direct-config",
                 status = response.status().as_u16(),
-                "Axiom direct configuration endpoint rejected request"
+                "Astrea direct configuration endpoint rejected request"
             );
             return Err(self.error_for_response(response).await);
         }
@@ -280,7 +280,7 @@ impl<'a> RelayClient<'a> {
             tracing::warn!(
                 path,
                 status = response.status().as_u16(),
-                "Axiom evidence endpoint rejected request"
+                "Astrea evidence endpoint rejected request"
             );
             return Err(self.error_for_response(response).await);
         }
@@ -332,7 +332,7 @@ impl<'a> RelayClient<'a> {
             tracing::warn!(
                 path = "/api/v1/relay/chat/completions",
                 status = response.status().as_u16(),
-                "Axiom encrypted relay rejected request"
+                "Astrea encrypted relay rejected request"
             );
             return Err(self.error_for_response(response).await);
         }

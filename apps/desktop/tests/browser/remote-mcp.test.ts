@@ -37,7 +37,7 @@ for(const theme of ["light","dark"])test(`remote tools expose destinations and r
     await agent.click();const dialog=page.getByRole("dialog",{name:"Agent settings"});
     await dialog.getByRole("heading",{name:"Remote services",exact:true}).waitFor();
     await dialog.getByRole("heading",{name:"On this device",exact:true}).waitFor();
-    assert.match(await dialog.innerText(),/outside Axiom’s attested environment/);
+    assert.match(await dialog.innerText(),/outside Astrea’s attested environment/);
     assert.match(await dialog.innerText(),/mcp.example.com/);
     assert.equal(await dialog.getByText("search issues",{exact:true}).count(),0,"Agent settings should not list individual MCP tools");
     assert.equal(await dialog.getByText("create issue",{exact:true}).count(),0,"Agent settings should not list individual MCP tools");

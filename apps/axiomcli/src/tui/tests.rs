@@ -101,7 +101,7 @@ fn live_tui_account_change_closes_old_store_and_requires_restart() {
 
     let error = activate_tui_account_store(&store, "account-b")
         .expect_err("live runtime cannot be relabeled to B");
-    assert!(error.to_string().contains("restart AxiomCLI"));
+    assert!(error.to_string().contains("restart Astrea CLI"));
     assert!(!store.is_active());
     assert_eq!(store.active_account_id(), None);
 }
@@ -166,7 +166,7 @@ fn security_inspector_shows_current_summary_provider_evidence_and_raw_report() {
     assert!(summary.contains("PRIVACY VERIFIED"));
     assert!(summary.contains("Intel TDX"));
     assert!(summary.contains("Expires"));
-    assert!(!summary.contains("Axiom approval"));
+    assert!(!summary.contains("Astrea approval"));
 
     state.cycle_security_view();
     let workload = render_symbols(120, 42, &state);
@@ -824,18 +824,18 @@ fn startup_has_desktop_eagle_and_wordmark_at_responsive_sizes() {
     );
     state.splash_message = "Think freely.";
     let output = render_symbols(100, 30, &state);
-    assert!(output.contains("AXIOM CLI"));
+    assert!(output.contains("ASTREA CLI"));
     assert!(output.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
     assert!(output.contains("Think freely."));
     assert!(output.contains(brand::EAGLE[8]));
-    assert!(!output.contains("AxiomCLI is ready"));
+    assert!(!output.contains("Astrea CLI is ready"));
 
     let compact = render_symbols(64, 30, &state);
     assert!(compact.contains(brand::COMPACT_EAGLE[5]));
     assert!(compact.contains("Think freely."));
 
     let narrow = render_symbols(54, 16, &state);
-    assert!(narrow.contains("AXIOM CLI"));
+    assert!(narrow.contains("ASTREA CLI"));
     assert!(!narrow.contains('✿'));
     assert!(narrow.contains("Think freely."));
 }
@@ -1015,7 +1015,7 @@ fn renders_at_minimum_and_typical_sizes() {
                 .iter()
                 .map(ratatui::buffer::Cell::symbol)
                 .collect::<String>();
-            assert!(contents.contains("Axiom"));
+            assert!(contents.contains("Astrea"));
             assert!(contents.contains("NOT VERIFIED"));
             if mode == ColorMode::NoColor {
                 assert!(
@@ -1045,8 +1045,8 @@ fn undersized_terminal_has_a_plain_actionable_fallback() {
         },
     );
     let output = render_symbols(24, 5, &state);
-    assert!(output.contains("AxiomCLI needs at least"));
-    assert!(output.contains("42x10"));
+    let normalized = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(normalized.contains("Astrea CLI needs at least 42x10 terminal cells."));
 }
 
 #[test]
@@ -1096,7 +1096,7 @@ fn insufficient_credit_failure_has_a_specific_top_up_message() {
         turn_id: turn.clone(),
     });
     let provider_detail = "provider error: InvalidRequest HTTP 402 Payment Required: \
-        {\"error\":{\"message\":\"out of credit – top up your Axiom balance\",\
+        {\"error\":{\"message\":\"out of credit – top up your Astrea balance\",\
         \"type\":\"insufficient_credit\"}}";
     state.apply(&AppEvent::ErrorRaised {
         turn_id: Some(turn.clone()),
@@ -1316,7 +1316,7 @@ fn ascii_mode_and_every_semantic_category_render_without_controls() {
         state.apply(&event);
     }
     let output = render_symbols(100, 30, &state);
-    assert!(output.contains("Axiom"));
+    assert!(output.contains("Astrea"));
     assert!(state.entries.iter().any(|entry| {
         entry
             .task
@@ -2097,7 +2097,7 @@ fn preview_scenarios() -> Vec<(&'static str, u16, u16, TuiState)> {
         AppEvent::ErrorRaised {
             turn_id: Some(credits_turn),
             message: "provider error: InvalidRequest HTTP 402 Payment Required: \
-                {\"error\":{\"message\":\"out of credit – top up your Axiom balance\",\
+                {\"error\":{\"message\":\"out of credit – top up your Astrea balance\",\
                 \"type\":\"insufficient_credit\"}}"
                 .into(),
         },
@@ -2589,4 +2589,18 @@ fn tui_media_queue_progress_shows_eta_heavy_load_and_missing_eta_fallback() {
         },
     });
     assert_eq!(state.status, "Finishing video · 99%");
+}
+
+#[test]
+fn migrated_origin_is_a_plain_system_notice() {
+    let mut state = TuiState::new(
+        PathBuf::from("/tmp/project"),
+        "model".into(),
+        PermissionProfile::Confirm,
+    );
+    state.show_origin_notice("Using the canonical API".into());
+    let entry = state.entries.last().unwrap();
+    assert_eq!(entry.kind, EntryKind::System);
+    assert_eq!(entry.text, "Using the canonical API");
+    assert!(!entry.collapsed);
 }

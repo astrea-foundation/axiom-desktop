@@ -20,15 +20,15 @@ export function UpdateReadyPopup({
   const waiting = state.status === 'waiting';
   const installing = state.status === 'installing';
   const heading = ready
-    ? `Axiom updated to ${state.release.version}`
+    ? `Astrea updated to ${state.release.version}`
     : waiting
       ? 'Waiting to restart'
-      : 'Restarting Axiom…';
+      : 'Restarting Astrea…';
   const body = ready
-    ? 'Restart Axiom to use the new version.'
+    ? 'Restart Astrea to use the new version.'
     : waiting
-      ? 'Finish active chats and stop the local proxy. Axiom will then restart.'
-      : 'Axiom will reopen in a moment. Your chats and settings are kept.';
+      ? 'Finish active chats and stop the local proxy. Astrea will then restart.'
+      : 'Astrea will reopen in a moment. Your chats and settings are kept.';
   const detailError = error ?? state.error;
 
   return (

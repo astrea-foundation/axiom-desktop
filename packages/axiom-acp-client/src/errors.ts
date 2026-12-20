@@ -16,7 +16,7 @@ export class SidecarExitedError extends Error {
     readonly signal: NodeJS.Signals | null,
     readonly diagnostics: string,
   ) {
-    super(`AxiomCLI exited unexpectedly (${exitCode ?? signal ?? "unknown"})`);
+    super(`Astrea CLI exited unexpectedly (${exitCode ?? signal ?? "unknown"})`);
     this.name = "SidecarExitedError";
   }
 }

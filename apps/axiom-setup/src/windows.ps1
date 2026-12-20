@@ -31,14 +31,14 @@ switch ($Action) {
                         } elseif ($root.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
                             $root = $root.Substring(4)
                         }
-                        if (-not ((Test-Path -LiteralPath (Join-Path $root 'Astrea.exe')) -or (Test-Path -LiteralPath (Join-Path $root 'Axiom.exe')))) { throw 'Registered Axiom installation is incomplete. Repair it with the offline installer.' }
+                        if (-not ((Test-Path -LiteralPath (Join-Path $root 'Astrea.exe')) -or (Test-Path -LiteralPath (Join-Path $root 'Axiom.exe')))) { throw 'Registered Astrea installation is incomplete. Repair it with the offline installer.' }
                         $found += @{root=$root;machine=($hive -eq [Microsoft.Win32.RegistryHive]::LocalMachine)}
                     } finally { $key.Dispose() }
                 } finally { $base.Dispose() }
             }
         }
         $unique = @($found | Group-Object { "$($_.machine):$($_.root.ToLowerInvariant())" } | ForEach-Object { $_.Group[0] })
-        if ($unique.Count -gt 1) { throw 'Multiple Axiom installations were found. Use the update action in the app you want to update.' }
+        if ($unique.Count -gt 1) { throw 'Multiple Astrea installations were found. Use the update action in the app you want to update.' }
         if ($unique.Count -eq 0) { 'null' } else { $unique[0] | ConvertTo-Json -Compress }
     }
     'Verify' {

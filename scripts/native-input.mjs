@@ -40,7 +40,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const extension = platform === 'win' ? '.exe' : '';
   const cli = path.join(root, 'target/release', `axiomcli${extension}`);
   const run = args => execFileSync(cli, args, {encoding:'utf8'}).trim();
-  if (run(['--version']) !== `axiomcli ${version}` || run(['update','--trust-keys']) !== process.env.AXIOM_UPDATE_PUBLIC_KEYS) throw new Error('Native binary version or update trust mismatch');
+  const reported = run(['--version']);
+  if ((reported !== `astrea ${version}` && reported !== `axiomcli ${version}`) || run(['update','--trust-keys']) !== process.env.AXIOM_UPDATE_PUBLIC_KEYS) throw new Error('Native binary version or update trust mismatch');
   for (const name of ['axiomcli','axiom-proxy']) {
     const binary = `${name}${extension}`;
     assertArchitecture(path.join(root, 'target/release', binary), platform, arch);

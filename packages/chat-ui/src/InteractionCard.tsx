@@ -31,20 +31,29 @@ export function InteractionCard({ interaction }: { interaction: PendingInteracti
   const toolCall = payload.toolCall && typeof payload.toolCall === "object" ? payload.toolCall as Record<string, unknown> : {};
 
   if (interaction.kind === "permission") {
+    const allowOption = options.find((option) => option.optionId === "allow_once")
+      ?? options.find((option) => option.kind === "allow_once" || option.kind === "allow_always");
+    const allowId = typeof allowOption?.optionId === "string" ? allowOption.optionId : "";
+    const denyOption = options.find((option) => option.optionId === "reject_once")
+      ?? options.find((option) => option.kind === "reject_once" || option.kind === "reject_always");
+    const denyId = typeof denyOption?.optionId === "string" ? denyOption.optionId : "";
     return (
       <div className="rounded-xl border border-warning-border bg-warning-soft p-3 text-[12.5px]">
         <div className="mb-2 flex items-center gap-2 text-warning-strong"><ShieldAlert size={14} />Permission requested</div>
         {typeof toolCall.title === "string" ? <p className="mb-3 max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[var(--color-text-primary)]">{toolCall.title}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {options.map((option) => {
-            const id = typeof option.optionId === "string" ? option.optionId : "";
-            return id ? (
-              <button key={id} type="button" onClick={() => void api.resolvePermission?.(interaction.id, { outcome: "selected", optionId: id })} className="shadow-glass-tile rounded-[8px] bg-[var(--surface-tile)] px-3 py-1.5 text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-bg-surface-hover)]">
-                {typeof option.name === "string" ? option.name : id}
-              </button>
-            ) : null;
-          })}
-          {!options.some((option) => option.kind === "reject_once") ? <button type="button" onClick={() => void api.resolvePermission?.(interaction.id, { outcome: "cancelled" })} className="rounded-lg px-3 py-1.5 text-[var(--color-text-tertiary)]">Deny</button> : null}
+          {allowId ? (
+            <button type="button" onClick={() => void api.resolvePermission?.(interaction.id, { outcome: "selected", optionId: allowId })} className="shadow-glass-tile rounded-[8px] bg-[var(--surface-tile)] px-3 py-1.5 text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-bg-surface-hover)]">
+              Allow
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void api.resolvePermission?.(interaction.id, denyId ? { outcome: "selected", optionId: denyId } : { outcome: "cancelled" })}
+            className="rounded-lg px-3 py-1.5 text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-bg-surface-hover)] hover:text-[var(--color-text-primary)]"
+          >
+            Deny
+          </button>
         </div>
       </div>
     );
@@ -52,7 +61,7 @@ export function InteractionCard({ interaction }: { interaction: PendingInteracti
 
   return (
     <div className="shadow-glass-card rounded-xl bg-[var(--surface-card)] p-3 text-[12.5px]">
-      <div className="mb-3 flex items-center gap-2 text-[var(--color-text-primary)]"><HelpCircle size={14} />Axiom needs your input</div>
+      <div className="mb-3 flex items-center gap-2 text-[var(--color-text-primary)]"><HelpCircle size={14} />Astrea needs your input</div>
       <div className="flex flex-col gap-2">
         {fields.map((field) => (
           <label key={field.id} className="flex flex-col gap-1 text-[var(--color-text-secondary)]">

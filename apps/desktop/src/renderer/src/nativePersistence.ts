@@ -48,7 +48,7 @@ export class NativePersistence implements PayloadStore, QueueStore {
     const work = (this.serial.get(account) ?? Promise.resolve()).catch(() => undefined).then(async () => {
       check();
       const api = this.api();
-      if (!api) throw new Error("Encrypted local storage is unavailable. Keep Axiom open and restart with the updated native app.");
+      if (!api) throw new Error("Encrypted local storage is unavailable. Keep Astrea open and restart with the updated native app.");
       const native: NativeLocalApi = { localPayload: async (request) => {
         check();
         const result = await api.localPayload(request);
@@ -243,15 +243,15 @@ export class NativePersistence implements PayloadStore, QueueStore {
     // Comparison preserves any legacy writer that changed a value during import.
     for (const [id, text] of textKeys) {
       if (storage.getItem(id) === text) storage.removeItem(id);
-      else throw new Error("A legacy draft changed during migration. Keep Axiom open and retry.");
+      else throw new Error("A legacy draft changed during migration. Keep Astrea open and retry.");
     }
     for (const [owner, values] of [[account, entries], ["anonymous", anonymousEntries]] as const) {
       for (const [id, payload] of values) {
-        if (!await this.legacy.removeIfUnchanged(owner, id, payload)) throw new Error("A legacy attachment changed during migration. Keep Axiom open and retry.");
+        if (!await this.legacy.removeIfUnchanged(owner, id, payload)) throw new Error("A legacy attachment changed during migration. Keep Astrea open and retry.");
       }
     }
     if (storage.getItem(queueKey(account)) === legacyQueueText) storage.removeItem(queueKey(account));
-    else throw new Error("The legacy queue changed during migration. Keep Axiom open and retry.");
+    else throw new Error("The legacy queue changed during migration. Keep Astrea open and retry.");
     this.migrated.add(account);
   }
 

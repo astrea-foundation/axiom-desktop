@@ -51,7 +51,7 @@ else
   proxy_binary="$workspace_root/target/release/axiom-proxy"
 fi
 if [[ ! -x $cli_binary ]]; then
-  echo "AxiomCLI release binary is missing or not executable: $cli_binary" >&2
+  echo "Astrea CLI release binary is missing or not executable: $cli_binary" >&2
   exit 1
 fi
 if [[ ! -x $proxy_binary ]]; then
@@ -62,11 +62,13 @@ fi
 mkdir -p "$dist_dir"
 staging=$(mktemp -d "${TMPDIR:-/tmp}/axiomcli-package.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
-package_name="axiomai-$version-$host"
+package_name="astrea-$version-$host"
 package_root="$staging/$package_name"
 mkdir -p "$package_root/bin" "$package_root/share/doc/axiomcli"
-install -m 0755 "$cli_binary" "$package_root/bin/axiomcli"
-install -m 0755 "$proxy_binary" "$package_root/bin/axiom-proxy"
+install -m 0755 "$cli_binary" "$package_root/bin/astrea"
+install -m 0755 "$proxy_binary" "$package_root/bin/astrea-proxy"
+ln -s astrea "$package_root/bin/axiomcli"
+ln -s astrea-proxy "$package_root/bin/axiom-proxy"
 install -m 0644 "$workspace_root/LICENSE" "$package_root/share/doc/axiomcli/LICENSE"
 install -m 0644 "$workspace_root/NOTICE" "$package_root/share/doc/axiomcli/NOTICE"
 install -m 0644 "$workspace_root/THIRD_PARTY.md" "$package_root/share/doc/axiomcli/THIRD_PARTY.md"
@@ -132,7 +134,7 @@ for document in README.md docs/acp-compatibility.md docs/configuration.md \
     "$workspace_root/$document" > "$destination"
   chmod 0644 "$destination"
 done
-printf 'name=axiomai\nversion=%s\ntarget=%s\nsource_date_epoch=%s\ncargo_deny_version=%s\ncomponents=axiomcli,axiom-proxy\n' \
+printf 'name=astrea\nversion=%s\ntarget=%s\nsource_date_epoch=%s\ncargo_deny_version=%s\ncomponents=astrea,astrea-proxy\n' \
   "$version" "$host" "$source_date_epoch" "$required_cargo_deny_version" \
   > "$package_root/share/doc/axiomcli/BUILD-METADATA"
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { APP_ID, APP_NAME, LINUX_DESKTOP_FILE } from "./desktop-identity.mjs";
 
 if (process.platform !== "linux") {
-  console.log("Axiom desktop metadata is only needed on Linux.");
+  console.log("Astrea desktop metadata is only needed on Linux.");
   process.exit(0);
 }
 

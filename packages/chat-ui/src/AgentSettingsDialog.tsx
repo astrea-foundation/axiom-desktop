@@ -6,8 +6,8 @@ import { McpToolSelection } from "./McpToolSelection";
 
 const ACCESS_LEVELS = [
   { value: "off", label: "Off", description: "No local commands or file changes.", icon: Power },
-  { value: "approve_commands", label: "Ask for permission", description: "Ask before each local tool action.", icon: ShieldCheck },
-  { value: "full_access", label: "Full access", description: "Run local tools without asking.", icon: Terminal },
+  { value: "approve_commands", label: "Ask for permission", description: "Ask before each tool action.", icon: ShieldCheck },
+  { value: "full_access", label: "Full access", description: "Run tools without asking.", icon: Terminal },
 ] as const;
 
 function sameSelection(left: AgentSelection, right: AgentSelection): boolean {
@@ -133,7 +133,7 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
               className="min-w-0 flex-1 bg-transparent py-1.5 text-[12px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-tertiary)] disabled:opacity-50" />
             <button type="button" disabled={blocked} onClick={() => void choose()} aria-label="Choose working directory" className="shrink-0 rounded-[7px] bg-[var(--wash-chip)] px-2.5 py-1.5 text-[12px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--wash-chip-hover)] disabled:opacity-40">{busy === "choosing" ? "Opening…" : "Browse"}</button>
           </div>
-          {!draft.workingDirectory ? <p id={`${id}-directory-help`} className="mt-2 text-[12px] leading-[18px] text-[var(--color-text-tertiary)]">A separate folder for this thread in Axiom’s local data.</p> : null}
+          {!draft.workingDirectory ? <p id={`${id}-directory-help`} className="mt-2 text-[12px] leading-[18px] text-[var(--color-text-tertiary)]">A separate folder for this thread in Astrea’s local data.</p> : null}
           {draft.workingDirectory ? <button type="button" disabled={blocked} onClick={() => { setDraft((value) => ({ ...value, workingDirectory: null })); setError(null); }} className="mt-1 text-[12px] text-[var(--color-text-secondary)] underline decoration-[var(--color-border-accent)] underline-offset-4 hover:text-[var(--color-text-primary)] disabled:opacity-40">Use default thread folder</button> : null}
         </section>
 

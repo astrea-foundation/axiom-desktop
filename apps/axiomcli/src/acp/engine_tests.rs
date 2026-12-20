@@ -1362,8 +1362,8 @@ async fn in_process_feedback_sends_only_previewed_diagnostics_and_propagates_rat
     }
 
     async fn create_login(Json(request): Json<Value>) -> Json<Value> {
-        let origin =
-            std::env::var("AXIOM_AUTH_URL").unwrap_or_else(|_| "https://auth.axiom.stream".into());
+        let origin = std::env::var("AXIOM_AUTH_URL")
+            .unwrap_or_else(|_| "https://auth.ai.astrea.systems".into());
         Json(json!({
             "id": "fb-auth-1",
             "device_code": "fb-device-code-with-enough-entropy-123456",

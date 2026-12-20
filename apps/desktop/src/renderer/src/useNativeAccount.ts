@@ -92,7 +92,7 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     if (!api || !agentState.connected) {
       setSignInState({
         kind: "error",
-        message: "AxiomCLI is not connected yet. Wait a moment and try again.",
+        message: "Astrea CLI is not connected yet. Wait a moment and try again.",
       });
       return;
     }
@@ -125,7 +125,7 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
         if (activeLoginId.current === loginId) activeLoginId.current = null;
         if (generation !== signInGeneration.current) return;
         if (completed.status.state !== "valid") {
-          throw new Error(completed.status.detail || "Axiom did not return a valid account after approval.");
+          throw new Error(completed.status.detail || "Astrea did not return a valid account after approval.");
         }
 
         signInPending.current = false;

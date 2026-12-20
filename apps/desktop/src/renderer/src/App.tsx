@@ -350,7 +350,7 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (!alive) return;
-        if (error instanceof Error && /Restart Axiom with the updated native app/.test(error.message)) {
+        if (error instanceof Error && /Restart (?:Astrea|Axiom) with the updated native app/.test(error.message)) {
           setCreditSummaryState({ key: creditCheckKey, summary: null });
         }
       });
@@ -459,7 +459,7 @@ export function App() {
           login: {
             loginId: "desktop-preview",
             userCode: "AXM7-K9Q2",
-            authorizationUrl: "https://auth.axiom.stream/native/authorize",
+            authorizationUrl: "https://auth.ai.astrea.systems/native/authorize",
             browserOpened: true,
             expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
           },

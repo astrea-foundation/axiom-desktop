@@ -1,4 +1,4 @@
-# Axiom chat core
+# Astrea chat core
 
 Shared chat views, durable outbox, attachment validation, ordering and host
 contracts. This package has no native transport. Browser hosts provide encrypted

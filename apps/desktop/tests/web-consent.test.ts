@@ -7,7 +7,7 @@ import { rememberWebWarning, skipWebWarning } from "../src/renderer/src/webConse
 
 test("warning is vendor-neutral and clearly separates web disclosure from private model traffic", () => {
   const html = renderToStaticMarkup(createElement(WebConsentDialog, { onCancel: () => {}, onConfirm: () => {} }));
-  assert.match(html, /Web searches run outside Axiom’s verified private environment\./);
+  assert.match(html, /Web searches run outside Astrea’s verified private environment\./);
   assert.match(html, /Queries are sent to web search providers to retrieve results\./);
   assert.match(html, /Your model conversation remains end-to-end encrypted, but search queries may contain details from your messages\./);
   assert.match(html, /No thanks/);

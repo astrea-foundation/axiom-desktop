@@ -54,11 +54,11 @@ async function open(theme: string, state = "disconnected", width = 1120, long = 
 for (const theme of ["light", "dark"]) test(`${theme}: signed-out reset requires exact typing, supports cancel, and submits only once`, async () => {
   const { page, errors } = await open(theme);
   try {
-    const trigger = page.getByRole("button", { name: "Factory reset Axiom…", exact: true });
+    const trigger = page.getByRole("button", { name: "Factory reset Astrea…", exact: true });
     assert.equal(await trigger.isEnabled(), true);
     if (captures) await page.screenshot({ path: `${captures}/${theme}-settings.png` });
     await trigger.click();
-    const modal = page.getByRole("alertdialog", { name: "Factory reset Axiom?", exact: true });
+    const modal = page.getByRole("alertdialog", { name: "Factory reset Astrea?", exact: true });
     const submit = modal.getByRole("button", { name: "Delete everything and restart", exact: true });
     const confirmation = modal.getByLabel("Type RESET to confirm");
     assert.match(await modal.innerText(), /every account/);
@@ -132,10 +132,10 @@ for (const state of ["disconnected", "signed_out", "expired", "starting"]) test(
       await signIn.click();
       assert.deepEqual(await page.evaluate(() => (window as any).__accountActions), ["login"]);
     }
-    assert.equal(await panel.getByRole("button", {name: "Factory reset Axiom…"}).count(), 0, "factory reset lives on the Chats page");
+    assert.equal(await panel.getByRole("button", {name: "Factory reset Astrea…"}).count(), 0, "factory reset lives on the Chats page");
     await page.getByRole("tab", {name: "Chats", exact: true}).click();
     const chats = page.getByRole("tabpanel", {name: "Chats", exact: true});
-    assert.equal(await chats.getByRole("button", {name: "Factory reset Axiom…", exact: true}).isEnabled(), true);
+    assert.equal(await chats.getByRole("button", {name: "Factory reset Astrea…", exact: true}).isEnabled(), true);
     assert.equal(await chats.getByRole("button", {name: "Clear all chats…", exact: true}).isDisabled(), true);
     await chats.getByText("Sign in and connect to clear your chats.", {exact: true}).waitFor();
     assert.deepEqual(errors, []);
@@ -156,8 +156,8 @@ test("reset launch failures remain visible and allow cancellation and retry", as
   const { page, errors } = await open("light");
   try {
     await page.evaluate(() => (window as any).__resetTest.fail());
-    await page.getByRole("button", { name: "Factory reset Axiom…", exact: true }).click();
-    const modal = page.getByRole("alertdialog", { name: "Factory reset Axiom?", exact: true });
+    await page.getByRole("button", { name: "Factory reset Astrea…", exact: true }).click();
+    const modal = page.getByRole("alertdialog", { name: "Factory reset Astrea?", exact: true });
     await modal.getByLabel("Type RESET to confirm").fill("RESET");
     await modal.getByRole("button", { name: "Delete everything and restart", exact: true }).click();
     await modal.getByRole("alert").waitFor();
@@ -177,7 +177,7 @@ for (const theme of ["light", "dark"]) test(`${theme}: clear all chats confirms 
     const trigger = panel.getByRole("button", { name: "Clear all chats…", exact: true });
     assert.equal(await trigger.isEnabled(), true);
     const order = await panel.evaluate((element) => [...element.querySelectorAll("h3")].map((heading) => heading.textContent));
-    assert.deepEqual(order, ["Clear all chats", "Factory reset Axiom"]);
+    assert.deepEqual(order, ["Clear all chats", "Factory reset Astrea"]);
     if (captures) await page.screenshot({ path: `${captures}/${theme}-chats.png` });
     await trigger.click();
     const modal = page.getByRole("alertdialog", { name: "Delete all chats?", exact: true });
@@ -212,7 +212,7 @@ test("clear all chats is unavailable when there are no chats", async () => {
     const panel = page.getByRole("tabpanel", { name: "Chats", exact: true });
     assert.equal(await panel.getByRole("button", { name: "Clear all chats…", exact: true }).isDisabled(), true);
     await panel.getByText("No chats to clear.", { exact: true }).waitFor();
-    assert.equal(await panel.getByRole("button", { name: "Factory reset Axiom…", exact: true }).isEnabled(), true);
+    assert.equal(await panel.getByRole("button", { name: "Factory reset Astrea…", exact: true }).isEnabled(), true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

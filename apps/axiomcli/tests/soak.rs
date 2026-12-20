@@ -25,7 +25,7 @@ fn repeated_cli_startup_stays_within_the_development_budget() {
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8(output.stdout).expect("version output"),
-            format!("axiomcli {}\n", env!("CARGO_PKG_VERSION"))
+            format!("astrea {}\n", env!("CARGO_PKG_VERSION"))
         );
     }
     let elapsed = started.elapsed();
