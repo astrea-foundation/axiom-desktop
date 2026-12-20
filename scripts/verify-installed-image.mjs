@@ -84,6 +84,30 @@ export function needsImageView(calls) {
   return generation.length === 1 && generation[0].status === 'completed' && viewing.length === 0;
 }
 
+// Map ACP JSON-RPC errors to fixed safe categories without ever echoing raw
+// messages, tokens, or provider response bodies into release logs or artifacts.
+export function classifySafeAcpError(error) {
+  const code = typeof error?.code === 'number' && Number.isInteger(error.code) ? error.code : null;
+  const rawDataCode = typeof error?.data?.code === 'string' ? error.data.code : null;
+  const dataCode = rawDataCode && /^[A-Za-z0-9_]{1,48}$/.test(rawDataCode) ? rawDataCode : null;
+  const message = typeof error?.message === 'string' ? error.message.toLowerCase() : '';
+  let category = 'unknown';
+  if (code === -32001 || message.includes('authentication') || message.includes('sign in')) category = 'authentication';
+  else if (code === -32010 || message.includes('tdx')) category = 'tdx_out_of_date';
+  else if (code === -32800 || message.includes('cancelled') || message.includes('canceled')) category = 'cancelled';
+  else if (message.includes('rate limit')) category = 'rate_limited';
+  else if (message.includes('insufficient') || message.includes('balance') || message.includes('credit')) category = 'insufficient_credit';
+  else if (message.includes('temporarily unavailable') || message.includes('service is unavailable')) category = 'provider_transient';
+  else if (message.includes('timed out') || message.includes('timeout')) category = 'timeout';
+  else if (message.includes('disconnected') || message.includes('interrupted') || message.includes('unexpected eof') || message.includes('stream')) category = 'stream_interrupted';
+  else if (message.includes('request budget') || message.includes('request limit') || message.includes('context')) category = 'context_limit';
+  else if (message.includes('rejected the request') || message.includes('invalid request')) category = 'invalid_request';
+  else if (message.includes('attestation') || message.includes('verifier') || message.includes('signature')) category = 'attestation';
+  else if (message.includes('storage') || message.includes('sqlite') || message.includes('database')) category = 'storage';
+  else if (message.includes('protocol') || message.includes('unexpected status') || message.includes('invalid response')) category = 'protocol';
+  return { code, dataCode, category };
+}
+
 export async function verifyInstalledImage(binary, installer, output, version, source = process.env) {
   if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('A stable release version is required');
   output = path.resolve(output);
@@ -96,8 +120,9 @@ export async function verifyInstalledImage(binary, installer, output, version, s
   if (installedVersion !== `axiomcli ${version}` && installedVersion !== `astrea ${version}`) throw new Error('Installed CLI version does not match the release');
   const child = spawn(binary, ['acp', '--frontend', frontend, ...(process.platform === 'darwin' ? ['--no-keychain-ui'] : [])],
     { cwd: output, env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
-  let buffer = '', sequence = 0, sessionId, closed = false;
+  let buffer = '', sequence = 0, sessionId, currentModel = null, closed = false;
   const pending = new Map(), images = new Map(), tools = new Map();
+  const summarizeTools = () => [...tools.values()].map(call => ({ name: /: (generate|view_image)$/.exec(call.title)?.[1] ?? 'other', status: call.status ?? 'unknown' }));
   const send = message => child.stdin.write(JSON.stringify(message) + '\n');
   function fail(error) {
     for (const item of pending.values()) { clearTimeout(item.timeout); item.reject(error); }
@@ -142,8 +167,18 @@ export async function verifyInstalledImage(binary, installer, output, version, s
           findImages(update);
         } else if (message.id !== undefined && !message.method && pending.has(message.id)) {
           const entry = pending.get(message.id); pending.delete(message.id); clearTimeout(entry.timeout);
-          if (message.error) entry.reject(new Error(`Installed ACP request failed: ${entry.method} (${message.error.code})`));
-          else entry.resolve(message.result);
+          if (message.error) {
+            const safe = classifySafeAcpError(message.error);
+            const toolText = summarizeTools().map(call => `${call.name}:${call.status}`).join(',') || 'none';
+            const failure = new Error(`Installed ACP request failed: ${entry.method} (${safe.code}, category=${safe.category}, tools=${toolText})`);
+            failure.acpMethod = entry.method;
+            failure.acpErrorCode = safe.code;
+            failure.acpErrorDataCode = safe.dataCode;
+            failure.acpErrorCategory = safe.category;
+            entry.reject(failure);
+          } else {
+            entry.resolve(message.result);
+          }
         }
       }
     } catch (error) { fail(error); child.kill('SIGTERM'); }
@@ -189,6 +224,7 @@ export async function verifyInstalledImage(binary, installer, output, version, s
     sessionId = session.sessionId;
     verifyDefaultSelection(defaultModel, session.configOptions);
     const model = imageTestChatModel(catalog.models, defaultModel);
+    currentModel = model;
     if (model !== defaultModel.id) {
       const selected = await request('session/set_config_option', { sessionId, configId: 'model', value: model });
       if (selected.configOptions?.find(option => option.category === 'model' || option.id === 'model')?.currentValue !== model) {
@@ -202,7 +238,7 @@ export async function verifyInstalledImage(binary, installer, output, version, s
     const diagnostic = () => writeFileSync(path.join(output, 'diagnostic.json'), JSON.stringify({
       version, frontend, model, sessionId, stopReason: result.stopReason,
       lifecycle: page.thread.lifecycle, activeTurn: Boolean(page.activeTurnId), images: [...images.values()],
-      tools: [...tools.values()].map(call => ({ name: /: (generate|view_image)$/.exec(call.title)?.[1] ?? 'other', status: call.status })),
+      tools: summarizeTools(),
     }, null, 2) + '\n', { mode: 0o600 });
     diagnostic();
     if (result.stopReason !== 'end_turn' || page.thread.lifecycle !== 'ready' || page.activeTurnId) throw new Error('Installed image turn did not finish ready');
@@ -233,6 +269,19 @@ export async function verifyInstalledImage(binary, installer, output, version, s
     writeFileSync(path.join(output, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
     console.log(JSON.stringify({ verified: true, version, installer: receipt.installer, images: receipt.images, settled: usage.settled, responseVerified: usage.responseVerified }));
     return receipt;
+  } catch (error) {
+    try {
+      writeFileSync(path.join(output, 'diagnostic.json'), JSON.stringify({
+        version, frontend, model: currentModel, sessionId: sessionId ?? null,
+        failedMethod: error?.acpMethod ?? null,
+        errorCode: error?.acpErrorCode ?? null,
+        errorDataCode: error?.acpErrorDataCode ?? null,
+        errorCategory: error?.acpErrorCategory ?? null,
+        images: [...images.values()],
+        tools: summarizeTools(),
+      }, null, 2) + '\n', { mode: 0o600 });
+    } catch {}
+    throw error;
   } finally {
     child.stdin.end();
     if (!closed) {

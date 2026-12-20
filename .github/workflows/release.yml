@@ -318,8 +318,10 @@ jobs:
           retention-days: 7
           path: |
             ${{ runner.temp }}/installed-image-desktop/receipt.json
+            ${{ runner.temp }}/installed-image-desktop/diagnostic.json
             ${{ runner.temp }}/installed-image-desktop/image-*.png
             ${{ runner.temp }}/installed-image-cli/receipt.json
+            ${{ runner.temp }}/installed-image-cli/diagnostic.json
             ${{ runner.temp }}/installed-image-cli/image-*.png
           if-no-files-found: warn
 

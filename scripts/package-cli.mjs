@@ -91,6 +91,11 @@ try {
   } else {
     await prepare(arch, input, payload);
   }
+  const verifyScript = path.join(temporary, 'windows-cli-verify.ps1');
+  if (platform === 'win') {
+    await copyFile(path.join(root, 'apps/desktop/build/windows-cli-verify.ps1'), verifyScript);
+    if (!unsigned) pendingWindowsSign.push(verifyScript);
+  }
   if (platform === 'win' && !unsigned && pendingWindowsSign.length > 0) {
     createRequire(import.meta.url)('../apps/desktop/scripts/windows-signing.cjs').signFiles(pendingWindowsSign);
   }
@@ -111,7 +116,7 @@ try {
         identities.push(`/DASTREA_${role}_${cpu.toUpperCase() || 'NATIVE'}=${hash}`);
       }
     }
-    run(compiler, [...identities, ...(arch === 'universal' ? [`/DINPUT_X64=${path.join(payload,'x64')}`, `/DINPUT_ARM64=${path.join(payload,'arm64')}`] : [`/DINPUT=${payload}`]),`/DOUTPUT=${destination}`,`/DVERSION=${version}`, ...(!unsigned ? [`/DSIGN_SCRIPT=${signScript}`] : []),path.join(root,'scripts/cli-installer.nsi')]);
+    run(compiler, [...identities, `/DVERIFY_SCRIPT=${verifyScript}`, ...(arch === 'universal' ? [`/DINPUT_X64=${path.join(payload,'x64')}`, `/DINPUT_ARM64=${path.join(payload,'arm64')}`] : [`/DINPUT=${payload}`]),`/DOUTPUT=${destination}`,`/DVERSION=${version}`, ...(!unsigned ? [`/DSIGN_SCRIPT=${signScript}`] : []),path.join(root,'scripts/cli-installer.nsi')]);
   } else {
     const packageRoot = path.join(temporary,'root');
     const installed = path.join(packageRoot,'usr/local/lib/astrea-cli');
