@@ -17,7 +17,7 @@ must be recorded against the actual source revision and signed installers.
 | [Privacy](privacy.md) | Local storage, credentials and what leaves the device |
 | [Encrypted local storage](local-storage.md) | Binary assets, forward migration, OS-protected keys and recovery |
 | [Troubleshooting](troubleshooting.md) | Diagnosis, factory reset and recovery |
-| [0.1.41 release notes](releases/0.1.41.md) | Full Astrea Desktop & CLI rebrand, seamless Bridge migration, Full-access MCP execution and simplified Allow/Deny approvals |
+| [0.2.0 release notes](releases/0.2.0.md) | Full Astrea Desktop & CLI rebrand, seamless Bridge migration, Full-access MCP execution and simplified Allow/Deny approvals |
 | [0.1.40 release notes](releases/0.1.40.md) | Media v3, video frame & image inspection, deferred remote MCP loading, 80%/90% interface size and Astrea Stage 1 Bridge |
 | [0.1.39 candidate notes](releases/0.1.39.md) | Unpublished candidate; included in 0.1.40 |
 | [0.1.38 release notes](releases/0.1.38.md) | Feedback, free media limits, queue estimates, remote MCP and ACP compatibility |
