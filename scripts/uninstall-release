@@ -66,4 +66,4 @@ rmdir "$prefix/share/doc" 2>/dev/null || true
 rmdir "$prefix/share" 2>/dev/null || true
 rmdir "$prefix/bin" 2>/dev/null || true
 rmdir "$prefix" 2>/dev/null || true
-echo "removed AxiomCLI and proxy program files; user configuration and session data were preserved"
+echo "removed Astrea CLI and proxy program files. User configuration and session data were preserved"

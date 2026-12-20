@@ -89,7 +89,7 @@ export class MessageQueue {
       void this.saving.catch(() => {
         if (generation !== this.generation) return;
         for (const item of this.items) this.paused.add(item.threadId);
-        this.reportError("The encrypted queue could not be saved. Keep Axiom open and retry.");
+        this.reportError("The encrypted queue could not be saved. Keep Astrea open and retry.");
       });
       return;
     }
@@ -98,7 +98,7 @@ export class MessageQueue {
   }
   private save(): boolean {
     try { this.persist(); return true; }
-    catch { this.reportError("The message queue could not be saved. Sending is paused; please keep Axiom open and try again."); return false; }
+    catch { this.reportError("The message queue could not be saved. Sending is paused; please keep Astrea open and try again."); return false; }
   }
 
   /** Wait for the exact queued snapshots to commit before clearing a draft,
@@ -223,7 +223,7 @@ export class MessageQueue {
     }
   }
   reserve(threadId: string | null, text: string, webEnabled: boolean, attachments: PromptAttachment[] = [], payloadId?: string, excludePreviousAttachments = false): string {
-    if (!this.account || !this.api || !this.state?.connected) throw new Error("Connect to Axiom before sending.");
+    if (!this.account || !this.api || !this.state?.connected) throw new Error("Connect to Astrea before sending.");
     if (this.items.length >= MAX_MESSAGES) throw new Error("The message queue is full. Send or remove a queued message first.");
     if (this.loading || this.restoreFailed) throw new Error("Wait for your saved messages to load, or reconnect to retry.");
     validatePrompt(text, attachments);
@@ -427,8 +427,8 @@ export class MessageQueue {
         await api.persistQueue(this.items.map((queued) => ({ ...queued })));
         if (generation !== this.generation) return;
       }
-      if (item.attachments?.length && !api.promptWithAttachments) throw new Error("Restart Axiom to enable attachments.");
-      if (item.excludePreviousAttachments && !api.promptExcludingPreviousAttachments) throw new Error("Restart Axiom to skip earlier files. Nothing was sent.");
+      if (item.attachments?.length && !api.promptWithAttachments) throw new Error("Restart Astrea to enable attachments.");
+      if (item.excludePreviousAttachments && !api.promptExcludingPreviousAttachments) throw new Error("Restart Astrea to skip earlier files. Nothing was sent.");
       const result = item.excludePreviousAttachments
         ? await api.promptExcludingPreviousAttachments!(item.threadId, item.text, item.id, item.webEnabled, item.agentRevision, item.attachments ?? [], item.mcpRevision)
         : item.attachments?.length

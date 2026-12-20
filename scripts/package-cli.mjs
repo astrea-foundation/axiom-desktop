@@ -42,16 +42,17 @@ try {
   async function prepare(arch, input, payload) {
     await mkdir(path.join(payload, 'bin'), {recursive:true}); await mkdir(output, {recursive:true});
     const extension = platform === 'win' ? '.exe' : '';
-    for (const name of ['axiomcli', 'axiom-proxy']) {
-      const binary = `${name}${extension}`;
-      await copyFile(path.join(input, binary), path.join(payload, 'bin', binary));
-      await chmod(path.join(payload, 'bin', binary), 0o755);
-      createRequire(import.meta.url)('./native-binary.cjs')(path.join(payload,'bin',binary),platform,arch);
+    for (const [sourceName, targetName] of [['axiomcli', 'astrea'], ['axiom-proxy', 'astrea-proxy']]) {
+      const sourceBinary = `${sourceName}${extension}`;
+      const targetBinary = `${targetName}${extension}`;
+      await copyFile(path.join(input, sourceBinary), path.join(payload, 'bin', targetBinary));
+      await chmod(path.join(payload, 'bin', targetBinary), 0o755);
+      createRequire(import.meta.url)('./native-binary.cjs')(path.join(payload,'bin',targetBinary),platform,arch);
     }
-    const cli = path.join(payload, 'bin', `axiomcli${extension}`);
+    const cli = path.join(payload, 'bin', `astrea${extension}`);
     if (arch === process.arch || (arch === 'universal' && platform === 'mac')) {
       const reported = run(cli, ['--version'], {encoding:'utf8', stdio:'pipe'}).stdout.trim();
-      if (reported !== `axiomcli ${version}`) throw new Error('CLI product version mismatch');
+      if (reported !== `astrea ${version}` && reported !== `axiomcli ${version}`) throw new Error('CLI product version mismatch');
       if (!unsigned && run(cli, ['update','--trust-keys'], {encoding:'utf8',stdio:'pipe'}).stdout.trim() !== process.env.AXIOM_UPDATE_PUBLIC_KEYS) throw new Error('Compiled update trust key mismatch');
     }
     if (arch !== process.arch && arch !== 'universal') await verifyNativeInput(input, platform, arch);
@@ -71,7 +72,7 @@ try {
       const require = createRequire(import.meta.url);
       await require('../apps/desktop/scripts/bundle-windows-runtime.cjs')(payload, process.env.AXIOM_NATIVE_INPUT);
       await mkdir(path.join(payload,'launchers'),{recursive:true});
-      for (const name of ['axiomcli.cmd','axiomcli.ps1','axiom-proxy.cmd']) await copyFile(path.join(root,'apps/desktop/build/cli',name),path.join(payload,'launchers',name));
+      for (const name of ['astrea.cmd','astrea.ps1','axiomcli.cmd','axiomcli.ps1','astrea-proxy.cmd','axiom-proxy.cmd']) await copyFile(path.join(root,'apps/desktop/build/cli',name),path.join(payload,'launchers',name));
       await copyFile(path.join(root,'apps/desktop/build/windows-cli-path.ps1'),path.join(payload,'windows-cli-path.ps1'));
       if (!unsigned) {
         for (const folder of ['bin','launchers']) for (const name of await readdir(path.join(payload,folder))) {
@@ -93,7 +94,7 @@ try {
   if (platform === 'win' && !unsigned && pendingWindowsSign.length > 0) {
     createRequire(import.meta.url)('../apps/desktop/scripts/windows-signing.cjs').signFiles(pendingWindowsSign);
   }
-  const destination = path.join(output, `AxiomCLI-${version}-${platform}-${arch}.${format}`);
+  const destination = path.join(output, `AstreaCLI-${version}-${platform}-${arch}.${format}`);
   if (platform === 'linux') {
     const archive = path.join(temporary,'payload.tar.gz');
     run('tar', ['-czf',archive,'-C',payload,'.']);
@@ -105,7 +106,6 @@ try {
     const identities = [];
     for (const cpu of arch === 'universal' ? ['x64','arm64'] : ['']) {
       const bin = path.join(payload, cpu, 'bin');
-      if (!(await readdir(bin)).includes('astrea.exe')) continue;
       for (const [role, file] of [['CLI','astrea.exe'], ['PROXY','astrea-proxy.exe']]) {
         const hash = createHash('sha256').update(await readFile(path.join(bin,file))).digest('hex');
         identities.push(`/DASTREA_${role}_${cpu.toUpperCase() || 'NATIVE'}=${hash}`);
@@ -114,33 +114,29 @@ try {
     run(compiler, [...identities, ...(arch === 'universal' ? [`/DINPUT_X64=${path.join(payload,'x64')}`, `/DINPUT_ARM64=${path.join(payload,'arm64')}`] : [`/DINPUT=${payload}`]),`/DOUTPUT=${destination}`,`/DVERSION=${version}`, ...(!unsigned ? [`/DSIGN_SCRIPT=${signScript}`] : []),path.join(root,'scripts/cli-installer.nsi')]);
   } else {
     const packageRoot = path.join(temporary,'root');
-    const installed = path.join(packageRoot,'usr/local/lib/axiom-cli');
+    const installed = path.join(packageRoot,'usr/local/lib/astrea-cli');
     await mkdir(path.dirname(installed),{recursive:true});
     await copyCliPayload(payload,installed);
     const runtimeOptions = {platform:'darwin',architecture:arch,signed:!unsigned,teamId:process.env.APPLE_TEAM_ID};
     if (process.env.AXIOM_DIRECT_BUNDLE) await createRequire(import.meta.url)('./direct-bundle.cjs').verifyBundles(
       installed,process.env.AXIOM_DIRECT_BUNDLE,runtimeOptions);
     const scripts = path.join(temporary,'scripts'); await mkdir(scripts);
-    await writeFile(path.join(scripts,'preinstall'), '#!/bin/sh\nset -eu\nfor n in axiomcli axiom-proxy; do p=/usr/local/bin/$n; if [ -e "$p" ] || [ -L "$p" ]; then [ -L "$p" ] && [ "$(readlink "$p")" = "/usr/local/lib/axiom-cli/bin/$n" ] || { echo "$p belongs to another installation" >&2; exit 1; }; fi; done\n');
-    await writeFile(path.join(scripts,'postinstall'), [
+    await writeFile(path.join(scripts,'preinstall'), [
       '#!/bin/sh',
       'set -eu',
-      'volume="${3:-/}"',
-      'volume="${volume%/}"',
-      'root="$volume/usr/local/lib/axiom-cli"',
-      'mkdir -p "$volume/usr/local/bin"',
-      'for n in axiomcli axiom-proxy; do ln -sfn "/usr/local/lib/axiom-cli/bin/$n" "$volume/usr/local/bin/$n"; done',
-      'if [ -d "$root" ] && [ ! -L "$root" ]; then',
-      '  owner="$(stat -f \'%Su\' /dev/console 2>/dev/null || true)"',
-      '  if [ -n "$owner" ] && [ "$owner" != "root" ] && id -Gn "$owner" 2>/dev/null | tr \' \' \'\\n\' | grep -qx admin; then',
-      '    chown -Rh "$owner:admin" "$root"',
-      '  else',
-      '    chgrp -Rh admin "$root"',
+      'for n in astrea axiomcli astrea-proxy axiom-proxy; do',
+      '  p=/usr/local/bin/$n',
+      '  if [ -e "$p" ] || [ -L "$p" ]; then',
+      '    [ -L "$p" ] || { echo "$p belongs to another installation" >&2; exit 1; }',
+      '    case "$(readlink "$p" 2>/dev/null || true)" in',
+      '      /usr/local/lib/astrea-cli/bin/*|/usr/local/lib/axiom-cli/bin/*) ;;',
+      '      *) echo "$p belongs to another installation" >&2; exit 1 ;;',
+      '    esac',
       '  fi',
-      '  find "$root" -type d -exec chmod g+rwx {} +',
-      'fi',
+      'done',
       '',
     ].join('\n'));
+    await copyFile(path.join(root,'scripts/cli-pkg-postinstall.sh'),path.join(scripts,'postinstall'));
     for (const name of ['preinstall','postinstall']) await chmod(path.join(scripts,name),0o755);
     let identities = '';
     if (!unsigned) identities = run('security',['find-identity','-v'],{stdio:'pipe',encoding:'utf8'}).stdout;
@@ -148,7 +144,7 @@ try {
       const match = [...identities.matchAll(/"([^"\n]+)"/g)].map(m=>m[1]).find(name=>name.startsWith(`Developer ID ${kind}:`) && name.endsWith(`(${process.env.APPLE_TEAM_ID})`));
       if (!match) throw new Error(`Developer ID ${kind} signing identity is missing`); return match;
     };
-    if (!unsigned) for (const name of ['axiomcli','axiom-proxy']) run('codesign',['--force','--options','runtime','--timestamp',...(name === 'axiomcli' || name === 'astrea' ? ['--identifier','axiomcli'] : []),'--sign',identity('Application'),path.join(installed,'bin',name)]);
+    if (!unsigned) for (const name of ['astrea','astrea-proxy']) run('codesign',['--force','--options','runtime','--timestamp',...(name === 'astrea' ? ['--identifier','axiomcli'] : []),'--sign',identity('Application'),path.join(installed,'bin',name)]);
     run('pkgbuild',['--root',packageRoot,'--scripts',scripts,'--identifier','stream.axiom.cli','--version',version,...(!unsigned ? ['--sign',identity('Installer'),'--timestamp'] : []),destination]);
     if (!unsigned && !deferNotarize) {
       run('xcrun',['notarytool','submit',destination,'--apple-id',process.env.APPLE_ID,'--password',process.env.APPLE_APP_SPECIFIC_PASSWORD,'--team-id',process.env.APPLE_TEAM_ID,'--wait']);

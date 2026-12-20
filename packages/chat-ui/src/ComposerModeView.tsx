@@ -1107,7 +1107,7 @@ function downloadFilename(item: MediaHistoryItem, mimeType?: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
-  const base = slug || `axiom-${item.kind}-${item.id.slice(-8)}`;
+  const base = slug || `astrea-${item.kind}-${item.id.slice(-8)}`;
   return `${base}.${ext}`;
 }
 

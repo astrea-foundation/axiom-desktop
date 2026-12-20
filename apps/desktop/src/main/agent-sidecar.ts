@@ -71,17 +71,23 @@ async function executable(path: string): Promise<boolean> {
 }
 
 export async function resolveSidecar(): Promise<string> {
-  const packaged = resolve(process.resourcesPath, "bin", process.platform === "win32" ? "axiomcli.exe" : "axiomcli");
+  const binDir = resolve(process.resourcesPath, "bin");
   if (app.isPackaged) {
-    if (!(await executable(packaged))) throw new Error(`Packaged AxiomCLI sidecar is missing: ${packaged}`);
-    return packaged;
+    const preferred = resolve(binDir, process.platform === "win32" ? "astrea.exe" : "astrea");
+    if (await executable(preferred)) return preferred;
+    const legacy = resolve(binDir, process.platform === "win32" ? "axiomcli.exe" : "axiomcli");
+    if (await executable(legacy)) return legacy;
+    throw new Error(`Packaged Astrea CLI sidecar is missing: ${preferred}`);
   }
   const override = process.env.AXIOMCLI_SIDECAR;
+  const debugDir = resolve(app.getAppPath(), "../../target/debug");
+  const preferredDev = resolve(debugDir, process.platform === "win32" ? "astrea.exe" : "astrea");
+  const legacyDev = resolve(debugDir, process.platform === "win32" ? "axiomcli.exe" : "axiomcli");
   const development = override
     ? resolve(override)
-    : resolve(app.getAppPath(), "../../target/debug", process.platform === "win32" ? "axiomcli.exe" : "axiomcli");
+    : (await executable(preferredDev)) ? preferredDev : legacyDev;
   if (!(await executable(development))) {
-    throw new Error(`Build AxiomCLI before starting desktop: cargo build -p axiomcli (${development})`);
+    throw new Error(`Build Astrea CLI before starting desktop: cargo build -p axiomcli (${development})`);
   }
   return development;
 }
@@ -126,7 +132,7 @@ export class AgentSidecar {
   });
 
   start(): Promise<void> {
-    if (this.shuttingDown) return Promise.reject(new Error("Axiom Desktop sidecar is shutting down"));
+    if (this.shuttingDown) return Promise.reject(new Error("Astrea Desktop sidecar is shutting down"));
     if (this.starting) return this.starting;
     if (this.client && this.bootstrap) return Promise.resolve();
 
@@ -181,7 +187,7 @@ export class AgentSidecar {
       const bootstrap = await client.bootstrapDesktop();
       await client.initializeDesktopState();
       if (this.shuttingDown || this.initializingClient !== client) {
-        throw new Error("AxiomCLI exited before Desktop initialization completed");
+        throw new Error("Astrea CLI exited before Desktop initialization completed");
       }
       this.initializingClient = null;
       this.client = client;
@@ -224,7 +230,7 @@ export class AgentSidecar {
     void client.accountStatus().catch((error: unknown) => {
       if (this.shuttingDown || this.client !== client) return;
       const detail = error instanceof Error ? error.message : String(error);
-      client.state.setAccountUnavailable(`Could not refresh the Axiom account: ${detail}`);
+      client.state.setAccountUnavailable(`Could not refresh the Astrea account: ${detail}`);
     });
   }
 
@@ -249,7 +255,7 @@ export class AgentSidecar {
 
   async desktopBootstrap(): Promise<DesktopBootstrapResponse> {
     await this.start();
-    if (!this.client || !this.bootstrap) throw new Error("Axiom Desktop sidecar did not finish bootstrapping");
+    if (!this.client || !this.bootstrap) throw new Error("Astrea Desktop sidecar did not finish bootstrapping");
     return structuredClone(this.bootstrap);
   }
 
@@ -589,7 +595,7 @@ export class AgentSidecar {
   }
 
   private requireClient(): AxiomAcpClient {
-    if (!this.client || !this.bootstrap) throw new Error("AxiomCLI sidecar is not ready");
+    if (!this.client || !this.bootstrap) throw new Error("Astrea CLI sidecar is not ready");
     return this.client;
   }
 }

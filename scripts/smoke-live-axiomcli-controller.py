@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal ACP client for the protected direct AxiomCLI live lane."""
+"""Minimal ACP client for the protected direct Astrea CLI live lane."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def main() -> None:
     })
     initialized = await_response(1, deadline)
     if initialized.get("result", {}).get("protocolVersion") != 1:
-        fail("AxiomCLI did not negotiate ACP v1")
+        fail("Astrea CLI did not negotiate ACP v1")
 
     send({
         "jsonrpc": "2.0",
@@ -79,7 +79,7 @@ def main() -> None:
     session_response = await_response(2, deadline)
     session_id = session_response.get("result", {}).get("sessionId")
     if not isinstance(session_id, str) or not session_id:
-        fail("AxiomCLI returned no ACP session ID")
+        fail("Astrea CLI returned no ACP session ID")
 
     send({
         "jsonrpc": "2.0",
@@ -126,10 +126,10 @@ def main() -> None:
         status = process.wait(timeout=15)
     except subprocess.TimeoutExpired:
         process.terminate()
-        fail("AxiomCLI did not exit after ACP EOF")
+        fail("Astrea CLI did not exit after ACP EOF")
     stderr_handle.close()
     if status != 0:
-        fail(f"AxiomCLI exited with status {status}")
+        fail(f"Astrea CLI exited with status {status}")
 
     transcript = json.dumps(messages, separators=(",", ":"))
     if '"status":"completed"' not in transcript:

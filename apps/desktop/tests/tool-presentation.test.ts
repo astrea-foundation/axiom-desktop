@@ -368,8 +368,9 @@ test("tool failure summaries distinguish cancellation, consent, and account/sear
   assert.equal(toolFailureReason({ ...fetch, status: "interrupted" }), "Interrupted");
   assert.equal(toolFailureReason({ ...fetch, status: "completed", content: [{ text: "HTTP 403" }] }), null);
   assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Search limit reached (60 per minute per account). Retry after 30 seconds." }] }), "Search limit reached");
-  assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Sign in to Axiom again to use web search." }] }), "Sign in to Axiom again");
-  assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Axiom web search is temporarily unavailable" }] }), "Search service unavailable");
+  assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Sign in to Astrea again to use web search." }] }), "Sign in to Astrea again");
+  assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Sign in to Axiom again to use web search." }] }), "Sign in to Astrea again");
+  assert.equal(toolFailureReason({ ...search, status: "failed", content: [{ text: "Astrea web search is temporarily unavailable" }] }), "Search service unavailable");
   assert.equal(toolFailureReason({ ...fetch, content: [{ text: "Unknown error: Bearer confidential-value" }] }), "Couldn’t fetch page");
   assert.equal(
     toolFailureReason({

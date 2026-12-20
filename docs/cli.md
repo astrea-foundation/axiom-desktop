@@ -1,24 +1,24 @@
 # CLI and TUI guide
 
-AxiomCLI provides an interactive terminal, a one-shot command, and a local ACP
+Astrea CLI provides an interactive terminal, a one-shot command, and a local ACP
 server over the same native runtime. It performs provider verification and E2EE
 directly. The local proxy is an independent integration.
 
 ## Launch and inspect
 
 ```sh
-axiomcli --help
-axiomcli tui
-axiomcli tui --cwd /absolute/path/to/project
-axiomcli tui --resume SESSION_ID
-axiomcli exec "inspect this repository" --cwd /absolute/path/to/project
-axiomcli acp
-axiomcli doctor
-axiomcli models
-axiomcli update
+astrea --help
+astrea tui
+astrea tui --cwd /absolute/path/to/project
+astrea tui --resume SESSION_ID
+astrea exec "inspect this repository" --cwd /absolute/path/to/project
+astrea acp
+astrea doctor
+astrea models
+astrea update
 ```
 
-Without a subcommand, AxiomCLI starts the TUI. `doctor` reports configuration,
+Without a subcommand, Astrea CLI starts the TUI. `doctor` reports configuration,
 paths and dependency/account diagnostics; `models` lists the discovered catalog.
 These commands can perform account/catalog/service checks, so they are not all
 offline probes. `--help` and `--version` do not require sign-in.
@@ -38,14 +38,14 @@ creation/load. The
 
 ## Updates
 
-Use `/update` while the TUI is idle, or run `axiomcli update`. The native client
+Use `/update` while the TUI is idle, or run `astrea update`. The native client
 checks the signed public release inventory, downloads its matching installer,
 verifies the bytes, installs and restarts the TUI in the same terminal. `/update`
-restores the current workspace and session. `axiomcli update --check` only checks.
+restores the current workspace and session. `astrea update --check` only checks.
 The TUI leaves fullscreen mode before downloading; Ctrl-C can cancel a download.
 Close other CLI/proxy sessions and, for a bundled CLI, Desktop when the helper
 waits for the installation lock. It times out after three minutes without killing
-them. Windows users should launch through the installed `axiomcli.cmd` command so
+them. Windows users should launch through the installed `astrea.cmd` command so
 the terminal launcher can hold the console open during replacement.
 
 A bundled CLI updates the entire Desktop package; standalone installers update
@@ -186,7 +186,7 @@ verification is distinct from the terminal authentication of each reply.
 
 ## Credit and funding
 
-The `axiomcli billing` command family adds exact credit status/usage, plans,
+The `astrea billing` command family adds exact credit status/usage, plans,
 card Checkout, saved cards, next-renewal plan changes and explicitly consented
 automatic top-up. See [billing commands and behavior](billing.md#cli-and-tui).
 The TUI shows weekly and purchased balances separately for enrolled accounts.
@@ -215,9 +215,9 @@ gift redemption deployed; older servers return an availability error.
 ## System instructions
 
 ```sh
-axiomcli --system-prompt-file ./AGENT.md tui
-axiomcli --system-prompt-file ./AGENT.md exec "inspect this repository"
-axiomcli --system-prompt-file ./AGENT.md acp
+astrea --system-prompt-file ./AGENT.md tui
+astrea --system-prompt-file ./AGENT.md exec "inspect this repository"
+astrea --system-prompt-file ./AGENT.md acp
 ```
 
 The global option accepts a UTF-8 file up to 256 KiB and replaces the process's
@@ -261,15 +261,15 @@ terminal proof.
 ## Saved sessions and plans
 
 ```sh
-axiomcli sessions list
-axiomcli sessions list --all
-axiomcli sessions show SESSION_ID
-axiomcli sessions export SESSION_ID --omit-tool-output
-axiomcli sessions rename SESSION_ID "New title"
-axiomcli sessions archive SESSION_ID
-axiomcli sessions unarchive SESSION_ID
-axiomcli plans --help
-axiomcli plans --cwd /absolute/path/to/project list
+astrea sessions list
+astrea sessions list --all
+astrea sessions show SESSION_ID
+astrea sessions export SESSION_ID --omit-tool-output
+astrea sessions rename SESSION_ID "New title"
+astrea sessions archive SESSION_ID
+astrea sessions unarchive SESSION_ID
+astrea plans --help
+astrea plans --cwd /absolute/path/to/project list
 ```
 
 The implemented session subcommands are list, show, export, rename, archive and

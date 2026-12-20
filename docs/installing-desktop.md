@@ -1,109 +1,76 @@
-# Install Axiom Desktop and AxiomCLI
+# Install Astrea Desktop and Astrea CLI
 
-Each desktop download includes the matching command-line program, `axiomcli`.
-You do not need Rust, Node.js, or a separate CLI download. Choose the build for
-your operating system from the published download catalog.
-These filenames illustrate version 0.1.8; they do not assert its current
-availability. [Supported build targets](releasing.md#supported-platforms) and
-[Desktop behavior](desktop.md) are documented separately.
+Each Desktop installer includes the matching `astrea` command. Choose the package
+for your platform from the signed release catalog. Substitute the published
+version for `VERSION` below. These examples describe the Astrea release format
+and make no claim about publication. See [supported targets](releasing.md#supported-platforms).
 
 ## Windows
 
-Run `Axiom-0.1.8-win-universal.exe`. It selects the native x64 or ARM64 payload,
-and complete the installation wizard. Open Axiom from the Start menu. Open a
-new terminal window and run:
-
-```text
-axiomcli --version
-axiomcli --help
-```
-
-The installer adds the CLI to PATH and includes its Visual C++ runtime.
-If an already-running terminal application retains the old PATH, close that
-application completely and reopen it.
-
-Unsigned early-access installers can trigger SmartScreen. If you obtained the
-file from the trusted Axiom release, the warning may offer **More info → Run
-anyway**. Managed-device or Smart App Control policies can prevent this option.
-See [Microsoft's SmartScreen documentation](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/).
+Use Astrea Setup for an online install or `Astrea-VERSION-win-universal.exe`
+for an offline install. Both support x64 and ARM64. Setup has its own component
+version and an immutable filename of `AstreaSetup-<setup-version>-<rev12>.exe`.
+An upgrade keeps the registered directory, which may still be named `Axiom`.
+Open Astrea from Start and run `astrea --version` in a new terminal. If PATH
+has not refreshed, quit the terminal application completely and reopen it.
 
 ## macOS
 
-Requires macOS 11 (Big Sur) or newer. One universal download supports Intel and
-Apple Silicon; the app includes its runtime and needs no Homebrew installation.
-
-The **PKG** is the easiest way to install both programs. Choose
-`Axiom-0.1.8-mac-universal.pkg` for either processor. Run the installer and approve its normal
-administrator prompt. It installs `/Applications/Axiom.app` and makes
-`axiomcli` available from Terminal through `/usr/local/bin/axiomcli`.
-
-Unsigned early-access builds are not notarized or signed with an Apple
-Developer ID. After attempting to open the trusted Axiom download, use
-**System Settings → Privacy & Security → Open Anyway** if macOS offers that
-option, then confirm opening it. The app may require approval separately from
-the installer. See [Apple's instructions](https://support.apple.com/en-us/102445).
+Use `Astrea-VERSION-mac-universal.pkg` on macOS 11 or newer, Intel or Apple
+Silicon. Approve the Installer authorization prompt. The package installs
+`/Applications/Astrea.app` and links `/usr/local/bin/astrea` and
+`/usr/local/bin/axiomcli` to the bundled CLI. The packaging script retires
+a previous `/Applications/Axiom.app` only after checking its bundle identifier.
+It leaves unrelated bundles and symbolic links in place.
 
 ## Linux
 
-The release builds target x86-64 Linux with glibc 2.35 or later. Use the package
-format for your distribution so its package manager installs the dependencies.
+Use x86-64 Linux with glibc 2.35 or newer. On Debian or Ubuntu, run
+`sudo apt install ./Astrea-VERSION-linux-amd64.deb`. On Arch, run
+`sudo pacman -U ./axiom-desktop-VERSION-x64.pkg.tar.xz` using the exact
+filename from the catalog. The package name stays `axiom-desktop` so the
+package manager upgrades the same installation. The files move from
+`/opt/Axiom` to `/opt/Astrea`.
 
-Ubuntu/Debian:
-
-```sh
-sudo apt install ./Axiom-0.1.8-linux-amd64.deb
-axiomcli --version
-```
-
-Arch Linux:
+For a managed AppImage, run these commands as your ordinary user.
 
 ```sh
-sudo pacman -U ./axiom-desktop-0.1.0-x64.pkg.tar.xz
-axiomcli --version
+chmod +x Astrea-VERSION-linux-x86_64.AppImage
+./Astrea-VERSION-linux-x86_64.AppImage --install
 ```
 
-Both packages register Axiom in the applications menu and own
-`/usr/bin/axiomcli`.
-
-For an installation under your home directory, run the **AppImage** installer
-as your normal user:
-
-```sh
-chmod +x Axiom-0.1.8-linux-x86_64.AppImage
-./Axiom-0.1.8-linux-x86_64.AppImage --install
-```
-
-Open a new terminal to use `axiomcli`. The installed app and CLI use a durable
-copy under `~/.local/share/axiom-desktop`; you can then remove the original
-download. Running the AppImage without `--install` opens it portably. Use
-`./Axiom-0.1.8-linux-x86_64.AppImage --axiom-cli --help` for the portable CLI.
-
-AppImages require working FUSE support and the desktop's system libraries.
-If mounting fails, use your distribution's package above or follow the
-[AppImage FUSE setup instructions](https://docs.appimage.org/user-guide/troubleshooting/fuse.html).
+The installer keeps a copy at `~/.local/share/axiom-desktop/Astrea.AppImage`
+and puts launchers in `~/.local/bin`. Open a new terminal and run
+`astrea --version`. Running the image without `--install` keeps it portable.
+Use `--astrea-cli --help` to run the portable CLI. The old `--axiom-cli`
+switch still works. See [FUSE setup](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
+if the image cannot mount.
 
 ## Standalone CLI and proxy
 
-Choose the **AxiomCLI** installer when you do not need Desktop: NSIS EXE on
-Windows x64/ARM64, PKG on macOS Intel/Apple Silicon, or SH on Linux x64.
-Public releases offer the same installer bytes from the CDN and the public
-[GitHub distribution repository](https://github.com/astrea-foundation/axiom-releases/releases).
-Availability follows release qualification; source build targets are not a claim
-that these files have already been published.
+Use the `AstreaCLI-VERSION` package for Windows (EXE), macOS (PKG) or Linux
+(SH) when you only need `astrea` and `astrea-proxy`. The standalone installer
+also supplies `axiomcli` and `axiom-proxy` for older scripts. Desktop and
+standalone packages share command names. Resolve conflicts before changing
+the installation owner. Uninstalling leaves account data in place.
 
-On Linux run `sh AxiomCLI-VERSION-linux-x64.sh`. It installs into
-`${XDG_DATA_HOME:-~/.local/share}/axiom-cli` and links commands into
-`${XDG_BIN_HOME:-~/.local/bin}`. Add that command directory to PATH if necessary.
-Use `--prefix /absolute/dedicated/directory` for a different program location.
-Version directories contain the CLI and proxy together. For removal, run
-`sh INSTALL_ROOT/current/uninstall.sh --yes` after stopping both programs.
+On Linux, run `sh AstreaCLI-VERSION-linux-x64.sh`. New installations use
+`${XDG_DATA_HOME:-~/.local/share}/astrea-cli` with links in
+`${XDG_BIN_HOME:-~/.local/bin}`. Automatic updates retain the existing prefix.
+For a manual upgrade, pass `--prefix /absolute/path/to/existing/root`, including
+when upgrading an older `axiom-cli` directory. Stop both programs before
+removing them with `sh INSTALL_ROOT/current/uninstall.sh --yes`.
 
-The macOS standalone PKG owns `/usr/local/lib/axiom-cli` and links both commands
-from `/usr/local/bin`; removal is
-`sudo sh /usr/local/lib/axiom-cli/uninstall.sh --yes`. Windows installs per-user,
-adds its launcher directory to PATH, and provides an Apps/Settings uninstaller.
-Uninstall preserves account data. Desktop and standalone CLI command collisions
-must be resolved before changing the installation owner.
+On macOS, the standalone package links commands in `/usr/local/bin`. Remove
+it with `sudo sh /usr/local/lib/astrea-cli/uninstall.sh --yes`. On Windows,
+the per-user installer adds launchers to PATH and registers an uninstaller in
+Settings under Apps.
+
+## Compatibility with Axiom
+
+The [Bridge upgrade](updates.md#bridge-upgrades) carries signed update history
+forward. Existing scripts can keep using `axiomcli`. Keep the original profile
+directories and OS credentials in place during the [account migration](configuration.md#production-origin-migration).
 
 ## Install a newer version
 
@@ -119,7 +86,7 @@ reopen. Cancellation is available before installation starts. Stop other CLI/pro
 sessions when asked; they are never forcibly killed. System packages may display
 the OS authorization dialog.
 
-In the TUI use `/update`, or run `axiomcli update`; use `--check` to check without
+In the TUI use `/update`, or run `astrea update`; use `--check` to check without
 installing. A bundled TUI updates the whole Desktop package even when Desktop is
 closed. A standalone TUI updates CLI and proxy together. The TUI resumes its
 workspace/session; runtime-only attestation consent resets on restart.

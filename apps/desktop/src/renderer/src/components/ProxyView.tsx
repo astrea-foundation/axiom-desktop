@@ -47,7 +47,7 @@ export function ProxyView({ onClose, accountId, runtimeId }: {
     let disposed = false;
     const accept = (next: ProxyState) => { if (!disposed) acceptState(next); };
     const unsubscribe = api.onState(accept);
-    void api.getState().then(accept).catch(() => { if (!disposed) setError("Could not read the proxy status. Restart Axiom and try again."); });
+    void api.getState().then(accept).catch(() => { if (!disposed) setError("Could not read the proxy status. Restart Astrea and try again."); });
     return () => { disposed = true; unsubscribe(); };
   }, [api]);
   useEffect(() => { setPortDraft(String(state.port)); }, [state.port]);
@@ -90,7 +90,7 @@ export function ProxyView({ onClose, accountId, runtimeId }: {
     <AccountScreen title={screenTitle} onClose={onClose} onBack={inspecting ? () => setInspecting(false) : undefined}>
       <section ref={content} tabIndex={-1} aria-label={screenTitle} className="-mx-2 min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1 outline-none">
         <div className="flex flex-col gap-3 pb-4">
-          {!api ? <p role="status" className="text-[13px] text-[var(--color-text-secondary)]">Restart Axiom to enable the proxy controls.</p> : !available ? <p role="status" className="text-[13px] text-[var(--color-text-secondary)]">Sign in and connect to start the local proxy.</p> : null}
+          {!api ? <p role="status" className="text-[13px] text-[var(--color-text-secondary)]">Restart Astrea to enable the proxy controls.</p> : !available ? <p role="status" className="text-[13px] text-[var(--color-text-secondary)]">Sign in and connect to start the local proxy.</p> : null}
           {error || state.error ? <p role="alert" className="text-[13px] text-[var(--color-danger)]">{error ?? state.error}</p> : null}
           {inspecting ? (
             <div className={`${well} space-y-3 px-5 py-6`}>

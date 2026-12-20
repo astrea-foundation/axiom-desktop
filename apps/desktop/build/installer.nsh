@@ -272,7 +272,7 @@
   Pop $R2
   SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000
   ${if} $R1 != "0"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Axiom was installed, but the CLI could not be added to PATH. Run axiomcli.cmd from $INSTDIR\resources\launchers, or add that directory to PATH." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Astrea was installed, but the CLI could not be added to PATH. Run astrea.cmd from $INSTDIR\resources\launchers, or add that directory to PATH." /SD IDOK
   ${endIf}
   ${if} "${SHORTCUT_NAME}" != "Axiom"
     !insertmacro axiomOwnershipTool

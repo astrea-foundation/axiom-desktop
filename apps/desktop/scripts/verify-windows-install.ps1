@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string] $Installers,
     [Parameter(Mandatory)][string] $Version,
     [Parameter(Mandatory)][ValidateSet('x64','arm64')][string] $Arch,
@@ -53,7 +53,7 @@ function Invoke-Installer([string] $file, [string[]] $arguments) {
 }
 function Assert-Cli([string] $file) {
     $reported = & $file --version
-    if ($LASTEXITCODE -ne 0 -or $reported -cne "axiomcli $Version") { throw 'Installed CLI version mismatch' }
+    if ($LASTEXITCODE -ne 0 -or $reported -cne "astrea $Version") { throw 'Installed CLI version mismatch' }
     $keys = & $file update --trust-keys
     if ($LASTEXITCODE -ne 0 -or -not $env:AXIOM_UPDATE_PUBLIC_KEYS -or $keys -cne $env:AXIOM_UPDATE_PUBLIC_KEYS) { throw 'Installed update trust mismatch' }
 }
@@ -72,7 +72,7 @@ if ($HistoricalInstaller) {
     if ((Test-Path $key) -or (Test-Path $legacyLink)) { throw 'Historical upgrade requires a clean VM' }
     Invoke-Installer $HistoricalInstaller @('/S',$scope,"/D=$root")
     if ((Get-ItemProperty $key).InstallLocation -ine $root) { throw 'Wrong historical install scope' }
-    $product = 'Axiom'
+    $product = 'Astrea'
     $next = Join-Path $Installers "$product-$Version-win-universal.exe"
     if ($Publisher) { Assert-AxiomSignature -FilePath $next -Publisher $Publisher }
     $cli = Join-Path $temporary 'Programs\AxiomCLI\bin\axiomcli.exe'
@@ -143,58 +143,70 @@ if ($HistoricalInstaller) {
     }
 }
 
-foreach ($product in @('Axiom','AxiomCLI')) {
+foreach ($product in @('Astrea','AstreaCLI')) {
     $destination = Join-Path $temporary "$product espace-é"
     $installer = Join-Path $Installers "$product-$Version-win-universal.exe"
     if ($Publisher) { Assert-AxiomSignature -FilePath $installer -Publisher $Publisher }
     # NSIS requires /D last and unquoted, even when the destination has spaces.
     Invoke-Installer $installer @('/S',"/D=$destination")
-    if ($product -eq 'Axiom') {
+    if ($product -eq 'Astrea') {
         & "$PSScriptRoot/verify-windows-package.ps1" -Unpacked $destination -Arch $Arch -Version $Version -Publisher $Publisher
-        Assert-Cli (Join-Path $destination 'resources/bin/axiomcli.exe')
+        Assert-Cli (Join-Path $destination 'resources/bin/astrea.exe')
         $marker = Join-Path $destination 'resources/axiom-first-launch.json'
         if ((Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).schemaVersion -ne 1) { throw 'Fresh install did not mark the first launch' }
-        if (@(Get-Process -Name Axiom -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq (Join-Path $destination 'Axiom.exe') }).Count -ne 0) { throw 'Silent installation launched Axiom' }
+        if (@(Get-Process -Name Astrea -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq (Join-Path $destination 'Astrea.exe') }).Count -ne 0) { throw 'Silent installation launched Astrea' }
         # Upgrading an existing install must not opt an existing user into startup installation.
         Remove-Item -LiteralPath $marker
         # Reproduce older clients' canonical path and automatic argument quotes.
         Invoke-Installer $installer @('/S',"`"/D=\\?\$destination`"")
         if (Test-Path -LiteralPath $marker) { throw 'Upgrade incorrectly marked an existing installation as fresh' }
-        Assert-Cli (Join-Path $destination 'resources/bin/axiomcli.exe')
-        $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Axiom.lnk'
+        Assert-Cli (Join-Path $destination 'resources/bin/astrea.exe')
+        $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Astrea.lnk'
         if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Upgrade removed the Start menu shortcut' }
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-        if ($link.TargetPath -ine (Join-Path $destination 'Axiom.exe')) { throw 'Upgrade created a broken Start menu target' }
-        $uninstaller = Join-Path $destination 'Uninstall Axiom.exe'
+        if ($link.TargetPath -ine (Join-Path $destination 'Astrea.exe')) { throw 'Upgrade created a broken Start menu target' }
+        $uninstaller = Join-Path $destination 'Uninstall Astrea.exe'
         # Earlier clients persisted canonical paths too. A default-path upgrade
         # must replace the registration only after the payload is installed.
         $installKey = 'HKCU:\Software\2fdd6a83-7dae-5442-aa32-e7c956c0a096'
         $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\2fdd6a83-7dae-5442-aa32-e7c956c0a096'
         if ((Get-ItemProperty $installKey).InstallLocation -ine $destination) { throw 'Installation registration mismatch before regression check' }
+        $legacyUninstaller = Join-Path $destination 'Uninstall Axiom.exe'
+        Move-Item -LiteralPath $uninstaller -Destination $legacyUninstaller
         Set-ItemProperty $installKey InstallLocation "\\?\$destination"
-        Set-ItemProperty $uninstallKey UninstallString "`"\\?\$uninstaller`" /currentuser"
+        Set-ItemProperty $uninstallKey UninstallString "`"\\?\$legacyUninstaller`" /currentuser"
         $registered = & "$PSScriptRoot/../../axiom-setup/src/windows.ps1" -Action Inspect | ConvertFrom-Json
         if ($registered.root -ine $destination -or $registered.machine) { throw 'Setup could not inspect the legacy registered path' }
         Invoke-Installer $installer @('/S')
+        if ((Test-Path -LiteralPath $legacyUninstaller) -or -not (Test-Path -LiteralPath $uninstaller)) { throw 'Cross-brand uninstaller replacement failed' }
+        if ((Get-ItemProperty $uninstallKey).UninstallString -notlike "*$uninstaller*") { throw 'Replacement uninstaller registration mismatch' }
         if ((Get-ItemProperty $installKey).InstallLocation -ine $destination) { throw 'Upgrade retained the legacy registered path' }
-        if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine (Join-Path $destination 'Axiom.exe')) { throw 'Registered-path upgrade broke the Start menu target' }
-        Assert-Cli (Join-Path $destination 'resources/bin/axiomcli.exe')
+        if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine (Join-Path $destination 'Astrea.exe')) { throw 'Registered-path upgrade broke the Start menu target' }
+        Assert-Cli (Join-Path $destination 'resources/bin/astrea.exe')
     } else {
-        foreach ($name in @('axiomcli.exe','axiom-proxy.exe')) {
+        foreach ($name in @('astrea.exe','astrea-proxy.exe')) {
             $binary = Join-Path $destination "bin/$name"
             & node -e "require(process.argv[1])(process.argv[2], 'win', process.argv[3])" "$PSScriptRoot/../../../scripts/native-binary.cjs" $binary $Arch
             if ($LASTEXITCODE -ne 0) { throw 'Installer selected the wrong native payload' }
             if ($Publisher) { Assert-AxiomSignature -FilePath $binary -Publisher $Publisher }
         }
-        Assert-Cli (Join-Path $destination 'bin/axiomcli.exe')
+        Assert-Cli (Join-Path $destination 'bin/astrea.exe')
+        Copy-Item (Join-Path $destination 'bin/astrea.exe') (Join-Path $destination 'bin/axiomcli.exe')
+        Copy-Item (Join-Path $destination 'bin/astrea-proxy.exe') (Join-Path $destination 'bin/axiom-proxy.exe')
+        Invoke-Installer $installer @('/S',"/D=$destination")
+        Assert-Cli (Join-Path $destination 'bin/astrea.exe')
+        foreach ($old in @('axiomcli.exe','axiom-proxy.exe')) {
+            if (Test-Path (Join-Path $destination "bin/$old")) { throw "Stale executable left behind: $old" }
+        }
         $uninstaller = Join-Path $destination 'Uninstall.exe'
         $registered = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomCLI').UninstallString
         if ($registered -cne "`"$uninstaller`"") { throw 'Registered CLI uninstall command is not correctly quoted' }
     }
     # _?= runs the uninstaller in place so completion is observable by this process.
     Invoke-Installer $uninstaller @('/S',"_?=$destination")
-    if (Test-Path (Join-Path $destination 'bin/axiomcli.exe')) { throw 'CLI uninstall left its executable behind' }
-    if (Test-Path (Join-Path $destination 'Axiom.exe')) { throw 'Desktop uninstall left its executable behind' }
+    if (Test-Path (Join-Path $destination 'bin/astrea.exe')) { throw 'CLI uninstall left its executable behind' }
+    if (Test-Path (Join-Path $destination 'Astrea.exe')) { throw 'Desktop uninstall left its executable behind' }
+    if (Test-Path (Join-Path $destination 'direct')) { throw 'Standalone uninstall left Direct runtime behind' }
     Write-Host "PASS installed native $product $Version on $Arch and uninstalled it"
 }
 # The ARM64 emulation host can briefly retain the uninstaller's image mapping

@@ -168,7 +168,9 @@ pub(super) fn user_facing_provider_error(message: &str) -> String {
     let insufficient_credit = normalized.contains("insufficient_credit")
         || normalized.contains("insufficient credit")
         || normalized.contains("out of credit")
-        || normalized.contains("top up your axiom balance");
+        || normalized.contains("top up your axiom balance")
+        || normalized.contains("top up your astrea balance")
+        || normalized.contains("top up your astrea ai balance");
     if is_attestation_failure(&normalized) {
         "Secure connection could not be verified\nYour request was not sent. Run /refresh to try again or /security for details."
             .into()

@@ -48,9 +48,9 @@ pub fn render(frame: &mut Frame<'_>, state: &TuiState) {
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         frame.render_widget(
             Paragraph::new(if state.options.ascii {
-                "AxiomCLI needs at least 42x10 terminal cells."
+                "Astrea CLI needs at least 42x10 terminal cells."
             } else {
-                "AxiomCLI needs at least 42×10 terminal cells."
+                "Astrea CLI needs at least 42×10 terminal cells."
             })
             .style(Style::default().fg(theme.text))
             .wrap(Wrap { trim: true }),
@@ -296,10 +296,10 @@ pub(super) fn render_header(frame: &mut Frame<'_>, state: &TuiState, theme: Them
     let security = format!("{marker} {}", report.label());
     let width = usize::from(inner.width);
     let mut left = vec![Span::styled(
-        "Axiom",
+        "Astrea",
         Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
     )];
-    let mut left_width = 5;
+    let mut left_width = 6;
     let cwd_budget = width.saturating_sub(display_width(&security) + left_width + 5);
     if cwd_budget >= 8 {
         let cwd = truncate_middle(&state.cwd.display().to_string(), cwd_budget);
@@ -401,7 +401,7 @@ pub(super) fn render_startup(frame: &mut Frame<'_>, state: &TuiState, theme: The
     let mut lines = vec![Line::default(); usize::from(content.height.saturating_sub(7) / 2)];
     lines.push(Line::from(vec![
         Span::styled(
-            "AXIOM CLI",
+            "ASTREA CLI",
             Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -905,7 +905,7 @@ pub(super) fn render_interaction(frame: &mut Frame<'_>, state: &TuiState, theme:
                 " Leave blank and press Enter to skip."
             };
             (
-                " Axiom needs your input ",
+                " Astrea needs your input ",
                 format!(
                     "Question {} of {} · {requirement}\n{}{}\n\nAnswer{}\n? {}",
                     index + 1,
@@ -1769,8 +1769,8 @@ pub(super) fn render_auth_overlay(
     let area = fitted_rect(78, height, frame.area());
     frame.render_widget(Clear, area);
     let title = match overlay {
-        AuthOverlay::Menu { .. } => " Connect to Axiom ",
-        AuthOverlay::Account { .. } => " Axiom account ",
+        AuthOverlay::Menu { .. } => " Connect to Astrea ",
+        AuthOverlay::Account { .. } => " Astrea account ",
         AuthOverlay::Starting | AuthOverlay::Browser { .. } => " Browser sign-in ",
         AuthOverlay::Checking { .. } => " Checking authorization ",
     };
@@ -1778,7 +1778,7 @@ pub(super) fn render_auth_overlay(
     match overlay {
         AuthOverlay::Menu { message } => {
             lines.push(Line::from(Span::styled(
-                "Sign in to start using AxiomCLI.",
+                "Sign in to start using Astrea CLI.",
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             )));
             if let Some(message) = message {

@@ -1,6 +1,6 @@
 # Desktop guide
 
-Axiom Desktop is an Electron interface to `axiomcli acp --frontend desktop-chat`.
+Astrea Desktop is an Electron interface to `astrea acp --frontend desktop-chat`.
 The native sidecar owns accounts, messages, tools, storage and provider E2EE.
 For installation see [Install and update](installing-desktop.md); source builds,
 capture and visual conventions are in [Development](development.md).
@@ -78,15 +78,15 @@ progress screen and only show counts actually reported by the native runtime.
 
 The **Runs on Astrea** sidebar introduction appears once per local app profile,
 after the account is ready. Dismissing it, reloading a window, changing accounts,
-updating Axiom or relaunching cannot show it again. Leaving it open also limits
+updating Astrea or relaunching cannot show it again. Leaving it open also limits
 it to its first session. A fresh profile or factory reset resets this preference.
 
-Open **Settings → Chats → Factory reset Axiom…** to start fresh on this
+Open **Settings → Chats → Factory reset Astrea…** to start fresh on this
 computer. The control is also available while signed out or disconnected. Type
 `RESET` and confirm to stop active work, delete local chats and managed files,
-settings, cached app data, and saved Axiom/MCP credentials, then restart for a
-fresh sign-in. This also removes local data shared with AxiomCLI. Online accounts,
-balances, hosted API keys and files outside Axiom are kept. Close other CLI
+settings, cached app data, and saved Astrea/MCP credentials, then restart for a
+fresh sign-in. This also removes local data shared with Astrea CLI. Online accounts,
+balances, hosted API keys and files outside Astrea are kept. Close other CLI
 windows first. See [recovery and deletion scope](troubleshooting.md#completely-reset-local-data).
 
 The signed-in sidebar account button says **Settings** with a gear icon instead
@@ -148,15 +148,8 @@ auto top-up and reset behavior. Direct Zcash remains available within Crypto;
 its reusable address and confirmation-time valuation are retained.
 
 When there is too little available credit to start a request, chat and image
-errors say **Insufficient balance. Top up your Axiom balance to continue.**
+errors say **Insufficient balance. Top up your Astrea balance to continue.**
 Open **Billing** to add credit or redeem a gift code. Existing request holds can
-reduce available credit even when the displayed account balance is positive.
-The CLI gives `/topup`, `/redeem` and `/balance` guidance for the same failure;
-the local proxy returns HTTP 402 with `insufficient_credit` and the top-up message.
-
-When there is too little available credit to start a request, chat and image
-errors say **Insufficient balance. Top up your Axiom balance to continue.**
-Open **Balance** to add credit or redeem a gift code. Existing request holds can
 reduce available credit even when the displayed account balance is positive.
 The CLI gives `/topup`, `/redeem` and `/balance` guidance for the same failure;
 the local proxy returns HTTP 402 with `insufficient_credit` and the top-up message.
@@ -193,7 +186,7 @@ Each payment has its own address. ETH, USDC, USDT and assets offered on multiple
 networks show the exact network and a permanent-loss warning before payment
 creation and beside the deposit details. Status updates automatically; recent
 payments remain available when you reopen Balance. Partial payments need review.
-Provider fees are covered by Axiom.
+Provider fees are covered by Astrea.
 The discount applies to Zcash only. Crypto availability requires backend setup.
 
 Automatic and manual balance refreshes preserve an entered gift code.
@@ -242,10 +235,10 @@ network access. macOS/Windows commands run with the user's OS authority and a
 sanitized environment; selecting a directory does not create an OS sandbox there.
 See [process boundaries](threat-model.md#local-tools-and-processes).
 
-Web independently controls Axiom's search and page-fetch tools. Enabling it
+Web independently controls Astrea's search and page-fetch tools. Enabling it
 shows a privacy disclosure: queries and fetched URLs are shared with external
 services and are not provider E2EE. The warning explains that Web searches run
-outside Axiom’s verified private environment while model conversations remain
+outside Astrea’s verified private environment while model conversations remain
 end-to-end encrypted; **Yes, I understand** confirms enabling Web. Each existing
 thread remembers its explicit choice locally; warning acknowledgement is a
 separate per-account preference.
@@ -310,7 +303,7 @@ queue delivery. Restored or uncertain submissions require review; disconnect,
 restart or account changes never justify silently resending them. A fresh prompt
 after Stop can start normally when no older queued message needs review.
 Normal window close, quit and explicit account changes wait for pending native
-draft/outbox writes. A failed save keeps Axiom open for retry. Text edits are
+draft/outbox writes. A failed save keeps Astrea open for retry. Text edits are
 debounced; an abrupt process kill or raw page reload before acknowledgement can
 lose an uncommitted edit.
 
@@ -443,7 +436,7 @@ for that rule, tags, refreshes and unavailable models.
 Image uploads accept PNG/JPEG/WebP/GIF. File-capable Tinfoil models accept
 text/code, Markdown, CSV, HTML, JSON, XML, PDF and Office Open XML files
 (DOCX/PPTX/XLSX). NEAR supports images where advertised, but currently advertises
-no general document uploads. Axiom reads original document bytes without extraction,
+no general document uploads. Astrea reads original document bytes without extraction,
 OCR, conversion or rasterization. Document processing belongs to the attested
 provider. Unsupported files remain visible in the draft and block sending until
 you remove them or select a model that supports them.
@@ -488,7 +481,7 @@ that message with its original text and attachments, including attachment-only
 messages, through the same replacement confirmation as editing and sending.
 
 Edit and Regenerate use the negotiated `messageRevision@1` flow. The client
-submits the original user item ID and expected thread revision. AxiomCLI
+submits the original user item ID and expected thread revision. Astrea CLI
 atomically truncates that turn and later local history, preserves request
 accounting, constructs the replacement messages, and starts ordinary attested
 E2EE inference. Stale revisions, cross-account targets and active turns are
@@ -622,7 +615,7 @@ See [security](threat-model.md).
 
 ## Account credit and usage
 
-The Axiom Payments UI shows a persistent mainnet ZEC address and bounded
+The Astrea Payments UI shows a persistent mainnet ZEC address and bounded
 deposit receipts from the authenticated backend. Integer zatoshi amounts and
 versions remain exact strings/BigInt. Optional USD credit uses the backend's
 reported confirmation-time valuation; a live quote is indicative, not a promise
@@ -658,7 +651,7 @@ in the left sidebar, with small, muted JetBrains Mono Medium text and a branded
 Astrea lockup on one line. It eases into view and stays visible until closed.
 The field bumper loops continuously with the camera orbiting the 3D field;
 the text and logo stay steady. The Astrea logo and wordmark open `astrea.systems`
-in the system browser. The × hides it until Axiom quits and launches again,
+in the system browser. The × hides it until Astrea quits and launches again,
 including across renderer reloads and closing/reopening the window. Reduced
 motion disables the video and animated transitions.
 
@@ -679,7 +672,7 @@ automatic following; Scroll to latest resumes it.
 **Settings → Appearance → Theme** shows Light, Dark and System as small previews
 of the chat; System follows the operating system.
 **Settings → Appearance → Language** switches between English and Japanese.
-Axiom checks the operating system's preferred language list on launch and uses
+Astrea checks the operating system's preferred language list on launch and uses
 the first supported language. An explicit choice in the Desktop profile takes
 precedence. Japanese covers the welcome screen, sidebar, composer, chat
 preparation and settings navigation. Some specialized panels and native dialogs
@@ -692,13 +685,13 @@ profile in `interface-size.json`, applies to every window, and is set before a
 window first appears. At 150% the smallest window grows from 960×640 to 1080×720 so
 Settings keeps its desktop layout.
 Enabled Web and Agent controls, Agent selection indicators, and the composer's
-Send/Stop button use Axiom signal orange (`#FF7653`) in light mode. Dark mode uses
+Send/Stop button use Astrea signal orange (`#FF7653`) in light mode. Dark mode uses
 neutral white/gray selections and buttons. Filled controls use dark labels and
 icons, and disabled controls retain their muted state.
 
 The Proxy screen starts the optional authenticated local integration explicitly.
 See [Local proxy](proxy.md) for its separate credential and lifecycle. Updates
-use the signed release feed shared with AxiomCLI, and **Automatic updates** is
+use the signed release feed shared with Astrea CLI, and **Automatic updates** is
 enabled by default in **Settings → Updates**. When an update is available,
 Desktop downloads and verifies the matching installer in the background, then
 shows a dismissible restart notification and a top-right **Restart to update**
@@ -725,7 +718,7 @@ Source and regression evidence:
 
 A provider with Intel TDX `OutOfDate` evidence shows a yellow warning and
 **Continue generation**. Accepting remembers the choice for that provider until
-Axiom restarts, rechecks its evidence, and retries the blocked message through
+Astrea restarts, rechecks its evidence, and retries the blocked message through
 the normal local edit/regenerate flow, preserving attachments. Switching model,
 thread, account or runtime while the check runs prevents an unintended retry.
 A yellow **TEE updates needed** badge remains after acceptance; messages are

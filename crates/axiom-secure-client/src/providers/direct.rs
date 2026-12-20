@@ -48,7 +48,7 @@ fn exchange_error(
         return SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::InsufficientCredit,
             crate::error::SecureErrorCode::InsufficientCredit,
-            "Insufficient balance. Top up your Axiom balance to continue.",
+            crate::INSUFFICIENT_CREDIT_MESSAGE,
             false,
         );
     }
@@ -56,7 +56,7 @@ fn exchange_error(
         return SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::Authentication,
             crate::error::SecureErrorCode::Authentication,
-            "Your Axiom session is no longer valid. Sign in again.",
+            "Your Astrea session is no longer valid. Sign in again.",
             false,
         );
     }
@@ -375,11 +375,18 @@ fn request_input_budget(input: &Input) -> Result<u64> {
         .map_err(|_| SecureClientError::capability("AstreaAI input exceeds its byte limit"))
 }
 
+pub(crate) fn relay_supports_installed_direct_config(relay: &url::Url) -> bool {
+    matches!(
+        relay.as_str().trim_end_matches('/'),
+        "https://api.ai.astrea.systems" | "https://api.axiom.stream"
+    )
+}
+
 pub(crate) fn installed_config(relay: &url::Url) -> Result<Option<DirectConfig>> {
     if let Some(path) = std::env::var_os("AXIOM_DIRECT_CLIENT_CONFIG_FILE") {
         return load_config(std::path::Path::new(&path), false, relay).map(Some);
     }
-    if relay.as_str().trim_end_matches('/') != "https://api.axiom.stream" {
+    if !relay_supports_installed_direct_config(relay) {
         return Ok(None);
     }
     let executable = std::env::current_exe()
@@ -389,14 +396,21 @@ pub(crate) fn installed_config(relay: &url::Url) -> Result<Option<DirectConfig>>
     }
     #[cfg(all(target_os = "macos", debug_assertions))]
     if std::env::var("AXIOMCLI_USE_INSTALLED_IMAGE_RUNTIME").as_deref() == Ok("1") {
-        match macos_dev_image_config(std::path::Path::new("/Applications/Axiom.app"), relay) {
-            Ok(Some(config)) => return Ok(Some(config)),
-            Ok(None) => {
-                tracing::warn!("No AstreaAI image runtime found in /Applications/Axiom.app");
+        let mut found_any = false;
+        for app_path in ["/Applications/Astrea.app", "/Applications/Axiom.app"] {
+            match macos_dev_image_config(std::path::Path::new(app_path), relay) {
+                Ok(Some(config)) => return Ok(Some(config)),
+                Ok(None) => {}
+                Err(error) => {
+                    found_any = true;
+                    tracing::warn!(app = app_path, %error, "Could not use the installed AstreaAI image runtime");
+                }
             }
-            Err(error) => {
-                tracing::warn!(%error, "Could not use the installed AstreaAI image runtime");
-            }
+        }
+        if !found_any {
+            tracing::warn!(
+                "No AstreaAI image runtime found in /Applications/Astrea.app or /Applications/Axiom.app"
+            );
         }
     }
     Ok(None)
@@ -422,7 +436,7 @@ fn macos_dev_image_config(app: &std::path::Path, relay: &url::Url) -> Result<Opt
         .is_ok_and(|output| output.status.success());
     if !signed {
         return Err(SecureClientError::configuration(
-            "the installed Axiom Desktop signature did not verify",
+            "the installed Astrea Desktop signature did not verify",
         ));
     }
     let config = load_bundled_config(&path, relay)?;
@@ -643,7 +657,7 @@ mod installed_bundle_tests {
     fn public_bundle_binds_its_account_origin_and_relative_verifier() {
         let directory = tempfile::tempdir().unwrap();
         let path = installed_config(directory.path());
-        let origin = url::Url::parse("https://api.axiom.stream").unwrap();
+        let origin = url::Url::parse("https://api.ai.astrea.systems").unwrap();
         let cfg = load_config(&path, true, &origin).unwrap();
         assert!(cfg.verifier.binary.is_absolute());
         assert!(cfg.issuer_key_file.as_os_str().is_empty());
@@ -651,7 +665,15 @@ mod installed_bundle_tests {
             load_config(
                 &path,
                 true,
-                &url::Url::parse("https://api-staging.axiom.stream").unwrap()
+                &url::Url::parse("https://api-staging.ai.astrea.systems").unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            load_config(
+                &path,
+                true,
+                &url::Url::parse("https://api.axiom.stream").unwrap()
             )
             .is_err()
         );
@@ -687,7 +709,7 @@ mod installed_bundle_tests {
     #[test]
     fn development_desktop_rejects_an_unsigned_installed_app_bundle() {
         let directory = tempfile::tempdir().unwrap();
-        let app = directory.path().join("Axiom.app");
+        let app = directory.path().join("Astrea.app");
         let resources = app.join("Contents/Resources");
         installed_executable(&resources);
         std::fs::write(
@@ -695,7 +717,7 @@ mod installed_bundle_tests {
             br#"{"schemaVersion":1,"product":"desktop"}"#,
         )
         .unwrap();
-        let origin = url::Url::parse("https://api.axiom.stream").unwrap();
+        let origin = url::Url::parse("https://api.ai.astrea.systems").unwrap();
         assert!(macos_dev_image_config(&app, &origin).is_err());
     }
 
@@ -715,6 +737,45 @@ mod installed_bundle_tests {
         std::os::unix::fs::symlink("../lib/axiom-cli/bin/axiomcli", &command).unwrap();
         let expected = bundled_config(&executable).unwrap().unwrap();
         assert_eq!(bundled_config(&command).unwrap(), Some(expected));
+
+        let astrea_resources = directory.path().join("lib/astrea-cli");
+        let astrea_exe = installed_executable(&astrea_resources);
+        std::fs::write(
+            astrea_resources.join("axiom-install.json"),
+            br#"{"schemaVersion":1,"product":"cli"}"#,
+        )
+        .unwrap();
+        let astrea_cmd = directory.path().join("bin/astrea");
+        std::os::unix::fs::symlink("../lib/astrea-cli/bin/axiomcli", &astrea_cmd).unwrap();
+        let expected_astrea = bundled_config(&astrea_exe).unwrap().unwrap();
+        assert_eq!(bundled_config(&astrea_cmd).unwrap(), Some(expected_astrea));
+    }
+
+    #[test]
+    fn installed_direct_config_accepts_astrea_and_legacy_production_origins() {
+        for allowed in [
+            "https://api.ai.astrea.systems",
+            "https://api.ai.astrea.systems/",
+            "https://api.axiom.stream",
+            "https://api.axiom.stream/",
+        ] {
+            let url = url::Url::parse(allowed).unwrap();
+            assert!(
+                relay_supports_installed_direct_config(&url),
+                "{allowed} should be allowed"
+            );
+        }
+        for blocked in [
+            "https://api-staging.ai.astrea.systems",
+            "https://api-staging.axiom.stream",
+            "https://example.com",
+        ] {
+            let url = url::Url::parse(blocked).unwrap();
+            assert!(
+                !relay_supports_installed_direct_config(&url),
+                "{blocked} should not use installed production config"
+            );
+        }
     }
 }
 #[cfg(test)]
@@ -2980,11 +3041,11 @@ mod tests {
     fn vendored_account_errors_match_the_shipped_identity() {
         assert_eq!(
             axiom_pool_client::AuthenticationRejected.to_string(),
-            "Your Axiom session is no longer valid. Sign in again."
+            "Your Astrea AI session is no longer valid. Sign in again."
         );
         assert_eq!(
             axiom_pool_client::InsufficientCredit.to_string(),
-            "Insufficient balance. Top up your Axiom balance to continue."
+            "Insufficient balance. Top up your Astrea AI balance to continue."
         );
     }
 

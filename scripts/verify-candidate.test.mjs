@@ -15,11 +15,13 @@ async function fixture(t, platform = 'linux', arch = 'x64') {
   for (const [product, formats] of [['desktop', FORMATS[platform]], ['cli', CLI_FORMATS[platform]]]) {
     for (const format of formats) {
       const suffix = format === 'pacman' ? 'pkg.tar.xz' : format;
-      const name = `${product === 'cli' ? 'AxiomCLI' : 'Axiom'}-${options.version}-${platform}-${arch}.${suffix}`;
+      const name = format === 'pacman'
+        ? `axiom-desktop-${options.version}-${arch}.${suffix}`
+        : `${product === 'cli' ? 'AstreaCLI' : 'Astrea'}-${options.version}-${platform}-${arch}.${suffix}`;
       const bytes = Buffer.from(`unsigned fixture: ${name}`);
       await writeFile(path.join(directory, name), bytes);
       manifest[product === 'cli' ? 'cliDownloads' : 'downloads'].push({name, product, platform, arch, format, bytes: bytes.length,
-        sha256: createHash('sha256').update(bytes).digest('hex'), url: `https://cdn.axiom.stream/downloads/${options.version}/${name}`,
+        sha256: createHash('sha256').update(bytes).digest('hex'), url: `https://cdn.ai.astrea.systems/downloads/${options.version}/${name}`,
         githubUrl: `https://github.com/astrea-foundation/axiom-releases/releases/download/v${options.version}/${name}`});
     }
   }

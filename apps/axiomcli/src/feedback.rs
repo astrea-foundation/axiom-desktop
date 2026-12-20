@@ -325,8 +325,8 @@ mod tests {
     }
 
     async fn create_login(Json(request): Json<Value>) -> Json<Value> {
-        let origin =
-            std::env::var("AXIOM_AUTH_URL").unwrap_or_else(|_| "https://auth.axiom.stream".into());
+        let origin = std::env::var("AXIOM_AUTH_URL")
+            .unwrap_or_else(|_| "https://auth.ai.astrea.systems".into());
         Json(json!({
             "id": "feedback-test-auth",
             "device_code": "feedback-device-code-with-enough-entropy-123456",

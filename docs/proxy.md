@@ -1,6 +1,6 @@
 # Local OpenAI-compatible proxy
 
-`axiom-proxy` accepts authenticated plaintext HTTP from local clients, then uses
+`astrea-proxy` (also available as `axiom-proxy`) accepts authenticated plaintext HTTP from local clients, then uses
 the shared secure client for attested provider E2EE. It exposes `GET /v1/models`
 and `POST /v1/chat/completions`. It translates tool definitions/calls/results but
 never executes or authorizes tools for the caller. Desktop chat uses ACP directly.
@@ -11,9 +11,9 @@ Provide secrets through the process environment:
 
 | Variable | Meaning |
 |---|---|
-| `AXIOM_API_KEY` | Upstream Axiom automation credential |
+| `AXIOM_API_KEY` | Upstream Astrea automation credential |
 | `AXIOM_PROXY_TOKEN` | Separate random local bearer credential, at least 32 bytes |
-| `AXIOM_BASE_URL` | Relay origin; default `https://api.axiom.stream` |
+| `AXIOM_BASE_URL` | Relay origin; default `https://api.ai.astrea.systems` |
 | `AXIOM_PROXY_BIND` | Numeric loopback address; default `127.0.0.1:8484` |
 | `AXIOM_PROXY_MAX_CONCURRENCY` | Concurrent request limit; default 8 |
 | `AXIOM_PROXY_COMPAT` | `lenient` (default) or `strict` |
@@ -25,7 +25,7 @@ cargo run --locked -p axiom-proxy
 The first stdout line is a bounded JSON readiness record. Metadata-only
 structured diagnostics go to stderr. Configure the external client's base URL
 as the reported address plus `/v1`, and its bearer credential as the **local**
-proxy token. Do not give the client the upstream Axiom key.
+proxy token. Do not give the client the upstream Astrea key.
 
 Only numeric loopback binding is accepted; this is not a remote multi-user
 server. Any process holding the local token can submit/read plaintext on that
@@ -34,7 +34,7 @@ the remote inference hop is encrypted.
 
 ## Desktop supervision
 
-The Proxy screen explicitly starts `axiomcli desktop-proxy`, which hosts the
+The Proxy screen explicitly starts `astrea desktop-proxy`, which hosts the
 same server library using the signed-in native account. Electron pins the
 expected account/service origin and generates a new local token on each start.
 The native process obtains and refreshes upstream tokens through the OS account

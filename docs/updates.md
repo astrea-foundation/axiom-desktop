@@ -7,8 +7,8 @@ releases in the background when **Automatic updates** is enabled (the default),
 staging the installer and notifying you to restart. Users can dismiss the
 restart notification and click **Restart to update** in the header (or **Settings
 → Updates → Restart to update**) when ready, or turn automatic downloads off
-and use **Update and restart** manually. TUI `/update` and `axiomcli update` use
-the same native Rust updater. `axiomcli update --check` only checks. Desktop
+and use **Update and restart** manually. TUI `/update` and `astrea update` use
+the same native Rust updater. `astrea update --check` only checks. Desktop
 presents progress, cancellation, and background-staged readiness; on restart it
 waits for running chats and its proxy to finish, commits drafts, starts an
 independently verified helper, closes its sidecar, and exits. The helper runs
@@ -58,16 +58,12 @@ macOS uses signed, notarized PKG installers and the OS authorization dialog.
 
 ## Windows setup and first launch
 
-The published Windows 0.1.12 native updater rejects its own staged job because
-it compares a canonical job path with an ordinary cache path. After correcting
-that check, the Desktop bridge also needs to release inherited pipes to avoid
-waiting for a helper that is waiting for Desktop to close, and the Windows parent
-wait must succeed when Desktop has already exited. Windows upgrades
-must use the website Setup until the corrected updater is released. Setup
-itself installs the current signed release successfully. Microsoft Store
-submission remains held pending signed automatic-handoff acceptance.
+For the historical 0.1.12 Windows handoff failure, use the full signed
+installer or website Setup. A corrected job-path check, release of inherited
+pipe handles and handling of an exited parent are required for automatic
+handoff. Keep Store submission gated on signed Windows acceptance.
 
-The website's small native `AxiomSetup` executable fetches the latest stable
+The website's small native `AstreaSetup` executable fetches the latest stable
 inventory from the same public release API as the updater. It uses the shared
 `axiom-update-client` verifier: compiled Ed25519 trust keys, bounded responses,
 exact target, size and SHA-256, and remembered signed sequence/version. It also
@@ -82,7 +78,7 @@ and waits for Desktop and CLI/proxy sessions without killing them. Concurrent
 setup processes share a per-user lock. Downloads are staged privately and removed
 on failure or cancellation. Installation cannot be cancelled after handoff to
 NSIS; installer repair semantics still apply. Fresh setup installs per user into
-`%LOCALAPPDATA%\Programs\Axiom`; unregistered nonempty destinations require repair
+`%LOCALAPPDATA%\Programs\Astrea`; unregistered nonempty destinations require repair
 with the offline installer. macOS and Linux retain their existing packages.
 
 A fresh Windows offline installation writes `resources/axiom-first-launch.json`.
@@ -105,7 +101,7 @@ The website setup is a separate signed artifact with its own component version
 and revision-qualified immutable URL. It is not an application update target;
 the app inventory still contains eight installers. Microsoft Store submission
 uses the complete offline Desktop EXE, never the downloader. The EXE/MSI Store
-route leaves subsequent app updates under Axiom's existing native updater.
+route leaves subsequent app updates under Astrea's existing native updater.
 
 ## Trust and publication
 

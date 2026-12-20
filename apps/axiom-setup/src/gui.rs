@@ -72,25 +72,25 @@ impl Ui {
                 Event::Progress(percent) => self.progress.set_pos(percent),
                 Event::Applying => {
                     self.detail
-                        .set_text("Installing Axiom… Please wait until installation finishes.");
+                        .set_text("Installing Astrea… Please wait until installation finishes.");
                     self.cancel.set_enabled(false);
                 }
                 Event::Complete(path) => {
                     self.busy.set(false);
-                    self.title.set_text("Axiom is ready");
+                    self.title.set_text("Astrea is ready");
                     self.detail.set_text(
-                        "The latest Axiom is installed. Your conversations stay on this device.",
+                        "The latest Astrea is installed. Your conversations stay on this device.",
                     );
                     self.progress.set_pos(100);
                     *self.installed.borrow_mut() = Some(path);
-                    self.action.set_text("Open Axiom");
+                    self.action.set_text("Open Astrea");
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
                     self.cancel.set_enabled(true);
                 }
                 Event::Error(error) => {
                     self.busy.set(false);
-                    self.detail.set_text(&format!("Couldn’t finish setup. {error}\r\nYou can retry, or download the offline installer from axiom.stream/downloads."));
+                    self.detail.set_text(&format!("Couldn’t finish setup. {error}\r\nYou can retry, or download the offline installer from ai.astrea.systems/downloads."));
                     self.action.set_text("Retry");
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
@@ -99,7 +99,7 @@ impl Ui {
                 Event::Cancelled => {
                     self.busy.set(false);
                     self.detail.set_text("Setup cancelled.");
-                    self.action.set_text("Install Axiom");
+                    self.action.set_text("Install Astrea");
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
                 }
@@ -110,7 +110,7 @@ impl Ui {
         if self.applying.load(Ordering::Acquire) {
             nwg::modal_info_message(
                 &self.window.handle,
-                "Installing Axiom",
+                "Installing Astrea",
                 "Wait for installation to finish before closing setup.",
             );
         } else if self.busy.get() {
@@ -129,7 +129,7 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
     nwg::Window::builder()
         .size((520, 290))
         .center(true)
-        .title("Axiom Setup")
+        .title("Astrea Setup")
         .flags(
             nwg::WindowFlags::WINDOW
                 | if smoke {
@@ -143,10 +143,10 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
         .parent(&ui.window)
         .position((28, 28))
         .size((460, 35))
-        .text("Install the latest Axiom")
+        .text("Install the latest Astrea")
         .build(&mut ui.title)?;
     nwg::Label::builder().parent(&ui.window).position((28,78)).size((460,104))
-        .text("Setup downloads the latest version, verifies it and installs Axiom for your Windows PC. An internet connection is required.").build(&mut ui.detail)?;
+        .text("Setup downloads the latest version, verifies it and installs Astrea for your Windows PC. An internet connection is required.").build(&mut ui.detail)?;
     nwg::ProgressBar::builder()
         .parent(&ui.window)
         .position((28, 193))
@@ -163,7 +163,7 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
         .parent(&ui.window)
         .position((274, 228))
         .size((136, 32))
-        .text("Install Axiom")
+        .text("Install Astrea")
         .focus(!smoke)
         .build(&mut ui.action)?;
     nwg::Button::builder()
@@ -204,7 +204,7 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
                         Err(error) => {
                             nwg::modal_error_message(
                                 &ui.window.handle,
-                                "Couldn’t open Axiom",
+                                "Couldn’t open Astrea",
                                 &format!("{error}"),
                             );
                         }

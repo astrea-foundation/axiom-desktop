@@ -31,8 +31,8 @@ function electronBinary() {
 let command;
 let commandArgs;
 if (target === "staging") {
-  env.AXIOM_AUTH_URL = "https://auth-staging.axiom.stream";
-  env.AXIOM_BASE_URL = "https://api-staging.axiom.stream";
+  env.AXIOM_AUTH_URL = "https://auth-staging.ai.astrea.systems";
+  env.AXIOM_BASE_URL = "https://api-staging.ai.astrea.systems";
   env.AXIOM_DESKTOP_STAGING_PROFILE = "1";
   command = process.execPath;
   commandArgs = [packageBinary("electron-vite"), ...args];

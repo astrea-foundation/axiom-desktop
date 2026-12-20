@@ -17,12 +17,21 @@ tar -xzf "$archive" -C "$staging"
 package_root=$(find "$staging" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
 install -d "$prefix/bin" "$prefix/share/doc/axiomcli" "$prefix/share/axiomcli"
-install -m 0755 "$package_root/bin/axiomcli" "$prefix/bin/axiomcli"
-install -m 0755 "$package_root/bin/axiom-proxy" "$prefix/bin/axiom-proxy"
+if [[ $package_root == "$staging"/axiomai-* ]]; then
+  install -m 0755 "$package_root/bin/axiomcli" "$prefix/bin/astrea"
+  install -m 0755 "$package_root/bin/axiom-proxy" "$prefix/bin/astrea-proxy"
+else
+  install -m 0755 "$package_root/bin/astrea" "$prefix/bin/astrea"
+  install -m 0755 "$package_root/bin/astrea-proxy" "$prefix/bin/astrea-proxy"
+fi
+ln -sfn astrea "$prefix/bin/axiomcli"
+ln -sfn astrea-proxy "$prefix/bin/axiom-proxy"
 cp -a "$package_root/share/doc/axiomcli/." "$prefix/share/doc/axiomcli/"
 printf '%s\n' \
+  "$prefix/bin/astrea" \
+  "$prefix/bin/astrea-proxy" \
   "$prefix/bin/axiomcli" \
   "$prefix/bin/axiom-proxy" \
   "$prefix/share/doc/axiomcli" \
   > "$prefix/share/axiomcli/install-manifest"
-echo "installed AxiomCLI and axiom-proxy under $prefix"
+echo "installed astrea and astrea-proxy under $prefix"

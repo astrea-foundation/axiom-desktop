@@ -68,7 +68,7 @@ test('Desktop and CLI seed independent temporary Keychains and preserve each pro
       const marker = JSON.parse(readFileSync(path.join(output, 'axiom-installed-native-qa.json'), 'utf8'));
       const profile = createHash('sha256').update(path.join(output, 'config/axiom')).update(Buffer.of(0))
         .update(path.join(output, 'data/axiom')).digest('base64url');
-      const origin = createHash('sha256').update('https://api.axiom.stream').digest('base64url');
+      const origin = createHash('sha256').update('https://api.ai.astrea.systems').digest('base64url');
       const account = `native-refresh-token-v1-isolated-${profile}-${origin}`;
       assert.equal(marker.account, account);
       assert(calls.some(call => call.input?.includes(`add-generic-password -A -a "${account}"`)));

@@ -353,6 +353,6 @@ fn agent_interactions_remain_visible_above_an_open_inspector() {
         index: 0,
     });
     let question = render_symbols(100, 30, &state);
-    assert!(question.contains("Axiom needs your input"));
+    assert!(question.contains("Astrea needs your input"));
     assert!(question.contains("Choose the test output"));
 }

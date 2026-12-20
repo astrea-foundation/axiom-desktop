@@ -210,7 +210,7 @@ async fn prompt_with_invocation(
     if command.is_none() && !ctx_auth.has_credential() && !deterministic_test_runner {
         return responder.respond_with_error(agent_client_protocol::Error::new(
             -32001,
-            "Authentication required. Sign in to your Axiom account before sending a prompt.",
+            "Authentication required. Sign in to your Astrea account before sending a prompt.",
         ));
     }
     let turn_id = command.is_none().then(TurnId::new);
@@ -338,7 +338,7 @@ async fn prompt_with_invocation(
                     .data("Use the desktop appearance, Web, and usage controls; /theme, /web, and /usage are terminal-only commands."))
             }
             SlashCommand::Update => {
-                send_text(&connection, &session_id, "Open Settings → Updates in Desktop, or run axiomcli update in your terminal.".into())?;
+                send_text(&connection, &session_id, "Open Settings → Updates in Desktop, or run astrea update in your terminal.".into())?;
                 Ok(protocol::StopReason::EndTurn)
             }
             SlashCommand::Help => {
@@ -560,7 +560,7 @@ async fn prompt_with_invocation(
                     &connection,
                     &session_id,
                     format!(
-                        "Authorize AxiomCLI in your browser. Confirm code {}.\n{}",
+                        "Authorize Astrea CLI in your browser. Confirm code {}.\n{}",
                         login.user_code(),
                         login.authorization_url()
                     ),
@@ -710,15 +710,15 @@ async fn prompt_with_invocation(
                 .await?;
                 let text = match validation {
                     ValidationStatus::Missing => {
-                        "Not signed in. Run /login to connect AxiomCLI.".to_owned()
+                        "Not signed in. Run /login to connect Astrea.".to_owned()
                     }
                     ValidationStatus::Valid(account) => format!(
-                        "Axiom account session is valid: {} (stored in {}).",
+                        "Astrea account session is valid: {} (stored in {}).",
                         account.account.display_name.as_deref().unwrap_or(&account.account.id),
                         account.source.label()
                     ),
                     ValidationStatus::Expired => {
-                        "The saved Axiom account session expired or was revoked."
+                        "The saved Astrea account session expired or was revoked."
                             .to_owned()
                     }
                     ValidationStatus::Unavailable(message) => message,

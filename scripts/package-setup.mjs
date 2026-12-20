@@ -22,7 +22,7 @@ const env = {...process.env,RUSTFLAGS:'-C target-feature=+crt-static',
   AXIOM_UPDATE_PUBLIC_KEYS:unsigned ? '' : process.env.AXIOM_UPDATE_PUBLIC_KEYS, AXIOM_SIGNING_PUBLISHER:publisher,
   AXIOM_SETUP_NOTICES_FILE:notices};
 if (!input) execFileSync('cargo',['build','--locked','--release','-p','axiom-setup','--target','x86_64-pc-windows-msvc'],{env,stdio:'inherit'});
-const name = `AxiomSetup-${version}-${revision.slice(0,12)}.exe`, file = path.join(output,name);
+const name = `AstreaSetup-${version}-${revision.slice(0,12)}.exe`, file = path.join(output,name);
 const source = input ? path.join(input,name) : 'target/x86_64-pc-windows-msvc/release/axiom-setup.exe';
 const bytes = await readFile(source);
 const receipt = {schemaVersion:1,version,revision,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),trustedKeys:env.AXIOM_UPDATE_PUBLIC_KEYS,publisher};

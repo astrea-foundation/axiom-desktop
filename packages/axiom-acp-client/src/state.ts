@@ -450,10 +450,10 @@ export class AxiomStateStore extends EventEmitter {
   initializeRuntime(runtimeInstanceId: unknown): void {
     if (typeof runtimeInstanceId !== "string" || !runtimeInstanceId
       || runtimeInstanceId.length > 128 || /[\s\u0000-\u001f\u007f]/u.test(runtimeInstanceId)) {
-      throw new ProtocolError("AxiomCLI returned an invalid runtime identity during initialization");
+      throw new ProtocolError("Astrea CLI returned an invalid runtime identity during initialization");
     }
     if (this.value.runtimeInstanceId !== null && this.value.runtimeInstanceId !== runtimeInstanceId) {
-      throw new ProtocolError("AxiomCLI initialization runtime identity disagrees with its events");
+      throw new ProtocolError("Astrea CLI initialization runtime identity disagrees with its events");
     }
     this.value.runtimeInstanceId = runtimeInstanceId;
     this.touch([]);

@@ -299,7 +299,7 @@ fn run_tui_at(
             wait_for_output(
                 &output_rx,
                 &mut output,
-                b"Axiom needs your input",
+                b"Astrea needs your input",
                 "first question",
             );
             writer.write_all(b"1\r").expect("first answer");
@@ -340,7 +340,7 @@ fn run_tui_at(
             wait_for_output(
                 &output_rx,
                 &mut output,
-                b"Axiom needs your input",
+                b"Astrea needs your input",
                 "review decision",
             );
             writer.write_all(b"2\r").expect("revision decision");
@@ -729,7 +729,7 @@ fn model_picker_paste_filters_without_polluting_the_next_prompt() {
 fn resize_prompt_and_double_ctrl_c_restore_the_terminal() {
     let (output, success) = run_tui("echo", false);
     assert!(success, "TUI failed; output: {output:?}");
-    assert!(output.contains("Axiom"));
+    assert!(output.contains("Astrea"));
     assert!(
         output.contains("Full Access"),
         "slash command did not render"

@@ -52,7 +52,7 @@ export function InteractionCard({ interaction }: { interaction: PendingInteracti
 
   return (
     <div className="shadow-glass-card rounded-xl bg-[var(--surface-card)] p-3 text-[12.5px]">
-      <div className="mb-3 flex items-center gap-2 text-[var(--color-text-primary)]"><HelpCircle size={14} />Axiom needs your input</div>
+      <div className="mb-3 flex items-center gap-2 text-[var(--color-text-primary)]"><HelpCircle size={14} />Astrea needs your input</div>
       <div className="flex flex-col gap-2">
         {fields.map((field) => (
           <label key={field.id} className="flex flex-col gap-1 text-[var(--color-text-secondary)]">

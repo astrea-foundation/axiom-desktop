@@ -387,15 +387,15 @@ fn verify_cli_version(cli: &Path, expected_version: &str) -> anyhow::Result<()> 
         .arg("--version")
         .stdin(Stdio::null())
         .output()
-        .context("Could not execute extracted axiomcli")?;
+        .context("Could not execute extracted Astrea CLI")?;
     ensure!(
         output.status.success(),
-        "Extracted axiomcli failed its version check"
+        "Extracted Astrea CLI failed its version check"
     );
     let reported = String::from_utf8_lossy(&output.stdout);
     ensure!(
         apply::version_matches(&reported, expected_version),
-        "Extracted axiomcli version ({}) does not match release {}",
+        "Extracted Astrea CLI version ({}) does not match release {}",
         reported.trim(),
         expected_version
     );
@@ -1080,7 +1080,13 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn create_fake_desktop_app(app_path: &Path, version: &str, cli_script: Option<&str>) {
+    fn create_fake_desktop_app_named(
+        app_path: &Path,
+        desktop_executable: &str,
+        cli_executable: &str,
+        version: &str,
+        cli_script: Option<&str>,
+    ) {
         fs::create_dir_all(app_path.join("Contents/MacOS")).unwrap();
         fs::create_dir_all(app_path.join("Contents/Resources/bin")).unwrap();
         fs::create_dir_all(app_path.join("Contents/Frameworks/Example.framework/Versions/A"))
@@ -1110,8 +1116,8 @@ mod tests {
         )
         .unwrap();
         write_executable(
-            &app_path.join("Contents/MacOS/Axiom"),
-            &format!("#!/bin/sh\necho Axiom {version}\n"),
+            &app_path.join("Contents/MacOS").join(desktop_executable),
+            &format!("#!/bin/sh\necho {desktop_executable} {version}\n"),
         );
         fs::write(
             app_path.join("Contents/Resources/axiom-install.json"),
@@ -1119,10 +1125,17 @@ mod tests {
         )
         .unwrap();
         let cli_body = cli_script.map_or_else(
-            || format!("#!/bin/sh\nprintf 'axiomcli {version}\\n'\n"),
+            || format!("#!/bin/sh\nprintf '{cli_executable} {version}\\n'\n"),
             ToOwned::to_owned,
         );
-        write_executable(&app_path.join("Contents/Resources/bin/axiomcli"), &cli_body);
+        write_executable(
+            &app_path.join("Contents/Resources/bin").join(cli_executable),
+            &cli_body,
+        );
+    }
+
+    fn create_fake_desktop_app(app_path: &Path, version: &str, cli_script: Option<&str>) {
+        create_fake_desktop_app_named(app_path, "Axiom", "axiomcli", version, cli_script);
     }
 
     fn build_desktop_product_pkg(app_source: &Path, version: &str, destination: &Path) {
@@ -1848,11 +1861,89 @@ Package \"Axiom.pkg\":
     }
 
     #[test]
+    fn standalone_postinstall_retires_only_matching_cli_packages() {
+        let volume = tempfile::tempdir().unwrap();
+        let lib = volume.path().join("usr/local/lib");
+        let new = lib.join("astrea-cli");
+        let old = lib.join("axiom-cli");
+        create_fake_cli_dir(&old, "0.1.38");
+        create_fake_cli_dir(&new, "0.1.38");
+        fs::rename(new.join("bin/axiomcli"), new.join("bin/astrea")).unwrap();
+        fs::rename(new.join("bin/axiom-proxy"), new.join("bin/astrea-proxy")).unwrap();
+        let run = || {
+            let status = Command::new("/bin/sh")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../scripts/cli-pkg-postinstall.sh"),
+                )
+                .args(["", ""])
+                .arg(volume.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        run();
+        assert!(!old.exists());
+        for name in ["astrea", "axiomcli", "astrea-proxy", "axiom-proxy"] {
+            let target = fs::read_link(volume.path().join("usr/local/bin").join(name)).unwrap();
+            assert!(target.starts_with("/usr/local/lib/astrea-cli/bin"));
+        }
+        let unrelated = lib.join("other");
+        create_fake_cli_dir(&unrelated, "0.1.38");
+        symlink(&unrelated, &old).unwrap();
+        run();
+        assert!(old.is_symlink() && unrelated.exists());
+        fs::remove_file(&old).unwrap();
+        fs::rename(unrelated, &old).unwrap();
+        fs::write(old.join("axiom-install.json"), "{}").unwrap();
+        run();
+        assert!(old.join("bin/axiomcli").exists());
+    }
+
+    #[test]
+    fn postinstall_removes_only_an_owned_non_link_legacy_bundle() {
+        let volume = tempfile::tempdir().unwrap();
+        let apps = volume.path().join("Applications");
+        let old = apps.join("Axiom.app");
+        create_fake_astrea_app(&apps.join("Astrea.app"), "0.1.38");
+        let run = || {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../desktop/build/pkg-scripts/postinstall");
+            assert!(
+                Command::new("/bin/sh")
+                    .arg(script)
+                    .args(["", ""])
+                    .arg(volume.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        create_fake_desktop_app(&old, "0.1.38", None);
+        run();
+        assert!(!old.exists());
+        let other = apps.join("Unrelated.app");
+        create_fake_desktop_app(&other, "0.1.38", None);
+        symlink(&other, &old).unwrap();
+        run();
+        assert!(old.is_symlink() && other.exists());
+        fs::remove_file(&old).unwrap();
+        fs::rename(other, &old).unwrap();
+        fs::write(
+            old.join("Contents/Info.plist"),
+            "<plist><dict><key>CFBundleIdentifier</key><string>other.app</string></dict></plist>",
+        )
+        .unwrap();
+        run();
+        assert!(old.exists());
+    }
+
+    #[test]
     fn desktop_postinstall_sets_admin_writable_dirs_and_keeps_binaries_strict() {
         let workspace = tempfile::tempdir().unwrap();
         let fake_volume = workspace.path().join("Volume With Spaces");
-        let app = fake_volume.join("Applications").join(DESKTOP_BUNDLE_NAME);
-        create_fake_desktop_app(&app, "0.1.35", None);
+        let app = fake_volume.join("Applications").join("Astrea.app");
+        create_fake_desktop_app_named(&app, "Astrea", "astrea", "0.1.35", None);
 
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop/build/pkg-scripts/postinstall");
@@ -1867,17 +1958,18 @@ Package \"Axiom.pkg\":
             String::from_utf8_lossy(&output.stderr)
         );
 
-        let cli_link = fake_volume.join("usr/local/bin/axiomcli");
-        assert!(
-            fs::symlink_metadata(&cli_link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(
-            fs::read_link(&cli_link).unwrap(),
-            PathBuf::from("/Applications/Axiom.app/Contents/Resources/bin/axiomcli")
-        );
+        let expected_target =
+            PathBuf::from("/Applications/Astrea.app/Contents/Resources/bin/astrea");
+        for link_name in ["astrea", "axiomcli"] {
+            let cli_link = fake_volume.join("usr/local/bin").join(link_name);
+            assert!(
+                fs::symlink_metadata(&cli_link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(fs::read_link(&cli_link).unwrap(), expected_target);
+        }
 
         let dir_mode = fs::symlink_metadata(app.join("Contents/Resources/bin"))
             .unwrap()
@@ -1885,13 +1977,13 @@ Package \"Axiom.pkg\":
             .mode();
         assert_eq!(dir_mode & 0o070, 0o070);
 
-        let cli_mode = fs::symlink_metadata(app.join("Contents/Resources/bin/axiomcli"))
+        let cli_mode = fs::symlink_metadata(app.join("Contents/Resources/bin/astrea"))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(cli_mode & 0o020, 0);
 
-        let app_bin_mode = fs::symlink_metadata(app.join("Contents/MacOS/Axiom"))
+        let app_bin_mode = fs::symlink_metadata(app.join("Contents/MacOS/Astrea"))
             .unwrap()
             .permissions()
             .mode();
@@ -1899,32 +1991,32 @@ Package \"Axiom.pkg\":
     }
 
     #[test]
-    #[ignore = "requires AXIOM_TEST_REAL_SIGNED_PKG pointing to a signed Axiom-*.pkg and /Applications/Axiom.app"]
+    #[ignore = "requires AXIOM_TEST_REAL_SIGNED_PKG pointing to a signed Astrea-*.pkg and /Applications/Astrea.app"]
     fn real_signed_pkg_swap_and_unsigned_rejection() {
         let pkg_path = PathBuf::from(
             std::env::var("AXIOM_TEST_REAL_SIGNED_PKG")
-                .expect("set AXIOM_TEST_REAL_SIGNED_PKG to a signed Axiom-*.pkg"),
+                .expect("set AXIOM_TEST_REAL_SIGNED_PKG to a signed Astrea-*.pkg"),
         );
-        let real_app = Path::new("/Applications/Axiom.app");
+        let real_app = Path::new("/Applications/Astrea.app");
         assert!(
             real_app.is_dir(),
-            "requires installed /Applications/Axiom.app"
+            "requires installed /Applications/Astrea.app"
         );
 
         // 1. Verify current signed identity is read from the real notarized bundle.
         let real_identity = codesign_identity(real_app)
             .unwrap()
-            .expect("real Axiom.app must be signed");
+            .expect("real Astrea.app must be signed");
         assert_eq!(real_identity.identifier, "stream.axiom.desktop");
         assert!(
             real_identity.team_id.is_some(),
-            "real Axiom.app must carry a Developer ID TeamIdentifier"
+            "real Astrea.app must carry a Developer ID TeamIdentifier"
         );
 
         // 2. Copy the real notarized app into an isolated temporary volume and apply postinstall.
         let workspace = tempfile::tempdir().unwrap();
         let apps_dir = workspace.path().join("Applications");
-        let temp_app = apps_dir.join(DESKTOP_BUNDLE_NAME);
+        let temp_app = apps_dir.join("Astrea.app");
         fs::create_dir_all(&apps_dir).unwrap();
         copy_bundle_with_ditto(real_app, &temp_app).unwrap();
         let script =
@@ -1942,24 +2034,24 @@ Package \"Axiom.pkg\":
         assert!(can_replace_installation(&apps_dir, &temp_app).unwrap());
 
         let reported_version = String::from_utf8_lossy(
-            &Command::new(temp_app.join("Contents/Resources/bin/axiomcli"))
+            &Command::new(temp_app.join("Contents/Resources/bin/astrea"))
                 .arg("--version")
                 .output()
                 .unwrap()
                 .stdout,
         )
         .trim()
-        .strip_prefix("axiomcli ")
+        .strip_prefix("astrea ")
         .unwrap()
         .to_owned();
 
         let installation =
-            installation::discover_at(&temp_app.join("Contents/Resources/bin/axiomcli"), None)
+            installation::discover_at(&temp_app.join("Contents/Resources/bin/astrea"), None)
                 .unwrap();
 
         // 3. An unsigned .pkg MUST fail closed before touching the signed app or calling fallback.
-        let unsigned_src = workspace.path().join("unsigned-src/Axiom.app");
-        create_fake_desktop_app(&unsigned_src, &reported_version, None);
+        let unsigned_src = workspace.path().join("unsigned-src/Astrea.app");
+        create_fake_astrea_app(&unsigned_src, &reported_version);
         let unsigned_pkg = workspace.path().join("unsigned.pkg");
         build_desktop_product_pkg(&unsigned_src, &reported_version, &unsigned_pkg);
         let (unsigned_job, _) = make_job_and_release(
@@ -1987,7 +2079,7 @@ Package \"Axiom.pkg\":
         );
         assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
 
-        // If /Applications/Axiom.app is a legacy root:wheel 0755 install, verify we
+        // If /Applications/Astrea.app is a legacy root:wheel 0755 install, verify we
         // conservatively defer to Installer.app instead of attempting a partial delete.
         let real_stat = lstat(real_app).unwrap();
         if real_stat.st_uid == 0
@@ -1996,21 +2088,22 @@ Package \"Axiom.pkg\":
         {
             assert!(
                 !can_replace_installation(Path::new("/Applications"), real_app).unwrap(),
-                "legacy root:wheel Axiom.app must route to Installer.app fallback"
+                "legacy root:wheel Astrea.app must route to Installer.app fallback"
             );
         }
 
         // 4. The real signed + notarized .pkg MUST verify and swap atomically without fallback,
-        // even after executing axiomcli inside the notarized bundle triggered AppleSystemPolicy!
+        // even after executing astrea inside the notarized bundle triggered AppleSystemPolicy!
         assert!(
             can_replace_installation(installation.root.parent().unwrap(), &installation.root)
                 .unwrap()
         );
-        let (signed_job, _) = make_job_and_release(
+        let (mut signed_job, _) = make_job_and_release(
             &installation,
             &reported_version,
             &fs::read(&pkg_path).unwrap(),
         );
+        signed_job.artifact = format!("Astrea-{reported_version}-mac-universal.pkg");
         let spy = fallback_calls.clone();
         install_pkg_with_fallback(&signed_job, &pkg_path, workspace.path(), move |_, _| {
             spy.fetch_add(1, Ordering::SeqCst);

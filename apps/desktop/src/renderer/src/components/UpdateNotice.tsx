@@ -22,8 +22,8 @@ export function UpdateNotice({
     : waiting ? 'Waiting to restart…'
     : installing ? 'Installing update…'
     : downloading ? 'Downloading update…'
-    : `Axiom ${state.release.version} is available`;
-  const title = ready ? `Axiom ${state.release.version} is ready. Restart to update.` : label;
+    : `Astrea ${state.release.version} is available`;
+  const title = ready ? `Astrea ${state.release.version} is ready. Restart to update.` : label;
   const ariaLabel = ready ? label : `${label}. View updates`;
   return <button type="button" onClick={event => (ready && onReadyClick ? onReadyClick : onOpen)(event.currentTarget)} title={title} aria-label={ariaLabel}
     className={[

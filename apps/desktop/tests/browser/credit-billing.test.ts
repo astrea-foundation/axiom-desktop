@@ -254,7 +254,7 @@ test("Desktop subscribes from balance and manages automatic renewal with Stripe 
     await confirmation.getByText("Jan 8, 2027 (UTC)", {exact:true}).waitFor();
     const confirmPayment = confirmation.getByRole("button", {name:"Pay $10.00 and subscribe", exact:true});
     assert(await confirmPayment.isDisabled());
-    await confirmation.getByRole("checkbox", {name:/I authorize Axiom/}).check();
+    await confirmation.getByRole("checkbox", {name:/I authorize Astrea/}).check();
     if (process.env.AXIOM_UI_ARTIFACT_DIR) {
       await confirmation.screenshot({path:`${process.env.AXIOM_UI_ARTIFACT_DIR}/desktop-balance-auto-renewal.png`});
     }

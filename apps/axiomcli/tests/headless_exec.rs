@@ -176,3 +176,36 @@ fn exec_reconciles_auto_and_retired_stored_model_preferences() {
         Some(axiomcli::app::ThinkingLevel::High)
     );
 }
+
+#[test]
+fn migration_reports_once_on_stderr_and_keeps_acp_and_cli_stdout_clean() {
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path();
+    std::fs::create_dir_all(root.join("config/axiom")).unwrap();
+    let path = root.join("config/axiom/config.toml");
+    let legacy = "base_url = \"https://api.axiom.stream\"\n";
+    std::fs::write(&path, legacy).unwrap();
+    for args in [&["sessions", "list"][..], &["acp"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_axiomcli"))
+            .current_dir(root)
+            .env("AXIOMCLI_TEST_RUNNER", "echo")
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env_remove("AXIOM_API_KEY")
+            .env_remove("AXIOM_BASE_URL")
+            .env_remove("AXIOM_DESKTOP_LOCAL_PROFILE")
+            .env_remove("AXIOM_DESKTOP_STAGING_PROFILE")
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr.matches("config.toml targeted legacy").count(),
+            1,
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
+    }
+}

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 const BALANCE_RENEWAL_CONSENT: &str = "balance-renew-v1";
 
 fn invalid() -> AxiomError {
-    AxiomError::Protocol("Axiom returned invalid credit billing data".into())
+    AxiomError::Protocol("Astrea returned invalid credit billing data".into())
 }
 
 pub fn credit_integer(value: &str, signed: bool) -> Result<i128> {

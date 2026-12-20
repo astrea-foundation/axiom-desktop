@@ -37,8 +37,8 @@ test('standalone installer activates CLI and proxy together, preserves old versi
   const env={...process.env,XDG_BIN_HOME:commands};
   function installer(version:string,reported=version,suffix='') {
     const payload=path.join(directory,version);mkdirSync(path.join(payload,'bin'),{recursive:true});mkdirSync(path.join(payload,'licenses'),{recursive:true});
-    writeFileSync(path.join(payload,'bin/axiomcli'),`#!/bin/sh\nprintf 'axiomcli ${reported}\\n'\n${suffix}`,{mode:0o755});
-    writeFileSync(path.join(payload,'bin/axiom-proxy'),`#!/bin/sh\nprintf 'proxy ${version}\\n'\n`,{mode:0o755});
+    writeFileSync(path.join(payload,'bin/astrea'),`#!/bin/sh\nprintf 'astrea ${reported}\\n'\n${suffix}`,{mode:0o755});
+    writeFileSync(path.join(payload,'bin/astrea-proxy'),`#!/bin/sh\nprintf 'proxy ${version}\\n'\n`,{mode:0o755});
     writeFileSync(path.join(payload,'axiom-install.json'),JSON.stringify({schemaVersion:1,product:'cli',format:'sh',versioned:true}));
     copyFileSync(path.join(root,'scripts/cli-uninstall.sh'),path.join(payload,'uninstall.sh'));
     const archive=spawnSync('tar',['-czf','-','-C',payload,'.']);assert.equal(archive.status,0);
@@ -50,16 +50,17 @@ test('standalone installer activates CLI and proxy together, preserves old versi
   try {
     const account=path.join(directory,'account.sqlite');writeFileSync(account,'preserved account data');
     let result=install(installer('1.0.0'));assert.equal(result.status,0,result.stderr);
-    assert.equal(run('axiomcli'),'axiomcli 1.0.0');assert.equal(run('axiom-proxy'),'proxy 1.0.0');
+    assert.equal(run('astrea'),'astrea 1.0.0');assert.equal(run('axiomcli'),'astrea 1.0.0');
+    assert.equal(run('astrea-proxy'),'proxy 1.0.0');assert.equal(run('axiom-proxy'),'proxy 1.0.0');
     result=install(installer('1.0.1'));assert.equal(result.status,0,result.stderr);
-    assert.equal(run('axiomcli'),'axiomcli 1.0.1');assert.equal(run('axiom-proxy'),'proxy 1.0.1');
-    assert.equal(readlinkSync(path.join(prefix,'current')),'versions/1.0.1');assert.ok(existsSync(path.join(prefix,'versions/1.0.0/bin/axiomcli')));
-    result=install(installer('1.0.2','broken'));assert.notEqual(result.status,0);assert.equal(run('axiomcli'),'axiomcli 1.0.1');assert.equal(run('axiom-proxy'),'proxy 1.0.1');
+    assert.equal(run('astrea'),'astrea 1.0.1');assert.equal(run('axiomcli'),'astrea 1.0.1');assert.equal(run('astrea-proxy'),'proxy 1.0.1');
+    assert.equal(readlinkSync(path.join(prefix,'current')),'versions/1.0.1');assert.ok(existsSync(path.join(prefix,'versions/1.0.0/bin/astrea')));
+    result=install(installer('1.0.2','broken'));assert.notEqual(result.status,0);assert.equal(run('astrea'),'astrea 1.0.1');assert.equal(run('astrea-proxy'),'proxy 1.0.1');
     result=install(installer('1.0.3'));assert.equal(result.status,0,result.stderr);
     // Reinstalling the same bytes is idempotent.
     assert.equal(install(path.join(directory,'1.0.3.sh')).status,0);
     assert.notEqual(install(installer('1.0.3','1.0.3','# changed bytes\n')).status,0);
-    assert.equal(run('axiomcli'),'axiomcli 1.0.3');
+    assert.equal(run('astrea'),'astrea 1.0.3');
     const remove=spawnSync('/bin/sh',[path.join(prefix,'current/uninstall.sh'),'--yes'],{env,encoding:'utf8'});
     assert.equal(remove.status,0,remove.stderr);assert.equal(existsSync(prefix),false);assert.equal(readFileSync(account,'utf8'),'preserved account data');
   }finally{rmSync(directory,{recursive:true,force:true});}

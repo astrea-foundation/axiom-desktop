@@ -1,0 +1,9 @@
+#!/bin/sh
+# This launcher is owned by the DEB/Arch package. Both interfaces use one binary.
+if [ -x /opt/Astrea/resources/bin/astrea ]; then
+  exec /opt/Astrea/resources/bin/astrea "$@"
+elif [ -x /opt/Astrea/resources/bin/axiomcli ]; then
+  exec /opt/Astrea/resources/bin/axiomcli "$@"
+else
+  exec /opt/Axiom/resources/bin/axiomcli "$@"
+fi

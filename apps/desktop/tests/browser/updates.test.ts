@@ -174,9 +174,9 @@ test('fresh Windows startup shows progress, retry and continue before sign-in', 
   const {page,errors} = await open('dark',{firstLaunch:true,platform:'win',arch:'x64',format:'exe',status:'checking'});
   try {
     const startup=page.getByRole('region',{name:'First launch update'});
-    await startup.getByText('Getting the latest Axiom…',{exact:true}).waitFor();
+    await startup.getByText('Getting the latest Astrea…',{exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'New thread',exact:true}).count(),0);
-    await page.evaluate(() => (window as any).__updatesTest.update({status:'downloading',download:{name:'Axiom.exe',received:50,total:100}}));
+    await page.evaluate(() => (window as any).__updatesTest.update({status:'downloading',download:{name:'Astrea.exe',received:50,total:100}}));
     await page.waitForFunction(() => document.querySelector('[role="progressbar"][aria-label="Update download"]')?.getAttribute('aria-valuenow') === '50');
     await page.evaluate(() => (window as any).__updatesTest.update({status:'error',error:'Offline',download:null}));
     await startup.getByRole('alert').getByText('Offline',{exact:true}).waitFor();
@@ -197,8 +197,8 @@ for (const theme of ['light', 'dark']) {
       await pill.waitFor();
       const popup = page.locator('[data-update-ready-popup]');
       await popup.waitFor();
-      await popup.getByText('Axiom updated to 0.2.0', { exact: true }).waitFor();
-      await popup.getByText('Restart Axiom to use the new version.', { exact: true }).waitFor();
+      await popup.getByText('Astrea updated to 0.2.0', { exact: true }).waitFor();
+      await popup.getByText('Restart Astrea to use the new version.', { exact: true }).waitFor();
       await popup.getByRole('button', { name: 'Restart now', exact: true }).waitFor();
       await popup.getByRole('button', { name: 'Later', exact: true }).waitFor();
       await popup.getByRole('button', { name: 'Close update notification', exact: true }).waitFor();
@@ -222,7 +222,7 @@ for (const theme of ['light', 'dark']) {
       assert.equal(await page.evaluate(() => (window as any).__updatesTest.installs()), 1);
       await popup.getByText('Waiting to restart', { exact: true }).waitFor();
       await popup.getByRole('button', { name: 'Cancel', exact: true }).click();
-      await popup.getByText('Axiom updated to 0.2.0', { exact: true }).waitFor();
+      await popup.getByText('Astrea updated to 0.2.0', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => (window as any).__updatesTest.cancellations()), 1);
 
       // Open Settings -> Updates to inspect the ready state and Automatic updates switch.
@@ -230,7 +230,7 @@ for (const theme of ['light', 'dark']) {
       await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
       await settings(page).waitFor();
       await settings(page).getByRole('tab', { name: 'Updates', exact: true }).click();
-      await settings(page).getByText('Axiom updated to 0.2.0', { exact: true }).waitFor();
+      await settings(page).getByText('Astrea updated to 0.2.0', { exact: true }).waitFor();
       await settings(page).getByRole('button', { name: 'Restart to update', exact: true }).waitFor();
       const autoSwitch = settings(page).getByRole('switch', { name: 'Automatic updates', exact: true });
       assert.equal(await autoSwitch.getAttribute('aria-checked'), 'true');

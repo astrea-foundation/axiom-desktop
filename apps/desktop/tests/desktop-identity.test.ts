@@ -39,7 +39,7 @@ test("Linux packaged metadata matches the runtime and development launcher", () 
   assert.match(packaging, new RegExp(`^      StartupWMClass: ${APP_NAME}$`, "m"));
 });
 
-test("installer writes Axiom's launcher and its own icon; staging remains opt-in", { skip: process.platform !== "linux" }, (t) => {
+test("installer writes Astrea's launcher and its own icon; staging remains opt-in", { skip: process.platform !== "linux" }, (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), "axiom-identity-test-"));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const installer = fileURLToPath(new URL("../scripts/install-linux-desktop-entry.mjs", import.meta.url));
@@ -50,8 +50,8 @@ test("installer writes Axiom's launcher and its own icon; staging remains opt-in
     assert.equal(result.status, 0, result.stderr);
     const filename = staging ? `${APP_ID}.staging.desktop` : LINUX_DESKTOP_FILE;
     const entry = readFileSync(join(dataDir, "applications", filename), "utf8");
-    assert.match(entry, staging ? /^Name=Axiom Staging$/m : /^Name=Axiom$/m);
-    assert.match(entry, /^StartupWMClass=Axiom$/m);
+    assert.match(entry, staging ? /^Name=Astrea Staging$/m : /^Name=Astrea$/m);
+    assert.match(entry, /^StartupWMClass=Astrea$/m);
     assert.match(entry, new RegExp(`^Icon=${APP_ID.replaceAll(".", "\\.")}$`, "m"));
     assert.match(entry, staging ? / desktop:staging\n/ : / desktop\n/);
     assert.doesNotMatch(entry, /cafecode|cafe-code|Icon=electron/i);
@@ -61,7 +61,7 @@ test("installer writes Axiom's launcher and its own icon; staging remains opt-in
     );
   }
   const production = readFileSync(join(dataDir, "applications", LINUX_DESKTOP_FILE), "utf8");
-  assert.match(production, /^Name=Axiom$/m);
+  assert.match(production, /^Name=Astrea$/m);
   assert.match(production, / desktop\n/);
   assert.doesNotMatch(production, /desktop:staging/);
 });

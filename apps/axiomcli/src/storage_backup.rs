@@ -33,7 +33,7 @@ pub struct Arguments {
 
 #[derive(Debug, clap::Subcommand)]
 enum Action {
-    /// Back up one local store. Close Axiom first; keep the printed recovery key separately.
+    /// Back up one local store. Close Astrea first; keep the printed recovery key separately.
     Backup {
         #[arg(long)]
         account: String,
@@ -137,7 +137,7 @@ pub fn command(arguments: &Arguments) -> anyhow::Result<()> {
             let archive = open_archive(input, &recovery)?;
             restore_archive(&paths, archive, local_storage::save_key_for_path)?;
             println!(
-                "Encrypted local store restored. Open Axiom and sign in to the owning account."
+                "Encrypted local store restored. Open Astrea and sign in to the owning account."
             );
         }
         Action::RecoverKey {

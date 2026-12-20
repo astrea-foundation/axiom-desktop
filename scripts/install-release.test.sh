@@ -19,6 +19,9 @@ manifest=$prefix/share/axiomcli/install-manifest
 for slash in '' '/'; do
   "$scripts/install-release" fixture.tar.gz "$prefix$slash"
   grep -Fxq "$prefix/bin/axiomcli" "$manifest"
+  grep -Fxq "$prefix/bin/astrea" "$manifest"
+  [[ $(readlink "$prefix/bin/axiomcli") == astrea ]]
+  [[ $(readlink "$prefix/bin/axiom-proxy") == astrea-proxy ]]
   if [[ -n $slash ]]; then
     sed 's@/bin/@///bin/@;s@/share/@//share/@' "$manifest" > old
     mv old "$manifest"

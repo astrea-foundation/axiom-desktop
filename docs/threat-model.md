@@ -14,7 +14,7 @@ untrusted. The native policy engine validates normalized tool effects;
 model output never grants authority.
 
 Electron renderer isolation uses sandboxing, context isolation, disabled Node
-integration and a typed preload API. Main validates IPC; AxiomCLI validates
+integration and a typed preload API. Main validates IPC; Astrea CLI validates
 again. Packaged sidecars use fixed application-resource paths. Only unpackaged
 development accepts the sidecar override. Local ACP legitimately carries
 conversation content between native runtime and UI; hosted APIs do not.
@@ -143,7 +143,7 @@ MCP servers or grant broader authority.
 
 Image export can create a new file outside the working directory with one-time
 approval for the resolved destination. File-write rules apply to the export,
-and the saved file is outside Axiom's encrypted storage. See [saving images to local files](configuration.md#saving-images-to-local-files).
+and the saved file is outside Astrea's encrypted storage. See [saving images to local files](configuration.md#saving-images-to-local-files).
 
 [workspace.rs](../apps/axiomcli/src/workspace.rs) has different process paths:
 

@@ -31,18 +31,18 @@ for the separate reply and report displays.
 
 Web starts off for a new conversation. Opting in permits search queries and URL
 fetches to leave the device outside provider E2EE. Hosted search sends
-only a bounded query to Axiom's authenticated search endpoint and Decodo. The
+only a bounded query to Astrea's authenticated search endpoint and Decodo. The
 hosted contract prohibits retaining/logging query or result text. Page fetching
 runs in the native client with public-address/redirect checks. Results are
 locally encrypted when included in later inference.
 
 The [local proxy](proxy.md) receives plaintext from authenticated loopback
 clients and returns plaintext to them. A process with its local token can use
-that interface; its upstream Axiom credential is separate.
+that interface; its upstream Astrea credential is separate.
 
 Local agent tools can read files and execute approved operations. On Linux,
 process tools require Bubblewrap. macOS/Windows process execution does not
-provide equivalent OS isolation. The Web toggle controls Axiom's Web tools,
+provide equivalent OS isolation. The Web toggle controls Astrea's Web tools,
 not networking by host-authority programs or MCP servers on any platform. A configured MCP
 executable is trusted local code at startup; its results and authority claims
 remain untrusted. Desktop keeps [MCP connections](mcp.md) account-scoped,
@@ -55,8 +55,8 @@ identify this sharing boundary and its destination. Model context is assembled a
 ## Update checks
 
 Installed Desktop and TUI processes request the public
-`https://axiom.stream/api/releases/latest` feed at startup and every six hours;
-`axiomcli update` checks on demand. These are ordinary HTTPS metadata requests,
+`https://ai.astrea.systems/api/releases/latest` feed at startup and every six hours;
+`astrea update` checks on demand. These are ordinary HTTPS metadata requests,
 not inference. They contain no account headers, cookies, API keys, conversation
 content, or installed-version query parameters. The website/CDN still observes
 normal network metadata such as the source IP. Update notices remain UI-only. Selecting Update downloads the signed installer
@@ -88,7 +88,7 @@ attempt can recover the original live session for up to two minutes. A different
 attempt or an expired approval requires signing in again.
 
 Native method credentials remain in the browser/hosted account flow. Access
-tokens remain in AxiomCLI memory; rotating refresh tokens require the OS credential
+tokens remain in Astrea CLI memory; rotating refresh tokens require the OS credential
 store, with no plaintext-file fallback. Desktop's normal sign-in does not accept
 a manually entered automation key. Its separate API-key management UI intentionally
 shows a newly created automation key once for copying; it is not the native
@@ -106,11 +106,11 @@ receives bounded credit/deposit metadata and an indicative current ZEC/USD quote
 transaction authority. Currency valuation is distinct from a currency conversion.
 Other crypto top-ups go through NOWPayments, which receives payment amounts,
 addresses, network and an opaque order ID. This payment traffic is outside
-inference E2EE. Zcash continues through Axiom's own receiver. Crypto payment
+inference E2EE. Zcash continues through Astrea's own receiver. Crypto payment
 metadata stays scoped to the signed-in account; QR codes are generated locally.
 
 Gift codes are bearer secrets entered in Desktop's Balance form or the TUI's
-masked `/redeem` screen. The native client sends the code to Axiom's authenticated
+masked `/redeem` screen. The native client sends the code to Astrea's authenticated
 HTTPS account API, outside provider-E2EE inference. The backend stores only a code
 digest and financial records. Clients do not place codes in conversations, saved
 drafts, activity events or diagnostics. The operator's private issuance file is
@@ -130,7 +130,7 @@ regeneration and exact history replay. Legacy IndexedDB/localStorage copies are
 deleted only after native storage acknowledges their import.
 No local PDF/text extraction or OCR is performed. Original bytes and filenames
 reach the selected provider only inside its attested, authenticated E2EE request;
-Tinfoil's attested services handle document processing. Hosted Axiom services
+Tinfoil's attested services handle document processing. Hosted Astrea services
 cannot parse files or see extracted content. The local encryption key is separate
 from provider-E2EE inference keys and never goes to the provider or backend.
 Upload availability follows the current model capabilities; see [Desktop](desktop.md#images-and-files).

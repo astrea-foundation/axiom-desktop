@@ -3,7 +3,7 @@
 Tagged releases use Semantic Versioning. Before 1.0, a minor release may change
 CLI, library or configuration contracts; patch releases preserve compatibility
 except for explicitly documented security fixes. Public package tags must be
-stable `vMAJOR.MINOR.PATCH`, match AxiomCLI's manifest and point to a promoted
+stable `vMAJOR.MINOR.PATCH`, match Astrea CLI's manifest and point to a promoted
 `main` revision. [Releasing](releasing.md) owns the packaging procedure.
 
 ## Local database
@@ -54,9 +54,9 @@ contracts are listed in [the threat model](threat-model.md#provider-contracts).
 
 ## Packages and acceptance
 
-Desktop and AxiomCLI use the same product version, declared in their package
+Desktop and Astrea CLI use the same product version, declared in their package
 manifests. Desktop
-ships a matching-version AxiomCLI binary for its OS and architecture and enforces
+ships a matching-version Astrea CLI binary for its OS and architecture and enforces
 that exact match during ACP initialization, before account/chat bootstrap. ACP's
 extension version remains independent of the product version.
 

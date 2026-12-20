@@ -48,7 +48,7 @@ export function useDesktopState(setUiError: (error: string | null) => void) {
   useEffect(() => {
     const api = window.axiomDesktop?.agent;
     if (!api) {
-      setUiError("Axiom Desktop bridge is unavailable");
+      setUiError("Astrea Desktop bridge is unavailable");
       return;
     }
     let disposed = false;

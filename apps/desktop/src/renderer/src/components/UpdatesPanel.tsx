@@ -15,20 +15,20 @@ export function UpdatesPanel({ updates }: { updates?: DesktopUpdates }) {
   const file = release?.downloads.find(file => matchesUpdateTarget(file, state));
   const heading = status === 'installing' ? 'Installing update…'
     : status === 'waiting' ? 'Ready to restart'
-    : ready ? `Axiom updated to ${release!.version}`
-    : status === 'downloading' ? `Downloading Axiom ${release?.version}`
+    : ready ? `Astrea updated to ${release!.version}`
+    : status === 'downloading' ? `Downloading Astrea ${release?.version}`
     : status === 'checking' ? 'Checking for updates…'
     : status === 'error' ? 'Update could not complete'
-    : available ? `Axiom ${release.version} is available`
+    : available ? `Astrea ${release.version} is available`
     : status === 'current' ? 'You’re up to date'
     : status === 'disabled' ? state.packaged ? 'Updates unavailable for this build' : 'Development build'
-    : 'Keep Axiom up to date';
-  const description = status === 'waiting' ? 'Finish active chats and stop the local proxy. Axiom will then restart. Other AxiomCLI sessions must also be closed.'
-    : status === 'installing' ? 'Axiom will reopen when installation finishes. Your chats and settings are kept.'
-    : ready ? 'Restart Axiom to use the new version. Your chats and settings are kept.'
+    : 'Keep Astrea up to date';
+  const description = status === 'waiting' ? 'Finish active chats and stop the local proxy. Astrea will then restart. Other Astrea CLI sessions must also be closed.'
+    : status === 'installing' ? 'Astrea will reopen when installation finishes. Your chats and settings are kept.'
+    : ready ? 'Restart Astrea to use the new version. Your chats and settings are kept.'
     : status === 'disabled' ? 'Automatic updates are available in installed releases.'
     : available && !file ? 'A matching installer has not been published yet.'
-    : 'Update downloads and verifies the new release, installs it, and restarts Axiom.';
+    : 'Update downloads and verifies the new release, installs it, and restarts Astrea.';
   const progress = state.download ? Math.floor(state.download.received / state.download.total * 100) : 0;
   const Icon = ready ? RotateCw : status === 'current' ? Check : busy ? LoaderCircle : ArrowDownToLine;
   return <div className="max-w-[560px]">

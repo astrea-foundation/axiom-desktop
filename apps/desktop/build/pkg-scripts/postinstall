@@ -2,12 +2,23 @@
 set -eu
 volume="${3:-/}"
 volume="${volume%/}"
-app="$volume/Applications/Axiom.app"
-target=/Applications/Axiom.app/Contents/Resources/bin/axiomcli
+app="$volume/Applications/Astrea.app"
+target=/Applications/Astrea.app/Contents/Resources/bin/astrea
+test -d "$app" && test ! -L "$app" || exit 1
 test -x "$volume$target"
+# Installer has authorization to retire the old bundle for standard users.
+# Never follow a link to a different app or trust a display name alone.
+legacy="$volume/Applications/Axiom.app"
+plist="$legacy/Contents/Info.plist"
+if [ -d "$legacy" ] && [ ! -L "$legacy" ] && [ ! -L "$legacy/Contents" ] &&
+   [ -f "$plist" ] && [ ! -L "$plist" ] &&
+   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null || true)" = stream.axiom.desktop ]; then
+  /bin/rm -rf -- "$legacy"
+fi
 mkdir -p "$volume/usr/local/bin"
+ln -sfn "$target" "$volume/usr/local/bin/astrea"
 ln -sfn "$target" "$volume/usr/local/bin/axiomcli"
-# Allow local administrators to swap Axiom.app in user space on subsequent
+# Allow local administrators to swap Astrea.app in user space on subsequent
 # updates without invoking AppleScript administrator elevation. Keep files and
 # Mach-O binaries non-group-writable and never follow symlinks.
 if [ -d "$app" ] && [ ! -L "$app" ]; then
@@ -19,4 +30,4 @@ if [ -d "$app" ] && [ ! -L "$app" ]; then
   fi
   find "$app" -type d -exec chmod g+rwx {} +
 fi
-echo "Axiom and axiomcli are installed. Open a terminal and run axiomcli."
+echo "Astrea and astrea (with axiomcli compatibility alias) are installed. Open a terminal and run astrea."
