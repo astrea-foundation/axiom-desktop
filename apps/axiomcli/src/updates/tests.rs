@@ -93,7 +93,7 @@ fn windows_update_jobs_accept_private_cache_and_reject_sibling_directories() {
     let pending = tempfile::tempdir_in(&root).unwrap();
     let (template, _) = signed_fixture();
     let current = version_parts(env!("CARGO_PKG_VERSION")).unwrap();
-    let next_version = format!("{}.{}.{}", current.0, current.1, current.2 + 1);
+    let next_version = format!("{}.{}.{}", current[0], current[1], current[2] + 1);
     let (release, key) = make_release(&template, template.sequence + 1, &next_version);
     let artifact = select(&release, &installation).unwrap().name.clone();
     let job = Job {
