@@ -3480,11 +3480,13 @@ impl TurnRunner for AgentEngine {
         cancellation: CancellationToken,
     ) -> Result<()> {
         let _elicitation_guard = context.questions.as_ref().map(|handler| {
-            self.mcp_pool
-                .bind_turn_elicitation(crate::mcp::handler::TurnElicitationBinding {
+            self.mcp_pool.bind_turn_elicitation(
+                &context.session_id,
+                &crate::mcp::handler::TurnElicitationBinding {
                     handler: Arc::clone(handler),
                     cancellation: cancellation.clone(),
-                })
+                },
+            )
         });
         let mut mcp_turn_warnings: Vec<String> = Vec::new();
         let extra = if let Some(mcp) = &context.mcp {

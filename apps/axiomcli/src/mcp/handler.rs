@@ -59,6 +59,11 @@ impl McpElicitationRouter {
             .clone()
     }
 
+    /// Whether a connection or running turn still holds this router.
+    pub(super) fn in_use(&self) -> bool {
+        Arc::strong_count(&self.binding) > 1
+    }
+
     pub(crate) fn clear(&self) {
         *self
             .binding

@@ -126,7 +126,12 @@ pub(crate) fn config_fingerprint(config: &McpServerConfig) -> String {
 pub struct McpConnectionPool {
     entries: Mutex<HashMap<PoolKey, PooledEntry>>,
     connecting: Mutex<HashMap<PoolKey, Arc<Mutex<()>>>>,
-    elicitation_router: McpElicitationRouter,
+    /// Turns in different sessions run at the same time, so each session's
+    /// servers must ask their questions in that session only.
+    elicitation_routers: std::sync::Mutex<HashMap<SessionId, McpElicitationRouter>>,
+    /// Owns servers connected before any session exists (CLI startup). Every
+    /// session uses them, one turn at a time.
+    startup_session: std::sync::OnceLock<SessionId>,
 }
 
 impl Default for McpConnectionPool {
@@ -141,15 +146,33 @@ impl McpConnectionPool {
         Self {
             entries: Mutex::new(HashMap::new()),
             connecting: Mutex::new(HashMap::new()),
-            elicitation_router: McpElicitationRouter::default(),
+            elicitation_routers: std::sync::Mutex::new(HashMap::new()),
+            startup_session: std::sync::OnceLock::new(),
         }
+    }
+
+    pub(super) fn startup_session(&self) -> SessionId {
+        self.startup_session.get_or_init(SessionId::new).clone()
+    }
+
+    fn elicitation_router(&self, session_id: &SessionId) -> McpElicitationRouter {
+        let mut routers = self
+            .elicitation_routers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        routers.retain(|id, router| id == session_id || router.in_use());
+        routers.entry(session_id.clone()).or_default().clone()
     }
 
     pub(crate) fn bind_turn_elicitation(
         &self,
-        binding: TurnElicitationBinding,
-    ) -> McpElicitationGuard {
-        self.elicitation_router.bind(binding)
+        session_id: &SessionId,
+        binding: &TurnElicitationBinding,
+    ) -> Vec<McpElicitationGuard> {
+        std::iter::once(session_id)
+            .chain(self.startup_session.get())
+            .map(|id| self.elicitation_router(id).bind(binding.clone()))
+            .collect()
     }
 
     /// Return an existing healthy warm connection for `(session_id, config)`,
@@ -236,9 +259,13 @@ impl McpConnectionPool {
             old.shutdown().await;
         }
 
-        let (conn, _descriptors) =
-            connect_and_discover(config, self.elicitation_router.clone(), true, cancellation)
-                .await?;
+        let (conn, _descriptors) = connect_and_discover(
+            config,
+            self.elicitation_router(session_id),
+            true,
+            cancellation,
+        )
+        .await?;
 
         if let Some(pinned) = expected_schemas
             && let Err(error) = conn.verify_pinned_schemas(pinned).await
@@ -377,12 +404,20 @@ impl McpConnectionPool {
     }
 
     pub async fn evict_idle(&self) {
+        self.evict_idle_after(IDLE_EVICTION_TTL).await;
+    }
+
+    async fn evict_idle_after(&self, ttl: Duration) {
         let now = Instant::now();
         let expired: Vec<Arc<McpConnection>> = {
             let mut entries = self.entries.lock().await;
             let keys: Vec<PoolKey> = entries
                 .iter()
-                .filter(|(_, e)| now.duration_since(e.last_used) >= IDLE_EVICTION_TTL)
+                .filter(|(_, e)| {
+                    // Anyone else holding the connection is mid-call or keeps
+                    // tools that call it directly.
+                    Arc::strong_count(&e.connection) == 1 && now.duration_since(e.last_used) >= ttl
+                })
                 .map(|(k, _)| k.clone())
                 .collect();
             keys.into_iter()
@@ -428,7 +463,10 @@ impl McpConnectionPool {
         let entries = self.entries.lock().await;
         entries
             .iter()
-            .filter(|(k, e)| &k.session_id == session_id && e.connection.is_tools_stale())
+            .filter(|(k, e)| {
+                (&k.session_id == session_id || Some(&k.session_id) == self.startup_session.get())
+                    && e.connection.is_tools_stale()
+            })
             .map(|(k, _)| k.server_name.clone())
             .collect()
     }
@@ -607,8 +645,141 @@ pub(crate) fn descriptors_match_pinned(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::PermissionProfile;
+    use crate::{
+        agent::QuestionHandler,
+        app::{PermissionProfile, QuestionRequest},
+    };
     use serde_json::json;
+
+    struct Named(&'static str);
+
+    #[async_trait]
+    impl QuestionHandler for Named {
+        async fn request(
+            &self,
+            _request: QuestionRequest,
+            _cancellation: CancellationToken,
+        ) -> Result<BTreeMap<String, Vec<String>>> {
+            Ok(BTreeMap::from([(self.0.to_owned(), vec![])]))
+        }
+    }
+
+    fn turn(name: &'static str) -> TurnElicitationBinding {
+        TurnElicitationBinding {
+            handler: Arc::new(Named(name)),
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    async fn answered_by(router: &McpElicitationRouter) -> Option<String> {
+        let binding = router.current()?;
+        let request = QuestionRequest {
+            request_id: "request".into(),
+            questions: vec![],
+        };
+        let answers = binding.handler.request(request, binding.cancellation).await;
+        answers.unwrap().into_keys().next()
+    }
+
+    #[tokio::test]
+    async fn concurrent_sessions_answer_only_their_own_servers() {
+        let pool = McpConnectionPool::new();
+        let (a, b) = (SessionId::new(), SessionId::new());
+        // Servers keep the router they connected with, even before a turn binds it.
+        let (server_a, server_b) = (pool.elicitation_router(&a), pool.elicitation_router(&b));
+        let turn_a = pool.bind_turn_elicitation(&a, &turn("a"));
+        let turn_b = pool.bind_turn_elicitation(&b, &turn("b"));
+        assert_eq!(answered_by(&server_a).await.as_deref(), Some("a"));
+        assert_eq!(answered_by(&server_b).await.as_deref(), Some("b"));
+        drop(turn_b);
+        assert_eq!(answered_by(&server_a).await.as_deref(), Some("a"));
+        assert_eq!(answered_by(&server_b).await, None);
+        drop((turn_a, server_a, server_b));
+        pool.elicitation_router(&SessionId::new());
+        assert_eq!(pool.elicitation_routers.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn servers_connected_at_startup_ask_the_running_turn() {
+        let pool = McpConnectionPool::new();
+        let server = pool.elicitation_router(&pool.startup_session());
+        for name in ["first", "second"] {
+            let running = pool.bind_turn_elicitation(&SessionId::new(), &turn(name));
+            assert_eq!(answered_by(&server).await.as_deref(), Some(name));
+            drop(running);
+            assert_eq!(answered_by(&server).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_eviction_spares_connections_in_use() {
+        struct Server;
+        impl rmcp::ServerHandler for Server {}
+
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(async move {
+            let running = rmcp::ServiceExt::serve(Server, server_io).await.unwrap();
+            let _ = running.waiting().await;
+        });
+        let router = McpElicitationRouter::default();
+        let handler = super::super::handler::AxiomMcpClientHandler::new(
+            "Fixture".into(),
+            None,
+            router.clone(),
+            false,
+        );
+        let stale_flags = handler.stale_flags();
+        let service = rmcp::ServiceExt::serve(handler, client_io).await.unwrap();
+        let config: McpServerConfig =
+            toml::from_str("name = 'fixture'\ncommand = 'fixture'").unwrap();
+        let connection = Arc::new(McpConnection::new(
+            config,
+            super::super::ConnectedMcp {
+                service,
+                process_group: None,
+                stale_flags,
+                transport_used: "test",
+                stderr: None,
+                stderr_task: None,
+            },
+            crate::process_env::ProcessGroupRegistry::default(),
+            BTreeMap::new(),
+            vec![],
+            router,
+            false,
+        ));
+        let pool = McpConnectionPool::new();
+        pool.entries.lock().await.insert(
+            PoolKey {
+                session_id: SessionId::new(),
+                server_name: "fixture".into(),
+                fingerprint: String::new(),
+            },
+            PooledEntry {
+                connection: Arc::clone(&connection),
+                last_used: Instant::now(),
+            },
+        );
+        pool.evict_idle_after(Duration::ZERO).await;
+        assert!(!connection.is_closed().await, "a call may still be running");
+        drop(connection);
+        pool.evict_idle_after(Duration::ZERO).await;
+        assert!(pool.entries.lock().await.is_empty());
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("eviction closes the connection")
+            .unwrap();
+    }
+
+    const SPAWN_MARKER: &str = "AXIOM_TEST_SPAWN_MARKER";
+
+    /// Stands in for a server on every platform: leaves a marker, then exits.
+    #[test]
+    fn spawn_marker_helper() {
+        if let Some(marker) = std::env::var_os(SPAWN_MARKER) {
+            std::fs::write(marker, []).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn lazy_mcp_tool_does_not_spawn_until_called_and_detects_schema_drift() {
@@ -619,10 +790,13 @@ mod tests {
         let cfg = McpServerConfig {
             display_name: Some("Lazy Server".into()),
             name: "lazy".into(),
-            command: "/bin/sh".into(),
-            args: vec!["-c".into(), format!("touch '{}'; exit 1", marker.display())],
+            command: std::env::current_exe().unwrap().display().to_string(),
+            args: vec![
+                "--exact".into(),
+                "mcp::pool::tests::spawn_marker_helper".into(),
+            ],
             cwd: None,
-            env: BTreeMap::new(),
+            env: BTreeMap::from([(SPAWN_MARKER.into(), marker.display().to_string())]),
             env_vars: vec![],
             http_headers: BTreeMap::new(),
             env_http_headers: BTreeMap::new(),
@@ -683,7 +857,7 @@ mod tests {
         .to_string();
         assert!(drift_err.contains("discovery changed"), "{drift_err}");
 
-        // Executing actually triggers lazy spawn (which touches marker then exits non-zero).
+        // Executing actually triggers lazy spawn (which leaves the marker and exits).
         let ctx = ToolContext {
             session_id: SessionId::new(),
             cwd: temp.path().to_path_buf(),

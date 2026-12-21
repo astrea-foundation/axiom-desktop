@@ -1364,7 +1364,7 @@ pub async fn connect_cli_servers(
     if configs.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let session_id = crate::app::SessionId::new();
+    let session_id = pool.startup_session();
     let batch = pool
         .connect_parallel(&session_id, configs, None, max_output_bytes, cancellation)
         .await?;
