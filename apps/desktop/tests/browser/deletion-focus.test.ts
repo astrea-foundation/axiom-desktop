@@ -2613,6 +2613,29 @@ async function openAccountScreen(page: Page, name: "Settings" | "Billing") {
   await page.getByRole("region", { name, exact: true }).waitFor();
 }
 
+test("image routing is persisted through the preference bridge and clearly requires restart", async () => {
+  const { page, errors } = await openApp();
+  try {
+    await page.evaluate(() => {
+      let strict = false;
+      const agent = (window as any).axiomDesktop.agent;
+      agent.imageRouting = async () => strict;
+      agent.setImageRouting = async (value: boolean) => { strict = value; };
+    });
+    await openAccountScreen(page, "Settings");
+    const chats = page.getByRole("tab", { name: "Chats", exact: true });
+    await chats.click();
+    const setting = page.getByRole("checkbox", { name: "Skip Chutes for image generation" });
+    await setting.check();
+    await page.getByText(/Restart AstreaAI after changing this setting/).waitFor();
+    await page.getByRole("tab", {name:"Appearance", exact:true}).click();
+    await chats.click();
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[role=tabpanel] input[type=checkbox]')?.checked);
+    assert.equal(await setting.isChecked(), true);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("Desktop follows the system language on launch and remembers an explicit choice", async () => {
   const { page, errors } = await openApp("darwin");
   try {

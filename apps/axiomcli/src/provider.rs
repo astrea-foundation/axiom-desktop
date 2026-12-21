@@ -315,6 +315,16 @@ impl std::fmt::Debug for ProviderCredential {
 }
 
 impl SecureAxiomProvider {
+    #[must_use]
+    pub fn with_image_routing(mut self, strict: bool) -> Self {
+        if strict
+            || std::env::var_os("AXIOM_STRICT_IMAGE_ROUTING").is_some_and(|value| value == "1")
+        {
+            self.config.disable_image_overflow();
+        }
+        self
+    }
+
     pub fn new(relay_base_url: &str, api_key: String, timeout: Duration) -> Result<Self> {
         let mut config = SecureClientConfig::new(relay_base_url)
             .map_err(|error| AxiomError::Config(error.safe_detail().to_owned()))?;

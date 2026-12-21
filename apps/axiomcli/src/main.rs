@@ -1029,11 +1029,10 @@ fn build_provider(
     config: &Config,
     auth: &AuthManager,
 ) -> anyhow::Result<Arc<dyn InferenceProvider>> {
-    Ok(Arc::new(SecureAxiomProvider::with_auth(
-        &config.base_url,
-        auth.clone(),
-        config.request_timeout(),
-    )?))
+    Ok(Arc::new(
+        SecureAxiomProvider::with_auth(&config.base_url, auth.clone(), config.request_timeout())?
+            .with_image_routing(config.strict_image_routing),
+    ))
 }
 
 fn resolve_cwd(cwd: Option<PathBuf>) -> anyhow::Result<PathBuf> {

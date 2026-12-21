@@ -54,6 +54,8 @@ pub struct Config {
     pub max_tool_output_bytes: usize,
     pub max_turn_secs: Option<u64>,
     pub request_timeout_secs: u64,
+    #[serde(default)]
+    pub strict_image_routing: bool,
     pub animation: bool,
     pub policy_rules: Vec<PolicyRule>,
     /// Restrictions loaded from the current repository. Kept separate so a
@@ -198,6 +200,7 @@ struct ConfigLayer {
     max_tool_output_bytes: Option<usize>,
     max_turn_secs: Option<u64>,
     request_timeout_secs: Option<u64>,
+    strict_image_routing: Option<bool>,
     animation: Option<bool>,
     policy_rules: Option<Vec<PolicyRule>>,
     mcp_servers: Option<Vec<McpServerConfig>>,
@@ -232,6 +235,9 @@ impl ConfigLayer {
         if let Some(value) = self.max_turn_secs {
             config.max_turn_secs = Some(value);
         }
+        if let Some(strict) = self.strict_image_routing {
+            config.strict_image_routing = strict;
+        }
         if let Some(value) = self.request_timeout_secs {
             config.request_timeout_secs = value;
         }
@@ -256,6 +262,11 @@ impl ConfigLayer {
     }
 
     fn apply_project(self, config: &mut Config) -> Result<()> {
+        if self.strict_image_routing.is_some() {
+            return Err(AxiomError::Config(
+                "strict_image_routing belongs in trusted user configuration".into(),
+            ));
+        }
         if self.base_url.is_some()
             || self.web_search_provider.is_some()
             || self.mcp_servers.is_some()
@@ -348,6 +359,7 @@ impl Default for Config {
             max_tool_output_bytes: 128 * 1024,
             max_turn_secs: None,
             request_timeout_secs: 120,
+            strict_image_routing: false,
             animation: true,
             policy_rules: Vec::new(),
             project_policy_rules: Vec::new(),
@@ -921,6 +933,7 @@ fn warn_about_unknown_config_fields(path: &Path, content: &str) -> Result<()> {
         "max_tool_output_bytes",
         "max_turn_secs",
         "request_timeout_secs",
+        "strict_image_routing",
         "animation",
         "policy_rules",
         "mcp_servers",
@@ -987,6 +1000,17 @@ mod tests {
 
         assert!(directory.ends_with(Path::new("axiom/cli")));
         assert_eq!(path, directory.join("config.toml"));
+    }
+
+    #[test]
+    fn image_routing_opt_out_comes_only_from_trusted_settings() {
+        let mut config = Config::default();
+        let layer: ConfigLayer = toml::from_str("strict_image_routing=true").unwrap();
+        layer.apply_desktop_shared(&mut config);
+        assert!(config.strict_image_routing);
+        let project: ConfigLayer = toml::from_str("strict_image_routing=false").unwrap();
+        assert!(project.apply_project(&mut config).is_err());
+        assert!(config.strict_image_routing);
     }
 
     #[test]

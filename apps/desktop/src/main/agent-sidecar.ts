@@ -31,6 +31,7 @@ import {
   type UsageSummaryRequest,
 } from "@axiom/axiom-acp-client";
 import { RestartPolicy } from "./restart-policy";
+import { strictImageRouting } from "./image-routing";
 import { actionableAcpError } from "./agent-errors";
 import { resolveServiceOrigins, sidecarOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
 import { localProfile } from "./local-profile";
@@ -156,6 +157,7 @@ export class AgentSidecar {
         args: ["acp", "--frontend", "desktop-chat"],
         cwd: app.getPath("home"),
         env: {
+          ...(strictImageRouting(app.getPath("userData")) ? { AXIOM_STRICT_IMAGE_ROUTING: "1" } : {}),
           ...sidecarOrigins(this.origins, !app.isPackaged && process.env.AXIOM_BASE_URL !== undefined),
           ...localProfile({ packaged: app.isPackaged, environment: process.env, home: app.getPath("home") }).sidecarEnv,
           ...(!app.isPackaged && process.platform === "darwin" ? { AXIOMCLI_USE_INSTALLED_IMAGE_RUNTIME: "1" } : {}),

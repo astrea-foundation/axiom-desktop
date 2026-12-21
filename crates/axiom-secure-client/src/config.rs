@@ -62,6 +62,11 @@ pub struct SecureClientConfig {
 }
 
 impl SecureClientConfig {
+    /// Disable only the optional managed image route. Direct policy checks still apply.
+    pub fn disable_image_overflow(&mut self) {
+        self.image_overflow = None;
+    }
+
     pub fn new(relay_base_url: &str) -> Result<Self> {
         let relay_base_url = Url::parse(relay_base_url)
             .map_err(|_| SecureClientError::configuration("invalid relay URL"))?;
