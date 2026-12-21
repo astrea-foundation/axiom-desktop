@@ -1,3 +1,4 @@
+import { agentFailureReason } from "../../shared/agent-failure";
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { clearImageBlobCache } from "@axiom/chat-ui/imageBlobCache";
@@ -358,7 +359,7 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (!alive) return;
-        if (error instanceof Error && /Restart (?:AstreaAI|Astrea|Axiom) with the updated native app/.test(error.message)) {
+        if (agentFailureReason(error) === "unsupported") {
           setCreditSummaryState({ key: creditCheckKey, summary: null });
         }
       });

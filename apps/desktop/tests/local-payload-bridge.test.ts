@@ -1,3 +1,4 @@
+import { agentFailureReason } from "../src/shared/agent-failure";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -22,6 +23,7 @@ function fixture() {
   runInNewContext(outputText, {
     exports, window: { addEventListener: () => {} },
     require: (name: string) => {
+      if (name === "../shared/agent-failure") return { agentFailureReason };
       if (name === "./agent-state-images") return { AgentStateImages };
       assert.equal(name, "electron");
       return { ipcRenderer: {

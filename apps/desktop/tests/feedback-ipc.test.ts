@@ -1,3 +1,4 @@
+import { agentFailureReason } from "../src/shared/agent-failure";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -16,6 +17,7 @@ function preload(invoke: (channel: string, ...args: unknown[]) => Promise<unknow
     exports,
     window: { addEventListener: () => {} },
     require: (name: string) => {
+      if (name === "../shared/agent-failure") return { agentFailureReason };
       if (name === "./agent-state-images") return { AgentStateImages };
       assert.equal(name, "electron");
       return { ipcRenderer: { invoke, on: () => {}, removeListener: () => {} } };

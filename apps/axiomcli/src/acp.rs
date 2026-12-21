@@ -2723,8 +2723,61 @@ fn send_text(
     ))
 }
 
+fn unknown_session_error() -> agent_client_protocol::Error {
+    extension_rpc_error(
+        -32014,
+        ExtensionErrorCode::NotFound,
+        "unknown ACP session",
+        false,
+    )
+}
+
 fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
+    use crate::AxiomError;
     match error {
+        AxiomError::BillingAuthentication => extension_rpc_error(
+            -32001,
+            ExtensionErrorCode::AuthenticationRequired,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::CardProcessorUnavailable => extension_rpc_error(
+            -32011,
+            ExtensionErrorCode::ProviderUnavailable,
+            error.to_string(),
+            true,
+        ),
+        AxiomError::BalancePlanConflict => extension_rpc_error(
+            -32012,
+            ExtensionErrorCode::Conflict,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::ApiKeyReauthentication => extension_rpc_error(
+            -32013,
+            ExtensionErrorCode::AuthenticationRequired,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::SessionNotFound(_) => unknown_session_error(),
+        AxiomError::InvoiceCapacity => extension_rpc_error(
+            -32015,
+            ExtensionErrorCode::Conflict,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::CryptoAmountUnavailable => extension_rpc_error(
+            -32016,
+            ExtensionErrorCode::InvalidRequest,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::InvoiceUnavailable => extension_rpc_error(
+            -32017,
+            ExtensionErrorCode::Conflict,
+            error.to_string(),
+            false,
+        ),
         crate::AxiomError::SecureProvider {
             code: "PROVIDER_TDX_OUT_OF_DATE",
             message,
@@ -2755,6 +2808,23 @@ fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn billing_recovery_actions_use_distinct_rpc_codes() {
+        use crate::AxiomError;
+        for (error, expected) in [
+            (AxiomError::BillingAuthentication, -32001),
+            (AxiomError::CardProcessorUnavailable, -32011),
+            (AxiomError::BalancePlanConflict, -32012),
+            (AxiomError::ApiKeyReauthentication, -32013),
+            (AxiomError::SessionNotFound("old".into()), -32014),
+            (AxiomError::InvoiceCapacity, -32015),
+            (AxiomError::CryptoAmountUnavailable, -32016),
+            (AxiomError::InvoiceUnavailable, -32017),
+        ] {
+            assert_eq!(agent_error(error).code, expected.into());
+        }
+    }
 
     #[test]
     fn account_preparation_is_progress_and_withholds_the_previous_identity() {

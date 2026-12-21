@@ -1,3 +1,4 @@
+import { agentFailure } from "./agent-errors";
 import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload";
 import { createSignalShutdown, ignoreBrokenStdio, installSignalShutdown, sendToWindow } from "./process-shutdown";
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
@@ -247,6 +248,9 @@ function agentHandle(channel: string, handler: AgentHandler): void {
     }
     if (updates?.snapshot().status === 'installing' && (channel.startsWith('agent:prompt') || channel === 'proxy:start')) {
       throw new Error('AstreaAI is installing an update. Wait for it to restart.');
+    }
+    if (["agent:api-key-create", "agent:credit-billing", "agent:create-crypto-payment", "agent:crypto-invoice-action"].includes(channel)) {
+      return Promise.resolve().then(() => handler(event, ...args)).catch(agentFailure);
     }
     return handler(event, ...args);
   });

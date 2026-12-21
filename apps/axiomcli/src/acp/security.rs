@@ -76,7 +76,7 @@ pub(super) async fn verify_security(
             .iter()
             .find(|(_, session)| session.internal_id == requested_internal_id)
         else {
-            return responder.respond_with_internal_error("unknown ACP session");
+            return responder.respond_with_error(unknown_session_error());
         };
         let external_id = external_id.clone();
         let internal_id = session.internal_id.clone();
@@ -275,7 +275,7 @@ pub(super) async fn compact(
             .iter()
             .find(|(_, session)| session.internal_id == requested_internal_id)
         else {
-            return responder.respond_with_internal_error("unknown ACP session");
+            return responder.respond_with_error(unknown_session_error());
         };
         let external_id = external_id.clone();
         let internal_id = session.internal_id.clone();

@@ -22,7 +22,7 @@ export class SidecarExitedError extends Error {
 }
 
 export class ProtocolError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly reason?: "unsupported") {
     super(message);
     this.name = "ProtocolError";
   }

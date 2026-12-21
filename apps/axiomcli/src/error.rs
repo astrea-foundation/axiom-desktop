@@ -41,6 +41,16 @@ pub enum AxiomError {
     Storage(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("Sign in again before creating an API key.")]
+    ApiKeyReauthentication,
+    #[error("Sign in to access billing.")]
+    BillingAuthentication,
+    #[error("You have 5 active invoices. Cancel an invoice to create another.")]
+    InvoiceCapacity,
+    #[error("Increase the amount or choose another crypto.")]
+    CryptoAmountUnavailable,
+    #[error("Invoice unavailable. Refresh its status before trying again.")]
+    InvoiceUnavailable,
     #[error("The credit card processor is temporarily unavailable.")]
     CardProcessorUnavailable,
     #[error(

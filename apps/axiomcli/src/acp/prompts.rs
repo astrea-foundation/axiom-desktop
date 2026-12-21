@@ -227,7 +227,7 @@ async fn prompt_with_invocation(
     let (internal_id, cwd, session_profile, session_model, session_thinking, should_generate_title) = {
         let mut registry = ctx_sessions.lock().await;
         let Some(session) = registry.get(&session_id) else {
-            return responder.respond_with_internal_error("unknown ACP session");
+            return responder.respond_with_error(unknown_session_error());
         };
         if invocation == PromptInvocation::Continuation && !session.has_prompt {
             return responder.respond_with_internal_error(
@@ -372,11 +372,7 @@ async fn prompt_with_invocation(
                     if !work_matches(&registry, &internal_id, &work) {
                         return Err(agent_client_protocol::Error::request_cancelled());
                     }
-                    let session = registry.get_mut(&session_id).ok_or_else(|| {
-                        agent_client_protocol::util::internal_error(
-                            "unknown ACP session",
-                        )
-                    })?;
+                    let session = registry.get_mut(&session_id).ok_or_else(unknown_session_error)?;
                     let supported = details
                         .iter()
                         .find(|model| model.id == session.model)
@@ -469,11 +465,7 @@ async fn prompt_with_invocation(
                     if !work_matches(&registry, &internal_id, &work) {
                         return Err(agent_client_protocol::Error::request_cancelled());
                     }
-                    let session = registry.get_mut(&session_id).ok_or_else(|| {
-                        agent_client_protocol::util::internal_error(
-                            "unknown ACP session",
-                        )
-                    })?;
+                    let session = registry.get_mut(&session_id).ok_or_else(unknown_session_error)?;
                     session.thinking = level;
                     session.supported_thinking = Some(supported.clone());
                     Some((session.model.clone(), session.models.clone()))
@@ -765,11 +757,7 @@ async fn prompt_with_invocation(
                     if !work_matches(&registry, &internal_id, &work) {
                         return Err(agent_client_protocol::Error::request_cancelled());
                     }
-                    let session = registry.get_mut(&session_id).ok_or_else(|| {
-                        agent_client_protocol::util::internal_error(
-                            "unknown ACP session",
-                        )
-                    })?;
+                    let session = registry.get_mut(&session_id).ok_or_else(unknown_session_error)?;
                     if session.model != session_model {
                         return Err(agent_client_protocol::Error::request_cancelled());
                     }
@@ -1622,7 +1610,7 @@ pub(super) async fn steer_turn(
     let registry = ctx_sessions.lock().await;
     let external = protocol::SessionId::new(request.thread_id.clone());
     let Some(session) = registry.get(&external) else {
-        return responder.respond_with_internal_error("unknown ACP session");
+        return responder.respond_with_error(unknown_session_error());
     };
     let Some(work) = registry.active_work.get(&session.internal_id) else {
         return responder.respond_with_internal_error("turn is no longer active");

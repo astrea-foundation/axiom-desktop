@@ -1104,7 +1104,7 @@ test("desktop deletion retries only the native work-draining condition", async (
     await client.deleteConfirm(preview.confirmationToken, [created.sessionId]);
     previews = 0;
     await assert.rejects(client.deletePreview([created.sessionId], { cancelActiveWork: true }), (error: unknown) =>
-      error instanceof AcpError && String(error.data).includes("session not found"),
+      error instanceof AcpError && error.code === -32014,
     );
     // Two simulated busy responses, then the real missing-thread error: it is
     // surfaced immediately instead of being retried until the deadline.

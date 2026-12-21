@@ -1,3 +1,4 @@
+import { agentFailureReason } from "../src/shared/agent-failure";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -52,6 +53,7 @@ function pipeline() {
     runInNewContext(outputText, {
       exports, window: { addEventListener: () => {} },
       require: (name: string) => {
+        if (name === "../shared/agent-failure") return { agentFailureReason };
         if (name === "./agent-state-images") return { AgentStateImages: class extends AgentStateImages { constructor() { super(resources()); } } };
         assert.equal(name, "electron");
         return { ipcRenderer: {

@@ -1497,6 +1497,7 @@ export interface SubscriptionPlan {
   version: string;
 }
 export interface BalancePlanOptions {
+  suspended_renewal?: SuspendedRenewal | null;
   catalog: SubscriptionPlans;
   balance_subscription_id?: string | null;
   renewal_consent_version: string;
@@ -1504,6 +1505,15 @@ export interface BalancePlanOptions {
   renewal_failure?: string | null;
   coverage_end_on?: string | null;
   completion_reserved_units: string;
+}
+export interface SuspendedRenewal {
+  subscription_id: string;
+  plan_key: string;
+  amount_cents: number;
+  weekly_units: string;
+  paid_through_at: string;
+  can_resume: boolean;
+  coverage_end_on: string;
 }
 export interface BalancePlanPurchase {
   id: string;

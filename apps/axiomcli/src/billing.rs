@@ -388,25 +388,23 @@ impl BillingClient {
             return Ok(None);
         }
         if response.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            return Err(AxiomError::Provider(
-                "Increase the amount or choose another crypto.".into(),
-            ));
+            return Err(AxiomError::CryptoAmountUnavailable);
         }
         if response.status() == StatusCode::CONFLICT {
             let value =
                 decode_bounded_json::<serde_json::Value>(response, cancellation, "crypto-payment")
                     .await?;
             self.ensure_account_current(&lease)?;
-            let message = if value
+            let error = if value
                 .pointer("/detail/code")
                 .and_then(serde_json::Value::as_str)
                 == Some("invoice_capacity")
             {
-                "You have 5 active invoices. Cancel an invoice to create another."
+                AxiomError::InvoiceCapacity
             } else {
-                "Invoice unavailable. Refresh its status before trying again."
+                AxiomError::InvoiceUnavailable
             };
-            return Err(AxiomError::Provider(message.into()));
+            return Err(error);
         }
         ensure_success(response.status(), "crypto payment")?;
         let result = decode_bounded_json(response, cancellation, "crypto-payment").await?;
@@ -689,9 +687,7 @@ impl BillingClient {
         )
         .await?;
         if response.status() == StatusCode::FORBIDDEN {
-            return Err(AxiomError::Provider(
-                "Sign in again before creating an API key.".into(),
-            ));
+            return Err(AxiomError::ApiKeyReauthentication);
         }
         ensure_success(response.status(), "API key creation")?;
         let mut value =
@@ -888,9 +884,7 @@ fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
         return Ok(());
     }
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return Err(AxiomError::Provider(
-            "native AstreaAI account authentication is required for billing".into(),
-        ));
+        return Err(AxiomError::BillingAuthentication);
     }
     Err(AxiomError::Provider(format!(
         "AstreaAI {operation} returned HTTP {status}"
@@ -1245,6 +1239,7 @@ mod tests {
         struct ServerState {
             billing: RwLock<Value>,
             card_error: RwLock<Value>,
+            balance_plan: RwLock<Value>,
             payment: RwLock<Value>,
             gift_calls: AtomicUsize,
             provision_status: AtomicUsize,
@@ -1342,16 +1337,24 @@ mod tests {
             )
         }
 
-        async fn balance_plan_options(headers: HeaderMap) -> Json<Value> {
+        async fn balance_plan_options(
+            State(state): State<Arc<ServerState>>,
+            headers: HeaderMap,
+        ) -> Json<Value> {
             check_native_bearer(&headers);
-            Json(json!({
+            let mut options = json!({
                 "catalog": {"enabled": true, "currency": "usd", "billing_interval": "month",
                     "allowance_interval_days": 7, "plans": [{"key": "standard", "name": "Standard",
                     "amount_cents": 1000, "weekly_units": "5000000000", "version": "plans-fixture"}]},
                 "balance_subscription_id": null, "renewal_consent_version": "balance-renew-v1",
                 "renewal_authorized": false, "renewal_failure": null, "coverage_end_on": "2027-02-28",
                 "completion_reserved_units": "100000000"
-            }))
+            });
+            let overrides = state.balance_plan.read().expect("balance plan fixture");
+            for (key, value) in overrides.as_object().expect("plan overrides") {
+                options[key] = value.clone();
+            }
+            Json(options)
         }
 
         async fn purchase_balance_plan(
@@ -1436,6 +1439,7 @@ mod tests {
                     "zec_usd_quote": null, "trial_capacity": null
                 })),
                 card_error: RwLock::new(Value::Null),
+                balance_plan: RwLock::new(json!({})),
                 payment: RwLock::new(payment(true)),
                 gift_calls: AtomicUsize::new(0),
                 provision_status: AtomicUsize::new(200),
@@ -1590,6 +1594,88 @@ mod tests {
                 panic!("expected balance renewal status");
             };
             assert!(!renewal.enabled);
+        }
+
+        #[tokio::test]
+        async fn suspended_balance_renewal_is_optional_and_must_match_its_plan() {
+            use axiom_acp_extension::{
+                CreditBillingAction as Action, CreditBillingResult as Output, SuspendedRenewal,
+            };
+
+            let fixture = fixture(true).await;
+            let read = |overrides: Value| {
+                *fixture.state.balance_plan.write().expect("plan fixture") = overrides;
+                async {
+                    match fixture
+                        .client
+                        .credit_control(&Action::BalancePlanOptions, &CancellationToken::new())
+                        .await?
+                    {
+                        Output::BalancePlanOptions(Some(options)) => {
+                            Ok::<_, AxiomError>(options.suspended_renewal)
+                        }
+                        _ => panic!("expected balance plan options"),
+                    }
+                }
+            };
+            let id = uuid::Uuid::new_v4().to_string();
+            let suspended = json!({
+                "subscription_id": id, "plan_key": "standard", "amount_cents": 1000,
+                "weekly_units": "5000000000", "paid_through_at": "2027-01-28T00:30:00Z",
+                "can_resume": true, "coverage_end_on": "2027-02-28"
+            });
+            let paused = json!({
+                "balance_subscription_id": id, "renewal_authorized": true,
+                "renewal_failure": "payment_review", "suspended_renewal": suspended
+            });
+
+            // Older backends omit the field and current ones may send null.
+            assert_eq!(read(json!({})).await.expect("field absent"), None);
+            assert_eq!(
+                read(json!({"suspended_renewal": null}))
+                    .await
+                    .expect("field null"),
+                None
+            );
+            assert_eq!(
+                read(paused.clone()).await.expect("paused renewal"),
+                Some(SuspendedRenewal {
+                    subscription_id: id.clone(),
+                    plan_key: "standard".into(),
+                    amount_cents: 1000,
+                    weekly_units: "5000000000".into(),
+                    paid_through_at: "2027-01-28T00:30:00Z".into(),
+                    can_resume: true,
+                    coverage_end_on: "2027-02-28".into(),
+                })
+            );
+
+            for (field, value) in [
+                ("renewal_failure", Value::Null),
+                ("renewal_failure", json!("missed")),
+                (
+                    "balance_subscription_id",
+                    json!(uuid::Uuid::new_v4().to_string()),
+                ),
+            ] {
+                let mut invalid = paused.clone();
+                invalid[field] = value.clone();
+                assert!(read(invalid).await.is_err(), "{field}: {value}");
+            }
+            for (field, value) in [
+                ("subscription_id", json!("not-a-uuid")),
+                ("plan_key", json!("")),
+                ("amount_cents", json!(0)),
+                ("amount_cents", json!(1_000_001)),
+                ("weekly_units", json!("many")),
+                ("paid_through_at", json!("yesterday")),
+                ("coverage_end_on", json!("2027-02-30")),
+                ("unexpected", json!(true)),
+            ] {
+                let mut invalid = paused.clone();
+                invalid["suspended_renewal"][field] = value.clone();
+                assert!(read(invalid).await.is_err(), "{field}: {value}");
+            }
         }
 
         #[tokio::test]

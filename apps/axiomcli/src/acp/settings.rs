@@ -147,7 +147,7 @@ pub(super) async fn set_session_mode(
     let (internal_id, previous_profile) = {
         let mut registry = ctx_sessions.lock().await;
         let Some(session) = registry.get(&request.session_id) else {
-            return responder.respond_with_internal_error("unknown ACP session");
+            return responder.respond_with_error(unknown_session_error());
         };
         let internal_id = session.internal_id.clone();
         let previous_profile = session.profile;
@@ -197,9 +197,7 @@ pub(super) async fn set_session_mode(
                 .await
                 .map_err(agent_error)?;
             let Some(session) = registry.get_mut(&request.session_id) else {
-                return Err(agent_client_protocol::util::internal_error(
-                    "unknown ACP session",
-                ));
+                return Err(unknown_session_error());
             };
             session.profile = profile;
             drop(registry);
@@ -277,7 +275,7 @@ pub(super) async fn set_session_config_option(
     let (internal_id, previous_session) = {
         let mut registry = ctx_sessions.lock().await;
         let Some(session) = registry.get(&request.session_id) else {
-            return responder.respond_with_internal_error("unknown ACP session");
+            return responder.respond_with_error(unknown_session_error());
         };
         let internal_id = session.internal_id.clone();
         let previous_session = session.clone();
@@ -459,9 +457,7 @@ pub(super) async fn set_session_config_option(
             return Err(agent_client_protocol::Error::request_cancelled());
         }
         let Some(session) = registry.get_mut(&request.session_id) else {
-            return Err(agent_client_protocol::util::internal_error(
-                "unknown ACP session",
-            ));
+            return Err(unknown_session_error());
         };
         apply_session_model_settings(
             session,

@@ -86,7 +86,7 @@ test("the desktop host selects the dollar report unless weekly credits apply", a
   assert.deepEqual(calls, [{ kind: "summary" }, { kind: "usage", period: "week", timezone: "UTC", allowance_only: true }]);
   const legacyCombined = usage("1500000", "500000", "125000000");
   assert.equal(await desktopCreditUsage(api(credits({ limit: "5000000000", remaining: "4000000000" }), legacyCombined), "account", request), null);
-  assert.equal(await desktopCreditUsage({ creditBilling: async () => { throw new Error("Restart AstreaAI with the updated native app to manage subscriptions and credits."); } }, "account", request), null);
+  assert.equal(await desktopCreditUsage({ creditBilling: async () => { throw { agentFailure: "unsupported" }; } }, "account", request), null);
   await assert.rejects(desktopCreditUsage({ creditBilling: async () => { throw new Error("offline"); } }, "account", request), /offline/);
   await assert.rejects(desktopCreditUsage({
     creditBilling: async (action) => ({ result: { kind: "summary", value: action.kind === "summary" ? credits(null) : null } }) as CreditBillingResponse,

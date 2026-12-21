@@ -1,3 +1,4 @@
+import { agentFailureReason } from "../shared/agent-failure";
 import { ipcRenderer } from "electron";
 import { AgentStateImages } from "./agent-state-images";
 import type { AgentComposerAssetPacket, AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
@@ -146,8 +147,10 @@ export interface AgentApi {
   onInteraction: (callback: (interaction: PendingInteraction) => void) => () => void;
 }
 
-function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
-  return ipcRenderer.invoke(`agent:${method}`, ...args) as Promise<T>;
+async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
+  const result: T = await ipcRenderer.invoke(`agent:${method}`, ...args);
+  if (agentFailureReason(result)) throw result;
+  return result;
 }
 
 type CachedComposerAsset = {

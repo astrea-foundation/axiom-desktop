@@ -5035,6 +5035,16 @@
     "BalancePlanOptions": {
       "type": "object",
       "properties": {
+        "suspended_renewal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuspendedRenewal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "catalog": {
           "$ref": "#/$defs/SubscriptionPlans"
         },
@@ -5072,6 +5082,44 @@
         "renewal_consent_version",
         "renewal_authorized",
         "completion_reserved_units"
+      ]
+    },
+    "SuspendedRenewal": {
+      "type": "object",
+      "properties": {
+        "subscription_id": {
+          "type": "string"
+        },
+        "plan_key": {
+          "type": "string"
+        },
+        "amount_cents": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "weekly_units": {
+          "type": "string"
+        },
+        "paid_through_at": {
+          "type": "string"
+        },
+        "can_resume": {
+          "type": "boolean"
+        },
+        "coverage_end_on": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "subscription_id",
+        "plan_key",
+        "amount_cents",
+        "weekly_units",
+        "paid_through_at",
+        "can_resume",
+        "coverage_end_on"
       ]
     },
     "BalancePlanPurchase": {

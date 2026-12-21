@@ -494,9 +494,28 @@ impl BillingClient {
                         return Err(invalid());
                     }
                 }
-                if (value.renewal_authorized && value.balance_subscription_id.is_none())
+                if let Some(suspended) = &value.suspended_renewal {
+                    uuid(&suspended.subscription_id)?;
+                    date(Some(&suspended.paid_through_at))?;
+                    calendar_date(&suspended.coverage_end_on)?;
+                    credit_integer(&suspended.weekly_units, false)?;
+                    if suspended.plan_key.is_empty()
+                        || suspended.plan_key.len() > 128
+                        || !(1..=1_000_000).contains(&suspended.amount_cents)
+                        || value.renewal_failure.as_deref() != Some("payment_review")
+                        || value
+                            .balance_subscription_id
+                            .as_ref()
+                            .is_some_and(|id| id != &suspended.subscription_id)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                if (value.renewal_authorized
+                    && value.balance_subscription_id.is_none()
+                    && value.suspended_renewal.is_none())
                     || value.renewal_failure.as_deref().is_some_and(|reason| {
-                        !value.renewal_authorized
+                        (!value.renewal_authorized && value.suspended_renewal.is_none())
                             || !["insufficient_balance", "payment_review", "missed"]
                                 .contains(&reason)
                     })

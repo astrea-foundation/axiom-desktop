@@ -2920,13 +2920,17 @@ test("deposit monitoring resumes when a later refresh enables a payment account"
     let previous = await count();
     await page.clock.runFor(15_000);
     assert.equal(await count(), previous, "there is no deposit monitoring before it is enabled");
-    await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), depositBilling(1_000_000, 2));
+    const pending = depositBilling(1_000_000, 2);
+    pending.paymentAccount!.confirming_zatoshis = "100";
+    await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), pending);
     await page.getByLabel("Mainnet deposit address", { exact: true }).waitFor();
-    await page.waitForFunction((before) => (window as any).__deletionTest.calls.filter((call: any) => call.method === "billingStatus").length > before, previous);
+    await page.clock.runFor(5_001);
+    assert.equal(await count(), previous + 1, "a pending deposit starts just one timer");
     await page.waitForFunction(() => !(document.querySelector('[aria-label="Refresh balance"]') as HTMLButtonElement)?.disabled);
     previous = await count();
-    await page.clock.runFor(5_001);
-    await page.waitForFunction((before) => (window as any).__deletionTest.calls.filter((call: any) => call.method === "billingStatus").length > before, previous);
+    await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), depositBilling(1_000_000, 3));
+    await page.clock.runFor(15_001);
+    assert.equal(await count(), previous, "completed deposits stop polling");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

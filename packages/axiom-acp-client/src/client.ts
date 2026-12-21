@@ -994,7 +994,7 @@ export class AxiomAcpClient extends NotificationEmitter {
   }
 
   async creditBilling(action: import("./generated/protocol.js").CreditBillingAction): Promise<import("./generated/protocol.js").CreditBillingResponse> {
-    if (!this.supportsCreditBilling) throw new ProtocolError("Restart AstreaAI with the updated native app to manage subscriptions and credits.");
+    if (!this.supportsCreditBilling) throw new ProtocolError("Restart AstreaAI with the updated native app to manage subscriptions and credits.", "unsupported");
     const { validateCreditAction } = await import("./credit-billing.js");
     validateCreditAction(action);
     if (!this.supportsBalancePlans) {
