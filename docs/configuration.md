@@ -211,6 +211,10 @@ configuration.
 | `confirm` | Default CLI profile; ask before each exposed tool invocation |
 | `full_access` | Exposed tools run without routine approval prompts |
 
+All five profiles include bounded project guidance by default, including
+Desktop with Agent off. The [workspace instruction budget](#workspace-instructions)
+controls that context independently of tools and Web consent.
+
 All profiles retain deny rules, input validation and the platform's actual
 process boundaries. Workspace text search, context selection, Git worktree
 inspection and session diffs check each resolved file before reading its contents.
@@ -222,7 +226,11 @@ before being returned. Denied files are omitted; explicit `ask` rules require
 approval for each file even after the tool was approved.
 Declining a file approval stops the turn. URL fetching checks destination
 policy on every redirect, including redirects within one origin, before DNS
-resolution and dispatch. Each permitted hop still validates every DNS answer
+resolution and dispatch. Routine redirects are covered by the tool invocation
+even when the origin changes. An explicit destination `ask` rule still prompts
+and a denial stops the fetch. Declared and streamed bodies have the same byte
+limit. Oversized responses fail without returning partial text.
+Each permitted hop still validates every DNS answer
 as public and pins the HTTP connection to those validated addresses. See [security](threat-model.md#local-tools-and-processes).
 
 ## Desktop profile
@@ -264,6 +272,15 @@ bypass it. A thread starts with its own managed directory. An existing absolute
 custom directory can be selected through the UI. Every Desktop prompt carries
 explicit Web consent independently of Agent permissions. See [Desktop](desktop.md).
 
+## Image routing
+
+Set `strict_image_routing = true` in trusted user `config.toml` or start the
+native process with `AXIOM_STRICT_IMAGE_ROUTING=1` to skip optional Chutes
+managed image overflow. Restart the native client after changing this setting.
+Direct generation still requires the configured service and its normal
+verification. This preference leaves chat models and tool permissions unchanged.
+Project configuration cannot override it.
+
 ## Workspace instructions
 
 `axiomcli` reads `AGENTS.md` from the working directory and each ancestor up to
@@ -284,7 +301,7 @@ entirely.
 The merged text is bounded to 32 KiB by default, which keeps a checked-in file
 from crowding out the conversation; truncation happens on a UTF-8 character
 boundary and is disclosed in the block. Set
-`AXIOMCLI_WORKSPACE_INSTRUCTIONS_BYTES` to change the merged budget. The text
+`AXIOMCLI_WORKSPACE_INSTRUCTIONS_BYTES` to change the merged budget. Set it to `0` to skip discovery and injection. The text
 is recomposed on every native prompt refresh, like the rest of the system
 message, and is never written to the session journal.
 
@@ -336,9 +353,10 @@ The client sends concrete dimensions, including the default, so retained workers
 use the same sizes. Reference-based calls without an aspect ratio use the same
 default size. Regeneration uses the dimensions saved with the original image.
 
-Vision-capable chat models automatically receive the shared `generate`
-and `view_image` tools when the AstreaAI image adapter is installed and
-`imageGeneration@4` is negotiated. The chat provider and image
+After a successful image service preflight, tool-capable chats receive
+`generate` with [imageGeneration version 3 or higher](acp-compatibility.md#current-feature-versions).
+Only vision-capable chat models also receive `view_image`. Regeneration needs
+version 4. The image LoRA is disabled for all models. The chat provider and image
 provider may differ. There is no Images toggle. `generate` requires a `prompt`; optional
 `reference_image_ids` select up to five ordered conversation-owned images for
 editing or composition. Refer to them in the prompt as `<image1>`, `<image2>`,

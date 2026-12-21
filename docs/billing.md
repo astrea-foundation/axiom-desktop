@@ -13,17 +13,25 @@ Weekly balances display whole credits while usage retains fractions; a positive
 remainder below one displays as **Less than 1**. Money uses fixed precision of
 100,000,000 units per dollar; a positive balance below one cent displays as
 **Less than $0.01**. Held amounts and usage retain exact fractions.
-The default credit value is $0.001 (0.1 cent): $1 of reference API usage consumes
-1,000 credits at the default multiplier. The $1 lifetime trial opens as 1,000
-credits. Weekly defaults are 1,250/5,000/12,500/50,000 credits for unchanged
-$2.50/$10/$25/$100 monthly payments. Plans and credit values come from the server;
-the client keeps their exact amounts and does not assume a one-cent credit.
-Plans also show monthly totals of 5,000/20,000/50,000/200,000 credits. Plan names,
-prices, allowance lines and action buttons align across the cards. One timing
-note below the plans explains that totals use four weekly grants; the basis
-is not repeated after each amount. Current plan details and confirmations use
-the same totals. Credits still refresh every seven days, and a calendar month
-can include five grants.
+
+### Credit values and plan examples
+
+In the [Desktop billing fixture](../apps/desktop/tests/browser/credit-billing.test.ts),
+policy `credits-v4` assigns 1,000 micro-USD ($0.001) of reference usage per
+credit. At the 1× multiplier, $1 of reference usage consumes 1,000 credits.
+One weekly credit equals 1,000,000 allowance units. The separate purchased
+balance uses 100,000,000 units per dollar. Desktop displays trial funds in USD.
+
+| Plan in `plans-v3` | Monthly price | Weekly credits | Four grants |
+|---|---:|---:|---:|
+| Starter | $2.50 | 1,250 | 5,000 |
+| Standard | $10 | 5,000 | 20,000 |
+| Plus | $25 | 12,500 | 50,000 |
+| Max | $100 | 50,000 | 200,000 |
+
+Desktop uses the account's active catalog and pricing policy. Credits refresh
+every seven days. A calendar month can include five grants.
+
 While a request is running, its reservation can reduce available dollars below
 the posted balance. Billing refreshes and gift redemption still report the valid
 available balance during these holds.
@@ -62,13 +70,13 @@ or submitted checkout has been resolved.
 
 Added credit spends at actual reference API cost: $10 covers $10 of API usage,
 independent of model multipliers or changes to subscription-credit value.
-Subscription credits default to $0.01 of reference API usage at a 1× multiplier.
-Trial grants retain their recorded conversion when subscription pricing changes.
-Starter/Standard/Plus/Max cost $2.50/$10/$25/$100
-per month and grant 125/500/1,250/5,000 credits each week. Four fully used weeks
-cover twice the plan price in API cost; these are weekly benefits rather than
-fixed calendar-month totals. The server catalog and model-pricing policy are
-authoritative.
+Trial grants retain their recorded conversion when pricing changes.
+
+A payment review can pause a balance renewal. Billing keeps the agreed plan,
+price and weekly allowance visible even after paid coverage ends. Adding
+credit does not restart the subscription. Open **Subscriptions** in the hosted
+account to end the plan or explicitly confirm a new period when eligible.
+There is no renewal charge during the pause.
 
 **Card** opens hosted Stripe Checkout on `checkout.stripe.com`, which supports
 both `/c/pay/` and `/g/pay/` links. **Crypto** offers the configured currencies
@@ -138,7 +146,8 @@ and retains private gift-code redemption and direct deposit details.
 
 ## Integration
 
-ACP `billing@7` carries `_axiom/billing/credits` and `credits@3` with a finite tagged action/result
+The [current ACP feature table](acp-compatibility.md#current-feature-versions) lists the negotiated versions.
+ACP `billing@7` introduced `_axiom/billing/credits` and `credits@3` with a finite tagged action/result
 contract. The native client chooses static API paths and uses a short native
 access-token lease. It validates exact credit strings, allocations, dates and
 hosted destinations before crossing ACP. Account/runtime generations fence

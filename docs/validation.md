@@ -322,18 +322,20 @@ power-loss durability or signed installer acceptance on another OS.
 
 ## Interactive qualification
 
-Image tools use only the installed AstreaAI image adapter. Its runtime fixes
-the 1:1 default, the supported ratios and the eight-step schedule, and the chat
-model's catalog `uncensored` tag selects the pinned image LoRA. Regeneration
-preserves the original model's policy after a model switch. Native checks cover
+Check the 1:1 default and supported ratios on the installed AstreaAI image
+service. Confirm that tagged and untagged chats both use the base image model
+with the image LoRA disabled. Check the Chutes hardware and key disclosure
+and verify that **Skip Chutes for image generation** survives restart and
+disables overflow. Native checks cover
 reference order, five-reference to text-only transitions, duplicate and foreign
 IDs, bounded conditioning copies, output dimensions and optional viewing.
 Broader co-resident load, encrypted multi-account qualification and signed
 installer acceptance remain release requirements. AstreaAI image
 qualification records are in [the Direct connection guide](direct-verda.md).
 
-The unified `imageGeneration@2` tool and automatic vision-model gating replace
-the earlier Images toggle. Native regression checks cover generation/edit
+Check the [negotiated features](acp-compatibility.md#current-feature-versions).
+Generation requires a successful preflight and image generation version 3 or
+higher. Viewing also requires vision. Regeneration needs version 4. Native regression checks cover generation/edit
 dispatch, conversation reference isolation, model switching, unavailable tools
 and nonvision upload rejection. Renderer checks cover toggle removal and the
 generated-image viewer. Installed app checks, cross-platform release validation
@@ -367,7 +369,7 @@ Hosted browser support also requires a newly measured gateway whose shared
 client pin includes the same routing fix; updating the browser alone does not
 update the image-provider implementation inside the gateway.
 The image worker also needs a newly measured build with the Comfy parameter
-restoration fix. Qualify alternating uncensored/base requests in one long-lived
+restoration fix. Before re-enabling the image LoRA, qualify alternating adapter/base requests in one long-lived
 engine, including 1536-square output and five ordered references; a cold-start
 image alone does not exercise adapter restoration. The isolated GPU result in
 the [local image qualification](../../axiom-inference/docs/qa/cross-provider-images-local-2026-11-05.json)
@@ -675,7 +677,7 @@ the deposit dialog's keyboard picker, focus restoration, countdown expiry,
 automatic renewal with the updated amount/address, safe renewal retries,
 cancel-and-restart flow, the saved sent-transfer hint, continued tracking beyond
 the quote deadline and small-window layout
-on Windows and macOS previews. Keep Desktop and its bundled `billing@4` sidecar
+on Windows and macOS previews. Keep Desktop and its bundled [billing sidecar](acp-compatibility.md#current-feature-versions)
 together. Installer publishing remains separate release work.
 
 Before releasing the schema-6 conversation store, qualify execution ownership on
@@ -730,7 +732,7 @@ and browser harness results do not establish live-service or Windows qualificati
 
 The 2048² development image profile needs fresh attested GPU qualification before
 release: new and reference-based 2K generation, five full-resolution references,
-peak memory and latency with the chat model resident, base/LoRA switching, and
+peak memory and latency with the chat model resident, adapter switching if re-enabled, and
 Desktop/browser save and restoration of PNGs above 10 MiB. Offline checks do not
 establish the larger profile fits the production GPU. Coordinate the worker,
 account grant/storage migration, gateway and client updates.
