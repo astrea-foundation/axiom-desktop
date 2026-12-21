@@ -230,6 +230,7 @@ pub struct TuiState {
     pub(super) security: &'static str,
     pub(super) security_evidence: Option<SecurityEvidence>,
     pub(super) security_error: Option<String>,
+    pub(super) security_refreshing: bool,
     pub(super) proof_refresh: ProofRefresh,
     pub(super) input: ComposerBuffer,
     pub(super) entries: Vec<Entry>,
@@ -341,6 +342,7 @@ impl TuiState {
             security: "NOT VERIFIED",
             security_evidence: None,
             security_error: None,
+            security_refreshing: false,
             proof_refresh: ProofRefresh::new(Instant::now()),
             input: ComposerBuffer::default(),
             entries: Vec::new(),
@@ -384,6 +386,7 @@ impl TuiState {
     pub(super) fn reset_security(&mut self) {
         self.security = "NOT VERIFIED";
         self.security_evidence = None;
+        self.security_refreshing = false;
         self.security_error = None;
         self.proof_refresh = ProofRefresh::new(Instant::now());
     }
@@ -782,7 +785,7 @@ impl TuiState {
                         .entries
                         .iter_mut()
                         .filter_map(|entry| entry.task.as_mut())
-                        .find(|task| Some(task.turn_id.to_string()) == usage.turn_id)
+                        .rfind(|task| Some(task.turn_id.to_string()) == usage.turn_id)
                 {
                     if usage.state == axiom_inference::InvocationState::Running
                         && task.request_id.as_ref() != Some(&usage.request_id)

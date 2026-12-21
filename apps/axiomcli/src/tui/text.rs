@@ -3,14 +3,11 @@
 use std::time::Duration;
 
 use ratatui::layout::{Constraint, Layout, Rect};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) fn display_width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
-}
-
-pub(super) fn char_width(character: char) -> usize {
-    UnicodeWidthChar::width(character).unwrap_or(0)
 }
 
 /// Word-wraps to a display width, hard-splitting words that cannot fit on a
@@ -51,13 +48,13 @@ pub(super) fn split_to_width(word: &str, width: usize) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut chunk = String::new();
     let mut chunk_width = 0_usize;
-    for character in word.chars() {
-        let next = char_width(character);
+    for cluster in word.graphemes(true) {
+        let next = display_width(cluster);
         if chunk_width + next > width && !chunk.is_empty() {
             pieces.push(std::mem::take(&mut chunk));
             chunk_width = 0;
         }
-        chunk.push(character);
+        chunk.push_str(cluster);
         chunk_width += next;
     }
     if !chunk.is_empty() {
@@ -69,20 +66,45 @@ pub(super) fn split_to_width(word: &str, width: usize) -> Vec<String> {
 /// Keeps the trailing `width` display columns of `text`, so a composer line
 /// longer than the field scrolls with the caret instead of hiding it.
 pub(super) fn tail_to_width(text: &str, width: usize) -> String {
-    let mut remaining = display_width(text);
-    if remaining <= width {
+    if width == 0 {
+        return String::new();
+    }
+    if display_width(text) <= width {
         return text.to_owned();
     }
-    let mut start = text.len();
-    for (index, character) in text.char_indices() {
-        if remaining <= width {
-            start = index;
-            break;
+    // Search whole-cluster boundaries, measuring each actual suffix. A
+    // per-character sum cannot account for joined glyphs or ligatures.
+    let boundaries = text
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let mut lo = 0;
+    let mut hi = boundaries.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if display_width(&text[boundaries[mid]..]) <= width {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
-        remaining -= char_width(character);
-        start = index + character.len_utf8();
     }
-    text[start..].to_owned()
+    text[boundaries.get(hi).copied().unwrap_or(text.len())..].to_owned()
+}
+
+#[test]
+fn clipping_preserves_whole_clusters() {
+    for (source, width, expected) in [
+        ("a👩‍💻x", 3, "👩‍💻x"),
+        ("ab世界", 3, "界"),
+        ("abcdef", 3, "def"),
+        ("1e\u{301}", 1, "e\u{301}"),
+        ("a", 0, ""),
+        ("👩‍💻", 1, ""),
+    ] {
+        assert_eq!(tail_to_width(source, width), expected);
+        assert!(display_width(&tail_to_width(source, width)) <= width);
+    }
+    assert_eq!(split_to_width("👩‍💻ab", 2), ["👩‍💻", "ab"]);
 }
 
 /// Keeps the leading display columns of `text`, reserving the final column for
@@ -99,12 +121,12 @@ pub(super) fn truncate_end(text: &str, width: usize) -> String {
     }
     let mut truncated = String::new();
     let mut used = 0_usize;
-    for character in text.chars() {
-        let character_width = char_width(character);
+    for cluster in text.graphemes(true) {
+        let character_width = display_width(cluster);
         if used.saturating_add(character_width) > width - 1 {
             break;
         }
-        truncated.push(character);
+        truncated.push_str(cluster);
         used = used.saturating_add(character_width);
     }
     truncated.push('…');

@@ -381,6 +381,9 @@ pub trait TurnRunner: Send + Sync {
     /// Revoke idle account-owned inference transports during account changes.
     fn clear_account_sessions(&self) {}
 
+    /// Drop transient state after the adapter has drained the session.
+    async fn retire_session(&self, _session_id: &SessionId) {}
+
     /// Revoke cached grants/policy when the user changes Agent authority or
     /// workspace. The adapter calls this only while the session is idle.
     async fn reset_session_permissions(&self, _session_id: &SessionId) -> Result<()> {
@@ -2767,6 +2770,18 @@ impl TurnRunner for AgentEngine {
         self.provider.clear_account_sessions();
     }
 
+    async fn retire_session(&self, id: &SessionId) {
+        self.histories.lock().await.remove(id);
+        self.image_catalogs.lock().await.remove(id);
+        self.video_catalogs.lock().await.remove(id);
+        self.context_tokens.lock().await.remove(id);
+        self.estimated_contexts.lock().await.remove(id);
+        self.settings.lock().await.remove(id);
+        self.policies.lock().await.remove(id);
+        self.change_sets.lock().await.remove(id);
+        self.tools.retire_session(id).await;
+    }
+
     async fn reset_session_permissions(&self, session_id: &SessionId) -> Result<()> {
         self.policies.lock().await.remove(session_id);
         self.change_sets.lock().await.remove(session_id);
@@ -3464,7 +3479,7 @@ impl TurnRunner for AgentEngine {
             &context.attachments,
         )?;
         let mut settings = self.settings_for(&context.session_id).await;
-        let _steering_guard = crate::steering::SteeringGuard(context.steering.clone());
+        let steering_guard = crate::steering::SteeringGuard(context.steering.clone());
         let model = self
             .model_info(&settings, cancellation.child_token())
             .await?;
@@ -4750,6 +4765,7 @@ impl TurnRunner for AgentEngine {
             }
             return Err(error);
         }
+        steering_guard.hand_off_to_adapter();
         Ok(())
     }
 

@@ -900,8 +900,7 @@ fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
 fn parse_api_origin(value: &str) -> Result<Url> {
     let url = Url::parse(value)
         .map_err(|error| AxiomError::Config(format!("invalid API URL: {error}")))?;
-    let loopback_http =
-        url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    let loopback_http = crate::auth::local_http_origin(&url);
     if (url.scheme() != "https" && !loopback_http)
         || url.host_str().is_none()
         || !url.username().is_empty()

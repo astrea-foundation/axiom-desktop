@@ -179,6 +179,12 @@ pub(super) enum UiMessage {
         session_id: SessionId,
         account_generation: u64,
     },
+    BillingReceipt {
+        generation: u64,
+        account_generation: u64,
+        status: crate::billing::BillingStatus,
+        receipt: String,
+    },
     BillingFinished {
         generation: u64,
         account_generation: u64,
@@ -260,10 +266,15 @@ fn start_security_check(
     *generation = generation.wrapping_add(1);
     let request_generation = *generation;
     state.proof_refresh.enable();
-    state.apply(&AppEvent::SecurityStatusChanged {
-        state: crate::app::SecurityStatus::Verifying,
-    });
-    state.security_evidence = None;
+    state.security_refreshing = true;
+    if state.security_evidence.is_none()
+        && state.security_error.is_none()
+        && state.security != "PRIVACY OUTDATED"
+    {
+        state.apply(&AppEvent::SecurityStatusChanged {
+            state: crate::app::SecurityStatus::Verifying,
+        });
+    }
     let task_runner = Arc::clone(runner);
     let model = state.model.clone();
     let result_tx = ui_tx.clone();
@@ -1432,6 +1443,10 @@ pub async fn run(
                                     .await
                                     {
                                         Ok(restored) => {
+                                            if target != session_id {
+                                                runner.retire_session(&session_id).await;
+                                                runtime.retire_session(&session_id).await;
+                                            }
                                             state = restored;
                                             session_id = target;
                                             cancellation = None;
@@ -2134,6 +2149,7 @@ pub async fn run(
                                     };
                                     // Keep the warmup alive for the provider's singleflight wait,
                                     // but never let its late UI result overwrite this turn's evidence.
+                                    state.security_refreshing = false;
                                     let preflight_guard = security_cancellation.take().map(CancellationToken::drop_guard);
                                     security_generation = security_generation.wrapping_add(1);
                                     tokio::spawn(async move {
@@ -2286,6 +2302,20 @@ pub async fn run(
                             }
                         }
                     }
+                    UiMessage::BillingReceipt {
+                        generation,
+                        account_generation,
+                        status,
+                        receipt,
+                    } => {
+                        billing_flow.record_receipt(
+                            &mut state,
+                            generation,
+                            account_generation,
+                            status,
+                            receipt,
+                        );
+                    }
                     UiMessage::BillingFinished { generation, account_generation, result } => {
                         billing_flow.finish(&mut state, generation, account_generation, result);
                         billing_ticks.reset();
@@ -2344,6 +2374,7 @@ pub async fn run(
                         if generation == security_generation =>
                     {
                         security_cancellation = None;
+                        state.security_refreshing = false;
                         state.proof_refresh.completed(Instant::now(), matches!(&result,
                             Ok(SecurityVerification { status: crate::app::SecurityStatus::Verified | crate::app::SecurityStatus::Degraded, .. })
                         ));
@@ -2787,6 +2818,8 @@ pub async fn run(
         store.append_all(&closed)?;
     }
 
+    runner.retire_session(&session_id).await;
+    runtime.retire_session(&session_id).await;
     if let Some(error) = account_transition_error {
         return Err(error);
     }

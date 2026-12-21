@@ -390,16 +390,24 @@ async fn snapshot_workspace(
     const MAX_FILES: usize = 10_000;
     const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
     const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-    let paths = scope
-        .workspace
-        .glob("**/*", MAX_FILES.saturating_add(1), false)?;
+    let workspace = scope.workspace.clone();
+    let cancellation = scope.cancellation.child_token();
+    let _on_drop = cancellation.clone().drop_guard();
+    let paths = tokio::task::spawn_blocking(move || {
+        workspace.glob_until("**/*", MAX_FILES.saturating_add(1), false, &cancellation)
+    })
+    .await
+    .map_err(|e| AxiomError::Tool(e.to_string()))??;
     let mut snapshot = BTreeMap::new();
     let mut total = 0_usize;
     let mut truncated = paths.len() > MAX_FILES;
     for path in paths.into_iter().take(MAX_FILES) {
         // metadata() classifies content by reading its prefix; use filesystem
         // metadata here so no bytes are opened before policy authorization.
-        let Ok(metadata) = std::fs::metadata(scope.workspace.root().join(&path)) else {
+        if scope.cancellation.is_cancelled() {
+            return Err(AxiomError::Cancelled);
+        }
+        let Ok(metadata) = tokio::fs::metadata(scope.workspace.root().join(&path)).await else {
             continue;
         };
         if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES as u64 {
@@ -412,9 +420,12 @@ async fn snapshot_workspace(
             .strip_prefix(scope.workspace.root())
             .map_err(|_| AxiomError::OutsideWorkspace(resolved.clone()))?
             .to_path_buf();
-        let Ok(read) = scope
-            .workspace
-            .read_resolved(&resolved, 1, usize::MAX, MAX_FILE_BYTES)
+        let workspace = scope.workspace.clone();
+        let Ok(read) = tokio::task::spawn_blocking(move || {
+            workspace.read_resolved(&resolved, 1, usize::MAX, MAX_FILE_BYTES)
+        })
+        .await
+        .map_err(|e| AxiomError::Tool(e.to_string()))?
         else {
             continue;
         };
@@ -498,6 +509,17 @@ impl ToolRegistry {
             )));
         }
         Ok(())
+    }
+
+    pub(crate) async fn retire_session(&self, id: &SessionId) {
+        self.changes
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id);
+        if let Some(processes) = &self.processes {
+            processes.retire_session(id).await;
+        }
     }
 
     /// Terminate process-backed built-ins and external adapters while the
@@ -1930,7 +1952,8 @@ impl Tool for StartBackground {
         let args: CommandArgs = parse(self.name(), arguments)?;
         let id = self
             .processes
-            .start(
+            .start_owned(
+                Some(context.session_id.clone()),
                 workspace(context)?,
                 ProcessRequest {
                     program: args.program,
@@ -2029,11 +2052,9 @@ impl Tool for BackgroundStatus {
     fn parameters(&self) -> Value {
         task_schema()
     }
-    fn effects(&self, context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
+    fn effects(&self, _context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
         let _: TaskArgs = parse(self.name(), arguments.clone())?;
-        Ok(vec![Effect::FileRead {
-            path: workspace(context)?.root().to_path_buf(),
-        }])
+        Ok(Vec::new())
     }
     async fn execute(
         &self,
@@ -3631,5 +3652,58 @@ mod tests {
                         == DecisionKind::Allow
             }));
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_snapshot_yields_to_other_tasks_and_retains_the_budget() {
+        use crate::policy::ExecutionAuthorizer;
+        let dir = tempdir().unwrap();
+        for i in 0..256 {
+            std::fs::write(dir.path().join(format!("file-{i}")), "a".repeat(65536)).unwrap();
+        }
+        let context = ToolContext {
+            model_id: "fixture".into(),
+            session_id: SessionId::new(),
+            cwd: dir.path().to_owned(),
+            permission_profile: PermissionProfile::FullAccess,
+            free_tier: false,
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+        };
+        let auth = ExecutionAuthorizer {
+            policy: PolicyEngine::for_workspace_with_rules(dir.path(), vec![]).unwrap(),
+            profile: PermissionProfile::FullAccess,
+            approval: None,
+            events: None,
+        };
+        let mut scope =
+            FileReadScope::noninteractive(&context, &auth, CancellationToken::new()).unwrap();
+        let started = std::time::Instant::now();
+        let snapshot = snapshot_workspace(&mut scope);
+        tokio::pin!(snapshot);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last = started;
+        let mut gap = std::time::Duration::ZERO;
+        let mut ticks = 0;
+        let (files, truncated) = loop {
+            tokio::select! {
+                result = &mut snapshot => break result.unwrap(),
+                _ = tick.tick() => {
+                    ticks += 1;
+                    gap = gap.max(last.elapsed());
+                    last = std::time::Instant::now();
+                }
+            }
+        };
+        let bytes = files.values().map(String::len).sum::<usize>();
+        eprintln!(
+            "snapshot bytes={bytes}, elapsed={:?}, max timer gap={gap:?}, ticks={ticks}",
+            started.elapsed()
+        );
+        assert_eq!(bytes, 16 * 1024 * 1024);
+        assert!(!truncated);
+        assert!(ticks > 0);
     }
 }

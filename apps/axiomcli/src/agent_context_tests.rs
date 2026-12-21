@@ -2072,3 +2072,47 @@ async fn step_one_provider_too_large_rejection_rolls_back_history_and_checkpoint
             .all(|m| m.content != "Analyze master.pdf")
     );
 }
+
+#[tokio::test]
+async fn workspace_guidance_and_session_retirement_are_independent_of_tool_authority() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("AGENTS.md"), "Use the fixture conventions").unwrap();
+    let provider = Arc::new(ContextProvider::new("fixture"));
+    let engine = AgentEngine::with_limits(
+        provider.clone(),
+        Arc::new(ToolRegistry::new()),
+        "fixture",
+        AgentLimits::development(4),
+    );
+    for profile in [
+        PermissionProfile::None,
+        PermissionProfile::Web,
+        PermissionProfile::Observe,
+        PermissionProfile::Confirm,
+        PermissionProfile::FullAccess,
+    ] {
+        let ctx = TurnContext {
+            cwd: root.path().to_owned(),
+            permission_profile: profile,
+            ..context()
+        };
+        let id = ctx.session_id.clone();
+        let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(ctx, "hello".into(), tx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(
+            provider.requests.lock().await.last().unwrap().messages[0]
+                .content
+                .contains("Use the fixture conventions")
+        );
+        engine.retire_session(&id).await;
+        assert!(engine.histories.lock().await.is_empty());
+        assert!(engine.settings.lock().await.is_empty());
+        assert!(engine.policies.lock().await.is_empty());
+        assert!(engine.image_catalogs.lock().await.is_empty());
+        assert!(engine.video_catalogs.lock().await.is_empty());
+        assert!(engine.context_tokens.lock().await.is_empty());
+    }
+}

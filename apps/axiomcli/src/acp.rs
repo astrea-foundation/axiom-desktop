@@ -1159,6 +1159,8 @@ fn apply_session_model_settings(
 
 #[derive(Default)]
 struct SessionRegistry {
+    runner: Option<std::sync::Weak<dyn TurnRunner>>,
+    runtime: Option<Runtime>,
     sessions: HashMap<protocol::SessionId, AcpSession>,
     active_work: HashMap<SessionId, SessionWork>,
     account_switching: bool,
@@ -1457,7 +1459,22 @@ async fn drain_account_switch(
     work_tracker.drain_switch().await?;
     let mut registry = sessions.lock().await;
     registry.active_work.clear();
-    registry.sessions.clear();
+    let runtime = registry.runtime.clone();
+    let runner = registry.runner.as_ref().and_then(std::sync::Weak::upgrade);
+    let ids = registry
+        .sessions
+        .drain()
+        .map(|(_, s)| s.internal_id)
+        .collect::<HashSet<_>>();
+    drop(registry);
+    for id in ids {
+        if let Some(runner) = &runner {
+            runner.retire_session(&id).await;
+        }
+        if let Some(runtime) = &runtime {
+            runtime.retire_session(&id).await;
+        }
+    }
     Ok(())
 }
 

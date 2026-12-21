@@ -301,6 +301,17 @@ impl VerifiedSession for NearVerifiedSession {
         _events: mpsc::Sender<ProviderEvent>,
         _cancellation: CancellationToken,
     ) -> Result<InferenceResponse> {
+        self.stream_with_recovery(_request, _events, _cancellation, &mut None)
+            .await
+    }
+
+    async fn stream_with_recovery(
+        &mut self,
+        _request: InferenceRequest,
+        _events: mpsc::Sender<ProviderEvent>,
+        _cancellation: CancellationToken,
+        recovery: &mut Option<InferenceRequest>,
+    ) -> Result<InferenceResponse> {
         inference::stream(
             inference::NearInferenceContext {
                 config: &self.config,
@@ -316,6 +327,7 @@ impl VerifiedSession for NearVerifiedSession {
             _request,
             _events,
             &_cancellation,
+            recovery,
         )
         .await
     }

@@ -311,8 +311,10 @@ async fn prepare(
     Ok(path)
 }
 
-fn read_job(path: &Path) -> anyhow::Result<Job> {
-    read_job_with_keys(path, TRUSTED_KEYS)
+fn read_job(path: &Path) -> anyhow::Result<(PathBuf, Job)> {
+    let path = path.canonicalize()?;
+    let job = read_job_with_keys(&path, TRUSTED_KEYS)?;
+    Ok((path, job))
 }
 fn read_job_with_keys(path: &Path, trusted_keys: &str) -> anyhow::Result<Job> {
     ensure!(
@@ -479,12 +481,31 @@ enum CacheOutcome {
     Failed(String),
 }
 
-fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
-    #[derive(Deserialize)]
-    struct Outcome {
-        success: bool,
-        error: Option<String>,
+#[derive(Deserialize)]
+struct Outcome {
+    version: Option<String>,
+    success: bool,
+    error: Option<String>,
+}
+
+fn applicable_failure(outcome: &Outcome, installed: &str) -> anyhow::Result<Option<String>> {
+    if outcome.success {
+        return Ok(None);
     }
+    let error = outcome
+        .error
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .context("Missing update error")?;
+    if let Some(version) = outcome.version.as_deref()
+        && version_parts(version)? <= version_parts(installed)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(error.to_owned()))
+}
+
+fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
     let path = directory.join("last-update.json");
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -501,11 +522,10 @@ fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
     if outcome.success {
         return Ok(CacheOutcome::Success);
     }
-    let error = outcome
-        .error
-        .filter(|text| !text.is_empty())
-        .context("Missing update error")?;
-    Ok(CacheOutcome::Failed(error))
+    match applicable_failure(&outcome, env!("CARGO_PKG_VERSION"))? {
+        Some(error) => Ok(CacheOutcome::Failed(error)),
+        None => Ok(CacheOutcome::Missing),
+    }
 }
 
 fn last_error(installation: &Installation) -> Option<String> {

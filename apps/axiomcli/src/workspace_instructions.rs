@@ -100,7 +100,6 @@ fn max_instructions_bytes() -> usize {
     std::env::var(MAX_INSTRUCTIONS_BYTES_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_MAX_INSTRUCTIONS_BYTES)
 }
 
@@ -202,6 +201,9 @@ pub fn load(cwd: &Path) -> Option<WorkspaceInstructions> {
 }
 
 fn load_with_limit(cwd: &Path, limit: usize) -> Option<WorkspaceInstructions> {
+    if limit == 0 {
+        return None;
+    }
     let mut sources = Vec::new();
     let mut merged = String::new();
     let mut text_bytes = 0_usize;
@@ -265,6 +267,13 @@ mod tests {
         std::fs::create_dir_all(root.path().join(".git")).expect("git marker");
         std::fs::write(root.path().join(WORKSPACE_INSTRUCTIONS_FILE_NAME), body).expect("write");
         root
+    }
+
+    #[test]
+    fn zero_budget_disables_workspace_guidance() {
+        let workspace = workspace_with("fixture guidance");
+        assert!(load_with_limit(workspace.path(), 0).is_none());
+        assert!(load_with_limit(workspace.path(), 128).is_some());
     }
 
     #[test]

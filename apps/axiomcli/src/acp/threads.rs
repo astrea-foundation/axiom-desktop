@@ -280,22 +280,60 @@ pub(super) async fn get_thread_timeline(
             };
             // Wire-only tool titles can add bytes. Reserve space for the RPC envelope
             // and shorten the page if needed, preserving the last returned cursor.
-            while serde_json::to_vec(&response)
+            if !fit_timeline(&mut response, 63 * 1024 * 1024)
                 .map_err(|error| agent_client_protocol::util::internal_error(error.to_string()))?
-                .len()
-                > 63 * 1024 * 1024
             {
-                if response.items.len() <= 1 {
-                    return responder
-                        .respond_with_internal_error("timeline item exceeds local frame limit");
-                }
-                response.items.pop();
-                response.next_cursor = response.items.last().map(|item| item.sequence);
+                return responder.respond_with_internal_error("timeline item exceeds local frame limit");
             }
             responder.respond(response)
         })
     })?;
     Ok(())
+}
+
+fn fit_timeline(
+    response: &mut GetThreadTimelineResponse,
+    limit: usize,
+) -> serde_json::Result<bool> {
+    // Count each item once between the initial and final wire checks. Sequence changes affect
+    // the serialized cursor, so measure it against the exact empty envelope.
+    if encoded_len(response)? <= limit {
+        return Ok(true);
+    }
+    let items = std::mem::take(&mut response.items);
+    response.next_cursor = Some(0);
+    let overhead = encoded_len(response)? - 1;
+    let mut bytes = 0;
+    let mut keep = 0;
+    for (index, item) in items.iter().enumerate() {
+        bytes += encoded_len(item)? + usize::from(index > 0);
+        if bytes > limit {
+            break;
+        }
+        if bytes + overhead + encoded_len(&item.sequence)? > limit {
+            break;
+        }
+        keep = index + 1;
+    }
+    response.items = items.into_iter().take(keep).collect();
+    response.next_cursor = response.items.last().map(|item| item.sequence);
+    Ok(keep > 0 && encoded_len(response)? <= limit)
+}
+
+fn encoded_len(value: &impl serde::Serialize) -> serde_json::Result<usize> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Counter(0);
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0)
 }
 
 pub(super) async fn delete_preview(
@@ -414,6 +452,8 @@ pub(super) async fn delete_confirm(
     let request_cancellation = responder.cancellation();
     let task_sessions = ctx_sessions.clone();
     let rollback_sessions = ctx_sessions.clone();
+    let runner = context.runner.clone();
+    let runtime = context.runtime.clone();
     let rollback_requested = requested.clone();
     let rollback_work = delete_work.clone();
     let account_store = match ctx_account_work
@@ -447,6 +487,10 @@ pub(super) async fn delete_confirm(
                 .lock()
                 .await
                 .retain(|_, session| !requested.contains(&session.internal_id));
+            for id in &requested {
+                runner.retire_session(id).await;
+                runtime.retire_session(id).await;
+            }
             Ok(DeleteConfirmResponse {
                 deleted: u32::try_from(deleted).unwrap_or(u32::MAX),
             })
@@ -498,4 +542,44 @@ pub(super) fn get_attachments(
             .map_err(agent_error)
     );
     account_store.publish(|| responder.respond(extension::GetAttachmentsResponse { attachments }))
+}
+
+#[test]
+fn timeline_trimming_matches_the_exact_prefix_and_cursor() {
+    let mut page: GetThreadTimelineResponse = serde_json::from_value(serde_json::json!({
+        "thread": {
+            "threadId": "id",
+            "cwd": "/tmp",
+            "origin": "test",
+            "profile": "web",
+            "thinkingLevel": "medium",
+            "lifecycle": "ready",
+            "archived": false,
+            "revision": 1,
+            "lastTimelineSequence": 100,
+            "createdAt": "",
+            "updatedAt": ""
+        },
+        "items": (1..=100).map(|sequence| serde_json::json!({
+            "id": "id",
+            "threadId": "id",
+            "sequence": sequence,
+            "kind": "user_message",
+            "status": "completed",
+            "content": "テスト".repeat(50),
+            "metadata": {},
+            "createdAt": "",
+            "updatedAt": ""
+        })).collect::<Vec<_>>()
+    }))
+    .unwrap();
+    let mut expected = page.clone();
+    expected.items.truncate(10);
+    expected.next_cursor = Some(10);
+    let cap = serde_json::to_vec(&expected).unwrap().len();
+    assert!(fit_timeline(&mut page, cap).unwrap());
+    assert_eq!(page, expected);
+    assert!(fit_timeline(&mut page, cap - 1).unwrap());
+    assert_eq!(page.next_cursor, Some(9));
+    assert_eq!(page.items.len(), 9);
 }

@@ -124,7 +124,7 @@ async fn pinned_client_inner(
         .ok_or_else(|| SecureClientError::catalog("endpoint URL has no usable port"))?;
 
     let mut addresses = BTreeSet::new();
-    if let Ok(ip) = host.parse() {
+    if let Some(ip) = crate::config::literal_ip(url) {
         addresses.insert(SocketAddr::new(ip, port));
     } else {
         let resolved = tokio::time::timeout(

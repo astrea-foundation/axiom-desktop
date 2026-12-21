@@ -2069,3 +2069,55 @@ fn legacy_payload_recovery_groups_changed_multichunk_sources_by_full_source_hash
         assert_eq!(reconstructed, originals[&hash]);
     }
 }
+
+#[test]
+fn repeated_checkpoint_only_encodes_new_media() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("checkpoint.db");
+    let store = SessionStore::open_protected_with_key(&path, key()).unwrap();
+    let id = SessionId::new();
+    append(
+        &store,
+        &id,
+        AppEvent::SessionCreated {
+            cwd: "/tmp".into(),
+            origin: crate::app::Origin::Test,
+            profile: PermissionProfile::Confirm,
+        },
+    );
+    let counter = store.lock().unwrap().assets().checkpoint_encodes.clone();
+    let mut messages = vec![json!({"role":"system","content":"fixture"})];
+    messages.extend((0..100).map(|n| json!({"role":"assistant","content":n.to_string()})));
+    messages.push(json!({"role":"user","content":"first","images":[image(ORIGINAL)]}));
+    for expected in [1, 1, 2] {
+        if expected == 2 {
+            messages.push(json!({"role":"user","content":"second","images":[image(PREVIEW)]}));
+        }
+        append(
+            &store,
+            &id,
+            AppEvent::ModelHistoryCheckpoint {
+                version: 1,
+                messages: Value::Array(messages.clone()),
+            },
+        );
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::Relaxed),
+            expected
+        );
+    }
+    drop(store);
+    let reopened = SessionStore::open_protected_with_key(&path, key()).unwrap();
+    assert!(
+        reopened
+            .load_recovering(&id)
+            .unwrap()
+            .events
+            .iter()
+            .any(|envelope| matches!(
+                &envelope.event,
+                AppEvent::ModelHistoryCheckpoint { messages: saved, .. }
+                    if saved.as_array() == Some(&messages)
+            ))
+    );
+}

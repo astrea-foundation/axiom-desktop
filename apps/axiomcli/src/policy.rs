@@ -690,14 +690,14 @@ impl PolicyEngine {
                 Ok(Effect::ToolUse { name, access })
             }
             Effect::FileRead { path } => Ok(Effect::FileRead {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
             Effect::FileWrite { path } => Ok(Effect::FileWrite {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
             Effect::ImageExport { path } => {
                 // Keep authorization bound to the destination resolved by the tool.
-                if self.normalize_path(path.clone()) != path {
+                if self.normalize_path(path.clone())? != path {
                     return Err(AxiomError::PermissionDenied(
                         "The image save destination changed before approval.".into(),
                     ));
@@ -705,7 +705,7 @@ impl PolicyEngine {
                 Ok(Effect::ImageExport { path })
             }
             Effect::FileDelete { path } => Ok(Effect::FileDelete {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
             Effect::Process {
                 program,
@@ -736,7 +736,7 @@ impl PolicyEngine {
                     program,
                     args,
                     shell,
-                    cwd: self.normalize_path(cwd),
+                    cwd: self.normalize_path(cwd)?,
                     env,
                 })
             }
@@ -749,7 +749,7 @@ impl PolicyEngine {
                 }
                 Ok(Effect::RepositoryMutation {
                     operation,
-                    cwd: self.normalize_path(cwd),
+                    cwd: self.normalize_path(cwd)?,
                 })
             }
             Effect::Network { url } => {
@@ -812,18 +812,19 @@ impl PolicyEngine {
                 Ok(Effect::CredentialAccess { service })
             }
             Effect::PlanWrite { path } => Ok(Effect::PlanWrite {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
         }
     }
 
-    fn normalize_path(&self, path: PathBuf) -> PathBuf {
+    fn normalize_path(&self, path: PathBuf) -> Result<PathBuf> {
         let absolute = if path.is_absolute() {
             path
         } else {
             self.roots[0].join(path)
         };
-        normalize_for_policy(&absolute)
+        crate::workspace::reject_parent_components(&absolute)?;
+        Ok(normalize_for_policy(&absolute))
     }
 
     fn hard_denial(&self, effect: &Effect) -> Option<String> {
@@ -911,6 +912,7 @@ fn normalize_rule(mut rule: PolicyRule, root: &Path) -> Result<PolicyRule> {
             } else {
                 root.join(path)
             };
+            crate::workspace::reject_parent_components(&absolute)?;
             normalize_for_policy(&absolute)
                 .to_string_lossy()
                 .into_owned()
@@ -1332,6 +1334,19 @@ mod tests {
             },
         );
         assert_eq!(external_write.kind, DecisionKind::Deny);
+    }
+
+    #[test]
+    fn workspace_and_policy_share_path_rules_for_missing_targets() {
+        let root = tempdir().unwrap();
+        let policy = PolicyEngine::for_workspace_with_rules(root.path(), Vec::new()).unwrap();
+        let workspace = crate::workspace::Workspace::new(root.path()).unwrap();
+        for path in ["next.txt", "./next.txt", "missing/../next.txt"] {
+            assert_eq!(
+                policy.normalize_path(path.into()).ok(),
+                workspace.resolve_for_write(path).ok()
+            );
+        }
     }
 
     #[test]

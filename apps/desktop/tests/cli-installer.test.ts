@@ -65,3 +65,44 @@ test('standalone installer activates CLI and proxy together, preserves old versi
     assert.equal(remove.status,0,remove.stderr);assert.equal(existsSync(prefix),false);assert.equal(readFileSync(account,'utf8'),'preserved account data');
   }finally{rmSync(directory,{recursive:true,force:true});}
 });
+
+test("the versioned uninstaller removes both owned runtimes while keeping unrelated files", {skip:process.platform==="win32"}, t => {
+  const home = mkdtempSync(path.join(tmpdir(), "axiom-runtime-inventory-"));
+  t.after(() => rmSync(home, {recursive:true, force:true}));
+  const prefix = path.join(home, "install");
+  mkdirSync(path.join(prefix, "bin"), {recursive:true});
+  for (const file of ["axiomcli", "axiom-proxy"]) writeFileSync(path.join(prefix, "bin", file), "");
+  for (const version of ["old", "current"]) {
+    const dir = path.join(prefix, "versions", version);
+    const runtime = path.join(dir, version === "old" ? "chutes" : "direct");
+    mkdirSync(runtime, {recursive:true});
+    writeFileSync(path.join(runtime, "bundle.json"), "{}");
+    writeFileSync(path.join(dir, "axiom-install.json"), "{}");
+    writeFileSync(path.join(dir, "mine.txt"), "keep");
+    copyFileSync(path.join(root, "scripts/cli-uninstall.sh"), path.join(dir, "uninstall.sh"));
+  }
+  symlinkSync("versions/current", path.join(prefix, "current"));
+  const result = spawnSync("/bin/sh", [path.join(prefix, "current/uninstall.sh"), "--yes"], { env:{HOME:home, PATH:process.env.PATH}, encoding:"utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  for (const version of ["old", "current"]) {
+    const dir = path.join(prefix, "versions", version);
+    assert.equal(readFileSync(path.join(dir, "mine.txt"), "utf8"), "keep");
+    for (const file of ["chutes","direct","uninstall.sh","axiom-install.json"]) assert.equal(existsSync(path.join(dir, file)), false);
+  }
+  const nsis = readFileSync(path.join(root, "scripts/cli-installer.nsi"), "utf8");
+  for (const runtime of ["direct", "chutes"]) assert.ok(nsis.includes('RMDir /r "$INSTDIR\\' + runtime + '"'));
+});
+
+test("AppImage fixture installs a correctly sized hicolor icon and matching desktop entry", {skip:process.platform==="win32" || process.getuid?.()===0}, t => {
+  const home = mkdtempSync(path.join(tmpdir(), "axiom-appimage-"));
+  t.after(() => rmSync(home, {recursive:true,force:true}));
+  const app = path.join(home, "fixture.AppImage");
+  writeFileSync(app, "fixture");
+  const result = spawnSync("/bin/sh", [path.join(root, "apps/desktop/scripts/install-appimage.sh")], {
+    env:{ HOME:home, APPIMAGE:app, APPDIR:path.join(root, "apps/desktop"), PATH:process.env.PATH }, encoding:"utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const png = readFileSync(path.join(home, ".local/share/icons/hicolor/512x512/apps/stream.axiom.desktop.png"));
+  assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)], [512,512]);
+  assert.match(readFileSync(path.join(home, ".local/share/applications/stream.axiom.desktop.desktop"),"utf8"), /^Icon=stream\.axiom\.desktop$/m);
+});

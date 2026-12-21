@@ -11,6 +11,7 @@ use std::{
     path::Path,
     time::Duration,
 };
+use tokio::io::AsyncWriteExt as _;
 
 pub const RELEASE_API: &str = "https://ai.astrea.systems/api/releases/latest";
 pub const LEGACY_RELEASE_API: &str = "https://axiom.stream/api/releases/latest";
@@ -206,25 +207,39 @@ pub async fn download_verified(
             && response.content_length().is_none_or(|n| n == file.bytes),
         "Update download is unavailable or changed"
     );
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
+    let directory = destination
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing download directory"))?
+        .to_owned();
+    let temp =
+        tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(directory)).await??;
+    let (file_handle, path) = temp.into_parts();
+    let mut output = tokio::fs::File::from_std(file_handle);
     let mut received = 0u64;
     let mut last_percent = 101;
     while let Some(chunk) = response.chunk().await? {
         received += chunk.len() as u64;
         ensure!(received <= file.bytes, "Update exceeds expected size");
-        output.write_all(&chunk)?;
+        output.write_all(&chunk).await?;
         let percent = received * 100 / file.bytes;
         if percent != last_percent {
             progress(received, file.bytes);
             last_percent = percent;
         }
     }
-    output.sync_all()?;
+    output.flush().await?;
+    output.sync_all().await?;
     drop(output);
-    verify_file(destination, file)
+    let artifact = file.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        verify_file(&path, &artifact)?;
+        Ok::<_, anyhow::Error>(path)
+    })
+    .await??;
+    // Publish only from the polling future. A cancelled verification worker
+    // drops the temporary path without ever creating the destination.
+    verified.persist_noclobber(destination)?;
+    Ok(())
 }
 
 #[cfg(test)]

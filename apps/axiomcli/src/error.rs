@@ -31,6 +31,8 @@ pub enum AxiomError {
         code: &'static str,
         message: &'static str,
     },
+    #[error("fetch body exceeds size limit")]
+    FetchTooLarge,
     #[error("tool error: {0}")]
     Tool(String),
     #[error("git error: {0}")]

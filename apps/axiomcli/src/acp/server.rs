@@ -81,7 +81,12 @@ where
     } else {
         auth
     };
-    let sessions: Sessions = Arc::new(Mutex::new(SessionRegistry::default()));
+    let runtime = Runtime::new(512);
+    let sessions: Sessions = Arc::new(Mutex::new(SessionRegistry {
+        runtime: Some(runtime.clone()),
+        runner: Some(Arc::downgrade(&runner)),
+        ..Default::default()
+    }));
     let account_work = Arc::new(AccountWorkTracker::default());
     let account_transition = Arc::new(Mutex::new(()));
     let extension_state = Arc::new(ExtensionState::new());
@@ -91,7 +96,6 @@ where
         .map_err(agent_error)?;
     let profile_settings_lock = Arc::new(Mutex::new(()));
     let persistence_failpoint = Arc::new(PersistenceFailpoint::from_environment());
-    let runtime = Runtime::new(512);
     let default_model = config.model.clone();
     let default_thinking = crate::app::ThinkingLevel::Medium;
 

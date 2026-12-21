@@ -384,7 +384,7 @@ impl WireContent {
                             images.push(axiom_inference::ImageContent::from_data_url(&image_url.url)
                                 .map_err(|_| CompatError::new("images must be valid inline PNG, JPEG, WebP, or GIF data URLs (up to 5 MiB each)"))?);
                         }
-                        WireContentPart::File { file } => {
+                        WireContentPart::File { file, .. } => {
                             let (mime_type, data) = file
                                 .file_data
                                 .strip_prefix("data:")
@@ -419,6 +419,9 @@ impl WireContent {
             for part in parts {
                 if let WireContentPart::Text { unsupported, .. } = part {
                     collect_keys("messages.content", Some(unsupported), reported);
+                } else if let WireContentPart::File { file, unsupported } = part {
+                    collect_keys("messages.content", Some(unsupported), reported);
+                    collect_keys("messages.content.file", Some(&file.unsupported), reported);
                 } else if let WireContentPart::ImageUrl {
                     image_url,
                     unsupported,
@@ -443,10 +446,11 @@ type ContentParts = (
 );
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct WireFile {
     pub filename: String,
     pub file_data: String,
+    #[serde(flatten)]
+    unsupported: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A single content part.
@@ -458,6 +462,8 @@ pub struct WireFile {
 pub enum WireContentPart {
     File {
         file: WireFile,
+        #[serde(flatten)]
+        unsupported: serde_json::Map<String, serde_json::Value>,
     },
     Text {
         text: String,
@@ -1091,6 +1097,16 @@ mod tests {
         let translated = parsed.into_domain(CompatMode::Strict).unwrap();
         assert!(translated.request.messages[0].content.is_empty());
         assert_eq!(translated.request.messages[0].files[0].data, "aGVsbG8=");
+        let mut extra = raw.clone();
+        extra["messages"][0]["content"][0]["outer"] = serde_json::json!(true);
+        extra["messages"][0]["content"][0]["file"]["inner"] = serde_json::json!(true);
+        let parsed: ChatCompletionRequest = serde_json::from_value(extra).unwrap();
+        assert!(parsed.clone().into_domain(CompatMode::Strict).is_err());
+        let translated = parsed.into_domain(CompatMode::Lenient).unwrap();
+        assert_eq!(translated.request.messages[0].files[0].data, "aGVsbG8=");
+        for name in ["messages.content.outer", "messages.content.file.inner"] {
+            assert!(translated.ignored_parameters.contains(&name.to_owned()));
+        }
         for role in ["assistant", "system", "tool"] {
             let mut invalid = raw.clone();
             invalid["messages"][0]["role"] = serde_json::json!(role);

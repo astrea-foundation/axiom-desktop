@@ -855,12 +855,18 @@ impl SecureAxiomProvider {
                 &cancellation,
             )
             .await?;
-            let retry_request = request.clone();
+            let mut recovery = None;
             let retry_events = events.clone();
             let response_result = async {
-                match session.stream(request, events, cancellation.clone()).await {
+                match session
+                    .stream_with_recovery(request, events, cancellation.clone(), &mut recovery)
+                    .await
+                {
                     Ok(response) => Ok(response),
                     Err(error) if error.requires_reattest_and_reencrypt() => {
+                        let Some(retry_request) = recovery.take() else {
+                            return Err(map_secure_error(error));
+                        };
                         client.invalidate(&model).await.map_err(map_secure_error)?;
                         send_provider_event(
                             &retry_events,
@@ -990,6 +996,23 @@ impl SecureAxiomProvider {
     }
 }
 
+#[test]
+fn finish_reasons_have_stable_names_without_diagnostic_payloads() {
+    use axiom_inference::FinishReason;
+    for (reason, name) in [
+        (FinishReason::Stop, "stop"),
+        (FinishReason::Length, "length"),
+        (FinishReason::Cancelled, "cancelled"),
+        (FinishReason::ToolCalls, "tool_calls"),
+        (FinishReason::ContentFilter, "content_filter"),
+        (FinishReason::Other("diagnostic".into()), "other"),
+    ] {
+        let mut record = axiom_inference::RequestUsage::default();
+        update_request_accounting(&mut record, &ProviderEvent::Finished(reason)).unwrap();
+        assert_eq!(record.finish_reason.as_deref(), Some(name));
+    }
+}
+
 fn update_request_accounting(
     record: &mut axiom_inference::RequestUsage,
     event: &ProviderEvent,
@@ -1015,7 +1038,18 @@ fn update_request_accounting(
         }
         ProviderEvent::ResponseVerified => record.response_verified = true,
         ProviderEvent::Finished(reason) => {
-            record.finish_reason = Some(format!("{reason:?}").to_lowercase());
+            use axiom_inference::FinishReason;
+            record.finish_reason = Some(
+                match reason {
+                    FinishReason::Stop => "stop",
+                    FinishReason::Length => "length",
+                    FinishReason::ToolCalls => "tool_calls",
+                    FinishReason::ContentFilter => "content_filter",
+                    FinishReason::Cancelled => "cancelled",
+                    FinishReason::Other(_) => "other",
+                }
+                .to_owned(),
+            );
         }
         _ => {}
     }

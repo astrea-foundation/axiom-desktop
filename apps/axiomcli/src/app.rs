@@ -1391,6 +1391,11 @@ impl Runtime {
         TurnId::from_uuid(self.services.next_uuid())
     }
 
+    /// Called after the owning adapter drains work and retires this binding.
+    pub(crate) async fn retire_session(&self, id: &SessionId) {
+        self.kernel.lock().await.sessions.remove(id);
+    }
+
     pub async fn dispatch(&self, command: AppCommand) -> Result<Vec<EventEnvelope>> {
         let origin = match &command {
             AppCommand::CreateSession { origin, .. } | AppCommand::ResumeSession { origin, .. } => {

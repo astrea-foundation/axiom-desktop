@@ -502,7 +502,7 @@ fn describe_mcp(
     phase: ToolDisplayPhase,
     cwd: Option<&Path>,
 ) -> String {
-    let mut parts = name.trim_start_matches("mcp__").splitn(2, "__");
+    let mut parts = name.strip_prefix("mcp__").unwrap_or(name).splitn(2, "__");
     let server = humanize_name(parts.next().unwrap_or("MCP"));
     let tool = humanize_name(parts.next().unwrap_or("tool"));
     let action = phased(phase, "Calling", "Called", "MCP call failed for");
@@ -805,6 +805,15 @@ mod tests {
 
     #[test]
     fn mcp_calls_keep_server_tool_and_a_useful_argument() {
+        assert_eq!(
+            describe_tool(
+                "mcp__mcp__search",
+                &json!({}),
+                ToolDisplayPhase::Running,
+                None
+            ),
+            "Calling MCP mcp: search"
+        );
         assert_eq!(
             describe_tool(
                 "mcp__github__create_issue",
