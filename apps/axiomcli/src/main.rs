@@ -855,6 +855,9 @@ async fn build_runner(
         config.max_tool_output_bytes,
         Arc::new(HostedSearchClient::new(auth.clone())?),
     )?;
+    tools.register(Arc::new(axiomcli::pricing_tool::GetPricingTool {
+        provider: Arc::clone(&provider),
+    }))?;
     if provider.has_image_service() || provider.direct_capabilities().video_generation {
         tools.register(Arc::new(axiomcli::image_tool::ImageGenerationTool {
             provider: Arc::clone(&provider),
@@ -1032,6 +1035,7 @@ async fn run_headless(
         permission_profile: profile,
         web_enabled: true,
         image_tools_available: true,
+        free_tier: false,
         steering: None,
         approval: None,
         questions: None,

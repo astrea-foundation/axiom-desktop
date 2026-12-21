@@ -42,6 +42,13 @@ pub(crate) fn describe_tool(
             "Failed to inspect video frames",
         )
         .into(),
+        "get_pricing" => phased(
+            phase,
+            "Checking pricing",
+            "Checked pricing",
+            "Failed to check pricing",
+        )
+        .into(),
         "save_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::SaveImage),
         "read_file" => describe_path_action(arguments, "path", phase, cwd, PathAction::Read),
         "read_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::ViewImage),

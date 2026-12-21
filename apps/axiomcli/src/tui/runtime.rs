@@ -2127,6 +2127,7 @@ pub async fn run(
                                         permission_profile: state.profile,
                                         web_enabled: state.web_enabled,
                                         image_tools_available: true,
+                                        free_tier: false,
                                         steering: Some(steering),
                                         approval: Some(Arc::new(TuiApproval { tx: task_tx.clone() })),
                                         questions: Some(Arc::new(TuiQuestions { tx: task_tx.clone() })),

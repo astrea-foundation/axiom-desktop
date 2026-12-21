@@ -407,6 +407,8 @@ export function toolLabel(tool: ToolActivity, locale: ChatLocale = "en"): string
     label = failed ? `Image generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated image" : "Generating image";
   } else if (name === "generate_video") {
     label = failed ? `Video generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated video" : "Generating video";
+  } else if (name === "get_pricing") {
+    label = failed ? `Pricing lookup failed${reason ? `: ${reason}` : ""}` : done ? "Checked pricing" : "Checking pricing";
   } else if (name === "web_search") {
     const verb = failed ? "Failed to search the web" : done ? "Searched the web" : "Searching the web";
     const query = typeof input?.query === "string" ? compact(input.query, 140) : "";

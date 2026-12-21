@@ -249,6 +249,7 @@ where
                     permission_profile: profile,
                     web_enabled: false,
                     image_tools_available: true,
+                    free_tier: extension.is_free_tier(),
                     attachments: Vec::new(),
                     steering: None,
                     approval: None,

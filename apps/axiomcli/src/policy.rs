@@ -13,6 +13,7 @@ use crate::{AxiomError, Result, app::PermissionProfile};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolAccess {
+    Info,
     Interaction,
     Web,
     Image,
@@ -26,9 +27,12 @@ impl ToolAccess {
     pub const fn is_exposed_to(self, profile: PermissionProfile) -> bool {
         match profile {
             PermissionProfile::None => false,
-            PermissionProfile::Web => matches!(self, Self::Web | Self::Image),
+            PermissionProfile::Web => matches!(self, Self::Info | Self::Web | Self::Image),
             PermissionProfile::Observe => {
-                matches!(self, Self::Read | Self::Interaction | Self::Image)
+                matches!(
+                    self,
+                    Self::Info | Self::Read | Self::Interaction | Self::Image
+                )
             }
             PermissionProfile::Confirm | PermissionProfile::FullAccess => true,
         }
@@ -962,6 +966,17 @@ fn profile_default(
         (
             _,
             Effect::ToolUse {
+                access: ToolAccess::Info,
+                ..
+            },
+        ) => (
+            DecisionKind::Allow,
+            "read-only pricing and metadata lookup has no side effects",
+            false,
+        ),
+        (
+            _,
+            Effect::ToolUse {
                 access: ToolAccess::Image,
                 ..
             },
@@ -1750,6 +1765,39 @@ mod desktop_mcp_tests {
                     Effect::ToolUse {
                         name: "run_command".into(),
                         access: ToolAccess::Write
+                    }
+                )
+                .kind,
+            DecisionKind::Deny
+        );
+        for profile in [
+            PermissionProfile::Web,
+            PermissionProfile::Observe,
+            PermissionProfile::Confirm,
+            PermissionProfile::FullAccess,
+        ] {
+            assert!(ToolAccess::Info.is_exposed_to(profile));
+            assert_eq!(
+                policy
+                    .evaluate(
+                        profile,
+                        Effect::ToolUse {
+                            name: "get_pricing".into(),
+                            access: ToolAccess::Info
+                        }
+                    )
+                    .kind,
+                DecisionKind::Allow
+            );
+        }
+        assert!(!ToolAccess::Info.is_exposed_to(PermissionProfile::None));
+        assert_eq!(
+            policy
+                .evaluate(
+                    PermissionProfile::None,
+                    Effect::ToolUse {
+                        name: "get_pricing".into(),
+                        access: ToolAccess::Info
                     }
                 )
                 .kind,

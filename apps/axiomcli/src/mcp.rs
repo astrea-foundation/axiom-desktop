@@ -2271,6 +2271,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let result = tool
             .execute(

@@ -35,6 +35,7 @@ pub struct ToolContext {
     pub images: crate::image_tool::ImageCatalog,
     pub videos: crate::video_tool::VideoCatalog,
     pub progress: Option<ToolProgress>,
+    pub free_tier: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2707,6 +2708,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(TestTool)).expect("register");
@@ -2794,6 +2796,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
 
         let effects = registry
@@ -2909,6 +2912,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let registry = test_registry(4096).expect("registry");
         let authorization = crate::policy::ExecutionAuthorizer {
@@ -3001,6 +3005,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let registry = test_registry(4096).expect("registry");
         let policy = PolicyEngine::for_workspace(root.path()).expect("policy");
@@ -3098,6 +3103,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let registry = test_registry(4096).expect("registry");
         let result = registry
@@ -3172,6 +3178,7 @@ mod tests {
                 images: crate::image_tool::ImageCatalog::default(),
                 videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
+                free_tier: false,
             };
             for action in [RuleAction::Deny, RuleAction::Ask] {
                 let approvals = Arc::new(FileApproval::default());
@@ -3265,6 +3272,7 @@ mod tests {
                 images: crate::image_tool::ImageCatalog::default(),
                 videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
+                free_tier: false,
             };
             let approval = Arc::new(FileApproval::default());
             let authorization = ExecutionAuthorizer {
@@ -3377,6 +3385,7 @@ mod tests {
                 images: crate::image_tool::ImageCatalog::default(),
                 videos: crate::video_tool::VideoCatalog::default(),
                 progress: None,
+                free_tier: false,
             };
             let approval = Arc::new(FileApproval::default());
             let rule = |action| PolicyRule {
@@ -3517,6 +3526,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let registry = test_registry(4096).expect("registry");
         let policy = PolicyEngine::for_workspace(root.path()).expect("policy");
@@ -3576,6 +3586,7 @@ mod tests {
             images: crate::image_tool::ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let registry = test_registry(4096).expect("registry");
         let policy = PolicyEngine::for_workspace(root.path()).expect("policy");

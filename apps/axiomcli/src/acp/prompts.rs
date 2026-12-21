@@ -1397,6 +1397,7 @@ async fn prompt_with_invocation(
                         permission_profile: session_profile,
                         web_enabled,
                         image_tools_available,
+                        free_tier: task_extension.is_free_tier(),
                         attachments,
                         steering: work.steering.clone(),
                         approval: Some(Arc::new(AcpApproval {

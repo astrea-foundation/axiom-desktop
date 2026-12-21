@@ -1146,3 +1146,74 @@ test("Composer Mode defaults to Auto (3:4), matches single/multi/EXIF reference 
     await page.close();
   }
 });
+
+test("Composer Mode defaults to Quality on paid accounts and stays on Fast with Quality locked on free tier (ASTAI-92)", async () => {
+  const openWithQuery = async (query: string) => {
+    const page = await browser.newPage({ viewport: { width: 1120, height: 800 }, bypassCSP: true });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.setDefaultTimeout(8000);
+    await page.addInitScript({ content: "window.__name = (fn) => fn;" });
+    await page.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url === `${origin}${query}`) {
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><html data-theme="light"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module">import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/@fs/${fileURLToPath(new URL("./fixtures/composer-mode.tsx", import.meta.url))}");</script></body></html>`,
+        });
+      }
+      if (url.startsWith(origin)) return route.continue();
+      return route.abort();
+    });
+    await page.goto(`${origin}${query}`);
+    await page.getByLabel("Prompt").waitFor();
+    return { page, errors };
+  };
+
+  // Paid account with quality modes enabled starts on Quality ($0.022 for default Auto 3:4) and submits quality unless switched.
+  const paid = await openWithQuery("/?qualityModes=1");
+  try {
+    const qualityGroup = paid.page.getByRole("group", { name: "Quality" });
+    await qualityGroup.waitFor();
+    assert.equal(await qualityGroup.getByRole("button", { name: "Quality" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await qualityGroup.getByRole("button", { name: "Fast" }).getAttribute("aria-pressed"), "false");
+    const generateBtn = paid.page.getByRole("button", { name: /Generate image/ });
+    assert.match(await generateBtn.textContent() ?? "", /\$0\.022/);
+
+    await paid.page.getByLabel("Prompt").fill("High detail portrait");
+    await generateBtn.click();
+    await paid.page.waitForFunction(() => (window as any).__composerTest.generateQualities().length === 1);
+    assert.deepEqual(await paid.page.evaluate(() => (window as any).__composerTest.generateQualities()), ["quality"]);
+
+    // Switching explicitly to Fast updates price ($0.0071 for Auto 3:4) and submitted quality.
+    await qualityGroup.getByRole("button", { name: "Fast" }).click();
+    assert.equal(await qualityGroup.getByRole("button", { name: "Fast" }).getAttribute("aria-pressed"), "true");
+    assert.match(await generateBtn.textContent() ?? "", /\$0\.0071/);
+    await generateBtn.click();
+    await paid.page.waitForFunction(() => (window as any).__composerTest.generateQualities().length === 2);
+    assert.deepEqual(await paid.page.evaluate(() => (window as any).__composerTest.generateQualities()), ["quality", "fast"]);
+    assert.deepEqual(paid.errors, []);
+  } finally {
+    await paid.page.close();
+  }
+
+  // Free-tier account stays on Fast ($0.0071 for Auto 3:4) with Quality locked.
+  const free = await openWithQuery("/?qualityModes=1&freeTier=1");
+  try {
+    const qualityGroup = free.page.getByRole("group", { name: "Quality" });
+    await qualityGroup.waitFor();
+    assert.equal(await qualityGroup.getByRole("button", { name: "Fast" }).getAttribute("aria-pressed"), "true");
+    const lockedQuality = qualityGroup.locator('button[data-locked="true"]');
+    assert.equal(await lockedQuality.count(), 1);
+    const generateBtn = free.page.getByRole("button", { name: /Generate image/ });
+    assert.match(await generateBtn.textContent() ?? "", /\$0\.0071/);
+
+    await free.page.getByLabel("Prompt").fill("Free tier sketch");
+    await generateBtn.click();
+    await free.page.waitForFunction(() => (window as any).__composerTest.generateQualities().length === 1);
+    assert.deepEqual(await free.page.evaluate(() => (window as any).__composerTest.generateQualities()), ["fast"]);
+    assert.deepEqual(free.errors, []);
+  } finally {
+    await free.page.close();
+  }
+});

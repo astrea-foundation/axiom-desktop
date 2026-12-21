@@ -128,6 +128,98 @@ fn validated_usage_spend(
     })
 }
 
+#[derive(Clone, Debug, Default)]
+struct BillingTierSnapshot {
+    paid_microusd: Option<i64>,
+    credits: Option<axiom_acp_extension::CreditSummary>,
+}
+
+/// Process-local view of the active account's paid vs. free-tier status,
+/// mirrored from billing status and credit summary responses so Chat/Composer
+/// tools match the renderer's `isFreeTierBilling` logic without extra round-trips.
+#[derive(Clone, Debug, Default)]
+pub struct BillingTierTracker(std::sync::Arc<std::sync::RwLock<BillingTierSnapshot>>);
+
+fn positive_credit_decimal(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 16
+        && bytes[0].is_ascii_digit()
+        && bytes[0] != b'0'
+        && bytes.iter().all(u8::is_ascii_digit)
+}
+
+impl BillingTierTracker {
+    pub fn record_billing_status(&self, status: &BillingStatus) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.paid_microusd = Some(status.paid_microusd);
+    }
+
+    pub fn record_credit_summary(&self, summary: &axiom_acp_extension::CreditSummary) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.credits = Some(summary.clone());
+    }
+
+    pub fn mark_paid(&self) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.paid_microusd.is_none_or(|paid| paid <= 0) {
+            guard.paid_microusd = Some(1);
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = BillingTierSnapshot::default();
+    }
+
+    #[must_use]
+    pub fn is_free_tier(&self) -> Option<bool> {
+        let guard = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(credits) = &guard.credits {
+            if credits
+                .subscription
+                .as_ref()
+                .is_some_and(|sub| matches!(sub.state.as_str(), "active" | "past_due"))
+            {
+                return Some(false);
+            }
+            if credits.allowance.resets_at.is_some()
+                || positive_credit_decimal(&credits.allowance.limit_units)
+            {
+                return Some(false);
+            }
+            if positive_credit_decimal(&credits.purchased.available_units) {
+                return Some(false);
+            }
+            if guard.paid_microusd.is_some_and(|paid| paid > 0) {
+                return Some(false);
+            }
+            return Some(true);
+        }
+        guard.paid_microusd.map(|paid| paid <= 0)
+    }
+
+    #[must_use]
+    pub fn is_free_tier_or_default(&self) -> bool {
+        self.is_free_tier().unwrap_or(false)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BillingClient {
     auth: AuthManager,
@@ -2167,5 +2259,105 @@ mod tests {
         options.currencies[0].min_amount_microusd = None;
         options.currencies.push(options.currencies[0].clone());
         assert!(validate_crypto_options(&options).is_err());
+    }
+
+    #[test]
+    fn billing_tier_tracker_matches_renderer_free_tier_rules() {
+        let tracker = BillingTierTracker::default();
+        assert_eq!(tracker.is_free_tier(), None);
+        assert!(!tracker.is_free_tier_or_default());
+
+        let base_status = BillingStatus {
+            posted_microusd: 1_000_000,
+            available_microusd: 1_000_000,
+            ledger_sequence: 1,
+            trial_microusd: 1_000_000,
+            trial_granted_microusd: Some(1_000_000),
+            paid_microusd: 0,
+            payment_review_required: false,
+            currency: "USD".into(),
+            payment_account: None,
+            zec_usd_quote: None,
+            trial_capacity: None,
+        };
+        tracker.record_billing_status(&base_status);
+        assert_eq!(tracker.is_free_tier(), Some(true));
+        assert!(tracker.is_free_tier_or_default());
+
+        let base_summary = axiom_acp_extension::CreditSummary {
+            format: "credits@3".into(),
+            enabled: true,
+            scale: "1000000".into(),
+            revision: "1".into(),
+            policy_version: "v1".into(),
+            reference_microusd_per_credit: 10_000,
+            default_multiplier_ppm: 1_000_000,
+            paid_fallback: false,
+            payment_review_required: false,
+            purchased: axiom_acp_extension::PurchasedCredits {
+                currency: "usd".into(),
+                scale: "100000000".into(),
+                posted_units: "0".into(),
+                held_units: "0".into(),
+                available_units: "0".into(),
+            },
+            trial: axiom_acp_extension::TrialCredits {
+                posted_units: "100000000".into(),
+                held_units: "0".into(),
+            },
+            allowance: axiom_acp_extension::WeeklyCredits {
+                limit_units: "0".into(),
+                remaining_units: "0".into(),
+                held_units: "0".into(),
+                generation: None,
+                resets_at: None,
+                effective_until: None,
+            },
+            subscription: None,
+            capabilities: axiom_acp_extension::CreditCapabilities {
+                subscriptions: true,
+                auto_topup: true,
+                card: true,
+                crypto: true,
+                admin: false,
+            },
+        };
+        tracker.record_credit_summary(&base_summary);
+        assert_eq!(tracker.is_free_tier(), Some(true));
+
+        let mut active_sub = base_summary.clone();
+        active_sub.subscription = Some(axiom_acp_extension::CreditSubscription {
+            id: "sub_1".into(),
+            plan_key: "pro".into(),
+            amount_cents: 2500,
+            weekly_units: "1000000".into(),
+            state: "active".into(),
+            paid_through_at: None,
+            cancel_at_period_end: false,
+            pending_plan_key: None,
+        });
+        tracker.record_credit_summary(&active_sub);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        let mut allowance_only = base_summary.clone();
+        allowance_only.allowance.limit_units = "5000000".into();
+        tracker.record_credit_summary(&allowance_only);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        let mut purchased_only = base_summary.clone();
+        purchased_only.purchased.available_units = "500000000".into();
+        tracker.record_credit_summary(&purchased_only);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        tracker.record_credit_summary(&base_summary);
+        assert_eq!(tracker.is_free_tier(), Some(true));
+
+        let mut paid_status = base_status.clone();
+        paid_status.paid_microusd = 500_000;
+        tracker.record_billing_status(&paid_status);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        tracker.clear();
+        assert_eq!(tracker.is_free_tier(), None);
     }
 }

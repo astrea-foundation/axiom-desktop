@@ -113,6 +113,7 @@ async fn continuation_and_compaction(
                 permission_profile: PermissionProfile::Web,
                 web_enabled: false,
                 image_tools_available: false,
+                free_tier: false,
                 attachments: vec![],
                 mcp: None,
                 steering: None,

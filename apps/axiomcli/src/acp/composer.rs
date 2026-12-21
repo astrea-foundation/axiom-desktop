@@ -406,6 +406,7 @@ pub(super) async fn generate(
                         prompt: prompt.clone(),
                         aspect_ratio: aspect_ratio.clone(),
                         quality: image_quality,
+                        free_tier: extension_state.is_free_tier(),
                         references,
                     },
                     prog_tx,

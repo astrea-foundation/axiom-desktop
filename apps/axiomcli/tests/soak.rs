@@ -123,6 +123,7 @@ async fn check_stream_and_transcript(chunks: usize, checkpoints: usize, benchmar
                 permission_profile: PermissionProfile::Observe,
                 web_enabled: true,
                 image_tools_available: false,
+                free_tier: false,
                 steering: None,
                 approval: None,
                 questions: None,

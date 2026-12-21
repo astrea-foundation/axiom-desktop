@@ -493,6 +493,7 @@ fn context(temp: &tempfile::TempDir) -> ToolContext {
         images: axiomcli::image_tool::ImageCatalog::default(),
         videos: axiomcli::video_tool::VideoCatalog::default(),
         progress: None,
+        free_tier: false,
     }
 }
 

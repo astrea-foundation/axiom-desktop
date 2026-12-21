@@ -127,6 +127,7 @@ fn context() -> TurnContext {
         permission_profile: PermissionProfile::Web,
         web_enabled: false,
         image_tools_available: false,
+        free_tier: false,
         steering: None,
         approval: None,
         questions: None,

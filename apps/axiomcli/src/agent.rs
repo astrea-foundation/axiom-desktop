@@ -84,6 +84,9 @@ pub struct TurnContext {
     /// Native image-service capability negotiated by this frontend, not a user
     /// toggle. Only visual inspection also requires a vision-capable chat model.
     pub image_tools_available: bool,
+    /// True when the signed-in account is known to be on the free tier (no
+    /// active subscription, weekly allowance, or spendable paid balance).
+    pub free_tier: bool,
     pub attachments: Vec<axiom_inference::PromptAttachment>,
     pub steering: Option<Arc<crate::steering::TurnSteering>>,
     pub approval: Option<Arc<dyn ApprovalHandler>>,
@@ -301,6 +304,7 @@ impl std::fmt::Debug for TurnContext {
             .field("permission_profile", &self.permission_profile)
             .field("web_enabled", &self.web_enabled)
             .field("image_tools_available", &self.image_tools_available)
+            .field("free_tier", &self.free_tier)
             .field("has_steering", &self.steering.is_some())
             .field("has_approval_handler", &self.approval.is_some())
             .field("has_question_handler", &self.questions.is_some())
@@ -2194,6 +2198,7 @@ impl AgentEngine {
             images: crate::image_tool::ImageCatalog::default(),
             videos,
             progress: None,
+            free_tier: context.free_tier,
         };
         if tool_name == crate::mcp::SEARCH_MCP_TOOLS_NAME && tools.access(tool_name).is_ok() {
             // Pure local metadata search over MCP tools already enabled by the user
@@ -2625,13 +2630,28 @@ impl TurnRunner for AgentEngine {
             )));
         }
         let quality = if runtime.quality_modes() {
-            let requested = input.quality.unwrap_or(axiom_inference::ImageQuality::Fast);
-            if requested == axiom_inference::ImageQuality::Ultra && !runtime.ultra_enabled() {
-                return Err(AxiomError::Tool(
-                    "Ultra image quality is currently behind a feature flag.".into(),
-                ));
+            if input.free_tier {
+                if input
+                    .quality
+                    .is_some_and(|q| q != axiom_inference::ImageQuality::Fast)
+                {
+                    return Err(AxiomError::Tool(
+                        "Higher image quality modes require a paid plan or paid credits; Fast mode is available on the free tier."
+                            .into(),
+                    ));
+                }
+                Some(axiom_inference::ImageQuality::Fast)
+            } else {
+                let requested = input
+                    .quality
+                    .unwrap_or(axiom_inference::ImageQuality::Quality);
+                if requested == axiom_inference::ImageQuality::Ultra && !runtime.ultra_enabled() {
+                    return Err(AxiomError::Tool(
+                        "Ultra image quality is currently behind a feature flag.".into(),
+                    ));
+                }
+                Some(requested)
             }
-            Some(requested)
         } else {
             if input
                 .quality
@@ -3165,6 +3185,7 @@ impl TurnRunner for AgentEngine {
                 call_id: call_id.clone(),
                 events: events.clone(),
             }),
+            free_tier: context.free_tier,
         };
         events
             .send(AppEvent::ToolProposed {
@@ -3292,6 +3313,7 @@ impl TurnRunner for AgentEngine {
                 call_id: call_id.clone(),
                 events: events.clone(),
             }),
+            free_tier: context.free_tier,
         };
         events
             .send(AppEvent::ToolProposed {
@@ -3539,10 +3561,18 @@ impl TurnRunner for AgentEngine {
             })
             .map(|mut tool| {
                 if let Some(runtime) = &image_runtime {
-                    crate::image_tool::configure_runtime_definition(&mut tool, runtime);
+                    crate::image_tool::configure_runtime_definition(
+                        &mut tool,
+                        runtime,
+                        context.free_tier,
+                    );
                 }
                 if let Some(runtime) = &video_runtime {
-                    crate::video_tool::configure_runtime_definition(&mut tool, runtime);
+                    crate::video_tool::configure_runtime_definition(
+                        &mut tool,
+                        runtime,
+                        context.free_tier,
+                    );
                 }
                 tool
             })
@@ -4265,6 +4295,7 @@ impl TurnRunner for AgentEngine {
                         call_id: call.id.clone(),
                         events: events.clone(),
                     }),
+                    free_tier: context.free_tier,
                 };
                 let authorization = before_optional_deadline(
                     deadline,
@@ -8103,6 +8134,7 @@ mod engine_tests {
             permission_profile: PermissionProfile::Confirm,
             web_enabled: true,
             image_tools_available: false,
+            free_tier: false,
             steering: None,
             approval: None,
             questions: None,
@@ -10710,6 +10742,7 @@ mod engine_tests {
             permission_profile: PermissionProfile::Confirm,
             web_enabled: true,
             image_tools_available: false,
+            free_tier: false,
             steering: None,
             approval: None,
             questions: None,
@@ -11143,6 +11176,7 @@ mod engine_tests {
                     permission_profile: PermissionProfile::Confirm,
                     web_enabled: true,
                     image_tools_available: false,
+                    free_tier: false,
                     steering: None,
                     approval: None,
                     questions: None,
@@ -11319,6 +11353,7 @@ mod engine_tests {
                     permission_profile: PermissionProfile::Confirm,
                     web_enabled: true,
                     image_tools_available: false,
+                    free_tier: false,
                     steering: None,
                     approval: None,
                     questions: None,
@@ -11473,6 +11508,7 @@ mod engine_tests {
                     permission_profile: PermissionProfile::Confirm,
                     web_enabled: true,
                     image_tools_available: false,
+                    free_tier: false,
                     steering: None,
                     approval: None,
                     questions: None,

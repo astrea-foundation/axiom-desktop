@@ -88,6 +88,7 @@ fn context() -> TurnContext {
         permission_profile: PermissionProfile::Confirm,
         web_enabled: false,
         image_tools_available: false,
+        free_tier: false,
         attachments: Vec::new(),
         steering: None,
         approval: None,

@@ -1777,6 +1777,7 @@ struct ExtensionState {
     runtime_instance_id: String,
     sequence: AtomicU64,
     billing_revision: AtomicU64,
+    billing_tier: crate::billing::BillingTierTracker,
     pending_deletes: Mutex<HashMap<String, PendingDelete>>,
     native_logins: Mutex<HashMap<String, crate::auth::NativeLogin>>,
     composer_tasks: Mutex<HashMap<String, CancellationToken>>,
@@ -1789,10 +1790,27 @@ impl ExtensionState {
             runtime_instance_id: uuid::Uuid::new_v4().to_string(),
             sequence: AtomicU64::new(0),
             billing_revision: AtomicU64::new(0),
+            billing_tier: crate::billing::BillingTierTracker::default(),
             pending_deletes: Mutex::new(HashMap::new()),
             native_logins: Mutex::new(HashMap::new()),
             composer_tasks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn record_billing_status(&self, status: &crate::billing::BillingStatus) {
+        self.billing_tier.record_billing_status(status);
+    }
+
+    fn record_credit_summary(&self, summary: &axiom_acp_extension::CreditSummary) {
+        self.billing_tier.record_credit_summary(summary);
+    }
+
+    fn mark_billing_paid(&self) {
+        self.billing_tier.mark_paid();
+    }
+
+    fn is_free_tier(&self) -> bool {
+        self.billing_tier.is_free_tier_or_default()
     }
 
     async fn register_composer_task(&self, request_id: String, token: CancellationToken) {
@@ -1826,6 +1844,7 @@ impl ExtensionState {
 
     async fn clear_pending_deletes_for_account_switch(&self) {
         self.pending_deletes.lock().await.clear();
+        self.billing_tier.clear();
     }
 
     fn negotiate(&self, features: Option<FeatureVersions>) {

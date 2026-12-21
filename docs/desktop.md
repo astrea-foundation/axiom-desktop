@@ -323,7 +323,13 @@ Ask the model to create an image or edit an uploaded or earlier generated image;
 an upload or request to describe it does not by itself request generation.
 The model uses `generate` for both operations, with up to five optional reference
 images. It refers to them as `<image1>`, `<image2>`, etc. in the order supplied
-to the tool. The image service uses ComfyUI inside the encrypted worker.
+to the tool. When image quality modes are enabled on a paid account, both
+Composer Mode and Chat's `generate` tool default to `quality` (25-step) unless
+the user specifies otherwise (`fast` or flag-gated `ultra`); free-tier accounts
+remain on `fast` (8-step). Tool-capable models also receive a read-only
+`get_pricing` tool backed by live verified client capabilities and catalog rates
+so they can answer image, video, and chat pricing questions before generating.
+The image service uses ComfyUI inside the encrypted worker.
 With AstreaAI installed, NEAR and Tinfoil chats use that same
 attested image service while keeping their selected chat model. Image receipts
 and billing identify the AstreaAI worker; saved image provenance retains the

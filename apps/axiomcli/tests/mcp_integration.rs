@@ -262,6 +262,7 @@ fn context(temp: &TempDir) -> ToolContext {
         session_id: axiomcli::app::SessionId::new(),
         cwd: temp.path().to_path_buf(),
         permission_profile: PermissionProfile::Confirm,
+        free_tier: false,
     }
 }
 

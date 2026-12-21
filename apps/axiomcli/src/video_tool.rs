@@ -464,6 +464,7 @@ pub struct ViewVideoFramesTool;
 pub(crate) fn configure_runtime_definition(
     tool: &mut axiom_inference::ToolDefinition,
     runtime: &axiom_inference::VideoRuntimePolicy,
+    free_tier: bool,
 ) {
     if tool.function.name != "generate_video" {
         return;
@@ -471,10 +472,17 @@ pub(crate) fn configure_runtime_definition(
     tool.function.parameters["properties"]["reference_image_ids"]["maxItems"] =
         json!(runtime.max_references);
     tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(runtime.aspect_ratios());
-    let durations = runtime.available_durations();
+    let raw_durations = runtime.available_durations();
+    let paid_longer_clips = free_tier && raw_durations.iter().any(|&secs| secs > 5);
+    let durations: Vec<u32> = if free_tier {
+        raw_durations.into_iter().filter(|&secs| secs <= 5).collect()
+    } else {
+        raw_durations
+    };
     if !durations.is_empty() {
         let default_duration = runtime
             .duration_seconds()
+            .map(|secs| if free_tier { secs.min(5) } else { secs })
             .filter(|secs| durations.contains(secs))
             .unwrap_or(durations[0]);
         tool.function.parameters["properties"]["duration_seconds"] = json!({
@@ -496,6 +504,11 @@ pub(crate) fn configure_runtime_definition(
                 cents % 100
             )
         })
+    };
+    let free_tier_note = if paid_longer_clips {
+        " This account is on the free tier, limited to 3s and 5s clips. Longer 8s and 10s clips unlock with a paid plan or by purchasing paid credits; if the user asks for a longer clip, let them know upgrading to a paid plan or purchasing paid credits unlocks 8s and 10s clips and offer 3s or 5s instead."
+    } else {
+        ""
     };
     let ratios = runtime.aspect_ratios();
     let format = if ratios.len() > 1 {
@@ -528,7 +541,7 @@ pub(crate) fn configure_runtime_definition(
         "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)".into()
     };
     tool.function.description = format!(
-        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note} The video appears automatically in the conversation.",
+        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note}{free_tier_note} The video appears automatically in the conversation.",
         runtime.max_references,
     );
 }
@@ -845,6 +858,12 @@ impl Tool for VideoGenerationTool {
         let available_durations = runtime.available_durations();
         let duration_seconds = match args.duration_seconds {
             Some(secs) => {
+                if context.free_tier && secs > 5 {
+                    return Err(AxiomError::Tool(
+                        "Extended video durations (8s–10s) require a paid plan or paid credits; 3s and 5s clips are available on the free tier."
+                            .into(),
+                    ));
+                }
                 if !available_durations.contains(&secs) {
                     return Err(AxiomError::Tool(
                         "The requested video duration is unavailable on this worker.".into(),
@@ -852,7 +871,9 @@ impl Tool for VideoGenerationTool {
                 }
                 Some(secs)
             }
-            None => runtime.duration_seconds(),
+            None => runtime
+                .duration_seconds()
+                .map(|secs| if context.free_tier { secs.min(5) } else { secs }),
         };
         if args.reference_image_ids.is_empty()
             || args.reference_image_ids.len() > runtime.max_references
@@ -1001,7 +1022,7 @@ pub(crate) mod tests {
                 json!(["1:1"]),
             ),
         ] {
-            configure_runtime_definition(&mut tool, &runtime);
+            configure_runtime_definition(&mut tool, &runtime, false);
             assert_eq!(
                 tool.function.parameters["properties"]
                     .get("duration_seconds")
@@ -1025,6 +1046,26 @@ pub(crate) mod tests {
                     .contains("opening")
             );
         }
+
+        let mut v3 = axiom_inference::VideoRuntimePolicy::five_second_presets();
+        v3.durations_seconds = vec![3, 5, 8, 10];
+        v3.price_microusd_per_second = Some(10_000);
+        let mut paid_tool = tools.definitions().pop().unwrap();
+        configure_runtime_definition(&mut paid_tool, &v3, false);
+        assert_eq!(
+            paid_tool.function.parameters["properties"]["duration_seconds"]["enum"],
+            json!([3, 5, 8, 10])
+        );
+        assert!(!paid_tool.function.description.contains("free tier"));
+
+        let mut free_tool = tools.definitions().pop().unwrap();
+        configure_runtime_definition(&mut free_tool, &v3, true);
+        assert_eq!(
+            free_tool.function.parameters["properties"]["duration_seconds"]["enum"],
+            json!([3, 5])
+        );
+        assert!(free_tool.function.description.contains("free tier"));
+        assert!(free_tool.function.description.contains("8s and 10s clips"));
     }
 
     #[test]
@@ -1052,6 +1093,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let foreign = format!("img_{}", "aa".repeat(16));
         let own = context
@@ -1361,6 +1403,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let video = h3_mp4_generated_fixture(0xab);
         let video_id = context.videos.add_generated(&video).unwrap();
