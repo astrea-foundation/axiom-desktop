@@ -51,7 +51,8 @@ pub struct ConnectBatchOutcome {
     pub resource_servers: BTreeMap<String, McpServerConfig>,
     #[allow(dead_code)]
     pub prompts: BTreeMap<String, Vec<DesktopMcpPrompt>>,
-    pub warnings: Vec<String>,
+    /// Optional servers that did not connect, by the name the user gave them.
+    pub skipped: Vec<(String, AxiomError)>,
 }
 
 /// Full inspection outcome returned by `Action::Test` or `axiomcli mcp test`.
@@ -191,24 +192,12 @@ impl McpConnectionPool {
             fingerprint: config_fingerprint(config),
         };
 
-        // Fast path: healthy warm connection already in pool.
+        // Fast path: warm connection already in pool.
+        if let Some(conn) = self
+            .reuse_pooled(&key, expected_schemas, cancellation)
+            .await?
         {
-            let mut entries = self.entries.lock().await;
-            if let Some(entry) = entries.get_mut(&key) {
-                if !entry.connection.is_closed().await {
-                    entry.last_used = Instant::now();
-                    let conn = Arc::clone(&entry.connection);
-                    drop(entries);
-                    if let Some(pinned) = expected_schemas {
-                        conn.verify_pinned_schemas(pinned).await?;
-                    }
-                    return Ok(conn);
-                }
-                if let Some(stale) = entries.remove(&key) {
-                    drop(entries);
-                    stale.connection.shutdown().await;
-                }
-            }
+            return Ok(conn);
         }
 
         // Single-flight lock per PoolKey so concurrent tool calls don't spawn duplicate servers.
@@ -227,19 +216,11 @@ impl McpConnectionPool {
         };
 
         // Re-check pool after acquiring single-flight lock.
+        if let Some(conn) = self
+            .reuse_pooled(&key, expected_schemas, cancellation)
+            .await?
         {
-            let mut entries = self.entries.lock().await;
-            if let Some(entry) = entries.get_mut(&key)
-                && !entry.connection.is_closed().await
-            {
-                entry.last_used = Instant::now();
-                let conn = Arc::clone(&entry.connection);
-                drop(entries);
-                if let Some(pinned) = expected_schemas {
-                    conn.verify_pinned_schemas(pinned).await?;
-                }
-                return Ok(conn);
-            }
+            return Ok(conn);
         }
 
         // Shut down any outdated fingerprint for the same (session, server_name).
@@ -282,6 +263,32 @@ impl McpConnectionPool {
             },
         );
         Ok(conn)
+    }
+
+    /// Return the pooled connection for `key`, reconnecting it if its server is gone.
+    async fn reuse_pooled(
+        &self,
+        key: &PoolKey,
+        expected_schemas: Option<&BTreeMap<String, String>>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Arc<McpConnection>>> {
+        let conn = {
+            let mut entries = self.entries.lock().await;
+            let Some(entry) = entries.get_mut(key) else {
+                return Ok(None);
+            };
+            if entry.connection.is_shut_down() {
+                entries.remove(key);
+                return Ok(None);
+            }
+            entry.last_used = Instant::now();
+            Arc::clone(&entry.connection)
+        };
+        conn.ensure_connected(cancellation).await?;
+        if let Some(pinned) = expected_schemas {
+            conn.verify_pinned_schemas(pinned).await?;
+        }
+        Ok(Some(conn))
     }
 
     /// Connect a batch of servers in parallel (bounded concurrency) using each
@@ -334,7 +341,7 @@ impl McpConnectionPool {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         let mut resource_servers = BTreeMap::new();
         let mut prompts = BTreeMap::new();
-        let mut warnings = Vec::new();
+        let mut skipped = Vec::new();
         let mut public_names = std::collections::HashSet::new();
 
         for (_idx, config, outcome) in results {
@@ -386,11 +393,7 @@ impl McpConnectionPool {
                     if config.required {
                         return Err(error);
                     }
-                    warnings.push(format!(
-                        "Optional MCP server `{}` failed to connect and was skipped: {}",
-                        config.display_name.as_deref().unwrap_or(&config.name),
-                        error
-                    ));
+                    skipped.push((config.display_name.unwrap_or(config.name), error));
                 }
             }
         }
@@ -399,7 +402,7 @@ impl McpConnectionPool {
             tools,
             resource_servers,
             prompts,
-            warnings,
+            skipped,
         })
     }
 
@@ -761,7 +764,7 @@ mod tests {
             },
         );
         pool.evict_idle_after(Duration::ZERO).await;
-        assert!(!connection.is_closed().await, "a call may still be running");
+        assert!(!connection.is_shut_down(), "a call may still be running");
         drop(connection);
         pool.evict_idle_after(Duration::ZERO).await;
         assert!(pool.entries.lock().await.is_empty());

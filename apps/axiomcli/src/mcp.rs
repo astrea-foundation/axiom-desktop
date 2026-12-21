@@ -994,14 +994,6 @@ impl McpConnection {
             .is_ok_and(|state| state.stale_flags.is_tools_stale())
     }
 
-    pub(super) async fn is_closed(&self) -> bool {
-        if self.shutting_down.load(Ordering::Acquire) {
-            return true;
-        }
-        let state = self.state.read().await;
-        peer_closed(&state.peer, &state.cancel_token)
-    }
-
     pub(super) async fn current_peer(&self) -> Peer<RoleClient> {
         self.state.read().await.peer.clone()
     }
@@ -1064,6 +1056,21 @@ impl McpConnection {
         }
     }
 
+    /// Reconnect in place when the server is gone. Tools may hold this
+    /// connection directly, so it must not be replaced by a new one.
+    pub(super) async fn ensure_connected(&self, cancellation: &CancellationToken) -> Result<()> {
+        let (peer, cancel_token, generation) = self.current().await;
+        if peer_closed(&peer, &cancel_token) {
+            self.reconnect_if_current(generation, None, cancellation)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_shut_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
     async fn healthy_service(
         &self,
         expected_name: &str,
@@ -1077,15 +1084,18 @@ impl McpConnection {
         if !peer_closed(&current.0, &current.1) {
             return self.verified_current(expected_name, expected_schema).await;
         }
-        self.reconnect_if_current(current.2, expected_name, expected_schema, cancellation)
-            .await
+        self.reconnect_if_current(
+            current.2,
+            Some((expected_name, expected_schema)),
+            cancellation,
+        )
+        .await
     }
 
     async fn reconnect_if_current(
         &self,
         failed_generation: u64,
-        expected_name: &str,
-        expected_schema: &Value,
+        expected_tool: Option<(&str, &Value)>,
         cancellation: &CancellationToken,
     ) -> Result<(Peer<RoleClient>, CancellationToken, u64)> {
         let _guard = tokio::select! {
@@ -1098,7 +1108,10 @@ impl McpConnection {
         }
         let current = self.current().await;
         if current.2 != failed_generation && !peer_closed(&current.0, &current.1) {
-            return self.verified_current(expected_name, expected_schema).await;
+            return match expected_tool {
+                Some((name, schema)) => self.verified_current(name, schema).await,
+                None => Ok(current),
+            };
         }
 
         let handler = handler::AxiomMcpClientHandler::new(
@@ -1131,12 +1144,10 @@ impl McpConnection {
                 return Err(error);
             }
         };
-        if let Err(error) = verify_reconnected_tool(
-            &descriptors,
-            &self.config.name,
-            expected_name,
-            expected_schema,
-        ) {
+        if let Some((name, schema)) = expected_tool
+            && let Err(error) =
+                verify_reconnected_tool(&descriptors, &self.config.name, name, schema)
+        {
             graceful_close_parts(Some(connected.service), connected.process_group).await;
             return Err(error);
         }
@@ -1390,7 +1401,14 @@ pub async fn connect_cli_servers(
             max_output_bytes,
         )));
     }
-    Ok((tools, batch.warnings))
+    let warnings = batch
+        .skipped
+        .into_iter()
+        .map(|(name, error)| {
+            format!("Optional MCP server `{name}` failed to connect and was skipped: {error}")
+        })
+        .collect();
+    Ok((tools, warnings))
 }
 
 /// Inspect one MCP server for CLI `axiomcli mcp test`.
@@ -2103,8 +2121,7 @@ pub(super) async fn execute_tool_on_connection(
                     deadline,
                     connection.reconnect_if_current(
                         generation,
-                        remote_name,
-                        expected_schema,
+                        Some((remote_name, expected_schema)),
                         &cancellation,
                     ),
                 )

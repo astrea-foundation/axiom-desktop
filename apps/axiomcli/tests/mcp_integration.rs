@@ -285,6 +285,9 @@ impl ServerHandler for FixtureServer {
             .and_then(|arguments| arguments.get("value"))
             .cloned()
             .unwrap_or(Value::Null);
+        if self.mode == "rich" && value == "crash" {
+            std::process::exit(88);
+        }
         let body = if self.mode == "long" {
             "x".repeat(64 * 1024)
         } else {
@@ -946,5 +949,34 @@ async fn mcp_resources_prompts_and_image_resource_blobs_work_end_to_end() {
         .unwrap();
     assert_eq!(img_read.images.len(), 1);
     assert_eq!(img_read.images[0].mime_type, "image/webp");
+    pool.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn resource_lookup_after_a_crash_keeps_startup_tools_working() {
+    let temp = TempDir::new().unwrap();
+    let pool = Arc::new(McpConnectionPool::new());
+    let (tools, warnings) = connect_cli_servers(
+        &pool,
+        &[config("rich", None, false)],
+        8192,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(warnings.is_empty());
+    let call = async |name: &str, arguments: Value| {
+        let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+        tool.execute(&context(&temp), arguments, CancellationToken::new())
+            .await
+    };
+    let echo = "mcp__blossom_fixture__echo";
+    call(echo, json!({"value": "crash"})).await.unwrap_err();
+    let listed = call("list_mcp_resources", json!({"server": "Blossom Fixture"}))
+        .await
+        .unwrap();
+    assert!(listed.content.contains("memo://readme"));
+    let echoed = call(echo, json!({"value": "again"})).await.unwrap();
+    assert!(echoed.content.contains("again"));
     pool.shutdown_all().await;
 }
