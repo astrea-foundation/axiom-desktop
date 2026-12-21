@@ -997,3 +997,152 @@ test("Attached Composer reference survives source file deletion/mutation without
     await page.close();
   }
 });
+
+test("Composer Mode defaults to Auto (3:4), matches single/multi/EXIF reference orientations, and respects explicit overrides (ASTAI-40)", async () => {
+  const { page, errors } = await openHarnessPage();
+  const makePng = async (width: number, height: number): Promise<Buffer> => {
+    const base64 = await page.evaluate(async ({ w, h }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#c0392b";
+      ctx.fillRect(0, 0, w, h);
+      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), "image/png"));
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = "";
+      for (const byte of bytes) bin += String.fromCharCode(byte);
+      return btoa(bin);
+    }, { w: width, h: height });
+    return Buffer.from(base64, "base64");
+  };
+  const makeExifRotatedJpeg = async (rawWidth: number, rawHeight: number): Promise<Buffer> => {
+    const base64 = await page.evaluate(async ({ w, h }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#2980b9";
+      ctx.fillRect(0, 0, w, h);
+      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), "image/jpeg", 0.9));
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let bin = "";
+      for (const byte of bytes) bin += String.fromCharCode(byte);
+      return btoa(bin);
+    }, { w: rawWidth, h: rawHeight });
+    const raw = Buffer.from(base64, "base64");
+    assert.equal(raw[0], 0xff);
+    assert.equal(raw[1], 0xd8);
+    // APP1 EXIF segment declaring little-endian TIFF Orientation = 6 (90° CW -> displayed h x w).
+    const exifSegment = Buffer.from([
+      0xff, 0xe1, 0x00, 0x22,
+      0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+      0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00,
+      0x01, 0x00,
+      0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00,
+    ]);
+    return Buffer.concat([raw.subarray(0, 2), exifSegment, raw.subarray(2)]);
+  };
+
+  try {
+    const aspectBtn = page.locator("button.cm-field-button");
+    // Default Image tab -> Auto (3:4) Portrait.
+    assert.match(await aspectBtn.innerText(), /Auto \(3:4\)/);
+    assert.match(await aspectBtn.innerText(), /Portrait/);
+
+    // Zero-reference rewrite and generate must send concrete "3:4", never "auto".
+    await page.getByLabel("Prompt").fill("zero ref portrait");
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 1);
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.rewrites()))[0].aspectRatio, "3:4");
+    await page.evaluate(() => (window as any).__composerTest.finishRewrite("zero ref portrait detailed"));
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.generates().length === 1);
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.generates()))[0].aspectRatio, "3:4");
+
+    // 16:9 PNG -> Auto (16:9) Landscape.
+    const png16x9 = await makePng(32, 18);
+    const png9x16 = await makePng(18, 32);
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "wide.png", mimeType: "image/png", buffer: png16x9 },
+    ]);
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (16:9)"));
+    assert.match(await aspectBtn.innerText(), /Landscape/);
+    await page.getByRole("button", { name: "Enhance", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.rewrites().length === 2);
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.rewrites()))[1].aspectRatio, "16:9");
+    await page.evaluate(() => (window as any).__composerTest.finishRewrite("wide prompt"));
+    await page.getByRole("button", { name: /Generate image/ }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.generates().length === 2);
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.generates()))[1].aspectRatio, "16:9");
+
+    // Add 9:16 PNG alongside 16:9 PNG -> symmetric geometric average 1:1 Square.
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "tall.png", mimeType: "image/png", buffer: png9x16 },
+    ]);
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (1:1)"));
+    assert.match(await aspectBtn.innerText(), /Square/);
+
+    // Remove tall ref -> back to Auto (16:9); remove wide ref -> back to Auto (3:4).
+    await page.getByRole("button", { name: "Remove reference 2" }).click();
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (16:9)"));
+    await page.getByRole("button", { name: "Remove reference 1" }).click();
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (3:4)"));
+
+    // EXIF-rotated JPEG (raw 32x16, Orientation=6 -> displayed 16x32 = 1:2 portrait).
+    const rotatedJpeg = await makeExifRotatedJpeg(32, 16);
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "rotated.jpg", mimeType: "image/jpeg", buffer: rotatedJpeg },
+    ]);
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (1:2)"));
+    assert.match(await aspectBtn.innerText(), /Portrait/);
+
+    // Video tab defaults to Auto (3:4), clamps 21:9 ref to Auto (16:9), supports explicit override & returning to Auto.
+    await page.getByRole("tab", { name: "Video" }).click();
+    assert.match(await aspectBtn.innerText(), /Auto \(3:4\)/);
+    const png21x9 = await makePng(42, 18);
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: "ultrawide.png", mimeType: "image/png", buffer: png21x9 },
+    ]);
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (16:9)"));
+    await aspectBtn.click();
+    const autoItem = page.getByRole("menuitemradio", { name: "Auto (16:9 Landscape)" });
+    await autoItem.waitFor();
+    assert.equal(await autoItem.getAttribute("aria-checked"), "true");
+    await page.getByRole("menuitemradio", { name: "9:16 Portrait" }).click();
+    assert.match(await aspectBtn.innerText(), /9:16/);
+    assert.doesNotMatch(await aspectBtn.innerText(), /Auto/);
+    await page.getByRole("textbox", { name: "Prompt", exact: true }).fill("video override");
+    await page.getByRole("button", { name: /Generate video/ }).click();
+    await page.waitForFunction(() => (window as any).__composerTest.generates().length === 3);
+    assert.equal((await page.evaluate(() => (window as any).__composerTest.generates()))[2].aspectRatio, "9:16");
+    await aspectBtn.click();
+    await page.getByRole("menuitemradio", { name: "Auto (16:9 Landscape)" }).click();
+    await page.waitForFunction(() => document.querySelector("button.cm-field-button")?.textContent?.includes("Auto (16:9)"));
+
+    // Reusing a historical 4:3 image switches draft to explicit 4:3.
+    await page.evaluate(() => {
+      (window as any).__composerTest.setHistory([
+        {
+          id: "hist-43",
+          kind: "image",
+          prompt: "historical 4:3 shot",
+          aspectRatio: "4:3",
+          status: "ready",
+          url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          createdAt: Date.now(),
+        },
+      ]);
+    });
+    await page.getByRole("listitem").filter({ hasText: "historical 4:3 shot" }).getByRole("button", { name: "Reuse prompt", exact: true }).click();
+    await page.waitForFunction(() => {
+      const text = document.querySelector("button.cm-field-button")?.textContent ?? "";
+      return text.includes("4:3") && !text.includes("Auto");
+    });
+
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

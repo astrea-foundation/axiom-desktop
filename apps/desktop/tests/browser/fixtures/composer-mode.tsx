@@ -56,6 +56,12 @@ const recordedRewrites: Array<{
   referenceByteLengths?: number[];
 }> = [];
 const recordedGenerateRefByteLengths: number[][] = [];
+const recordedGenerates: Array<{
+  kind: PromptRewriteRequest["kind"];
+  prompt: string;
+  aspectRatio: string;
+  referenceCount: number;
+}> = [];
 const recordedHistoryLoads: string[] = [];
 const recordedMediaLoads: string[] = [];
 const recordedEnsuredIds: string[] = [];
@@ -88,6 +94,7 @@ let setHarnessExtraModels: ((count: number) => void) | null = null;
 
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
+  generates: () => [...recordedGenerates],
   generateRefByteLengths: () => [...recordedGenerateRefByteLengths],
   historyLoads: () => [...recordedHistoryLoads],
   mediaLoads: () => [...recordedMediaLoads],
@@ -338,6 +345,12 @@ function Harness() {
               (request.references ?? []).map(async (file) => (await file.arrayBuffer()).byteLength),
             );
             recordedGenerateRefByteLengths.push(refByteLengths);
+            recordedGenerates.push({
+              kind: request.kind,
+              prompt: request.prompt,
+              aspectRatio: request.aspectRatio,
+              referenceCount: (request.references ?? []).length,
+            });
             const index = generateAbortCounts.length;
             generateAbortCounts.push(false);
             options?.signal?.addEventListener("abort", () => {
