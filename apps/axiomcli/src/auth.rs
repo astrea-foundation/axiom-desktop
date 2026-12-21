@@ -303,7 +303,11 @@ impl KeyringStore {
 
     #[cfg(target_os = "macos")]
     fn contains_slot(&self, account: &str) -> std::result::Result<bool, String> {
-        crate::native_secrets::contains(&self.data_root, KEYRING_SERVICE, account)
+        crate::native_secrets::revision_or_legacy_entry_exists(
+            &self.data_root,
+            KEYRING_SERVICE,
+            account,
+        )
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
