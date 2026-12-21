@@ -96,29 +96,50 @@ impl SessionStore {
             }
             transaction.execute("INSERT INTO desktop_mcp_threads(thread_id,tools) VALUES(?1,?2) ON CONFLICT(thread_id) DO UPDATE SET tools=excluded.tools", rusqlite::params![thread.to_string(), serde_json::to_string(&tools)?]).map_err(storage_error)?;
         } else {
-            // Only changed server authority invalidates its tools; other threads'
-            // connections and selections survive unrelated edits.
-            let changed_servers: Vec<_> = previous
-                .values()
-                .filter(|old| {
-                    state.servers.get(&old.name).is_none_or(|new| {
-                        new.command != old.command
-                            || new.remote != old.remote
-                            || new.args != old.args
-                            || new.enabled != old.enabled
-                            || new.credential_id != old.credential_id
-                            || new.tools != old.tools
-                    })
-                })
-                .collect();
-            let changed_prefixes: Vec<_> = changed_servers
+            // Authority, enablement, or credential changes (or cleared discovery)
+            // invalidate affected thread selections. When only the discovered
+            // tool catalog changes for an unchanged enabled server, keep each
+            // thread's connection enabled by remapping to the refreshed tools.
+            let mut invalidated_servers = Vec::new();
+            let mut refreshed_servers = Vec::new();
+            for old in previous.values() {
+                match state.servers.get(&old.name) {
+                    Some(new)
+                        if new.command == old.command
+                            && new.remote == old.remote
+                            && new.args == old.args
+                            && new.enabled == old.enabled
+                            && new.credential_id == old.credential_id =>
+                    {
+                        if new.tools != old.tools {
+                            if new.tools.is_empty() {
+                                invalidated_servers.push(old);
+                            } else if old.enabled && !old.tools.is_empty() {
+                                refreshed_servers.push((old, new));
+                            }
+                        }
+                    }
+                    _ => invalidated_servers.push(old),
+                }
+            }
+            let invalidated_prefixes: Vec<_> = invalidated_servers
                 .iter()
                 .map(|s| format!("mcp__{}__", s.name))
                 .collect();
-            let changed_tool_names: std::collections::BTreeSet<&str> = changed_servers
+            let invalidated_tool_names: std::collections::BTreeSet<&str> = invalidated_servers
                 .iter()
                 .flat_map(|s| s.tools.iter().map(|t| t.name.as_str()))
                 .collect();
+            let refreshed_maps: Vec<(std::collections::BTreeSet<&str>, Vec<&str>)> =
+                refreshed_servers
+                    .into_iter()
+                    .map(|(old, new)| {
+                        (
+                            old.tools.iter().map(|t| t.name.as_str()).collect(),
+                            new.tools.iter().map(|t| t.name.as_str()).collect(),
+                        )
+                    })
+                    .collect();
             let rows = {
                 let mut statement = transaction
                     .prepare("SELECT thread_id, tools FROM desktop_mcp_threads")
@@ -132,11 +153,24 @@ impl SessionStore {
             for (id, text) in rows {
                 let mut selected: Vec<String> = serde_json::from_str(&text)?;
                 selected.retain(|tool| {
-                    !changed_tool_names.contains(tool.as_str())
-                        && !changed_prefixes
+                    !invalidated_tool_names.contains(tool.as_str())
+                        && !invalidated_prefixes
                             .iter()
                             .any(|prefix| tool.starts_with(prefix))
                 });
+                for (old_names, new_names) in &refreshed_maps {
+                    if selected
+                        .iter()
+                        .any(|tool| old_names.contains(tool.as_str()))
+                    {
+                        selected.retain(|tool| !old_names.contains(tool.as_str()));
+                        for name in new_names {
+                            if !selected.iter().any(|existing| existing == name) {
+                                selected.push((*name).to_owned());
+                            }
+                        }
+                    }
+                }
                 transaction
                     .execute(
                         "UPDATE desktop_mcp_threads SET tools=?2 WHERE thread_id=?1",

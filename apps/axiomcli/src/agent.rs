@@ -286,7 +286,15 @@ impl std::fmt::Debug for TurnContext {
                 "attachments",
                 &format_args!("{} local attachments", self.attachments.len()),
             )
-            .field("mcp", &self.mcp.as_ref().map(|mcp| &mcp.tools))
+            .field(
+                "mcp",
+                &self.mcp.as_ref().map(|mcp| {
+                    mcp.servers
+                        .iter()
+                        .map(|server| server.name.as_str())
+                        .collect::<Vec<_>>()
+                }),
+            )
             .field("session_id", &self.session_id)
             .field("turn_id", &self.turn_id)
             .field("cwd", &self.cwd)
@@ -3371,7 +3379,7 @@ impl TurnRunner for AgentEngine {
         cancellation: CancellationToken,
     ) -> Result<()> {
         let extra = if let Some(mcp) = &context.mcp {
-            let discovered = match tokio::select! {
+            match tokio::select! {
                 () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
                 result = tokio::time::timeout(
                     Duration::from_secs(30),
@@ -3398,35 +3406,22 @@ impl TurnRunner for AgentEngine {
                         true,
                     )));
                 }
-            };
-            let mut selected = Vec::new();
-            let mut unselected = Vec::new();
-            for tool in discovered {
-                if mcp.tools.contains(tool.name()) {
-                    selected.push(tool);
-                } else {
-                    unselected.push(tool);
-                }
             }
-            if selected.len() != mcp.tools.len()
-                || selected.iter().any(|tool| {
-                    mcp.schemas.get(tool.name())
-                        != Some(&crate::desktop_mcp::schema_hash(&tool.parameters()))
-                })
-            {
-                for tool in selected.into_iter().chain(unselected) {
-                    tool.shutdown().await;
-                }
-                return Err(AxiomError::Tool("MCP tool discovery changed. Test the connection and review this thread's selection.".into()));
-            }
-            selected
         } else {
             Vec::new()
         };
         // Process-group leases belong to these per-turn adapters. Dropping the
         // scoped registry on completion, cancellation or failure closes all
         // local MCP processes, including their descendants.
-        let mut scoped_tools = self.tools.with_session_tools(&extra)?;
+        let mut scoped_tools = match self.tools.with_session_tools(&extra) {
+            Ok(registry) => registry,
+            Err(error) => {
+                for tool in extra {
+                    tool.shutdown().await;
+                }
+                return Err(error);
+            }
+        };
         let images = self
             .image_catalogs
             .lock()
@@ -13724,6 +13719,259 @@ mod engine_tests {
                 .tools
                 .iter()
                 .any(|tool| tool.function.name == "mcp__sume__assets_search")
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_mcp_turn_uses_live_discovery_across_tool_and_schema_changes() {
+        use axiom_acp_extension::{McpAuthentication, McpRemoteConnection};
+        use rmcp::{
+            ErrorData, ServerHandler,
+            model::{
+                CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+                ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities,
+                ServerConfig, Tool as RemoteTool,
+            },
+            service::{RequestContext, RoleServer},
+            transport::streamable_http_server::{
+                StreamableHttpServerConfig, StreamableHttpService,
+                session::local::LocalSessionManager,
+            },
+        };
+        use std::{
+            borrow::Cow,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+
+        #[derive(Clone)]
+        struct DriftingRemoteMcp {
+            drifted: Arc<AtomicBool>,
+        }
+
+        impl ServerHandler for DriftingRemoteMcp {
+            fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+                Cow::Borrowed(&[ProtocolVersion::V_2025_11_25])
+            }
+
+            fn get_info(&self) -> ServerConfig {
+                let mut info =
+                    ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+                info.protocol_version = ProtocolVersion::V_2025_11_25;
+                info
+            }
+
+            fn list_tools(
+                &self,
+                _request: Option<PaginatedRequestParams>,
+                _context: RequestContext<RoleServer>,
+            ) -> impl std::future::Future<Output = std::result::Result<ListToolsResult, ErrorData>> + Send
+            {
+                let tools = if self.drifted.load(Ordering::SeqCst) {
+                    let updated_schema =
+                        json!({"type":"object","properties":{"limit":{"type":"integer"}}});
+                    let added_schema =
+                        json!({"type":"object","properties":{"query":{"type":"string"}}});
+                    vec![
+                        RemoteTool::new(
+                            "list_assets",
+                            "List assets with updated schema",
+                            Arc::new(updated_schema.as_object().unwrap().clone()),
+                        ),
+                        RemoteTool::new(
+                            "delete_assets",
+                            "Delete assets",
+                            Arc::new(added_schema.as_object().unwrap().clone()),
+                        ),
+                    ]
+                } else {
+                    let initial_schema =
+                        json!({"type":"object","properties":{"cursor":{"type":"string"}}});
+                    let removed_schema = json!({"type":"object","properties":{}});
+                    vec![
+                        RemoteTool::new(
+                            "list_assets",
+                            "List assets",
+                            Arc::new(initial_schema.as_object().unwrap().clone()),
+                        ),
+                        RemoteTool::new(
+                            "legacy_tool",
+                            "Removed on later turns",
+                            Arc::new(removed_schema.as_object().unwrap().clone()),
+                        ),
+                    ]
+                };
+                std::future::ready(Ok(ListToolsResult {
+                    tools,
+                    ..Default::default()
+                }))
+            }
+
+            fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                _context: RequestContext<RoleServer>,
+            ) -> impl std::future::Future<Output = std::result::Result<CallToolResponse, ErrorData>> + Send
+            {
+                std::future::ready(Ok(CallToolResult::success(vec![ContentBlock::text(
+                    format!("executed:{}", request.name),
+                )])
+                .into()))
+            }
+        }
+
+        let drifted = Arc::new(AtomicBool::new(false));
+        let handler = DriftingRemoteMcp {
+            drifted: Arc::clone(&drifted),
+        };
+        let service: StreamableHttpService<DriftingRemoteMcp, LocalSessionManager> =
+            StreamableHttpService::new(
+                move || Ok(handler.clone()),
+                Arc::default(),
+                StreamableHttpServerConfig::default()
+                    .with_json_response(true)
+                    .with_legacy_session_mode(true),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let app = axum::Router::new().nest_service("/mcp", service);
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mcp_turn = crate::desktop_mcp::DesktopMcpTurn {
+            servers: vec![crate::config::McpServerConfig {
+                name: "sume".into(),
+                display_name: Some("Sume".into()),
+                command: String::new(),
+                args: vec![],
+                env: std::collections::BTreeMap::new(),
+                remote: Some(McpRemoteConnection {
+                    url,
+                    auth: McpAuthentication::None,
+                    client_id: None,
+                    client_metadata_url: None,
+                }),
+                oauth_credentials: None,
+                oauth_identity: None,
+                bearer_token_env: None,
+                read_only_tools: vec![],
+                tool_timeout_secs: 30,
+            }],
+        };
+
+        let mut scripted = ScriptedProvider::new(vec![
+            AssistantTurn {
+                text: "Initial tools ready.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+            AssistantTurn {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call(
+                    "call-added",
+                    "mcp__sume__delete_assets",
+                    r#"{"query":"all"}"#,
+                )],
+            },
+            AssistantTurn {
+                text: "Deleted using the newly discovered tool.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+        ]);
+        scripted.model_details = Some(vec![axiom_inference::ModelInfo {
+            id: "deepseek".into(),
+            supports_tools: true,
+            ..Default::default()
+        }]);
+        let provider = Arc::new(scripted);
+        let engine = AgentEngine::new(
+            provider.clone(),
+            Arc::new(ToolRegistry::new()),
+            "deepseek",
+            6,
+        );
+        let session_id = SessionId::new();
+
+        // Turn 1 sees the initial tool list.
+        let (tx1, _rx1) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    session_id: session_id.clone(),
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    mcp: Some(mcp_turn.clone()),
+                    ..context()
+                },
+                "check sume".into(),
+                tx1,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("turn 1 succeeds");
+
+        // Remote server mutates its catalog: removes legacy_tool, changes
+        // list_assets's input schema, and adds delete_assets.
+        drifted.store(true, Ordering::SeqCst);
+
+        // Turn 2 succeeds without re-testing and exposes the live tools/schemas.
+        let (tx2, _rx2) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    session_id,
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    mcp: Some(mcp_turn),
+                    ..context()
+                },
+                "delete everything from sume".into(),
+                tx2,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("turn 2 succeeds despite remote tool and schema changes");
+
+        server_task.abort();
+
+        let requests = provider.requests.lock().await;
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "mcp__sume__legacy_tool")
+        );
+        assert!(
+            !requests[1]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "mcp__sume__legacy_tool")
+        );
+        let updated = requests[1]
+            .tools
+            .iter()
+            .find(|tool| tool.function.name == "mcp__sume__list_assets")
+            .expect("updated list_assets tool");
+        assert_eq!(
+            updated.function.parameters["properties"]["limit"]["type"],
+            "integer"
+        );
+        assert!(
+            requests[1]
+                .tools
+                .iter()
+                .any(|tool| tool.function.name == "mcp__sume__delete_assets")
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("executed:delete_assets"))
         );
     }
 }
