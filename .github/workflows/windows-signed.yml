@@ -211,7 +211,7 @@ jobs:
     name: Install combined packages on Windows ARM64
     needs: sign
     runs-on: windows-11-arm
-    timeout-minutes: 10
+    timeout-minutes: 25
     environment: windows-signing
     env:
       AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
