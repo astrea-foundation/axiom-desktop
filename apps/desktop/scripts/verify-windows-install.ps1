@@ -31,22 +31,25 @@ foreach ($brand in @('Axiom','Astrea')) {
         if ($LASTEXITCODE -ne 10) { throw 'Desktop was not detected' }
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Stop -Root $root
         if ($LASTEXITCODE -ne 0 -or -not $owned.HasExited -or $sibling.HasExited) { throw 'Desktop process ownership mismatch' }
-        $link = Join-Path $root 'Axiom.lnk'
-        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-        foreach ($target in @($cli, (Join-Path $root 'Axiom.exe'))) {
-            $shortcut.TargetPath = $target
-            $shortcut.Save()
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Shortcut -Root $root -Link $link
-            if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw 'Legacy shortcut ownership mismatch' }
-        }
-        $astreaLink = Join-Path $root 'AstreaAI.lnk'
-        $astreaShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($astreaLink)
-        foreach ($target in @($cli, (Join-Path $root 'Astrea.exe'))) {
-            $astreaShortcut.TargetPath = $target
-            $astreaShortcut.Save()
-            foreach ($action in @('AstreaShortcut', 'AstreaAIShortcut')) {
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action $action -Root $root -Link $astreaLink
-                if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw "$action ownership mismatch" }
+        if ($brand -eq 'Axiom') {
+            $link = Join-Path $root 'Axiom.lnk'
+            $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+            foreach ($target in @($cli, (Join-Path $root 'Axiom.exe'))) {
+                $shortcut.TargetPath = $target
+                $shortcut.Save()
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Shortcut -Root $root -Link $link
+                if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw 'Legacy shortcut ownership mismatch' }
+            }
+        } else {
+            $astreaLink = Join-Path $root 'AstreaAI.lnk'
+            $astreaShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($astreaLink)
+            foreach ($target in @($cli, (Join-Path $root 'Astrea.exe'))) {
+                $astreaShortcut.TargetPath = $target
+                $astreaShortcut.Save()
+                foreach ($action in @('AstreaShortcut', 'AstreaAIShortcut')) {
+                    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action $action -Root $root -Link $astreaLink
+                    if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw "$action ownership mismatch" }
+                }
             }
         }
     } finally {
@@ -72,7 +75,8 @@ function Assert-CliLauncher([string] $launchersDir, [string] $name) {
     $ps1 = Join-Path $launchersDir "$name.ps1"
     if (-not (Test-Path -LiteralPath $cmd -PathType Leaf)) { throw "Missing CLI cmd launcher: $cmd" }
     if (-not (Test-Path -LiteralPath $ps1 -PathType Leaf)) { throw "Missing CLI ps1 launcher: $ps1" }
-    $reported = & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ps1 --version
+    $shellHost = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell.exe' }
+    $reported = & $shellHost -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ps1 --version
     if ($LASTEXITCODE -ne 0 -or $reported -cne "astrea $Version") { throw "CLI launcher version mismatch: $ps1" }
 }
 
