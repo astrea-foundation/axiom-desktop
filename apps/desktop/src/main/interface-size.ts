@@ -37,6 +37,8 @@ export type SizedWindow = {
   setMinimumSize(width: number, height: number): void;
   once(event: "closed", listener: () => void): unknown;
   webContents: {
+    isDestroyed?: () => boolean;
+    isCrashed?: () => boolean;
     setZoomFactor(factor: number): void;
     send(channel: string, state: InterfaceSizeState): void;
     on(event: "did-navigate" | "dom-ready", listener: () => void): unknown;
@@ -70,7 +72,11 @@ export class InterfaceSizeController {
     this.windows.add(window);
     window.once("closed", () => this.windows.delete(window));
     // Chromium restores its own remembered zoom when a document commits.
-    const apply = () => { if (!window.isDestroyed()) window.webContents.setZoomFactor(this.zoomFactor); };
+    const apply = () => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed?.() && !window.webContents.isCrashed?.()) {
+        window.webContents.setZoomFactor(this.zoomFactor);
+      }
+    };
     window.webContents.on("did-navigate", apply);
     window.webContents.on("dom-ready", apply);
     window.webContents.on("before-input-event", (event, input) => {
@@ -109,6 +115,7 @@ export class InterfaceSizeController {
         window.setSize(Math.max(width, minimum.width), Math.max(height, minimum.height));
       }
     }
+    if (window.webContents.isDestroyed?.() || window.webContents.isCrashed?.()) return;
     window.webContents.setZoomFactor(this.zoomFactor);
     window.webContents.send("interface-size:changed", this.state);
   }

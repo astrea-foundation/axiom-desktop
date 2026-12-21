@@ -1,4 +1,5 @@
 import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload";
+import { createSignalShutdown, ignoreBrokenStdio, installSignalShutdown, sendToWindow } from "./process-shutdown";
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
 import {LocalStateLifecycle} from './local-state-lifecycle';
 import { validatePrompt } from "@axiom/axiom-acp-client";
@@ -30,6 +31,8 @@ import { installPageContextMenu } from "./page-context-menu";
 import { FactoryResetController, checkFactoryResetSupport, factoryResetError, factoryResetRelaunch } from "./factory-reset";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+ignoreBrokenStdio(process.stdout);
+ignoreBrokenStdio(process.stderr);
 
 const WINDOW_WIDTH = 1320;
 const WINDOW_HEIGHT = 860;
@@ -51,7 +54,7 @@ const proxy = new ProxySupervisor(async (port, accountId, token) => {
     }, ["AXIOM_API_KEY"], DESKTOP_SIDECAR_INHERITED_ENV),
   });
 }, (state) => {
-  for (const window of BrowserWindow.getAllWindows()) window.webContents.send("proxy:state-changed", state);
+  for (const window of BrowserWindow.getAllWindows()) sendToWindow(window, "proxy:state-changed", state);
 });
 const sidecar = new AgentSidecar((state) => {
   proxy.setAccount(state.connected && state.account?.state === "valid" ? state.account.account?.id ?? null : null, state.runtimeInstanceId);
@@ -797,19 +800,19 @@ function createWindow(): BrowserWindow {
   });
 
   const emitMaximized = () => {
-    window.webContents.send("window:maximized-changed", window.isMaximized());
+    sendToWindow(window, "window:maximized-changed", window.isMaximized());
   };
   window.on("maximize", emitMaximized);
   window.on("unmaximize", emitMaximized);
 
   const emitFullScreen = () => {
-    window.webContents.send("window:fullscreen-changed", window.isFullScreen());
+    sendToWindow(window, "window:fullscreen-changed", window.isFullScreen());
   };
   window.on("enter-full-screen", emitFullScreen);
   window.on("leave-full-screen", emitFullScreen);
 
   const emitActive = () => {
-    window.webContents.send("window:active-changed", window.isFocused());
+    sendToWindow(window, "window:active-changed", window.isFocused());
   };
   window.on("focus", emitActive);
   window.on("blur", emitActive);
@@ -895,6 +898,18 @@ if (primaryInstance) app.on("second-instance", () => {
 });
 
 if (primaryInstance) void app.whenReady().then(async () => {
+  // Install POSIX termination handlers after Chromium's BrowserMainLoop has
+  // registered its own sigaction handlers; top-level registration gets
+  // overwritten by Chromium and turns SIGTERM/SIGINT/SIGHUP into before-quit,
+  // which would block waiting on a renderer killed by the same signal.
+  installSignalShutdown(process, createSignalShutdown({
+    onStart: () => { shutdownStarted = true; },
+    stop: async () => {
+      await localLifecycle.cancelPending();
+      await Promise.allSettled([proxy.dispose(), sidecar.stop(), updates?.dispose()]);
+    },
+    exit: (code) => { app.exit(code); },
+  }));
   const resetError = factoryResetError(process.argv);
   if (resetError !== null) {
     dialog.showErrorBox("Factory reset did not finish", `${resetError}\n\nSome data or saved credentials may remain. Resolve the problem and try again from Settings → Chats.`);
@@ -923,7 +938,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
       app.quit();
     },
     emit: (state) => {
-      for (const window of BrowserWindow.getAllWindows()) window.webContents.send("updates:state-changed", state);
+      for (const window of BrowserWindow.getAllWindows()) sendToWindow(window, "updates:state-changed", state);
     },
   }, firstLaunch, autoUpdate);
   agentHandle("updates:state", () => updates!.snapshot());

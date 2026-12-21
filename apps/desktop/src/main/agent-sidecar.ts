@@ -33,6 +33,7 @@ import { RestartPolicy } from "./restart-policy";
 import { actionableAcpError } from "./agent-errors";
 import { resolveServiceOrigins, sidecarOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
 import { localProfile } from "./local-profile";
+import { canSendToWindow } from "./process-shutdown";
 import { AgentStateTransport } from "./agent-state-transport";
 import type { AgentComposerAssetPacket } from "../shared/agent-state";
 import type { FeedbackSubmitResult } from "../shared/feedback";
@@ -51,6 +52,7 @@ function rendererTransport(contents: WebContents): AgentStateTransport {
 
 function broadcast(channel: string, value: unknown, change?: StateChange): void {
   for (const window of BrowserWindow.getAllWindows()) {
+    if (!canSendToWindow(window)) continue;
     if (channel !== AGENT_STATE_CHANNEL) { window.webContents.send(channel, value); continue; }
     // Each window receives only what differs from the state it already holds.
     const packet = rendererTransport(window.webContents).encode(value as ClientState, change);

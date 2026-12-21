@@ -305,7 +305,9 @@ after Stop can start normally when no older queued message needs review.
 Normal window close, quit and explicit account changes wait for pending native
 draft/outbox writes. A failed save keeps Astrea open for retry. Text edits are
 debounced; an abrupt process kill or raw page reload before acknowledgement can
-lose an uncommitted edit.
+lose an uncommitted edit. OS termination signals (`SIGINT`, `SIGTERM`, and POSIX
+`SIGHUP`) stop native sidecar/proxy processes within a bounded timeout and exit
+cleanly without waiting on a killed renderer or failing on a closed terminal.
 
 A new window whose application never mounted has no in-memory draft writer and
 can close immediately. Once the app registers its writer, it must acknowledge
