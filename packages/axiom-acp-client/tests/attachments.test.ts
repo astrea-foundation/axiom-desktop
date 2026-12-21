@@ -25,3 +25,11 @@ test("direct files accept original encoded bytes and reject remote references an
   assert.throws(() => validatePrompt("", [{ ...file, file: { ...file.file, name: "different.pdf" } }]));
   assert.throws(() => validatePrompt("", [{ ...file, file: { ...file.file, mimeType: "application/executable" } }]));
 });
+
+test("cached attachment validation still catches in-place mutation of attachment data", () => {
+  const image = { kind: "image" as const, name: "pixel.png", image: { mimeType: "image/png", data: Buffer.from("png-bytes").toString("base64") } };
+  assert.doesNotThrow(() => validatePrompt("ok", [image]));
+  assert.doesNotThrow(() => validatePrompt("ok", [image]));
+  image.image.data = "https://example.com/spoofed";
+  assert.throws(() => validatePrompt("ok", [image]), /PNG, JPEG, WebP, or GIF/i);
+});

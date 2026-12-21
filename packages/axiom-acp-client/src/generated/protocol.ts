@@ -635,6 +635,9 @@ export interface FeatureVersions {
    */
   videoResources?: number;
   steering?: number;
+  /**
+   * Version 2 adds `replaceAttachments` to revise prompts with updated files/images.
+   */
   messageRevision?: number;
   attachments?: number;
   compaction?: number;
@@ -716,6 +719,12 @@ export interface PromptMetadata {
 export interface PromptRevision {
   userItemId: string;
   expectedRevision: number;
+  /**
+   * When true, use the attachments supplied with this prompt (including an
+   * empty list to remove all attachments) instead of copying the original
+   * message's stored attachments.
+   */
+  replaceAttachments?: boolean;
 }
 export interface ImageContent {
   mimeType: string;

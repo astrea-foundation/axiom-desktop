@@ -439,8 +439,31 @@ fn macos_dev_image_config(app: &std::path::Path, relay: &url::Url) -> Result<Opt
             "the installed AstreaAI Desktop signature did not verify",
         ));
     }
-    let config = load_bundled_config(&path, relay)?;
+    let config = load_macos_dev_bundled_config(&path, relay)?;
     Ok(config.image_generation.then_some(config))
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn load_macos_dev_bundled_config(path: &std::path::Path, relay: &url::Url) -> Result<DirectConfig> {
+    match load_bundled_config(path, relay) {
+        Ok(config) => Ok(config),
+        Err(original)
+            if relay.as_str().trim_end_matches('/') == "https://api.ai.astrea.systems" =>
+        {
+            // A Developer-ID-signed pre-rebrand /Applications/Axiom.app pins the
+            // legacy production origin; bridge it to the canonical Astrea API
+            // origin in macOS debug builds only.
+            let legacy = url::Url::parse("https://api.axiom.stream").expect("static origin");
+            let mut config = load_config(path, true, &legacy).map_err(|_| original)?;
+            if let Some(account) = config.account.as_mut() {
+                account.origin = "https://api.ai.astrea.systems".into();
+            }
+            DirectClient::validate_config(&config)
+                .map_err(|_| SecureClientError::configuration("invalid direct worker pins"))?;
+            Ok(config)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn bundled_config(executable: &std::path::Path) -> Result<Option<PathBuf>> {
@@ -719,6 +742,30 @@ mod installed_bundle_tests {
         .unwrap();
         let origin = url::Url::parse("https://api.ai.astrea.systems").unwrap();
         assert!(macos_dev_image_config(&app, &origin).is_err());
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
+    fn macos_dev_bundle_bridges_signed_legacy_production_origin_only_for_astrea() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = installed_config(directory.path());
+        let mut cfg: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["account"]["origin"] = "https://api.axiom.stream".into();
+        std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+
+        let astrea = url::Url::parse("https://api.ai.astrea.systems").unwrap();
+        let bridged = load_macos_dev_bundled_config(&path, &astrea).unwrap();
+        assert_eq!(
+            bridged.account.as_ref().unwrap().origin,
+            "https://api.ai.astrea.systems"
+        );
+        assert!(bridged.image_generation);
+
+        let staging = url::Url::parse("https://api-staging.ai.astrea.systems").unwrap();
+        assert!(load_macos_dev_bundled_config(&path, &staging).is_err());
+        // Strict production load_config still rejects the mismatched origin.
+        assert!(load_config(&path, true, &astrea).is_err());
     }
 
     #[cfg(unix)]

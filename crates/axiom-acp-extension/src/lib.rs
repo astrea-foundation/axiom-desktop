@@ -96,6 +96,7 @@ pub struct FeatureVersions {
     /// Metadata-only video presentation with account-scoped on-demand MP4 reads.
     pub video_resources: u16,
     pub steering: u16,
+    /// Version 2 adds `replaceAttachments` to revise prompts with updated files/images.
     pub message_revision: u16,
     pub attachments: u16,
     pub compaction: u16,
@@ -135,7 +136,7 @@ impl FeatureVersions {
             video_generation: 0,
             video_resources: 1,
             steering: 1,
-            message_revision: 1,
+            message_revision: 2,
             attachments: 2,
             compaction: 1,
             activity: 2,
@@ -267,11 +268,20 @@ pub struct PromptMetadata {
     pub attachments: Vec<axiom_inference::PromptAttachment>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptRevision {
     pub user_item_id: String,
     pub expected_revision: u64,
+    /// When true, use the attachments supplied with this prompt (including an
+    /// empty list to remove all attachments) instead of copying the original
+    /// message's stored attachments.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replace_attachments: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

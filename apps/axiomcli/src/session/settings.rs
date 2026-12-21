@@ -1,11 +1,81 @@
 //! Account-scoped Desktop Agent settings.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
 
-use crate::{AxiomError, Result, app::SessionId};
+use rusqlite::{Connection, params};
+
+use crate::{AxiomError, Result, app::SessionId, paths::AxiomPaths};
 
 use super::SessionStore;
-use super::codec::storage_error;
+use super::codec::{encode_path, storage_error};
+
+/// Rebind restored Desktop threads whose workspace used the source profile's
+/// default directory onto the destination profile's canonical chat directory.
+pub(crate) fn rebind_restored_desktop_workspaces(
+    connection: &Connection,
+    paths: &AxiomPaths,
+    account: &str,
+) -> Result<()> {
+    let mut statement = connection
+        .prepare("SELECT id, desktop_agent_settings FROM threads")
+        .map_err(storage_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(storage_error)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(storage_error)?;
+    drop(statement);
+
+    for (thread_id, stored) in rows {
+        let session_id = SessionId::from_str(&thread_id)
+            .map_err(|_| AxiomError::Storage(format!("invalid thread id `{thread_id}`")))?;
+        let default = paths.account_desktop_thread_cwd(account, &session_id)?;
+        let default_text = default
+            .to_str()
+            .ok_or_else(|| AxiomError::Storage("desktop workspace must be valid Unicode".into()))?
+            .to_owned();
+        let (encoding, cwd_bytes) = encode_path(&default)?;
+        match stored {
+            None => {
+                connection
+                    .execute(
+                        "UPDATE threads SET cwd=?2, cwd_encoding=?3 WHERE id=?1",
+                        params![thread_id, cwd_bytes, encoding],
+                    )
+                    .map_err(storage_error)?;
+            }
+            Some(raw) => {
+                let mut settings: axiom_acp_extension::DesktopAgentSettings =
+                    serde_json::from_str(&raw).map_err(|error| {
+                        AxiomError::Storage(format!("invalid saved Agent settings: {error}"))
+                    })?;
+                settings.default_working_directory = default_text.clone();
+                if settings.uses_default_directory {
+                    settings.working_directory = default_text;
+                    let serialized = serde_json::to_string(&settings)?;
+                    connection
+                        .execute(
+                            "UPDATE threads SET cwd=?2, cwd_encoding=?3, desktop_agent_settings=?4 WHERE id=?1",
+                            params![thread_id, cwd_bytes, encoding, serialized],
+                        )
+                        .map_err(storage_error)?;
+                } else {
+                    let serialized = serde_json::to_string(&settings)?;
+                    connection
+                        .execute(
+                            "UPDATE threads SET desktop_agent_settings=?2 WHERE id=?1",
+                            params![thread_id, serialized],
+                        )
+                        .map_err(storage_error)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 impl SessionStore {
     pub fn desktop_agent_settings(

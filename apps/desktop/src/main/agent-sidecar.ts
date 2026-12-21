@@ -278,7 +278,7 @@ export class AgentSidecar {
   }
   resolveImage(threadId: string, imageId: string) { return this.requireClient().resolveImage(threadId, imageId); }
 
-  prompt(sessionId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = 0, revision?: { userItemId: string; expectedRevision: number }, attachments: PromptAttachment[] = [], mcpRevision?: number) {
+  prompt(sessionId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = 0, revision?: { userItemId: string; expectedRevision: number; replaceAttachments?: boolean }, attachments: PromptAttachment[] = [], mcpRevision?: number) {
     return this.requireClient().prompt(sessionId, text, clientItemId, webEnabled, agentRevision, revision, attachments, mcpRevision);
   }
 

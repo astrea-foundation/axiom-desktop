@@ -96,7 +96,7 @@ const EXTENSION_CAPABILITIES = {
     imageResources: 2,
     videoResources: 1,
     steering: 1,
-    messageRevision: 1,
+    messageRevision: 2,
     attachments: 2,
     compaction: 1,
     activity: 2,
@@ -190,6 +190,7 @@ export class AxiomAcpClient extends EventEmitter {
   private fullResyncRequired = false;
   private initialized = false;
   private supportsMessageRevision = false;
+  private supportsRevisionAttachments = false;
   private supportsCommandInvocation = false;
   private supportsSessionContinuation = false;
   private supportsMcp = false;
@@ -289,6 +290,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsCommandInvocation = (meta?.features?.commandInvocation ?? 0) >= 1;
     this.supportsSessionContinuation = (meta?.features?.sessionContinuation ?? 0) >= 1;
     this.supportsMessageRevision = (meta?.features?.messageRevision ?? 0) >= 1;
+    this.supportsRevisionAttachments = (meta?.features?.messageRevision ?? 0) >= 2;
     this.supportsMcp = (meta?.features?.desktopMcp ?? 0) >= 1;
     this.supportsLocalPayload = (meta?.features?.localPayload ?? 0) >= 1;
     this.supportsLegacyPayloadImport = (meta?.features?.localPayload ?? 0) >= 2;
@@ -475,7 +477,7 @@ export class AxiomAcpClient extends EventEmitter {
     return result;
   }
 
-  async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number }, attachments: PromptAttachment[] = [], mcpRevision?: number): Promise<PromptResult> {
+  async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number; replaceAttachments?: boolean }, attachments: PromptAttachment[] = [], mcpRevision?: number): Promise<PromptResult> {
     if (!this.supportsCommandInvocation && text.trimStart().startsWith("/")) {
       throw new ProtocolError("Restart AstreaAI before sending literal text beginning with a slash.");
     }
@@ -483,13 +485,16 @@ export class AxiomAcpClient extends EventEmitter {
       || !Number.isSafeInteger(revision.expectedRevision) || revision.expectedRevision < 0)) {
       throw new ProtocolError("Restart AstreaAI before editing or regenerating messages.");
     }
+    if (revision?.replaceAttachments && !this.supportsRevisionAttachments) {
+      throw new ProtocolError("Restart AstreaAI before changing attachments while editing a message.");
+    }
     if (this.state.snapshot().sessions[threadId]?.running || [...this.pendingPrompts].some(item => item.threadId === threadId)) {
       throw new ProtocolError(revision ? "Stop the current reply first." : "Wait for the current response or stop it first.");
     }
     if (typeof webEnabled !== "boolean") throw new ProtocolError("webEnabled must be a boolean");
     if (!Number.isSafeInteger(agentRevision) || agentRevision < 0) throw new ProtocolError("invalid Agent settings revision");
     if (mcpRevision !== undefined && (!this.supportsMcp || !Number.isSafeInteger(mcpRevision) || mcpRevision < 0)) throw new ProtocolError("invalid or unsupported MCP settings revision");
-    validatePrompt(text, attachments, Boolean(revision));
+    validatePrompt(text, attachments, Boolean(revision && !revision.replaceAttachments));
     if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart AstreaAI to enable attachments. No message was sent.");
     if (!clientItemId || clientItemId.length > 512) throw new ProtocolError("invalid client item ID");
     const accountContext = this.state.accountContextToken();
@@ -504,12 +509,19 @@ export class AxiomAcpClient extends EventEmitter {
       this.assertAccountContext(accountContext);
       if (pending.cancelled) return { stopReason: "cancelled" };
       submitted = true;
+      const revisionMeta = revision
+        ? {
+            userItemId: revision.userItemId,
+            expectedRevision: revision.expectedRevision,
+            ...(revision.replaceAttachments ? { replaceAttachments: true } : {}),
+          }
+        : undefined;
       const result = await this.process.request<PromptResult>(
         "session/prompt",
         {
           sessionId: threadId,
           prompt: [{ type: "text", text }],
-          _meta: { axiom: { clientItemId, webEnabled, agentRevision, ...(mcpRevision !== undefined ? { mcpRevision } : {}), ...(revision ? { revision } : {}), ...(attachments.length ? { attachments } : {}) } },
+          _meta: { axiom: { clientItemId, webEnabled, agentRevision, ...(mcpRevision !== undefined ? { mcpRevision } : {}), ...(revisionMeta ? { revision: revisionMeta } : {}), ...(attachments.length ? { attachments } : {}) } },
         },
         0,
       );

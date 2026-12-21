@@ -31,6 +31,7 @@
     "./messages": "./src/messages.ts",
     "./starterActions": "./src/starterActions.ts",
     "./useChatAutoScroll": "./src/useChatAutoScroll.ts",
+    "./imageBlobCache": "./src/imageBlobCache.ts",
     "./timelinePresentation": "./src/timelinePresentation.ts",
     "./toolPresentation": "./src/toolPresentation.ts",
     "./queueWait": "./src/queueWait.ts",

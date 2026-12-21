@@ -424,7 +424,8 @@ export class MessageQueue {
         if (generation !== this.generation) return;
       }
       if (api.persistQueue) {
-        await api.persistQueue(this.items.map((queued) => ({ ...queued })));
+        // Keep queue metadata lean: payload bytes already live durably under payloads[payloadId].
+        await api.persistQueue(this.items.map((queued) => queued.payloadId ? { ...queued, text: "", attachments: undefined } : { ...queued }));
         if (generation !== this.generation) return;
       }
       if (item.attachments?.length && !api.promptWithAttachments) throw new Error("Restart AstreaAI to enable attachments.");

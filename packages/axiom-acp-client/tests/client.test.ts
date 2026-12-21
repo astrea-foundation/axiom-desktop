@@ -1357,6 +1357,92 @@ test("real ACP attachment submission, inspection, reload, and text revision reta
   } finally { await client.close(); }
 });
 
+test("real ACP message revision with replaceAttachments replaces, removes attachments, survives reload, and fails closed on v1 sidecars", async () => {
+  let { client, workspace } = await fixture();
+  try {
+    const { sessionId } = await client.newSession(workspace);
+    const firstFile = { kind: "file" as const, name: "first.txt", file: { name: "first.txt", mimeType: "text/plain", data: Buffer.from("original file content").toString("base64") } };
+    const secondFile = { kind: "file" as const, name: "second.txt", file: { name: "second.txt", mimeType: "text/plain", data: Buffer.from("replacement file content").toString("base64") } };
+    await client.prompt(sessionId, "Check first file", "rev-att-initial", false, 0, undefined, [firstFile]);
+    let session = client.getState().sessions[sessionId]!;
+    let user = session.timeline.find((item) => item.clientItemId === "rev-att-initial")!;
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, [firstFile]);
+
+    // Replace existing attachment with a new set of two files.
+    await client.prompt(
+      sessionId,
+      "Check both files",
+      "rev-att-replaced",
+      false,
+      0,
+      { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+      [firstFile, secondFile],
+    );
+    session = client.getState().sessions[sessionId]!;
+    user = session.timeline.find((item) => item.clientItemId === "rev-att-replaced")!;
+    assert.equal(user.text, "Check both files");
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, [firstFile, secondFile]);
+
+    // Remove all attachments while editing text.
+    await client.prompt(
+      sessionId,
+      "Now without any files",
+      "rev-att-cleared",
+      false,
+      0,
+      { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+      [],
+    );
+    session = client.getState().sessions[sessionId]!;
+    user = session.timeline.find((item) => item.clientItemId === "rev-att-cleared")!;
+    assert.equal(user.text, "Now without any files");
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, []);
+
+    // Reject empty text with empty replacement attachments.
+    await assert.rejects(
+      client.prompt(
+        sessionId,
+        "   ",
+        "rev-att-empty",
+        false,
+        0,
+        { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+        [],
+      ),
+      /empty|message|attach/i,
+    );
+
+    // Reload from SQLite and verify cleared attachments persisted.
+    await client.close();
+    const root = dirname(workspace);
+    client = new AxiomAcpClient({ command: binary, args: ["acp"], env: {
+      AXIOMCLI_TEST_RUNNER: "echo", XDG_CONFIG_HOME: resolve(root, "config"), XDG_DATA_HOME: resolve(root, "data"),
+    } });
+    await client.initialize();
+    await client.loadSession(sessionId, workspace);
+    session = client.getState().sessions[sessionId]!;
+    user = session.timeline.find((item) => item.clientItemId === "rev-att-cleared")!;
+    assert.equal(user.text, "Now without any files");
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, []);
+
+    // Fail closed if sidecar only negotiated messageRevision v1.
+    const internal = client as unknown as { supportsRevisionAttachments: boolean };
+    internal.supportsRevisionAttachments = false;
+    await assert.rejects(
+      client.prompt(
+        sessionId,
+        "Try replacing on v1",
+        "rev-att-v1",
+        false,
+        0,
+        { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+        [secondFile],
+      ),
+      /restart/i,
+    );
+  } finally { await client.close(); }
+});
+
 test("timeline assembly independently drains accounting pages and rejects repeated cursors", async (t) => {
   const first = timelinePage();
   const a = { requestId: "a".repeat(32), modelId: "model", providerId: "near" };

@@ -98,12 +98,12 @@ runtime changes still invalidate account and session state. Restored message
 preparations require review and a fresh send; an old setup callback cannot
 reactivate them after an account or connection changes and returns.
 
-`account`, `timeline`, `attachments`, `imageResources` and `activity` are
+`account`, `timeline`, `attachments`, `imageResources`, `activity` and `messageRevision` are
 version **2**; `billing` is version **4** and `securityEvidence` is version **4**.
 Other advertised features are version **1**:
 `desktopChat`, `desktopAgent`, `threadCatalog`, `modelCatalog`,
 `profilePreferences`, `collections`, `usage`,
-`webConsent`, `steering`, `messageRevision`, `compaction`, and
+`webConsent`, `steering`, `compaction`, and
 `commandInvocation`, and `sessionContinuation`.
 The source `FeatureVersions` and generated schema are authoritative.
 
@@ -307,6 +307,14 @@ local history starting at the selected turn, retains accounting and executes a
 normal E2EE run. It rejects active/stale/cross-account edits. This is the edit
 and regenerate flow; it does not undo prior tool side effects.
 
+`messageRevision@2` adds optional `replaceAttachments: true` on
+`PromptMetadata.revision`. When `replaceAttachments` is `true`, the native
+sidecar validates and persists `_meta.axiom.attachments` (including an empty
+array to remove all attachments) instead of copying the revised turn's previous
+attachments. When omitted or `false`, the sidecar preserves the original stored
+attachments as in version 1. Clients fail closed if attachment replacement is
+requested against an older sidecar with `messageRevision < 2`.
+
 `steering@1` takes `{ threadId, expectedTurnId, clientItemId, text, webEnabled }`
 plus the applicable Agent revision. Text is limited to 64 KiB. It waits for a safe
 boundary, skips unstarted tools and cannot change active-turn model/Web authority.
@@ -325,7 +333,10 @@ resources are not advertised or converted to text.
 Desktop requires attachment version 2 from its sidecar. This prevents a new
 renderer from sending a file shape to an older process. Timeline metadata contains
 only summaries; `thread/attachments` reads original inputs under the active account
-guard. Revisions preserve attachments and recheck model support. Model discovery
+guard. Revisions preserve attachments by default (`replaceAttachments` omitted or
+`false`) or replace them when `messageRevision@2` is negotiated with
+`replaceAttachments: true`, rechecking count, size, format and model support in
+both cases. Model discovery
 adds `fileMimeTypes`; `supportsImages` remains separate. See [direct uploads](desktop.md#images-and-files).
 Model discovery also adds optional catalog `tags` (`id`, `label`,
 `tone`, `position`); see [model tags](provider-catalogs.md#model-tags-and-picker-filters).

@@ -644,6 +644,7 @@ fn message_revision_is_idle_account_scoped_and_preserves_request_accounting() {
                 Some(&axiom_acp_extension::PromptRevision {
                     user_item_id: item.clone(),
                     expected_revision: revision,
+                    replace_attachments: false,
                 })
             )
             .is_err(),
@@ -985,6 +986,7 @@ fn missing_presentation_media_is_omitted_without_damaging_authoritative_history(
         let revision = axiom_acp_extension::PromptRevision {
             user_item_id: user_id,
             expected_revision: store.thread_summary(&id).unwrap().revision,
+            replace_attachments: false,
         };
         assert!(store.history_before_user_message(&id, &revision).is_ok());
         assert!(store.thread_snapshot(&id, None, 100).is_ok());
@@ -2351,6 +2353,7 @@ fn attachments_survive_reopen_and_revision_and_are_deleted_with_their_message() 
     let revision = axiom_acp_extension::PromptRevision {
         user_item_id: user.id.clone(),
         expected_revision: store.thread_summary(&id).unwrap().revision,
+        replace_attachments: false,
     };
     let retained = store.prompt_attachments(&id, &user.id).unwrap();
     let new_turn = TurnId::new();
@@ -3049,6 +3052,7 @@ fn earlier_turn_revisions_keep_exact_checkpoints_with_deduplicated_messages() {
     let revision = axiom_acp_extension::PromptRevision {
         user_item_id: second_user.id.clone(),
         expected_revision: snapshot.thread.revision,
+        replace_attachments: false,
     };
     let before = store.history_before_user_message(&id, &revision).unwrap();
     assert!(before.iter().any(|e| matches!(&e.event, AppEvent::ModelHistoryCheckpoint { messages, .. } if messages == &original)));

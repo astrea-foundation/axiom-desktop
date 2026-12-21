@@ -181,7 +181,9 @@ async fn prompt_with_invocation(
         }
         Err(message) => return responder.respond_with_internal_error(message),
     };
-    if message_revision.is_none()
+    if message_revision
+        .as_ref()
+        .is_none_or(|revision| revision.replace_attachments)
         && let Err(error) = axiom_inference::validate_prompt(&prompt, &attachments)
     {
         return responder.respond_with_internal_error(error.to_string());
@@ -1086,8 +1088,10 @@ async fn prompt_with_invocation(
             }
             let store = ctx_store.as_ref().ok_or_else(|| crate::AxiomError::Storage("durable thread storage is unavailable".into()))?;
             let history = store.history_before_user_message(&internal_id, revision)?;
-            // Revision changes text. Preserve the original local file/image inputs.
-            attachments = store.prompt_attachments(&internal_id, &revision.user_item_id)?;
+            if !revision.replace_attachments {
+                // Preserve the original local file/image inputs unless explicitly replaced.
+                attachments = store.prompt_attachments(&internal_id, &revision.user_item_id)?;
+            }
             Ok(history)
         })();
         match prepared {

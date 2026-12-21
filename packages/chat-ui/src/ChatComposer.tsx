@@ -119,6 +119,10 @@ interface ChatComposerProps {
   placeholder?: string;
   autoFocus?: boolean;
   preparing?: boolean;
+  editing?: boolean;
+  disabled?: boolean;
+  submitting?: boolean;
+  onCancelEdit?: () => void;
   isStreaming?: boolean;
   isStopping?: boolean;
   models: ProviderModel[];
@@ -151,6 +155,10 @@ export function ChatComposer({
   placeholder,
   autoFocus = false,
   preparing = false,
+  editing = false,
+  disabled = false,
+  submitting = false,
+  onCancelEdit,
   isStreaming = false,
   isStopping = false,
   models,
@@ -212,7 +220,8 @@ export function ChatComposer({
   const typed = starter ? starter.rest : value;
   const setTyped = (text: string) => onChange(starter ? starter.prefix + text : text);
   const starterLabelId = useId();
-  const canSend = !preparing && (accountReady || requiresSignIn) && (Boolean(typed.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
+  const locked = preparing || disabled || submitting;
+  const canSend = !locked && (accountReady || requiresSignIn) && (Boolean(typed.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
   const responseActive = isStreaming || isStopping;
   const focusTextarea = () => {
     const field = ref.current;
@@ -223,14 +232,14 @@ export function ChatComposer({
   useImperativeHandle(controlRef, () => ({
     focus: focusTextarea,
   }), []);
-  const modelSelectionLocked = preparing || responseActive || (!accountReady && !requiresSignIn);
+  const modelSelectionLocked = locked || responseActive || (!accountReady && !requiresSignIn);
   const mediaModel = selectedModel?.supportsImages === true
     ? selectedModel
     : !modelSelectionLocked
       ? models.find((model) => model.supportsImages === true)
       : undefined;
   const canStartMedia = accountReady && !requiresSignIn && !!mediaModel;
-  const canOpenPlus = !preparing && !attachments?.busy && (Boolean(attachments && canAttach) || canStartMedia);
+  const canOpenPlus = !locked && !attachments?.busy && (Boolean(attachments && canAttach) || canStartMedia);
   const selectStarter = (action: StarterAction) => {
     if (!mediaModel) return;
     if (mediaModel.id !== selectedModelId) onModelChange(mediaModel.id);
@@ -255,7 +264,7 @@ export function ChatComposer({
       return;
     }
     el.style.height = "0px";
-    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+    el.style.height = el.scrollHeight > 0 ? `${Math.min(el.scrollHeight, 240)}px` : "";
   }, [value]);
 
   useEffect(() => {
@@ -310,7 +319,13 @@ export function ChatComposer({
 
   return (
     <div ref={composerRoot} className="composer-root group relative w-full">
-      <fieldset disabled={preparing} aria-busy={preparing || undefined} className="composer-shell relative flex min-w-0 flex-col rounded-[22px] pl-4 pr-2.5 pb-2 pt-3">
+      <fieldset
+        disabled={locked}
+        aria-busy={preparing || submitting || undefined}
+        data-editing={editing || undefined}
+        data-disabled={disabled || undefined}
+        className="composer-shell relative flex min-w-0 flex-col rounded-[22px] pl-4 pr-2.5 pb-2 pt-3"
+      >
         {attachments ? <><DraftAttachments control={attachments} /><input ref={fileInput} type="file" accept={attachmentAccept(selectedModel)} multiple hidden aria-label={t("composer.chooseAttachments")} onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; attachments.onAddFiles(files); }} /></> : null}
         {imageMismatch ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.incompatibleFiles")}</p> : null}
         {pasteNotice && !canAttach ? <p role="alert" className="mb-2 text-xs text-[var(--color-warning)]">{t("composer.pasteUnavailable")}</p> : null}
@@ -398,6 +413,11 @@ export function ChatComposer({
                 // Enter can commit an IME candidate instead of submitting a message.
                 // Keep the legacy 229 check for confirmation after compositionend.
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (event.key === "Escape" && editing && onCancelEdit && !openMenu) {
+                  event.preventDefault();
+                  onCancelEdit();
+                  return;
+                }
                 // Backspace at the very start removes the pill, like deleting the text it stands for.
                 if (event.key === "Backspace" && starter && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
                   event.preventDefault();
@@ -570,9 +590,9 @@ export function ChatComposer({
                 disabled={!canSend}
                 title={!accountReady && !requiresSignIn ? t("composer.accountWaiting") : !selectedModel && !requiresSignIn ? modelStatusLabel : undefined}
                 className="composer-send flex h-[34px] w-[34px] items-center justify-center rounded-full bg-brand text-on-brand dark:bg-[var(--color-cherry)] dark:text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] hover:bg-brand-hover dark:hover:bg-[var(--color-cherry-bright)] active:scale-[0.94] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-brand dark:disabled:hover:bg-[var(--color-cherry)] disabled:active:scale-100"
-                aria-label={requiresSignIn ? t("composer.signInToSend") : responseActive ? t("composer.queue") : t("composer.send")}
+                aria-label={requiresSignIn ? t("composer.signInToSend") : editing ? t("message.saveAndSend") : responseActive ? t("composer.queue") : t("composer.send")}
               >
-                <ArrowUp size={15} strokeWidth={2.5} />
+                {submitting ? <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <ArrowUp size={15} strokeWidth={2.5} />}
               </button>
             ) : null}
           </div>

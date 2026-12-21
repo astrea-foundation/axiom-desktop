@@ -1,13 +1,14 @@
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
+import { clearImageBlobCache } from "@axiom/chat-ui/imageBlobCache";
 import { isChatPreparation } from "@axiom/chat-core/account";
 import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnnouncementBanner, type Announcement } from "./components/AnnouncementBanner";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
-import { ChatView } from "./components/ChatView";
+import { ChatView, type ChatViewHandle } from "./components/ChatView";
 import { BackToChatButton, ComposerModeView, type MediaKind } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
@@ -166,10 +167,14 @@ export function App() {
     : webAccess.error ? { source: "web", text: webAccess.error }
     : agentState.error ? { source: "agent", text: agentState.error }
     : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
+  const chatViewRef = useRef<ChatViewHandle>(null);
   const fileDrop = useChatFileDrop(
     !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
     attachmentDraft.attachmentScope + surface,
-    (files) => void attachmentDraft.addFiles(files),
+    (files) => {
+      if (surface === "thread" && chatViewRef.current) chatViewRef.current.addFiles(files);
+      else void attachmentDraft.addFiles(files);
+    },
   );
   const composer = useComposerMode({
     active: composerMode && !accountPreparing,
@@ -393,13 +398,25 @@ export function App() {
       onDismiss={() => dismissNotice(nudgeKey(shownNudge))}
     />
   ) : null;
-  const openBillingFromLimit = (screen: "balance" | "top-up") => agentState.account?.state === "valid"
-    ? () => {
-      accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setAccountScreen(screen);
-    }
-    : undefined;
-  const openPlansFromLimit = openBillingFromLimit("balance");
+  const accountValid = agentState.account?.state === "valid";
+  const openPlansFromLimit = useMemo(
+    () => (accountValid
+      ? () => {
+        accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAccountScreen("balance");
+      }
+      : undefined),
+    [accountValid],
+  );
+  const openTopUpFromLimit = useMemo(
+    () => (accountValid
+      ? () => {
+        accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAccountScreen("top-up");
+      }
+      : undefined),
+    [accountValid],
+  );
   const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
     composerMode,
     session: surface === "thread" ? activeSession : null,
@@ -407,15 +424,17 @@ export function App() {
       ? { text: errorNotice.text, clear: () => setUiError(null) }
       : { text: errorNotice.text, key: JSON.stringify([errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0]) },
     onSeePlans: openPlansFromLimit,
-    onTopUp: openBillingFromLimit("top-up"),
+    onTopUp: openTopUpFromLimit,
   });
   useEffect(() => {
+    clearImageBlobCache();
     setFeedbackDialog(null);
     feedbackReturnFocus.current = null;
     setComposerMounted(false);
     setComposerMode(false);
     resetLimits();
   }, [agentAccountScope, resetLimits]);
+  useEffect(() => () => { clearImageBlobCache(); }, []);
 
   const showProxy = useCallback(() => {
     setAccountScreen("proxy");
@@ -736,6 +755,7 @@ export function App() {
             ) : null}
             {composerMode && !accountPreparing ? null : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
               <ChatView
+                controlRef={chatViewRef}
                 preparation={preparation}
                 attachmentPreviews={conversations.attachmentPreviews}
                 onRevise={!isStreaming && agentState.account?.state === "valid" ? reviseMessage : undefined}

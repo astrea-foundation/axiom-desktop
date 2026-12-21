@@ -1302,6 +1302,7 @@
           "default": 0
         },
         "messageRevision": {
+          "description": "Version 2 adds `replaceAttachments` to revise prompts with updated files/images.",
           "type": "integer",
           "format": "uint16",
           "minimum": 0,
@@ -1478,6 +1479,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "replaceAttachments": {
+          "description": "When true, use the attachments supplied with this prompt (including an\nempty list to remove all attachments) instead of copying the original\nmessage's stored attachments.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,

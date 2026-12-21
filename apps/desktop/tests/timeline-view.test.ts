@@ -424,3 +424,57 @@ test("TimelineView Report error button carries allowlisted structured error code
   assert.match(html, /data-error-code="activity_error"/);
   assert.doesNotMatch(html, /private_filename\.png/);
 });
+
+test("TimelineView revisionCutoff visually hides rewound rows without unmounting them", () => {
+  const s = session([
+    { id: "u1", turnId: "t1", kind: "user", text: "First prompt", status: "completed" },
+    { id: "a1", turnId: "t1", kind: "assistant", text: "First answer", status: "completed" },
+    { id: "u2", turnId: "t2", kind: "user", text: "Second prompt", status: "completed" },
+    { id: "a2", turnId: "t2", kind: "assistant", text: "Second answer", status: "completed" },
+  ]);
+  s.running = false;
+
+  // Editing second message hides u2 + a2 while keeping u1 + a1 visible (and keeps hidden rows mounted).
+  const editSecond = renderToStaticMarkup(createElement(TimelineView, {
+    session: s,
+    onEditMessage: () => {},
+    onRegenerateMessage: () => {},
+    revisionCutoff: { userItemId: "u2", hideTargetUserMessage: true },
+  }));
+  assert.match(editSecond, /First prompt/);
+  assert.match(editSecond, /First answer/);
+  assert.match(editSecond, /Second prompt/);
+  assert.match(editSecond, /Second answer/);
+  assert.equal(editSecond.match(/\shidden=""/g)?.length, 2);
+  assert.doesNotMatch(editSecond, /data-editing-first-message/);
+
+  // Regenerating second message keeps u2 visible and hides only a2.
+  const regenSecond = renderToStaticMarkup(createElement(TimelineView, {
+    session: s,
+    onEditMessage: () => {},
+    onRegenerateMessage: () => {},
+    revisionCutoff: { userItemId: "u2", hideTargetUserMessage: false },
+  }));
+  assert.equal(regenSecond.match(/\shidden=""/g)?.length, 1);
+  assert.doesNotMatch(regenSecond, /data-editing-first-message/);
+
+  // Editing the first message hides all 4 rows and renders the first-message editing notice.
+  const editFirst = renderToStaticMarkup(createElement(TimelineView, {
+    session: s,
+    onEditMessage: () => {},
+    onRegenerateMessage: () => {},
+    revisionCutoff: { userItemId: "u1", hideTargetUserMessage: true },
+  }));
+  assert.equal(editFirst.match(/\shidden=""/g)?.length, 4);
+  assert.match(editFirst, /data-editing-first-message/);
+
+  // Busy revision disables Edit/Regenerate actions.
+  const busy = renderToStaticMarkup(createElement(TimelineView, {
+    session: s,
+    onEditMessage: () => {},
+    onRegenerateMessage: () => {},
+    revisionBusy: true,
+  }));
+  assert.match(busy, /disabled=""[^>]*aria-label="Edit message"|aria-label="Edit message"[^>]*disabled=""/);
+  assert.match(busy, /disabled=""[^>]*aria-label="Regenerate message"|aria-label="Regenerate message"[^>]*disabled=""/);
+});

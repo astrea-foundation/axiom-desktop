@@ -1,12 +1,12 @@
 /** @jsxRuntime automatic */
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
 import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoFrameInspectionTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId, viewedVideoFramesSummary } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
 import { ImageRequestDetails, VideoRequestDetails, ViewedImageDetails, ViewedVideoFramesDetails } from "./ImageToolDetails";
-import { decodeGeneratedPng } from "./generatedImage";
+import { acquireGeneratedPngBlob } from "./imageBlobCache";
 import { McpSourceLabel, mcpHost } from "./McpPrivacy";
 import { useChatHost } from "./ChatHost";
 import { useChatLocale } from "./ChatLocale";
@@ -73,7 +73,7 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
   }, [assetId]);
   useEffect(() => {
     const controller = new AbortController();
-    let ownedUrl: string | null = null;
+    let releaseCachedBlob: (() => void) | null = null;
     let acquired = false;
     setLoaded(null); setLoadError("");
     if (assetId) {
@@ -91,16 +91,17 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
       // change. Component unmount and StrictMode must not revoke shared assets.
       setLoaded({identity:imageUrl,url:imageUrl,width,height});
     } else if (data) {
-      void decodeGeneratedPng(data, controller.signal).then(decoded => {
-        if (!decoded || controller.signal.aborted) return;
-        ownedUrl = URL.createObjectURL(decoded.blob);
-        setLoaded({identity:data,url:ownedUrl,width:decoded.width,height:decoded.height});
+      void acquireGeneratedPngBlob(data, controller.signal).then(decoded => {
+        if (!decoded) return;
+        if (controller.signal.aborted) { decoded.release(); return; }
+        releaseCachedBlob = decoded.release;
+        setLoaded({identity:data,url:decoded.url,width:decoded.width,height:decoded.height});
       });
     }
     return () => {
       controller.abort();
       if (acquired && assetId) host.releaseGeneratedImage?.(assetId);
-      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
+      if (releaseCachedBlob) releaseCachedBlob();
     };
   }, [data, imageUrl, assetId, width, height, visible, loadAttempt, host.loadGeneratedImage, host.releaseGeneratedImage, t]);
   const source = (!assetId || visible) && loaded?.identity === (assetId ?? imageUrl ?? data) ? loaded : null;
@@ -333,7 +334,7 @@ function toolIcon(tool: ToolActivity) {
   return <Wrench size={14} />;
 }
 
-export function ToolCallCard({ tool, threadId, responseActive = false }: { tool: ToolActivity; threadId?: string; responseActive?: boolean }) {
+export const ToolCallCard = memo(function ToolCallCard({ tool, threadId, responseActive = false }: { tool: ToolActivity; threadId?: string; responseActive?: boolean }) {
   const host = useChatHost();
   const { locale, t } = useChatLocale();
   const [open, setOpen] = useState(false);
@@ -442,4 +443,4 @@ export function ToolCallCard({ tool, threadId, responseActive = false }: { tool:
       ) : null}
     </div>
   );
-}
+});

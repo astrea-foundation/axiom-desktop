@@ -152,9 +152,11 @@ export function useConversations(agentState: ClientState, connection: ReturnType
   const agentAccountScope = JSON.stringify([billingAccountId, agentState.runtimeInstanceId]);
   const attachmentPreviews = useMemo(() => new AttachmentPreviews(), [agentAccountScope]);
   // Restored queued messages also hand their local bytes to the transcript.
-  for (const message of messageQueue.current.list(activeThreadId, billingAccountId)) {
-    attachmentPreviews.remember(message.id, message.attachments ?? []);
-  }
+  useMemo(() => {
+    for (const message of messageQueue.current!.list(activeThreadId, billingAccountId)) {
+      attachmentPreviews.remember(message.id, message.attachments ?? []);
+    }
+  }, [attachmentPreviews, activeThreadId, billingAccountId, queueRevision]);
   const [mcpError, setMcpError] = useState<string | undefined>();
   useEffect(() => {
     let live = true;
@@ -292,7 +294,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   }, [agentState.connected, desktopReady, surface, activeThreadId, activeThread, pendingUserMessage, showWelcome]);
 
-  const reviseMessage = async (userItemId: string, text: string) => {
+  const reviseMessage = async (userItemId: string, text: string, attachments?: import("@axiom/axiom-acp-client").PromptAttachment[]) => {
     const api = window.axiomDesktop?.agent;
     if (!api?.revisePrompt || !activeThreadId || !activeSession || activeSession.running) {
       const error = new Error("Restart AstreaAI and wait for the current reply before editing.");
@@ -306,7 +308,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     const threadId = activeThreadId;
     setUiError(null);
     try {
-      await api.revisePrompt(threadId, text, userItemId, activeSession.threadRevision, webAccess.enabled, activeSession.desktopAgent?.revision ?? 0, agentState.mcp?.revision);
+      await api.revisePrompt(threadId, text, userItemId, activeSession.threadRevision, webAccess.enabled, activeSession.desktopAgent?.revision ?? 0, agentState.mcp?.revision, attachments);
     } catch (error) {
       const current = await api.getState();
       if (current.account?.account?.id === owner && activeThreadIdRef.current === threadId) setUiError(error instanceof Error ? error.message : String(error));

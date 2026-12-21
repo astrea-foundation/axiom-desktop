@@ -50,6 +50,7 @@ pub use records::{
 #[cfg(test)]
 pub(crate) use schema::SCHEMA_VERSION;
 pub(crate) use schema::needs_maintenance;
+pub(crate) use settings::rebind_restored_desktop_workspaces;
 
 const MAX_TIMELINE_PAGE: usize = 1_000;
 const MAX_THREAD_CATALOG_PAGE: usize = 200;

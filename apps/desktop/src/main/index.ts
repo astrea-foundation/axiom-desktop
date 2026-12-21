@@ -406,14 +406,21 @@ function installAgentIpc(): void {
     if (!/^img_[0-9a-f]{32}$/.test(id)) throw new Error("Invalid image ID");
     return sidecar.resolveImage(boundedString(threadId, "thread ID", 128), id);
   });
-  agentHandle("agent:prompt-revise", (_event, sessionId: unknown, text: unknown, userItemId: unknown, expectedRevision: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown) => {
+  agentHandle("agent:prompt-revise", (_event, sessionId: unknown, text: unknown, userItemId: unknown, expectedRevision: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown, attachments?: unknown) => {
     if (typeof webEnabled !== "boolean") throw new Error("webEnabled must be a boolean");
     if (typeof text !== "string") throw new Error("Invalid prompt input");
-    validatePrompt(text, [], true);
+    const replaceAttachments = attachments !== undefined;
+    if (replaceAttachments) {
+      validatePrompt(text, attachments, false);
+    } else {
+      validatePrompt(text, [], true);
+    }
     return sidecar.prompt(boundedString(sessionId, "thread ID", 128), text,
       crypto.randomUUID(), webEnabled, agentRevision(revision), {
-        userItemId: boundedString(userItemId, "user message ID", 512), expectedRevision: agentRevision(expectedRevision),
-      }, [], mcpRevision === undefined ? undefined : agentRevision(mcpRevision));
+        userItemId: boundedString(userItemId, "user message ID", 512),
+        expectedRevision: agentRevision(expectedRevision),
+        ...(replaceAttachments ? { replaceAttachments: true } : {}),
+      }, replaceAttachments ? attachments : [], mcpRevision === undefined ? undefined : agentRevision(mcpRevision));
   });
   agentHandle("agent:cancel", (_event, sessionId: unknown) =>
     sidecar.cancel(boundedString(sessionId, "session ID", 128)),

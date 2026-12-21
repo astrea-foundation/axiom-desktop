@@ -108,3 +108,17 @@ test("image creation has no per-message toggle in the preload", async () => {
     ["agent:prompt-revise", "thread", "draw a mug", "user-item", 3, false, 7, 12],
   ]);
 });
+
+test("revisePrompt forwards replacement attachments only when explicitly provided", async () => {
+  const calls: unknown[][] = [];
+  const api = preload(async (...args) => { calls.push(args); return {}; });
+  const replacement = [{ kind: "file" as const, name: "updated.txt", file: { name: "updated.txt", mimeType: "text/plain", data: "aGVsbG8=" } }];
+  await api.revisePrompt("thread", "unchanged files", "user-1", 2, false, 1, 4);
+  await api.revisePrompt("thread", "replaced files", "user-1", 2, false, 1, 4, replacement);
+  await api.revisePrompt("thread", "removed files", "user-1", 2, false, 1, 4, []);
+  assert.deepEqual(calls, [
+    ["agent:prompt-revise", "thread", "unchanged files", "user-1", 2, false, 1, 4],
+    ["agent:prompt-revise", "thread", "replaced files", "user-1", 2, false, 1, 4, replacement],
+    ["agent:prompt-revise", "thread", "removed files", "user-1", 2, false, 1, 4, []],
+  ]);
+});
