@@ -30,6 +30,7 @@ export * from "./PrivacyProofDialog";
 export * from "./ContextUsageIndicator";
 export * from "./WebConsentDialog";
 export * from "./Attachments";
+export { clearImageBlobCache } from "./imageBlobCache";
 export * from "./ImagePreviewDialog";
 export * from "./DismissibleNotice";
 export * from "./OutdatedTeeNotice";

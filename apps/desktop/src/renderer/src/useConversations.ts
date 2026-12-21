@@ -152,9 +152,11 @@ export function useConversations(agentState: ClientState, connection: ReturnType
   const agentAccountScope = JSON.stringify([billingAccountId, agentState.runtimeInstanceId]);
   const attachmentPreviews = useMemo(() => new AttachmentPreviews(), [agentAccountScope]);
   // Restored queued messages also hand their local bytes to the transcript.
-  for (const message of messageQueue.current.list(activeThreadId, billingAccountId)) {
-    attachmentPreviews.remember(message.id, message.attachments ?? []);
-  }
+  useMemo(() => {
+    for (const message of messageQueue.current!.list(activeThreadId, billingAccountId)) {
+      attachmentPreviews.remember(message.id, message.attachments ?? []);
+    }
+  }, [attachmentPreviews, activeThreadId, billingAccountId, queueRevision]);
   const [mcpError, setMcpError] = useState<string | undefined>();
   useEffect(() => {
     let live = true;
@@ -172,11 +174,22 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     selection: currentAgent ? {
       enabled: currentAgent.enabled, permission: currentAgent.permission,
       workingDirectory: currentAgent.usesDefaultDirectory ? null : currentAgent.workingDirectory,
-      mcpTools: activeSession?.desktopMcp?.selectedTools ?? []
+      mcpTools: activeSession?.desktopMcp?.selectedTools ?? [],
+      ...(activeSession?.desktopMcp?.serverSelections ? { mcpServerSelections: activeSession.desktopMcp.serverSelections } : {}),
     } : surface === "thread" ? DEFAULT_AGENT_SELECTION : newAgentSelection,
     defaultDirectory: currentAgent?.defaultWorkingDirectory,
     mcpServers: agentState.mcp?.servers,
+    mcpV3Supported: Boolean(agentState.mcp?.v3Supported),
     mcpError,
+    onListMcpTools: agentState.mcp?.v3Supported ? async (name, query, offset, limit) => {
+      const api = window.axiomDesktop?.agent;
+      if (!api?.desktopMcp) return null;
+      const response = await api.desktopMcp({
+        threadId: surface === "thread" ? activeThreadId : undefined,
+        action: { kind: "list_tools", name, query: query || undefined, offset, limit },
+      });
+      return response.toolPage ?? null;
+    } : undefined,
     disabledReason: !billingAccountId || !agentState.connected ? "Sign in and connect to configure tools and Agent mode."
       : typeof window.axiomDesktop?.agent.configureDesktopAgent !== "function" ? "Restart AstreaAI to enable the Agent controls."
         : surface === "thread" && !currentAgent ? "Agent settings are unavailable. Restart AstreaAI to load the updated native app."
@@ -197,11 +210,25 @@ export function useConversations(agentState: ClientState, connection: ReturnType
         if (!current.connected || current.account?.state !== "valid" || current.account.account?.id !== billingAccountId
           || current.runtimeInstanceId !== agentState.runtimeInstanceId) throw new Error("The account or connection changed. No Agent settings were applied.");
         if (surface === "thread" && activeThreadId && currentAgent) {
-          const { mcpTools, ...agentSelection } = selection;
+          const { mcpTools, mcpServerSelections, ...agentSelection } = selection;
           let mcpApplied = false;
           if (agentState.mcp) {
             const mcp = await api.desktopMcp({ threadId: activeThreadId, action: { kind: "list" } });
-            if (JSON.stringify([...mcp.selectedTools].sort()) !== JSON.stringify([...(mcpTools ?? [])].sort())) {
+            if (mcp.v3Supported && mcpServerSelections !== undefined) {
+              const canon = (rules?: Record<string, { mode: string; tools?: string[] }>) => JSON.stringify(
+                Object.entries(rules ?? {})
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([name, rule]) => [name, rule.mode, [...(rule.tools ?? [])].sort()]),
+              );
+              if (canon(mcp.serverSelections) !== canon(mcpServerSelections)) {
+                await api.desktopMcp({
+                  threadId: activeThreadId,
+                  expectedRevision: mcp.revision,
+                  action: { kind: "select_servers", servers: mcpServerSelections },
+                });
+                mcpApplied = true;
+              }
+            } else if (JSON.stringify([...mcp.selectedTools].sort()) !== JSON.stringify([...(mcpTools ?? [])].sort())) {
               await api.desktopMcp({ threadId: activeThreadId, expectedRevision: mcp.revision, action: { kind: "select", tools: mcpTools ?? [] } });
               mcpApplied = true;
             }
@@ -292,7 +319,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   }, [agentState.connected, desktopReady, surface, activeThreadId, activeThread, pendingUserMessage, showWelcome]);
 
-  const reviseMessage = async (userItemId: string, text: string) => {
+  const reviseMessage = async (userItemId: string, text: string, attachments?: import("@axiom/axiom-acp-client").PromptAttachment[]) => {
     const api = window.axiomDesktop?.agent;
     if (!api?.revisePrompt || !activeThreadId || !activeSession || activeSession.running) {
       const error = new Error("Restart AstreaAI and wait for the current reply before editing.");
@@ -306,7 +333,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     const threadId = activeThreadId;
     setUiError(null);
     try {
-      await api.revisePrompt(threadId, text, userItemId, activeSession.threadRevision, webAccess.enabled, activeSession.desktopAgent?.revision ?? 0, agentState.mcp?.revision);
+      await api.revisePrompt(threadId, text, userItemId, activeSession.threadRevision, webAccess.enabled, activeSession.desktopAgent?.revision ?? 0, agentState.mcp?.revision, attachments);
     } catch (error) {
       const current = await api.getState();
       if (current.account?.account?.id === owner && activeThreadIdRef.current === threadId) setUiError(error instanceof Error ? error.message : String(error));
@@ -359,6 +386,10 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   };
 
+  const [skipOwner, setSkipOwner] = useState<string | null>(null);
+  const submissionOwner = JSON.stringify([billingAccountId, connection.revision, activeThreadId]);
+  const skipFiles = skipOwner === submissionOwner;
+  useEffect(() => { setSkipOwner(null); }, [submissionOwner]);
   const submitDraft = async () => {
     const text = draft.trim();
     const api = window.axiomDesktop?.agent;
@@ -392,12 +423,16 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       setUiError("Choose a model that supports these image or file uploads."); return;
     }
     if (files.length && !api.promptWithAttachments) { setUiError("Restart AstreaAI to enable attachments. Your draft was kept."); return; }
+    if (skipFiles && !api.promptExcludingPreviousAttachments) {
+      setUiError("Restart AstreaAI to skip earlier files. Your draft was kept."); return;
+    }
     const webEnabled = webAccess.enabled;
     let submissionId: string;
     try {
       messageQueue.current!.sync(agentState, api);
       savingDraft.current = true;
-      submissionId = await messageQueue.current!.reserveDurable(creatingThread ? null : activeThreadId, text, webEnabled, files);
+      submissionId = await messageQueue.current!.reserveDurable(creatingThread ? null : activeThreadId, text, webEnabled, files, skipFiles && !creatingThread);
+      setSkipOwner(owner => owner === submissionOwner ? null : owner);
     } catch (error) {
       setUiError(desktopErrorMessage(error, "Your message could not be saved. Your draft was kept."));
       return;
@@ -442,14 +477,25 @@ export function useConversations(agentState: ClientState, connection: ReturnType
         if (!await currentSubmissionState()) return;
         if (newAgentSelection.enabled || newAgentSelection.permission !== "approve_commands" || newAgentSelection.workingDirectory) {
           if (typeof api.configureDesktopAgent !== "function") throw new Error("Restart AstreaAI to enable Agent mode. Your draft was kept.");
-          const { mcpTools: _mcpTools, ...agentSelection } = newAgentSelection;
+          const { mcpTools: _mcpTools, mcpServerSelections: _mcpServerSelections, ...agentSelection } = newAgentSelection;
           await api.configureDesktopAgent({ threadId: sessionId, expectedRevision: 0, ...agentSelection });
           if (!submissionCurrent()) return;
         }
-        if (newAgentSelection.mcpTools?.length) {
+        const hasNewServerSelections = Boolean(
+          newAgentSelection.mcpServerSelections && Object.keys(newAgentSelection.mcpServerSelections).length > 0,
+        );
+        if (hasNewServerSelections || newAgentSelection.mcpTools?.length) {
           const mcp = await api.desktopMcp({ threadId: sessionId, action: { kind: "list" } });
           if (!submissionCurrent()) return;
-          await api.desktopMcp({ threadId: sessionId, expectedRevision: mcp.revision, action: { kind: "select", tools: newAgentSelection.mcpTools } });
+          if (mcp.v3Supported && newAgentSelection.mcpServerSelections) {
+            await api.desktopMcp({
+              threadId: sessionId,
+              expectedRevision: mcp.revision,
+              action: { kind: "select_servers", servers: newAgentSelection.mcpServerSelections },
+            });
+          } else if (newAgentSelection.mcpTools?.length) {
+            await api.desktopMcp({ threadId: sessionId, expectedRevision: mcp.revision, action: { kind: "select", tools: newAgentSelection.mcpTools } });
+          }
         }
       } else if (sessionId && !agentState.sessions[sessionId]) {
         await api.loadChat(sessionId);
@@ -556,5 +602,5 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   };
 
-  return { acceptOutdatedTee, continueReply, reviewPreparation, attachmentDraft, attachmentPreviews, draft, setDraft, writeDraft, threadPreparation, pendingUserMessage, threadLoadError, deleteTarget, setDeleteTarget, renameTarget, setRenameTarget, billingAccountId, webAccess, threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming, ensureThreadLoaded, loadThread, showWelcome, reviseMessage, submitDraft, stopStream, deleteThread, deleteAllThreads, messageQueue: messageQueue.current, threadLoads: threadLoads.current };
+  return { skipFiles, setSkipFiles: (skip: boolean) => setSkipOwner(skip ? submissionOwner : null), acceptOutdatedTee, continueReply, reviewPreparation, attachmentDraft, attachmentPreviews, draft, setDraft, writeDraft, threadPreparation, pendingUserMessage, threadLoadError, deleteTarget, setDeleteTarget, renameTarget, setRenameTarget, billingAccountId, webAccess, threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming, ensureThreadLoaded, loadThread, showWelcome, reviseMessage, submitDraft, stopStream, deleteThread, deleteAllThreads, messageQueue: messageQueue.current, threadLoads: threadLoads.current };
 }

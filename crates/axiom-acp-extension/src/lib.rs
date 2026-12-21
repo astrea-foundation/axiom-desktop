@@ -28,6 +28,8 @@ pub const MAX_EVIDENCE_VALUE_BYTES: usize = 8 * 1024;
 pub const MAX_WORKLOAD_MANIFEST_BYTES: usize = 1024 * 1024;
 pub const MAX_IDENTIFIER_BYTES: usize = 512;
 pub const MAX_COLLECTION_NAME_BYTES: usize = 256;
+pub const MAX_CUSTOM_INSTRUCTIONS_CHARS: usize = 8_000;
+pub const MAX_CUSTOM_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 pub const MAX_TIMELINE_PAGE_SIZE: u32 = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -96,8 +98,10 @@ pub struct FeatureVersions {
     /// Metadata-only video presentation with account-scoped on-demand MP4 reads.
     pub video_resources: u16,
     pub steering: u16,
+    /// Version 2 adds `replaceAttachments` to revise prompts with updated files/images.
     pub message_revision: u16,
     pub attachments: u16,
+    pub exclude_previous_attachments: u16,
     pub compaction: u16,
     /// Version 2 adds display-only tool-call drafting activity.
     pub activity: u16,
@@ -117,7 +121,7 @@ impl FeatureVersions {
         Self {
             desktop_chat: 1,
             desktop_agent: 1,
-            desktop_mcp: 2,
+            desktop_mcp: 3,
             local_payload: 2,
             thread_catalog: 1,
             timeline: 2,
@@ -135,8 +139,9 @@ impl FeatureVersions {
             video_generation: 0,
             video_resources: 1,
             steering: 1,
-            message_revision: 1,
+            message_revision: 2,
             attachments: 2,
+            exclude_previous_attachments: 1,
             compaction: 1,
             activity: 2,
             command_invocation: 1,
@@ -254,6 +259,10 @@ pub struct PromptMetadata {
     /// inherited from an earlier turn, saved thread, or permission profile.
     #[serde(default)]
     pub web_enabled: bool,
+    /// Omit prior file uploads from this turn. Current uploads, images,
+    /// text and previous answers remain. Does not delete saved history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_previous_attachments: Option<bool>,
     /// Bind queued input to the exact locally approved Agent configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_revision: Option<u64>,
@@ -267,11 +276,21 @@ pub struct PromptMetadata {
     pub attachments: Vec<axiom_inference::PromptAttachment>,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PromptRevision {
     pub user_item_id: String,
     pub expected_revision: u64,
+    /// When true, use the attachments supplied with this prompt (including an
+    /// empty list to remove all attachments) instead of copying the original
+    /// message's stored attachments.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replace_attachments: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -330,10 +349,34 @@ pub struct McpRemoteConnection {
     pub url: String,
     #[serde(default)]
     pub auth: McpAuthentication,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "client_id", skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "client_metadata_url",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub client_metadata_url: Option<String>,
+    /// Non-secret static HTTP headers forwarded with every remote MCP request.
+    #[serde(
+        default,
+        alias = "http_headers",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub http_headers: BTreeMap<String, String>,
+    /// Prefer legacy HTTP+SSE transport directly (Streamable HTTP also auto-falls back).
+    #[serde(default, alias = "legacy_sse", skip_serializing_if = "is_false")]
+    pub legacy_sse: bool,
+}
+
+#[must_use]
+const fn default_mcp_tool_timeout_secs() -> u64 {
+    300
+}
+
+#[must_use]
+const fn default_mcp_startup_timeout_secs() -> u64 {
+    15
 }
 
 /// Connection provenance captured by the native client at call time.
@@ -346,7 +389,7 @@ pub struct McpToolSource {
 }
 
 /// Missing remote configuration preserves existing local stdio connections.
-/// Environment values and bearer tokens are write-only secrets.
+/// Environment values, bearer tokens, and secret headers are write-only secrets.
 #[derive(Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesktopMcpServerInput {
@@ -366,6 +409,27 @@ pub struct DesktopMcpServerInput {
     /// None preserves the saved token; an empty string clears it.
     #[serde(default)]
     pub bearer_token: Option<String>,
+    /// Write-only remote secret headers stored in the OS credential store.
+    /// None preserves existing secret headers; an empty map clears them.
+    #[serde(default)]
+    pub secret_headers: Option<BTreeMap<String, String>>,
+    /// Remote tool names explicitly trusted by the user as read-only.
+    /// None preserves the existing list on edit.
+    #[serde(default)]
+    pub read_only_tools: Option<Vec<String>>,
+    /// Per-call absolute tool timeout in seconds (1..=86400; default 300).
+    #[serde(default)]
+    pub tool_timeout_secs: Option<u64>,
+    /// Per-server startup/initialization timeout in seconds (1..=120; default 15).
+    #[serde(default)]
+    pub startup_timeout_secs: Option<u64>,
+    /// When true, a connection failure aborts turns that select this server.
+    #[serde(default)]
+    pub required: Option<bool>,
+    /// Explicit absolute working directory for local stdio processes.
+    /// None preserves existing value; empty string clears back to default.
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 impl std::fmt::Debug for DesktopMcpServerInput {
@@ -379,22 +443,71 @@ impl std::fmt::Debug for DesktopMcpServerInput {
             .field("has_environment", &self.env.is_some())
             .field("has_remote", &self.remote.is_some())
             .field("has_bearer_token", &self.bearer_token.is_some())
+            .field("has_secret_headers", &self.secret_headers.is_some())
+            .field("read_only_tools", &self.read_only_tools)
+            .field("tool_timeout_secs", &self.tool_timeout_secs)
+            .field("startup_timeout_secs", &self.startup_timeout_secs)
+            .field("required", &self.required)
+            .field("cwd", &self.cwd)
             .finish()
     }
+}
+
+/// Compact per-server selection rule for a thread (scales cleanly to 2,000+ tools).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesktopMcpServerSelection {
+    All,
+    Include { tools: Vec<String> },
+    Exclude { tools: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DesktopMcpAction {
     List,
-    Save { server: Box<DesktopMcpServerInput> },
-    Delete { name: String },
-    Test { name: String },
-    Connect { name: String },
-    CancelConnect { name: String },
-    Disconnect { name: String },
-    Select { tools: Vec<String> },
-    Import { servers: Vec<DesktopMcpServerInput> },
+    Save {
+        server: Box<DesktopMcpServerInput>,
+    },
+    Delete {
+        name: String,
+    },
+    Test {
+        name: String,
+    },
+    Connect {
+        name: String,
+    },
+    CancelConnect {
+        name: String,
+    },
+    Disconnect {
+        name: String,
+    },
+    Select {
+        tools: Vec<String>,
+    },
+    SelectServers {
+        servers: BTreeMap<String, DesktopMcpServerSelection>,
+    },
+    ListTools {
+        name: String,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    GetPrompt {
+        name: String,
+        prompt: String,
+        #[serde(default)]
+        arguments: BTreeMap<String, String>,
+    },
+    Import {
+        servers: Vec<DesktopMcpServerInput>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcRequest)]
@@ -412,10 +525,44 @@ pub struct DesktopMcpRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopMcpTool {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_name: Option<String>,
     pub description: String,
     pub schema_hash: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopMcpPromptArgument {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopMcpPrompt {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<DesktopMcpPromptArgument>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopMcpToolPage {
+    pub server_name: String,
+    pub total: usize,
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+    pub tools: Vec<DesktopMcpTool>,
+}
+
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopMcpServer {
@@ -429,9 +576,37 @@ pub struct DesktopMcpServer {
     pub enabled: bool,
     pub environment_keys: Vec<String>,
     pub credential_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_header_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_headers_credential_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_tools: Vec<String>,
+    #[serde(default = "default_mcp_tool_timeout_secs")]
+    pub tool_timeout_secs: u64,
+    #[serde(default = "default_mcp_startup_timeout_secs")]
+    pub startup_timeout_secs: u64,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Total discovered tools in the encrypted catalog (may exceed inline `tools` when paginated).
+    #[serde(default)]
+    pub tool_count: usize,
     pub tools: Vec<DesktopMcpTool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<DesktopMcpPrompt>,
+    #[serde(default)]
+    pub supports_resources: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_used: Option<String>,
+    #[serde(default)]
+    pub catalog_stale: bool,
     pub status: String,
     pub error: Option<String>,
+    /// Bounded, redacted stderr diagnostics from the most recent local test failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
@@ -439,9 +614,17 @@ pub struct DesktopMcpServer {
 pub struct DesktopMcpResponse {
     #[serde(default)]
     pub remote_supported: bool,
+    #[serde(default)]
+    pub v3_supported: bool,
     pub revision: u64,
     pub servers: Vec<DesktopMcpServer>,
     pub selected_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_selections: BTreeMap<String, DesktopMcpServerSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_page: Option<DesktopMcpToolPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_text: Option<String>,
 }
 
 /// Durable identity attached beneath `_meta.axiom` on standard ACP
@@ -735,6 +918,8 @@ pub struct ProfilePreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub thinking_level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
     pub updated_at: String,
 }
 
@@ -1355,6 +1540,10 @@ pub struct SetProfilePreferencesRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// Additional user instructions appended for newly created chats.
+    /// `Some("")` clears saved instructions; `None` leaves them unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]

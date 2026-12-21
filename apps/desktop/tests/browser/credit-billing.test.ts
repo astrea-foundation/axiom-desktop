@@ -38,7 +38,7 @@ async function open(clock = false, initiallyHidden = false, balanceOnly = false)
       openAccountPortal:async (section:string) => {accountSections.push(section);}, creditBilling:async (action:any, account:string) => {
       calls.push({action:structuredClone(action),account});
       let kind = action.kind, value: any;
-      if (failure && kind === failure.kind) throw new Error(failure.message);
+      if (failure && kind === failure.kind) throw { agentFailure: kind === "create_card_payment" ? "card_unavailable" : "unknown" };
       switch (kind) {
         case "summary": value = {format:"credits@3",enabled:true,scale:"1000000",revision:"1",policy_version:"credits-v4",reference_microusd_per_credit:1000,default_multiplier_ppm:1000000,paid_fallback:true,payment_review_required:false,
           purchased:{currency:"usd",scale:"100000000",posted_units:account==="account-a"?balance:"100000000",held_units:"0",available_units:account==="account-a"?balance:"100000000"},trial:{posted_units:"0",held_units:"0"},
@@ -48,6 +48,9 @@ async function open(clock = false, initiallyHidden = false, balanceOnly = false)
         case "balance_plan_options":
           value = balanceOnly ? {
             catalog: {enabled:true,currency:"usd",billing_interval:"month",allowance_interval_days:7,plans:[standard]},
+            suspended_renewal: subscription?.state === "suspended" ? {
+              ...subscription, subscription_id: subscription.id, can_resume: true, coverage_end_on: "2026-11-01"
+            } : null,
             balance_subscription_id: subscription?.id ?? null, renewal_consent_version:"balance-renew-v1",
             renewal_authorized:Boolean(subscription), renewal_failure:null,
             coverage_end_on: subscription ? null : "2027-01-08", completion_reserved_units:"0",
@@ -126,6 +129,9 @@ test("native credit controls separate balances and require explicit saved-card c
     assert.equal(await page.getByLabel("Balance threshold (USD)",{exact:true}).inputValue(), "5.00");
     assert.equal(await page.getByRole("checkbox", {name: /Use added credit/i}).count(), 0);
     assert(await page.getByRole("button",{name:"Enable automatic top-up",exact:true}).isDisabled());
+    await page.getByLabel("Amount (USD)",{exact:true}).fill("0.01");
+    await page.getByRole("button",{name:"Continue with card"}).click();
+    await page.getByText("Enter an amount between $5 and $1,000 with at most two decimal places.").waitFor();
     const initial=await page.evaluate(()=>(window as any).__billingTest.calls);
     assert(!initial.some((c:any)=>["checkout","create_card_payment","configure_auto_topup"].includes(c.action.kind)));
     await page.getByLabel("Balance threshold (USD)",{exact:true}).fill("100.25");
@@ -194,7 +200,7 @@ test("usage refreshes independently of card history and reports its own failure"
       (window as any).__billingTest.fail("card_payments");
     });
     await page.clock.runFor(30_001);
-    await page.getByText("Could not load card_payments", {exact:true}).waitFor();
+    await page.getByText("Could not load billing.", {exact:true}).waitFor();
     const total = page.getByText("Weekly & trial credits used · 2.5", {exact:true});
     await total.waitFor();
 
@@ -295,4 +301,20 @@ test("a late native card result cannot update the next account's billing screen"
     assert.equal(charges.length,1); assert.equal(charges[0].account,"account-a");
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
+});
+
+test("suspended terms survive elapsed coverage and management opens only hosted subscriptions", async () => {
+  const {page, errors} = await open(false, false, true);
+  try {
+    await page.evaluate(() => { (window as any).__billingTest.subscription("suspended"); window.dispatchEvent(new Event("focus")); });
+    const paused = page.getByRole("region", {name:"Paused renewal"});
+    await paused.waitFor();
+    assert.match(await paused.innerText(), /starter · \$2.50 per month · 1,250 credits per week/);
+    assert.equal(await page.getByRole("button", {name:"Choose plan"}).count(), 0);
+    await paused.getByRole("button").click();
+    assert.deepEqual(await page.evaluate(() => (window as any).__billingTest.accountSections), ["subscriptions"]);
+    const actions = await page.evaluate(() => (window as any).__billingTest.calls.map((entry: any) => entry.action.kind));
+    assert.ok(!actions.some((name: string) => /purchase|set_balance|checkout/.test(name)));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });

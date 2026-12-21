@@ -36,7 +36,10 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
     // New inputs are locked by the flusher. Finish files already accepted,
     // including pastes waiting for the first encrypted read.
     await Promise.all(processing.current.values());
-    await writes.current!.flush(reason === "account" ? current.current.account : undefined);
+    const owner = current.current.account;
+    await writes.current!.flush(owner);
+    if (reason !== "account") await writes.current!.preserveInactive(owner,
+      (account, id, draft) => localPayloads.preserveDraft(account, id, draft));
   }), []);
 
   const load = useCallback((): Promise<void> => {

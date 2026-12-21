@@ -586,6 +586,24 @@ fn verify_restore_identity(
     Ok(())
 }
 
+fn rebind_desktop_restore(
+    database: &Path,
+    key: Arc<StorageKey>,
+    paths: &AxiomPaths,
+    account: &str,
+) -> anyhow::Result<()> {
+    let opened = local_storage::open_database_with_key(database, key)?;
+    crate::session::rebind_restored_desktop_workspaces(&opened.connection, paths, account)?;
+    let (busy, _, _): (i64, i64, i64) =
+        opened
+            .connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+    ensure!(busy == 0, "Could not checkpoint rebound desktop workspaces");
+    Ok(())
+}
+
 fn verify_store(database: &Path, key: Arc<StorageKey>) -> anyhow::Result<()> {
     let store = SessionStore::open_protected_with_key(database, key.clone())?;
     store.verify_asset_integrity()?;
@@ -642,6 +660,14 @@ fn restore_archive(
     });
     if pending && database.try_exists()? {
         verify_restore_identity(&database, archive.key.clone(), &intent)?;
+        if archive.manifest.frontend == FrontendKind::DesktopChat {
+            rebind_desktop_restore(
+                &database,
+                archive.key.clone(),
+                paths,
+                &archive.manifest.account,
+            )?;
+        }
         verify_store(&database, archive.key.clone())?;
         save_key(&database, &archive.key)?;
         fs::remove_file(&marker)?;
@@ -682,6 +708,14 @@ fn restore_archive(
     fs::remove_dir(directory)?; // Only the verified empty destination is removed.
     fs::rename(staging.path(), directory)?;
     sync_directory(account_directory)?;
+    if archive.manifest.frontend == FrontendKind::DesktopChat {
+        rebind_desktop_restore(
+            &database,
+            archive.key.clone(),
+            paths,
+            &archive.manifest.account,
+        )?;
+    }
     // Validate again at the final path; asset authentication must be portable.
     verify_store(&database, archive.key)?;
     fs::remove_file(marker)?;

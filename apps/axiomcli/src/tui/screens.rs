@@ -1414,6 +1414,21 @@ pub(super) fn security_overlay_lines(
     view: SecurityView,
     theme: Theme,
 ) -> Vec<Line<'static>> {
+    let mut lines = completed_security_lines(state, view, theme);
+    if state.security_refreshing && state.security != "VERIFYING" {
+        lines.insert(
+            0,
+            Line::from("Refreshing evidence… Previous result shown below."),
+        );
+    }
+    lines
+}
+
+fn completed_security_lines(
+    state: &TuiState,
+    view: SecurityView,
+    theme: Theme,
+) -> Vec<Line<'static>> {
     if state.security == "VERIFYING" {
         return vec![
             Line::from(vec![

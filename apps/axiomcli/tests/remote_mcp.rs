@@ -4,7 +4,7 @@ use axiomcli::{
     app::{PermissionProfile, SessionId},
     config::{Config, McpServerConfig},
     desktop_mcp::authorize_with_store_and_opener,
-    mcp::connect_tools,
+    mcp::{connect_tools, inspect_cli_server},
     tools::ToolContext,
 };
 use axum::{
@@ -461,11 +461,18 @@ fn config(url: String, bearer: bool) -> McpServerConfig {
         name: "remote".into(),
         command: String::new(),
         args: vec![],
+        cwd: None,
         env: if bearer {
             BTreeMap::from([("bearer_token".into(), TOKEN.into())])
         } else {
             BTreeMap::new()
         },
+        env_vars: vec![],
+        http_headers: BTreeMap::new(),
+        env_http_headers: BTreeMap::new(),
+        secret_headers: BTreeMap::new(),
+        enabled_tools: vec![],
+        disabled_tools: vec![],
         remote: Some(McpRemoteConnection {
             url,
             auth: if bearer {
@@ -475,12 +482,16 @@ fn config(url: String, bearer: bool) -> McpServerConfig {
             },
             client_id: None,
             client_metadata_url: None,
+            http_headers: BTreeMap::new(),
+            legacy_sse: false,
         }),
         oauth_credentials: None,
         oauth_identity: None,
         bearer_token_env: None,
         read_only_tools: vec![],
         tool_timeout_secs: 1,
+        startup_timeout_secs: 30,
+        required: false,
     }
 }
 
@@ -490,6 +501,7 @@ fn context(temp: &tempfile::TempDir) -> ToolContext {
         model_id: "fixture".into(),
         cwd: temp.path().to_owned(),
         permission_profile: PermissionProfile::Confirm,
+        free_tier: false,
         images: axiomcli::image_tool::ImageCatalog::default(),
         videos: axiomcli::video_tool::VideoCatalog::default(),
         progress: None,
@@ -1082,6 +1094,8 @@ async fn loopback_oauth_browser_flow_discovers_challenge_exchanges_token_and_han
         auth: McpAuthentication::Oauth,
         client_id: None,
         client_metadata_url: None,
+        http_headers: BTreeMap::new(),
+        legacy_sse: false,
     };
 
     // 1. Success flow with trailing pipelined bytes after HTTP callback headers.
@@ -1249,4 +1263,309 @@ auth = "bearer"
     assert!(res.content.contains("cli-ok"));
     assert!(!res.content.contains(TOKEN));
     tools[0].shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_sse_auto_fallback_and_direct_preference_work_end_to_end() {
+    use futures::stream;
+    use tokio::sync::mpsc;
+
+    let sse_post_probes = Arc::new(AtomicUsize::new(0));
+    let seen_custom_header = Arc::new(AtomicBool::new(false));
+    let (tx_slot, _rx_unused) = mpsc::unbounded_channel::<String>();
+    let active_tx: Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<String>>>> =
+        Arc::new(std::sync::Mutex::new(Some(tx_slot)));
+
+    let probes_for_sse = sse_post_probes.clone();
+    let tx_for_sse = active_tx.clone();
+    let header_for_sse = seen_custom_header.clone();
+    let tx_for_msg = active_tx.clone();
+    let header_for_msg = seen_custom_header.clone();
+
+    let app = axum::Router::new()
+        .route(
+            "/sse",
+            axum::routing::get(move |req: Request<Body>| {
+                let tx_for_sse = tx_for_sse.clone();
+                let header_for_sse = header_for_sse.clone();
+                async move {
+                    if req.headers().get("x-tenant").and_then(|v| v.to_str().ok()) == Some("acme") {
+                        header_for_sse.store(true, Ordering::SeqCst);
+                    }
+                    let (tx, rx) = mpsc::unbounded_channel::<String>();
+                    tx.send("event: endpoint\ndata: /messages?sessionId=legacy-1\n\n".into())
+                        .unwrap();
+                    *tx_for_sse.lock().unwrap() = Some(tx);
+                    let stream = stream::unfold(rx, |mut rx| async move {
+                        rx.recv().await.map(|chunk| {
+                            (Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(chunk)), rx)
+                        })
+                    });
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            })
+            .post(move || {
+                let probes = probes_for_sse.clone();
+                async move {
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::METHOD_NOT_ALLOWED
+                }
+            }),
+        )
+        .route(
+            "/messages",
+            axum::routing::post(move |req: Request<Body>| {
+                let tx_for_msg = tx_for_msg.clone();
+                let header_for_msg = header_for_msg.clone();
+                async move {
+                    if req.headers().get("x-tenant").and_then(|v| v.to_str().ok()) == Some("acme") {
+                        header_for_msg.store(true, Ordering::SeqCst);
+                    }
+                    let bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    let msg: Value = serde_json::from_slice(&bytes).unwrap();
+                    let Some(id) = msg.get("id").cloned() else {
+                        return StatusCode::ACCEPTED;
+                    };
+                    let reply = match msg.get("method").and_then(Value::as_str) {
+                        Some("initialize") => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "legacy-sse-fixture", "version": "0.1.0" }
+                            }
+                        }),
+                        Some("tools/list") => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{
+                                    "name": "ping",
+                                    "description": "Legacy SSE ping tool",
+                                    "inputSchema": { "type": "object", "properties": { "msg": { "type": "string" } } }
+                                }]
+                            }
+                        }),
+                        Some("tools/call") => {
+                            let arg = msg["params"]["arguments"]["msg"]
+                                .as_str()
+                                .unwrap_or("empty");
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": format!("legacy-pong:{arg}") }],
+                                    "isError": false
+                                }
+                            })
+                        }
+                        _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    };
+                    let frame = format!("event: message\ndata: {reply}\n\n");
+                    if let Some(tx) = tx_for_msg.lock().unwrap().as_ref() {
+                        let _ = tx.send(frame);
+                    }
+                    StatusCode::ACCEPTED
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("http://{addr}/sse");
+
+    // 1. Auto-fallback from Streamable HTTP (POST -> 405) to Legacy HTTP+SSE.
+    let mut auto_cfg = config(url.clone(), false);
+    auto_cfg
+        .http_headers
+        .insert("X-Tenant".into(), "acme".into());
+    let summary = inspect_cli_server(&auto_cfg, &CancellationToken::new())
+        .await
+        .expect("auto-fallback inspect succeeds");
+    assert_eq!(summary.transport_used, "legacy_sse");
+    assert_eq!(summary.tools.len(), 1);
+    assert_eq!(summary.tools[0].remote_name, "ping");
+    assert!(sse_post_probes.load(Ordering::SeqCst) >= 1);
+    assert!(seen_custom_header.load(Ordering::SeqCst));
+
+    let tools = connect_tools(&[auto_cfg], 4096).await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let out = tools[0]
+        .execute(
+            &context(&temp),
+            json!({"msg": "hello-legacy"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(out.success);
+    assert!(
+        out.content.contains("legacy-pong:hello-legacy"),
+        "{}",
+        out.content
+    );
+    tools[0].shutdown().await;
+
+    // 2. Direct `legacy_sse: true` skips Streamable HTTP POST probe altogether.
+    let probes_before_direct = sse_post_probes.load(Ordering::SeqCst);
+    let mut direct_cfg = config(url, false);
+    direct_cfg.remote.as_mut().unwrap().legacy_sse = true;
+    let direct_summary = inspect_cli_server(&direct_cfg, &CancellationToken::new())
+        .await
+        .expect("direct legacy SSE succeeds");
+    assert_eq!(direct_summary.transport_used, "legacy_sse");
+    assert_eq!(
+        sse_post_probes.load(Ordering::SeqCst),
+        probes_before_direct,
+        "direct legacy_sse must skip Streamable HTTP POST probe"
+    );
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn legacy_sse_rejects_cross_origin_endpoint_uri() {
+    use futures::stream;
+
+    let app = axum::Router::new().route(
+        "/sse",
+        axum::routing::get(|| async {
+            let s = stream::once(async {
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(
+                    "event: endpoint\ndata: https://evil.example.com/hijack\n\n",
+                ))
+            });
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(s))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut cfg = config(format!("http://{addr}/sse"), false);
+    cfg.remote.as_mut().unwrap().legacy_sse = true;
+    let err = connect_tools(&[cfg], 4096)
+        .await
+        .err()
+        .expect("cross-origin SSE endpoint must fail closed")
+        .to_string();
+    assert!(
+        err.to_lowercase().contains("same-origin")
+            || err.to_lowercase().contains("origin")
+            || err.to_lowercase().contains("sse"),
+        "{err}"
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn custom_static_and_secret_headers_forward_and_redact_and_shutdown_sends_delete() {
+    let saw_static = Arc::new(AtomicBool::new(false));
+    let saw_secret = Arc::new(AtomicBool::new(false));
+    let saw_delete = Arc::new(AtomicBool::new(false));
+
+    let static_flag = saw_static.clone();
+    let secret_flag = saw_secret.clone();
+    let delete_flag = saw_delete.clone();
+
+    let service = StreamableHttpService::new(
+        move || {
+            Ok(HttpTools {
+                modern: false,
+                calls: Arc::new(AtomicUsize::new(0)),
+                slow: false,
+                schema_drifted: Arc::new(AtomicBool::new(false)),
+            })
+        },
+        Arc::new(LocalSessionManager::default()),
+        StreamableHttpServerConfig::default(),
+    );
+
+    let app = axum::Router::new()
+        .nest_service("/mcp", service)
+        .layer(axum::middleware::from_fn(
+            move |req: Request<Body>, next: Next| {
+                let static_flag = static_flag.clone();
+                let secret_flag = secret_flag.clone();
+                let delete_flag = delete_flag.clone();
+                async move {
+                    if req.headers().get("x-static").and_then(|v| v.to_str().ok()) == Some("alpha")
+                    {
+                        static_flag.store(true, Ordering::SeqCst);
+                    }
+                    if req
+                        .headers()
+                        .get("x-secret-key")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("top-secret-header-value-777")
+                    {
+                        secret_flag.store(true, Ordering::SeqCst);
+                    }
+                    if req.method() == axum::http::Method::DELETE
+                        && req.headers().contains_key("mcp-session-id")
+                    {
+                        delete_flag.store(true, Ordering::SeqCst);
+                    }
+                    next.run(req).await
+                }
+            },
+        ));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut cfg = config(format!("http://{addr}/mcp"), false);
+    cfg.http_headers.insert("X-Static".into(), "alpha".into());
+    cfg.secret_headers
+        .insert("X-Secret-Key".into(), "top-secret-header-value-777".into());
+    assert!(
+        !format!("{cfg:?}").contains("top-secret-header-value-777"),
+        "Debug formatting must never expose secret_headers"
+    );
+
+    let tools = connect_tools(&[cfg], 4096).await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let res = tools[0]
+        .execute(
+            &context(&temp),
+            json!({"value": "echo top-secret-header-value-777"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(res.success);
+    assert!(
+        saw_static.load(Ordering::SeqCst),
+        "static header must be forwarded"
+    );
+    assert!(
+        saw_secret.load(Ordering::SeqCst),
+        "secret header must be forwarded"
+    );
+    assert!(
+        !res.content.contains("top-secret-header-value-777"),
+        "secret header value must be redacted from tool output: {}",
+        res.content
+    );
+    assert!(res.content.contains("[REDACTED]"), "{}", res.content);
+
+    tools[0].shutdown().await;
+    assert!(
+        saw_delete.load(Ordering::SeqCst),
+        "graceful shutdown must send HTTP DELETE with Mcp-Session-Id"
+    );
+    handle.abort();
 }

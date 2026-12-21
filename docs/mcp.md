@@ -36,8 +36,23 @@ service-side grants through that service's account settings when needed.
 URLs must use HTTPS, except that loopback HTTP is allowed for development.
 Embedded credentials, query strings and fragments are rejected. The native HTTP
 client does not inherit Astrea account headers or follow redirects. Current
-`2026-07-28` and older `2025-11-25` Streamable HTTP services are supported. The
-separate legacy HTTP+SSE transport is not supported.
+`2026-07-28` and older `2025-11-25` Streamable HTTP services are supported as the
+primary remote transport. When a server requires the legacy HTTP+SSE transport
+(`2024-11-05`), Astrea automatically falls back from Streamable HTTP to a hardened
+legacy HTTP+SSE client (or connects directly when **Prefer legacy HTTP+SSE
+transport** is enabled). Legacy SSE enforces strict same-origin validation on
+server-advertised `endpoint` URIs, disables redirects, and caps each SSE event
+at 1 MiB.
+
+**Advanced settings** on remote connections support non-secret **Static HTTP
+headers** (such as routing or tenant headers), write-only **Secret HTTP headers**
+stored in the OS credential store (such as `X-Api-Key`), **Tool timeout**,
+**Startup timeout**, and **Required connection** fault-isolation controls.
+Protocol-reserved headers (`Authorization`, `Host`, `Cookie`, `Mcp-Session-Id`,
+`Mcp-Protocol-Version`, `Content-Type`, `Content-Length`, `Transfer-Encoding`,
+`Connection`, `Accept`, `Origin`, `Proxy-Authorization`) are blocked from custom
+overrides, and saved secret header values are redacted from tool output and
+diagnostics.
 
 ## Connect a local process
 
@@ -47,9 +62,13 @@ shell command. The server and its runtime must already be installed; Astrea does
 not install Node, Python or other runtimes.
 
 Prefer absolute executable paths when a program is not on the sanitized PATH.
-Use absolute paths for file arguments too. MCP processes use the native
-sidecar's launch directory; Agent's working-directory setting controls Astrea's
-builtin workspace tools. Windows Node `.cmd` launchers use the native launcher.
+Use absolute paths for file arguments too. By default MCP processes use the
+native sidecar's launch directory; **Advanced settings** accepts an explicit
+absolute **Working directory** (`cwd`) for local processes. Agent's
+working-directory setting remains separate and controls Astrea's builtin
+workspace tools. Windows Node `.cmd` launchers use the native launcher. Local
+server `stderr` is piped into a bounded ring buffer; failed tests display
+redacted **Error diagnostics** without exposing saved secrets.
 
 Add credentials under **Environment variables**. Values are write-only OS
 credentials. Leaving the section unchanged preserves saved variables; replacing
@@ -63,52 +82,66 @@ Agent working directory do not create an OS sandbox for a local MCP server.
 
 ## Import and test connections
 
-**Import configuration** accepts the common `{"mcpServers": {...}}` JSON shape.
-Local entries accept `command`, `args` and `env`. Remote entries accept `url`
-and an optional Streamable HTTP transport type. A bearer `Authorization` header
-is imported into the credential store, not retained in public configuration.
-Remote entries can explicitly select `auth: "oauth"`; without an authentication
-setting or header they start with no authentication. Arbitrary custom headers,
-legacy SSE and mixed local/remote fields are rejected. Imports start disabled.
-Review the destinations and commands, enable trusted connections and test them.
+**Import configuration** accepts the common `{"mcpServers": {...}}` JSON shape
+(up to 128 connections per import). Local entries accept `command`, `args`,
+`env`, `cwd`, `toolTimeoutSecs`, `startupTimeoutSecs`, `required`, and
+`readOnlyTools`. Remote entries accept `url`, Streamable HTTP or legacy `sse`
+transport types, and custom `headers`. A bearer `Authorization` header is
+imported into the credential store as bearer auth, and all other custom headers
+are imported as write-only `secretHeaders` in the OS credential store (reserved
+headers and non-Bearer `Authorization` values are rejected). Remote entries can
+explicitly select `auth: "oauth"`; without an authentication setting or header
+they start with no authentication. Mixed local/remote fields are rejected.
+Imports start disabled. Review the destinations and commands, enable trusted
+connections and test them.
 
 **Connect** saves a remote connection, signs in when required and tests it.
-**Test connection** establishes MCP and discovers tools without invoking a tool.
-A successful card shows **Ready** and the tool count; this describes readiness,
-not attestation or an always-open network connection. Failures appear on the
-connection card and distinguish authentication issues (`401`/`403`, missing or
-revoked sign-in) from unreachable endpoints, disallowed redirects, HTTP `429`/5xx
-failures, unsupported transports, and 30-second initialization timeouts without
-exposing saved tokens or raw server bodies. Testing and turn initialization have a
-30-second overall deadline; credential-store waits are bounded to five seconds.
+**Test connection** establishes MCP and discovers tools, prompts, resource
+support, and transport (`stdio`, `streamable_http`, or `legacy_sse`) without
+invoking a tool. A successful card shows **Ready** and the total tool count;
+this describes readiness, not attestation or an always-open network connection.
+Failures appear on the connection card with collapsible redacted local stderr
+diagnostics when available, distinguishing authentication issues (`401`/`403`,
+missing or revoked sign-in) from unreachable endpoints, disallowed redirects,
+HTTP `429`/5xx failures, unsupported transports, and startup timeouts (default
+15 seconds, configurable 1–120 seconds) without exposing saved tokens or raw
+server bodies. Credential-store waits are bounded to five seconds.
 
-An account supports up to 32 connections, 512 discovered tools and 4 MiB of
-configuration; a conversation can enable connections totaling up to 512 tools.
-When enabled connections expose more tools than fit inline in a single inference
-request (above the 40-tool inline threshold or the 128-tool provider protocol
-limit), AxiomCLI automatically switches to on-demand MCP tool loading: the model
-receives a compact server summary and uses the built-in `search_mcp_tools`
-metadata search tool to load matching MCP tool schemas for subsequent steps.
-Public MCP tool names are deterministically bounded to 64 ASCII characters so
-long server and remote tool names remain valid across all inference providers.
-New credentials use
+An account supports up to 128 connections, 2,048 tools per server, 8,192
+discovered tools total, and 32 MiB of encrypted catalog storage
+(`desktop_mcp_catalog`). Snapshots return bounded inline tool previews alongside
+paginated server-side `list_tools` search. When enabled connections expose more
+tools than fit inline in a single inference request (above 40 tools, 24 KiB of
+inline MCP schemas, or the 128-tool provider protocol limit), Astrea CLI
+automatically switches to on-demand MCP tool loading: the model receives a
+compact server summary and uses the built-in identifier-aware BM25
+`search_mcp_tools` tool (supporting camelCase/snake_case matching, exact
+un-truncated remote tool names, parameter names, and `offset` pagination) to
+load matching MCP tool schemas on demand. Activated tool definitions are
+appended monotonically after the fixed core tool prefix so upstream LLM
+prompt/KV caches stay intact across steps. Public MCP tool names are
+deterministically bounded to 64 ASCII characters so long server and remote tool
+names remain valid across all inference providers. New credentials use
 immutable references so a failed save cannot replace an existing connection's
 credentials. Retired credentials are removed after a successful configuration
 change when the credential store is available. Routine OAuth refresh for the
 same issuer, client and scopes preserves tool selections; changed grants require
-reconnection and review. Concurrent turns share token-refresh coordination.
+reconnection and review. Concurrent turns and sibling Astrea processes share
+cross-process advisory file-lock OAuth refresh coordination.
 
 ## Choose connections per conversation
 
 Open **Agent** beside the composer and use **MCP connections**. Connections are
 grouped as **Remote services** and **On this device**. Enable or disable any
-tested connection to include all of its tools for this conversation, then close
-the dialog. Individual tools can still be inspected under **Settings → MCP
-connections**. The close button, Escape and clicking the backdrop save the
-choices automatically. Failed saves keep the dialog open for retry or explicit
-discard. Selections persist with that conversation. Other and new conversations
-start without those connections; connections can also be enabled before a new
-conversation's first message.
+tested connection to include all of its tools for this conversation, or expand
+**Customize tools** inside any connection card to search and select or exclude
+individual tools (represented compactly as server-level `all`/`include`/`exclude`
+rules). Individual tools and per-tool explicit read-only opt-in checkboxes can
+also be inspected under **Settings → MCP connections**. The close button, Escape
+and clicking the backdrop save the choices automatically. Failed saves keep the
+dialog open for retry or explicit discard. Selections persist with that
+conversation. Other and new conversations start without those connections;
+connections can also be enabled before a new conversation's first message.
 
 The **Agent** control beside the composer shows the count of enabled MCP
 connections (not the total individual tool count) alongside a globe indicator
@@ -132,29 +165,43 @@ Details distinguish completed calls, attempts with potentially unknown outcomes,
 and proposed calls that never started. Request start is not proof that the
 service received or completed an action.
 
-Connections start for discovery, sign-in or a turn using selected tools. Local
-server processes belong to the turn and are closed with their descendants on
-completion, errors, Stop or sidecar shutdown. Remote requests are cancelled
-through the SDK's protocol-specific lifecycle. A tool call has a single deadline
-(default five minutes) covering connection recovery, schema checks and retries.
-The HTTP client disables automatic retries. An explicit OAuth challenge (HTTP
-401) can trigger one refresh and one request with a new access token. A timeout
-or ambiguous interruption never triggers a replay of a side-effecting call.
-An expired session (HTTP 404) is retired. A side-effecting call reports an
-unknown outcome and the next call starts a fresh session. A tool explicitly
-configured as read-only may reconnect, verify its schema and retry once.
-Server annotations do not establish read-only authority.
+Desktop turns hydrate tool schemas from the encrypted local catalog without
+spawning MCP servers upfront. Connections open lazily on the first tool or
+resource call for a server (rechecking canonical pinned schema hashes
+fail-closed before dispatch) and stay warm in a session-scoped connection pool
+across consecutive turns, with 10-minute idle eviction. Multi-server startups
+run concurrently (up to 8 at once) and isolate failures of optional (`required =
+false`) servers unless explicitly marked `required = true`. On MCP configuration
+changes, thread deletion, account switch, or shutdown, connections terminate
+gracefully (sending HTTP `DELETE` for Streamable HTTP sessions, and `SIGTERM`
+with a 150ms window before `SIGKILL` for local process groups). Servers that
+advertise MCP resources also expose `list_mcp_resources`,
+`list_mcp_resource_templates`, and `read_mcp_resource` (with secret redaction
+and vision image extraction); servers that advertise prompts can be invoked
+explicitly via `get_prompt` or `astrea mcp prompt`; and MCP form elicitation
+requests are routed through Astrea's question handler with server display-name
+and host attribution (URL elicitation is rejected). Server `tools/list_changed`
+notifications mark the server catalog stale for user review and never silently
+mutate pinned tool schemas. A tool call has a single deadline (default five
+minutes, configurable per server) covering connection recovery, schema checks
+and retries. The HTTP client disables automatic retries. An explicit OAuth
+challenge (HTTP 401) can trigger one refresh and one request with a new access
+token. A timeout or ambiguous interruption never triggers a replay of a
+side-effecting call. An expired session (HTTP 404) is retired. A side-effecting
+call reports an unknown outcome and the next call starts a fresh session. A tool
+explicitly configured as read-only may reconnect, verify its schema and retry
+once. Server annotations do not establish read-only authority.
 
 Changes require idle native work; conversation settings also require an empty
 message queue. Queued messages capture an account-wide MCP revision. Changed
 settings require review and resend. Executable, endpoint, authentication,
-credential, enablement or failed-discovery changes clear affected selections.
-Unrelated connections retain theirs. Each turn discovers the current live tools
-and schemas advertised by the conversation's enabled connections (and re-testing
-an unchanged connection refreshes its cached tool list in place without clearing
-existing conversation selections).
-Older Desktop clients cannot select or execute remote connections without the
-remote-aware capability negotiation.
+credential, enablement or failed-discovery changes clear affected selections and
+evict warm pooled connections; unrelated connections retain theirs. Re-testing
+an unchanged enabled connection refreshes its cached tool catalog in place while
+preserving existing conversation selections (pruning removed tools from per-tool
+rules). Lazy connections verify canonical pinned schema hashes fail-closed
+before dispatch. Older Desktop clients cannot select or execute remote
+connections without the remote-aware capability negotiation.
 
 ## Image results
 

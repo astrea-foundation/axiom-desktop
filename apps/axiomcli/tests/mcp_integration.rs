@@ -5,14 +5,23 @@ use std::{
 };
 
 use axiomcli::{
-    app::PermissionProfile, config::McpServerConfig, mcp::connect_tools, policy::Effect,
+    app::PermissionProfile,
+    config::McpServerConfig,
+    mcp::{
+        McpConnectionPool, connect_cli_servers, connect_tools, fetch_cli_prompt, inspect_cli_server,
+    },
+    policy::Effect,
     tools::ToolContext,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+        Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role, ServerCapabilities,
+        ServerConfig, Tool, ToolAnnotations,
     },
     service::RequestContext,
 };
@@ -59,7 +68,114 @@ impl FixtureServer {
 
 impl ServerHandler for FixtureServer {
     fn get_info(&self) -> ServerConfig {
+        if self.mode == "rich" {
+            return ServerConfig::new(
+                ServerCapabilities::builder()
+                    .enable_tools()
+                    .enable_resources()
+                    .enable_prompts()
+                    .build(),
+            );
+        }
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        if self.mode != "rich" {
+            return Ok(ListResourcesResult::default());
+        }
+        Ok(ListResourcesResult::with_all_items(vec![
+            Resource::new("memo://readme", "Readme")
+                .with_mime_type("text/plain")
+                .with_description("Project notes"),
+            Resource::new("memo://pixel.png", "Pixel").with_mime_type("image/png"),
+        ]))
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        if self.mode != "rich" {
+            return Ok(ListResourceTemplatesResult::default());
+        }
+        Ok(ListResourceTemplatesResult {
+            resource_templates: vec![ResourceTemplate::new("memo://{slug}", "Memo by slug")],
+            ..Default::default()
+        })
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        if request.uri == "memo://pixel.png" {
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                16,
+                16,
+                image::Rgba([20, 200, 100, 255]),
+            ))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+            let blob = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png);
+            return Ok(ReadResourceResult::new(vec![
+                ResourceContents::blob(blob, request.uri).with_mime_type("image/png"),
+            ])
+            .into());
+        }
+        Ok(ReadResourceResult::new(vec![
+            ResourceContents::text(
+                "hello from memo resource; leak=resource-secret-xyz",
+                request.uri,
+            )
+            .with_mime_type("text/plain"),
+        ])
+        .into())
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        if self.mode != "rich" {
+            return Ok(ListPromptsResult::default());
+        }
+        Ok(ListPromptsResult::with_all_items(vec![Prompt::new(
+            "summarize",
+            Some("Summarize a topic"),
+            Some(vec![
+                PromptArgument::new("topic")
+                    .with_description("Topic to summarize")
+                    .with_required(true),
+            ]),
+        )]))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        let topic = request
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("topic"))
+            .and_then(Value::as_str)
+            .unwrap_or("general");
+        Ok(GetPromptResult::new(vec![PromptMessage::new_text(
+            Role::User,
+            format!("Please summarize: {topic}"),
+        )])
+        .with_description("Summary prompt")
+        .into())
     }
 
     async fn list_tools(
@@ -134,6 +250,19 @@ impl ServerHandler for FixtureServer {
             )
             .unwrap();
         }
+        if self.mode == "pwd" {
+            let cwd = std::env::current_dir()
+                .expect("cwd")
+                .to_string_lossy()
+                .into_owned();
+            return Ok(CallToolResult::success(vec![ContentBlock::text(cwd)]).into());
+        }
+        if self.mode == "pid" {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                std::process::id().to_string(),
+            )])
+            .into());
+        }
         if self.mode == "image" {
             let mut png = Vec::new();
             image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
@@ -156,6 +285,9 @@ impl ServerHandler for FixtureServer {
             .and_then(|arguments| arguments.get("value"))
             .cloned()
             .unwrap_or(Value::Null);
+        if self.mode == "rich" && value == "crash" {
+            std::process::exit(88);
+        }
         let body = if self.mode == "long" {
             "x".repeat(64 * 1024)
         } else {
@@ -172,6 +304,13 @@ async fn mcp_fixture_helper() -> anyhow::Result<()> {
     };
     if mode == "malformed" {
         return serve_malformed_stdio().await;
+    }
+    if mode == "stderr_fail" {
+        eprintln!("fatal startup error: api_key=super-secret-env-val-999");
+        std::process::exit(42);
+    }
+    if mode == "slow_init" {
+        tokio::time::sleep(Duration::from_millis(350)).await;
     }
     let state = std::env::var_os("AXIOMCLI_MCP_FIXTURE_STATE").map(PathBuf::from);
     let server = FixtureServer { mode, state }
@@ -245,11 +384,20 @@ fn config(mode: &str, state: Option<&Path>, read_only: bool) -> McpServerConfig 
         oauth_identity: None,
         bearer_token_env: None,
         env: std::collections::BTreeMap::default(),
+        env_vars: vec![],
+        http_headers: std::collections::BTreeMap::default(),
+        env_http_headers: std::collections::BTreeMap::default(),
+        secret_headers: std::collections::BTreeMap::default(),
+        enabled_tools: vec![],
+        disabled_tools: vec![],
         name: "Blossom Fixture".into(),
         command: "env".into(),
         args,
+        cwd: None,
         read_only_tools: read_only.then(|| "echo".into()).into_iter().collect(),
         tool_timeout_secs: axiomcli::config::default_mcp_tool_timeout_secs(),
+        startup_timeout_secs: axiomcli::config::default_mcp_startup_timeout_secs(),
+        required: false,
     }
 }
 
@@ -262,6 +410,7 @@ fn context(temp: &TempDir) -> ToolContext {
         session_id: axiomcli::app::SessionId::new(),
         cwd: temp.path().to_path_buf(),
         permission_profile: PermissionProfile::Confirm,
+        free_tier: false,
     }
 }
 
@@ -568,4 +717,266 @@ async fn stdio_mcp_image_result_populates_vision_images_without_dumping_base64()
     assert_eq!(blocks[1]["visualObservationIndex"], 1);
     assert!(blocks[1].get("data").is_none());
     tool.shutdown().await;
+}
+
+#[tokio::test]
+async fn parallel_startup_is_concurrent_and_isolates_optional_server_failures() {
+    let mut configs = Vec::new();
+    for idx in 0..3 {
+        let mut cfg = config("slow_init", None, false);
+        cfg.name = format!("slow_{idx}");
+        configs.push(cfg);
+    }
+    let pool = Arc::new(McpConnectionPool::new());
+    let start = std::time::Instant::now();
+    let (tools, warnings) = connect_cli_servers(&pool, &configs, 4096, &CancellationToken::new())
+        .await
+        .expect("parallel slow servers connect");
+    let elapsed = start.elapsed();
+    assert_eq!(tools.len(), 3);
+    assert!(warnings.is_empty());
+    // 3 * 350ms sequential would take >= 1.05s; parallel should comfortably finish well below.
+    assert!(
+        elapsed < Duration::from_millis(950),
+        "expected parallel MCP startup, took {elapsed:?}"
+    );
+    pool.shutdown_all().await;
+
+    // Optional (`required = false`) failing server yields warning while healthy server still loads.
+    let mut healthy = config("normal", None, false);
+    healthy.name = "healthy".into();
+    let mut broken_opt = config("stderr_fail", None, false);
+    broken_opt.name = "broken_opt".into();
+    broken_opt.required = false;
+
+    let pool2 = Arc::new(McpConnectionPool::new());
+    let (tools2, warnings2) = connect_cli_servers(
+        &pool2,
+        &[healthy.clone(), broken_opt],
+        4096,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("optional failure isolated");
+    assert_eq!(tools2.len(), 1);
+    assert_eq!(warnings2.len(), 1);
+    assert!(warnings2[0].contains("broken_opt"));
+    pool2.shutdown_all().await;
+
+    // `required = true` failing server aborts the entire batch.
+    let mut broken_req = config("stderr_fail", None, false);
+    broken_req.name = "broken_req".into();
+    broken_req.required = true;
+    let pool3 = Arc::new(McpConnectionPool::new());
+    let err = connect_cli_servers(
+        &pool3,
+        &[healthy, broken_req],
+        4096,
+        &CancellationToken::new(),
+    )
+    .await
+    .err()
+    .expect("required server failure must abort")
+    .to_string();
+    assert!(err.contains("broken_req"), "{err}");
+    pool3.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn local_cwd_warm_pool_reuse_and_redacted_stderr_diagnostics_work() {
+    let temp = TempDir::new().unwrap();
+    let sub = temp.path().join("custom_workdir");
+    std::fs::create_dir(&sub).unwrap();
+    let canonical_sub = std::fs::canonicalize(&sub).unwrap();
+
+    // 1. Local `cwd` is respected by spawned stdio MCP servers.
+    let mut cwd_cfg = config("pwd", None, false);
+    cwd_cfg.name = "cwd_server".into();
+    cwd_cfg.cwd = Some(canonical_sub.clone());
+    let tools = connect_tools(&[cwd_cfg], 4096).await.unwrap();
+    let out = tools[0]
+        .execute(&context(&temp), json!({}), CancellationToken::new())
+        .await
+        .unwrap();
+    let envelope: Value = serde_json::from_str(&out.content).unwrap();
+    let reported = envelope["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(std::fs::canonicalize(reported).unwrap(), canonical_sub);
+    for t in tools {
+        t.shutdown().await;
+    }
+
+    // 2. Redacted stderr diagnostics captured on startup failure.
+    let mut fail_cfg = config("stderr_fail", None, false);
+    fail_cfg.name = "failing_local".into();
+    fail_cfg
+        .env
+        .insert("SECRET_KEY".into(), "super-secret-env-val-999".into());
+    let (_err, diagnostics) = inspect_cli_server(&fail_cfg, &CancellationToken::new())
+        .await
+        .err()
+        .expect("stderr_fail must fail");
+    let diag = diagnostics.expect("stderr diagnostics should be captured");
+    assert!(diag.contains("fatal startup error"), "{diag}");
+    assert!(diag.contains("[REDACTED]"), "{diag}");
+    assert!(!diag.contains("super-secret-env-val-999"), "{diag}");
+
+    // 3. Warm connection pool reuses the exact same child process PID across consecutive calls.
+    let mut pid_cfg = config("pid", None, false);
+    pid_cfg.name = "pid_server".into();
+    let pool = Arc::new(McpConnectionPool::new());
+    let (pid_tools, _) = connect_cli_servers(&pool, &[pid_cfg], 4096, &CancellationToken::new())
+        .await
+        .unwrap();
+    let r1 = pid_tools[0]
+        .execute(&context(&temp), json!({}), CancellationToken::new())
+        .await
+        .unwrap();
+    let r2 = pid_tools[0]
+        .execute(&context(&temp), json!({}), CancellationToken::new())
+        .await
+        .unwrap();
+    let p1 = serde_json::from_str::<Value>(&r1.content).unwrap()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let p2 = serde_json::from_str::<Value>(&r2.content).unwrap()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(p1, p2, "warm pool should reuse the same child PID");
+    pool.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn mcp_resources_prompts_and_image_resource_blobs_work_end_to_end() {
+    let temp = TempDir::new().unwrap();
+    let mut rich = config("rich", None, false);
+    rich.name = "rich_server".into();
+    rich.env
+        .insert("MEMO_SECRET".into(), "resource-secret-xyz".into());
+
+    // 1. Inspect discovers tools, prompts, supports_resources, and transport_used.
+    let summary = inspect_cli_server(&rich, &CancellationToken::new())
+        .await
+        .expect("inspect rich server");
+    assert!(summary.supports_resources);
+    assert_eq!(summary.transport_used, "stdio");
+    assert_eq!(summary.prompts.len(), 1);
+    assert_eq!(summary.prompts[0].name, "summarize");
+    assert_eq!(summary.prompts[0].arguments[0].name, "topic");
+    assert!(summary.prompts[0].arguments[0].required);
+
+    // 2. Explicit prompt fetch renders the server prompt text.
+    let prompt_text = fetch_cli_prompt(
+        &rich,
+        "summarize",
+        std::collections::BTreeMap::from([("topic".into(), "rust".into())]),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("fetch prompt");
+    assert!(
+        prompt_text.contains("Please summarize: rust"),
+        "{prompt_text}"
+    );
+
+    // 3. `connect_cli_servers` registers resource tools; reading text redacts secrets and reading PNG populates vision images.
+    let pool = Arc::new(McpConnectionPool::new());
+    let (tools, warnings) = connect_cli_servers(&pool, &[rich], 8192, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(warnings.is_empty());
+    let list_res = tools
+        .iter()
+        .find(|t| t.name() == "list_mcp_resources")
+        .expect("list_mcp_resources tool");
+    let list_tpl = tools
+        .iter()
+        .find(|t| t.name() == "list_mcp_resource_templates")
+        .expect("list_mcp_resource_templates tool");
+    let read_res = tools
+        .iter()
+        .find(|t| t.name() == "read_mcp_resource")
+        .expect("read_mcp_resource tool");
+
+    let listed = list_res
+        .execute(
+            &context(&temp),
+            json!({"server": "rich_server"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        listed.content.contains("memo://readme"),
+        "{}",
+        listed.content
+    );
+
+    let templates = list_tpl
+        .execute(
+            &context(&temp),
+            json!({"server": "rich_server"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        templates.content.contains("memo://{slug}"),
+        "{}",
+        templates.content
+    );
+
+    let text_read = read_res
+        .execute(
+            &context(&temp),
+            json!({"server": "rich_server", "uri": "memo://readme"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(text_read.content.contains("hello from memo resource"));
+    assert!(text_read.content.contains("[REDACTED]"));
+    assert!(!text_read.content.contains("resource-secret-xyz"));
+
+    let img_read = read_res
+        .execute(
+            &context(&temp),
+            json!({"server": "rich_server", "uri": "memo://pixel.png"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(img_read.images.len(), 1);
+    assert_eq!(img_read.images[0].mime_type, "image/webp");
+    pool.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn resource_lookup_after_a_crash_keeps_startup_tools_working() {
+    let temp = TempDir::new().unwrap();
+    let pool = Arc::new(McpConnectionPool::new());
+    let (tools, warnings) = connect_cli_servers(
+        &pool,
+        &[config("rich", None, false)],
+        8192,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(warnings.is_empty());
+    let call = async |name: &str, arguments: Value| {
+        let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+        tool.execute(&context(&temp), arguments, CancellationToken::new())
+            .await
+    };
+    let echo = "mcp__blossom_fixture__echo";
+    call(echo, json!({"value": "crash"})).await.unwrap_err();
+    let listed = call("list_mcp_resources", json!({"server": "Blossom Fixture"}))
+        .await
+        .unwrap();
+    assert!(listed.content.contains("memo://readme"));
+    let echoed = call(echo, json!({"value": "again"})).await.unwrap();
+    assert!(echoed.content.contains("again"));
+    pool.shutdown_all().await;
 }

@@ -713,6 +713,96 @@
           "type": "object",
           "properties": {
             "servers": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/DesktopMcpServerSelection"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "select_servers"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "servers"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "query": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0,
+              "default": null
+            },
+            "limit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0,
+              "default": null
+            },
+            "kind": {
+              "type": "string",
+              "const": "list_tools"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "kind": {
+              "type": "string",
+              "const": "get_prompt"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "prompt"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "servers": {
               "type": "array",
               "items": {
                 "$ref": "#/$defs/DesktopMcpServerInput"
@@ -732,7 +822,7 @@
       ]
     },
     "DesktopMcpServerInput": {
-      "description": "Missing remote configuration preserves existing local stdio connections.\nEnvironment values and bearer tokens are write-only secrets.",
+      "description": "Missing remote configuration preserves existing local stdio connections.\nEnvironment values, bearer tokens, and secret headers are write-only secrets.",
       "type": "object",
       "properties": {
         "name": {
@@ -788,6 +878,64 @@
             "null"
           ],
           "default": null
+        },
+        "secretHeaders": {
+          "description": "Write-only remote secret headers stored in the OS credential store.\nNone preserves existing secret headers; an empty map clears them.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "readOnlyTools": {
+          "description": "Remote tool names explicitly trusted by the user as read-only.\nNone preserves the existing list on edit.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "default": null
+        },
+        "toolTimeoutSecs": {
+          "description": "Per-call absolute tool timeout in seconds (1..=86400; default 300).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
+        },
+        "startupTimeoutSecs": {
+          "description": "Per-server startup/initialization timeout in seconds (1..=120; default 15).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
+        },
+        "required": {
+          "description": "When true, a connection failure aborts turns that select this server.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "cwd": {
+          "description": "Explicit absolute working directory for local stdio processes.\nNone preserves existing value; empty string clears back to default.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false,
@@ -818,6 +966,17 @@
             "string",
             "null"
           ]
+        },
+        "httpHeaders": {
+          "description": "Non-secret static HTTP headers forwarded with every remote MCP request.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "legacySse": {
+          "description": "Prefer legacy HTTP+SSE transport directly (Streamable HTTP also auto-falls back).",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -833,10 +992,72 @@
         "oauth"
       ]
     },
+    "DesktopMcpServerSelection": {
+      "description": "Compact per-server selection rule for a thread (scales cleanly to 2,000+ tools).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "required": [
+            "mode"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mode": {
+              "type": "string",
+              "const": "include"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "tools"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mode": {
+              "type": "string",
+              "const": "exclude"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "tools"
+          ]
+        }
+      ]
+    },
     "DesktopMcpResponse": {
       "type": "object",
       "properties": {
         "remoteSupported": {
+          "type": "boolean",
+          "default": false
+        },
+        "v3Supported": {
           "type": "boolean",
           "default": false
         },
@@ -856,6 +1077,28 @@
           "items": {
             "type": "string"
           }
+        },
+        "serverSelections": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/DesktopMcpServerSelection"
+          }
+        },
+        "toolPage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DesktopMcpToolPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "promptText": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -912,16 +1155,90 @@
             "null"
           ]
         },
+        "secretHeaderKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "secretHeadersCredentialId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readOnlyTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "toolTimeoutSecs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 300
+        },
+        "startupTimeoutSecs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 15
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toolCount": {
+          "description": "Total discovered tools in the encrypted catalog (may exceed inline `tools` when paginated).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        },
         "tools": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/DesktopMcpTool"
           }
         },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesktopMcpPrompt"
+          }
+        },
+        "supportsResources": {
+          "type": "boolean",
+          "default": false
+        },
+        "transportUsed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "catalogStale": {
+          "type": "boolean",
+          "default": false
+        },
         "status": {
           "type": "string"
         },
         "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diagnostics": {
+          "description": "Bounded, redacted stderr diagnostics from the most recent local test failure.",
           "type": [
             "string",
             "null"
@@ -944,6 +1261,12 @@
         "name": {
           "type": "string"
         },
+        "remoteName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "description": {
           "type": "string"
         },
@@ -955,6 +1278,88 @@
         "name",
         "description",
         "schemaHash"
+      ]
+    },
+    "DesktopMcpPrompt": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesktopMcpPromptArgument"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "DesktopMcpPromptArgument": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "DesktopMcpToolPage": {
+      "type": "object",
+      "properties": {
+        "serverName": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DesktopMcpTool"
+          }
+        }
+      },
+      "required": [
+        "serverName",
+        "total",
+        "offset",
+        "tools"
       ]
     },
     "ConfigureDesktopAgentRequest": {
@@ -1302,6 +1707,7 @@
           "default": 0
         },
         "messageRevision": {
+          "description": "Version 2 adds `replaceAttachments` to revise prompts with updated files/images.",
           "type": "integer",
           "format": "uint16",
           "minimum": 0,
@@ -1309,6 +1715,13 @@
           "default": 0
         },
         "attachments": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0
+        },
+        "excludePreviousAttachments": {
           "type": "integer",
           "format": "uint16",
           "minimum": 0,
@@ -1408,6 +1821,12 @@
         "thinkingLevel": {
           "type": "string"
         },
+        "customInstructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "updatedAt": {
           "type": "string"
         }
@@ -1428,6 +1847,13 @@
           "description": "Explicit per-message desktop consent to external web tools. Never\ninherited from an earlier turn, saved thread, or permission profile.",
           "type": "boolean",
           "default": false
+        },
+        "excludePreviousAttachments": {
+          "description": "Omit prior file uploads from this turn. Current uploads, images,\ntext and previous answers remain. Does not delete saved history.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "agentRevision": {
           "description": "Bind queued input to the exact locally approved Agent configuration.",
@@ -1478,6 +1904,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "replaceAttachments": {
+          "description": "When true, use the attachments supplied with this prompt (including an\nempty list to remove all attachments) instead of copying the original\nmessage's stored attachments.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -2781,6 +3211,13 @@
           ]
         },
         "thinkingLevel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customInstructions": {
+          "description": "Additional user instructions appended for newly created chats.\n`Some(\"\")` clears saved instructions; `None` leaves them unchanged.",
           "type": [
             "string",
             "null"
@@ -4612,6 +5049,16 @@
     "BalancePlanOptions": {
       "type": "object",
       "properties": {
+        "suspended_renewal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SuspendedRenewal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "catalog": {
           "$ref": "#/$defs/SubscriptionPlans"
         },
@@ -4649,6 +5096,44 @@
         "renewal_consent_version",
         "renewal_authorized",
         "completion_reserved_units"
+      ]
+    },
+    "SuspendedRenewal": {
+      "type": "object",
+      "properties": {
+        "subscription_id": {
+          "type": "string"
+        },
+        "plan_key": {
+          "type": "string"
+        },
+        "amount_cents": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "weekly_units": {
+          "type": "string"
+        },
+        "paid_through_at": {
+          "type": "string"
+        },
+        "can_resume": {
+          "type": "boolean"
+        },
+        "coverage_end_on": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "subscription_id",
+        "plan_key",
+        "amount_cents",
+        "weekly_units",
+        "paid_through_at",
+        "can_resume",
+        "coverage_end_on"
       ]
     },
     "BalancePlanPurchase": {

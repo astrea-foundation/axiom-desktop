@@ -10,10 +10,19 @@ const ACCESS_LEVELS = [
   { value: "full_access", label: "Full access", description: "Run tools without asking.", icon: Terminal },
 ] as const;
 
+function canonicalServerSelections(selections?: Record<string, { mode: string; tools?: string[] }>): string {
+  if (!selections) return "{}";
+  const entries = Object.entries(selections)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, rule]) => [name, rule.mode, [...(rule.tools ?? [])].sort()]);
+  return JSON.stringify(entries);
+}
+
 function sameSelection(left: AgentSelection, right: AgentSelection): boolean {
   return left.enabled === right.enabled && left.permission === right.permission
     && (left.workingDirectory || null) === (right.workingDirectory || null)
-    && JSON.stringify([...(left.mcpTools ?? [])].sort()) === JSON.stringify([...(right.mcpTools ?? [])].sort());
+    && JSON.stringify([...(left.mcpTools ?? [])].sort()) === JSON.stringify([...(right.mcpTools ?? [])].sort())
+    && canonicalServerSelections(left.mcpServerSelections) === canonicalServerSelections(right.mcpServerSelections);
 }
 
 /** Renderer-owned modal; no OS prompt or composer-positioned overlay. */
@@ -23,7 +32,11 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const attemptedSave = useRef(false);
-  const [draft, setDraft] = useState(() => ({ ...options.selection, mcpTools: [...(options.selection.mcpTools ?? [])] }));
+  const [draft, setDraft] = useState(() => ({
+    ...options.selection,
+    mcpTools: [...(options.selection.mcpTools ?? [])],
+    ...(options.selection.mcpServerSelections ? { mcpServerSelections: { ...options.selection.mcpServerSelections } } : {}),
+  }));
   const original = useRef(draft);
   const [busy, setBusy] = useState<"saving" | "choosing" | null>(null);
   const [error, setError] = useState<{ kind: "save" | "directory"; message: string } | null>(null);
@@ -64,7 +77,8 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
     const baseline = attemptedSave.current ? options.selection : original.current;
     if (sameSelection(draft, baseline)) { finish(); return true; }
     if (options.disabledReason) { setError({ kind: "save", message: options.disabledReason }); return false; }
-    if (draft.mcpTools.length > 512) { setError({ kind: "save", message: "Enabled MCP connections exceed the 512-tool conversation limit." }); return false; }
+    if (!options.mcpV3Supported && draft.mcpTools.length > 512) { setError({ kind: "save", message: "Enabled MCP connections exceed the 512-tool conversation limit." }); return false; }
+    if (options.mcpV3Supported && draft.mcpTools.length > 8192) { setError({ kind: "save", message: "Enabled MCP connections exceed the 8,192-tool conversation limit." }); return false; }
     inFlight.current = true;
     setBusy("saving"); setError(null);
     try {
@@ -138,9 +152,20 @@ export function AgentSettingsDialog({ options, onClose }: { options: AgentContro
         </section>
 
         <p className="flex items-start gap-2 text-[12px] leading-[18px] text-[var(--color-text-tertiary)]"><Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" /><span>Commands use your computer’s permissions and can access files and the network outside this folder.</span></p>
-        <McpToolSelection servers={options.mcpServers} error={options.mcpError} selected={draft.mcpTools ?? []} disabled={blocked}
+        <McpToolSelection
+          servers={options.mcpServers}
+          error={options.mcpError}
+          selected={draft.mcpTools ?? []}
+          serverSelections={draft.mcpServerSelections}
+          v3Supported={options.mcpV3Supported}
+          disabled={blocked}
+          onListTools={options.onListMcpTools}
           onManageConnections={options.onManageMcp ? () => { void dismiss().then((closed) => { if (closed) options.onManageMcp?.(); }); } : undefined}
-          onChange={mcpTools => { setDraft(value => ({ ...value, mcpTools })); setError(null); }} />
+          onChange={(mcpTools, mcpServerSelections) => {
+            setDraft((value) => ({ ...value, mcpTools, ...(mcpServerSelections !== undefined ? { mcpServerSelections } : {}) }));
+            setError(null);
+          }}
+        />
       </div>
 
       <footer className="shrink-0 space-y-3 border-t border-[var(--color-border)] px-7 py-4 text-[12px] leading-5">

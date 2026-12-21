@@ -168,7 +168,7 @@ fn version_two_store_upgrades_preserving_titles_and_history() {
         .lock()
         .unwrap()
         .execute_batch(
-            "DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;",
+            "ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_catalog; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;",
         )
         .unwrap();
     drop(store);
@@ -194,6 +194,164 @@ fn version_two_store_upgrades_preserving_titles_and_history() {
     );
 }
 
+/// Every schema object with its columns in order.
+fn schema_shape(store: &SessionStore) -> Vec<(String, String, Vec<String>)> {
+    let connection = store.lock().unwrap();
+    let mut objects = connection
+        .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
+        .unwrap();
+    let names = objects
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<std::result::Result<Vec<(String, String)>, _>>()
+        .unwrap();
+    names
+        .into_iter()
+        .map(|(kind, name)| {
+            let source = if kind == "index" {
+                "SELECT seqno || ':' || cid || ':' || COALESCE(name, '') FROM pragma_index_info(?1) ORDER BY seqno"
+            } else {
+                "SELECT cid || ':' || name || ':' || type || ':' || \"notnull\" || ':' || pk FROM pragma_table_info(?1) ORDER BY cid"
+            };
+            let columns = connection
+                .prepare(source)
+                .unwrap()
+                .query_map([&name], |row| row.get(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<String>, _>>()
+                .unwrap();
+            (kind, name, columns)
+        })
+        .collect()
+}
+
+#[test]
+fn every_version_nine_and_ten_variant_converges_on_the_fresh_schema() {
+    const WITHOUT_TABLE: &str = "DROP TABLE desktop_mcp_catalog;";
+    const WITHOUT_COLUMNS: &str = "ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions;";
+    let root = tempdir().unwrap();
+    let fresh = SessionStore::open(root.path().join("fresh.sqlite3")).unwrap();
+    let expected = schema_shape(&fresh);
+    assert!(
+        expected
+            .iter()
+            .any(|(_, name, _)| name == "desktop_mcp_catalog_server")
+    );
+
+    for (name, version, keeps_table, keeps_columns) in [
+        ("nine", 9, false, false),
+        ("ten-catalog", 10, true, false),
+        ("ten-instructions", 10, false, true),
+        ("ten-both", 10, true, true),
+    ] {
+        let path = root.path().join(format!("{name}.sqlite3"));
+        let store = SessionStore::open(&path).unwrap();
+        let id = SessionId::new();
+        create(&store, &id);
+        store.rename(&id, "Kept chat").unwrap();
+        store
+            .set_profile_preferences("near/model", ThinkingLevel::High)
+            .unwrap();
+        {
+            let connection = store.lock().unwrap();
+            if keeps_table {
+                connection
+                    .execute_batch("INSERT INTO desktop_mcp_catalog VALUES('files','mcp_files_read','read','Read a file','{}','hash');")
+                    .unwrap();
+            } else {
+                connection.execute_batch(WITHOUT_TABLE).unwrap();
+            }
+            if keeps_columns {
+                connection
+                    .execute_batch("UPDATE profile_preferences SET custom_instructions='Be brief'; UPDATE threads SET custom_instructions='Be brief';")
+                    .unwrap();
+            } else {
+                connection.execute_batch(WITHOUT_COLUMNS).unwrap();
+            }
+            connection
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+        }
+        drop(store);
+
+        // Reopen twice: the second open must find nothing left to change.
+        for _ in 0..2 {
+            let upgraded = SessionStore::open(&path).unwrap();
+            assert_eq!(schema_shape(&upgraded), expected, "{name}");
+            let thread = upgraded.thread_summary(&id).unwrap();
+            assert_eq!(thread.title.as_deref(), Some("Kept chat"), "{name}");
+            let preferences = upgraded.profile_preferences().unwrap();
+            assert_eq!(preferences.model.as_deref(), Some("near/model"), "{name}");
+            let instructions = keeps_columns.then_some("Be brief");
+            assert_eq!(
+                preferences.custom_instructions.as_deref(),
+                instructions,
+                "{name}"
+            );
+            assert_eq!(
+                thread.custom_instructions.as_deref(),
+                instructions,
+                "{name}"
+            );
+            let connection = upgraded.lock().unwrap();
+            let catalog: i64 = connection
+                .query_row("SELECT COUNT(*) FROM desktop_mcp_catalog", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(catalog, i64::from(keeps_table), "{name}");
+            let version: i64 = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION, "{name}");
+        }
+        assert_eq!(
+            SessionStore::open(&path)
+                .unwrap()
+                .set_custom_instructions("Use tables")
+                .unwrap()
+                .custom_instructions
+                .as_deref(),
+            Some("Use tables"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_convergence_leaves_the_version_ten_store_unchanged() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("state.sqlite3");
+    let store = SessionStore::open(&path).unwrap();
+    // The missing columns are added before validation finds the missing table.
+    store
+        .lock()
+        .unwrap()
+        .execute_batch("ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; PRAGMA user_version=10;")
+        .unwrap();
+    drop(store);
+
+    let error = SessionStore::open(&path).err().unwrap().to_string();
+    assert!(error.contains("composer_items"), "{error}");
+
+    let key = Arc::new(crate::local_storage::StorageKey::from_bytes([0x53; 32]));
+    let connection = crate::local_storage::open_database_with_key(&path, key)
+        .unwrap()
+        .connection;
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 10);
+    let added: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='custom_instructions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(added, 0);
+}
+
 #[test]
 fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() {
     use axiom_acp_extension::{DesktopMcpServer, DesktopMcpTool};
@@ -212,11 +370,25 @@ fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() 
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 30,
+        required: false,
+        cwd: None,
         tools: vec![DesktopMcpTool {
             name: "mcp__local__echo".into(),
+            remote_name: None,
             description: "Echo".into(),
             schema_hash: "schema".into(),
         }],
+        tool_count: 1,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: None,
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -294,15 +466,32 @@ fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() 
 
 #[test]
 fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_clear_it() {
+    use crate::session::mcp::DesktopMcpSelectionWrite;
     use axiom_acp_extension::{
-        DesktopMcpServer, DesktopMcpTool, McpAuthentication, McpRemoteConnection,
+        DesktopMcpServer, DesktopMcpServerSelection, DesktopMcpTool, McpAuthentication,
+        McpRemoteConnection,
     };
+
     let (_root, store) = routed_store();
     store.activate_account("account-a").unwrap();
     let enabled_thread = SessionId::new();
+    let partly_enabled_thread = SessionId::new();
     let unselected_thread = SessionId::new();
-    create(&store, &enabled_thread);
-    create(&store, &unselected_thread);
+    let by_server_all = SessionId::new();
+    let by_server_include = SessionId::new();
+    let by_server_include_dropped = SessionId::new();
+    let by_server_exclude_promoted = SessionId::new();
+    for id in [
+        &enabled_thread,
+        &partly_enabled_thread,
+        &unselected_thread,
+        &by_server_all,
+        &by_server_include,
+        &by_server_include_dropped,
+        &by_server_exclude_promoted,
+    ] {
+        create(&store, id);
+    }
 
     let mut sume = DesktopMcpServer {
         display_name: Some("Sume".into()),
@@ -311,6 +500,8 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             auth: McpAuthentication::None,
             client_id: None,
             client_metadata_url: None,
+            http_headers: std::collections::BTreeMap::new(),
+            legacy_sse: false,
         }),
         name: "sume".into(),
         command: String::new(),
@@ -318,18 +509,33 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 15,
+        required: false,
+        cwd: None,
         tools: vec![
             DesktopMcpTool {
                 name: "mcp__sume__kept".into(),
+                remote_name: Some("kept".into()),
                 description: "Kept".into(),
                 schema_hash: "hash-v1".into(),
             },
             DesktopMcpTool {
                 name: "mcp__sume__removed".into(),
+                remote_name: Some("removed".into()),
                 description: "Removed".into(),
                 schema_hash: "hash-old".into(),
             },
         ],
+        tool_count: 2,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: Some("streamable_http".into()),
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -342,11 +548,25 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 15,
+        required: false,
+        cwd: None,
         tools: vec![DesktopMcpTool {
             name: "mcp__other__ping".into(),
+            remote_name: Some("ping".into()),
             description: "Ping".into(),
             schema_hash: "other-hash".into(),
         }],
+        tool_count: 1,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: Some("stdio".into()),
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -367,24 +587,101 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             )),
         )
         .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            2,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_all,
+                std::collections::BTreeMap::from([("sume".into(), DesktopMcpServerSelection::All)]),
+            )),
+        )
+        .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            3,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_include,
+                std::collections::BTreeMap::from([(
+                    "sume".into(),
+                    DesktopMcpServerSelection::Include {
+                        tools: vec!["mcp__sume__kept".into(), "mcp__sume__removed".into()],
+                    },
+                )]),
+            )),
+        )
+        .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            4,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_include_dropped,
+                std::collections::BTreeMap::from([(
+                    "sume".into(),
+                    DesktopMcpServerSelection::Include {
+                        tools: vec!["mcp__sume__removed".into()],
+                    },
+                )]),
+            )),
+        )
+        .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            5,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_exclude_promoted,
+                std::collections::BTreeMap::from([(
+                    "sume".into(),
+                    DesktopMcpServerSelection::Exclude {
+                        tools: vec!["mcp__sume__removed".into()],
+                    },
+                )]),
+            )),
+        )
+        .unwrap();
+
+    store
+        .save_desktop_mcp(
+            6,
+            vec![sume.clone(), other.clone()],
+            Some((&partly_enabled_thread, vec!["mcp__sume__kept".into()])),
+        )
+        .unwrap();
 
     // Re-testing Sume with changed schemas, removed tools, and added tools keeps
     // Sume enabled in threads that already opted in, without leaking into others.
     sume.tools = vec![
         DesktopMcpTool {
             name: "mcp__sume__kept".into(),
+            remote_name: Some("kept".into()),
             description: "Kept updated".into(),
             schema_hash: "hash-v2".into(),
         },
         DesktopMcpTool {
             name: "mcp__sume__added".into(),
+            remote_name: Some("added".into()),
             description: "Added".into(),
             schema_hash: "hash-new".into(),
         },
     ];
     store
-        .save_desktop_mcp(2, vec![sume.clone(), other.clone()], None)
+        .save_desktop_mcp(7, vec![sume.clone(), other.clone()], None)
         .unwrap();
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&partly_enabled_thread))
+            .unwrap()
+            .selected_tools,
+        vec!["mcp__sume__kept"],
+        "tools the user left out stay out"
+    );
     assert_eq!(
         store
             .desktop_mcp_snapshot(Some(&enabled_thread))
@@ -399,7 +696,40 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             .selected_tools
             .is_empty()
     );
-    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 3)
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_all))
+            .unwrap()
+            .server_selections
+            .get("sume"),
+        Some(&DesktopMcpServerSelection::All)
+    );
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_include))
+            .unwrap()
+            .server_selections
+            .get("sume"),
+        Some(&DesktopMcpServerSelection::Include {
+            tools: vec!["mcp__sume__kept".into()]
+        })
+    );
+    assert!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_include_dropped))
+            .unwrap()
+            .server_selections
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_exclude_promoted))
+            .unwrap()
+            .server_selections
+            .get("sume"),
+        Some(&DesktopMcpServerSelection::All)
+    );
+    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 8)
         .unwrap()
         .expect("enabled thread has MCP servers");
     assert_eq!(
@@ -410,16 +740,17 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         vec!["other", "sume"]
     );
     assert!(
-        crate::desktop_mcp::turn_config(&store, &unselected_thread, 3)
+        crate::desktop_mcp::turn_config(&store, &unselected_thread, 8)
             .unwrap()
             .is_none()
     );
 
-    // Clearing Sume's discovered tools (e.g. failed test) clears only Sume.
+    // Clearing Sume's discovered tools (e.g. failed test) clears only Sume across Flat & ByServer.
     sume.tools.clear();
+    sume.tool_count = 0;
     sume.status = "error".into();
     store
-        .save_desktop_mcp(3, vec![sume.clone(), other.clone()], None)
+        .save_desktop_mcp(8, vec![sume.clone(), other.clone()], None)
         .unwrap();
     assert_eq!(
         store
@@ -428,10 +759,17 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             .selected_tools,
         vec!["mcp__other__ping"]
     );
+    assert!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_all))
+            .unwrap()
+            .server_selections
+            .is_empty()
+    );
 
     // Authority changes (e.g. command change) still clear the affected server.
     other.command = "other-server-v2".into();
-    store.save_desktop_mcp(4, vec![sume, other], None).unwrap();
+    store.save_desktop_mcp(9, vec![sume, other], None).unwrap();
     assert!(
         store
             .desktop_mcp_snapshot(Some(&enabled_thread))
@@ -644,6 +982,7 @@ fn message_revision_is_idle_account_scoped_and_preserves_request_accounting() {
                 Some(&axiom_acp_extension::PromptRevision {
                     user_item_id: item.clone(),
                     expected_revision: revision,
+                    replace_attachments: false,
                 })
             )
             .is_err(),
@@ -985,6 +1324,7 @@ fn missing_presentation_media_is_omitted_without_damaging_authoritative_history(
         let revision = axiom_acp_extension::PromptRevision {
             user_item_id: user_id,
             expected_revision: store.thread_summary(&id).unwrap().revision,
+            replace_attachments: false,
         };
         assert!(store.history_before_user_message(&id, &revision).is_ok());
         assert!(store.thread_snapshot(&id, None, 100).is_ok());
@@ -2174,6 +2514,86 @@ fn profile_preferences_default_to_medium_and_update_together() {
 }
 
 #[test]
+fn custom_instructions_persist_independently_and_freeze_per_thread() {
+    let store = SessionStore::in_memory().expect("store");
+    let before_id = SessionId::new();
+    create(&store, &before_id);
+
+    // Custom instructions can be saved before any model is selected.
+    let saved = store
+        .set_custom_instructions("  Always explain trade-offs briefly.  ")
+        .expect("save instructions");
+    assert_eq!(saved.model, None);
+    assert_eq!(
+        saved.custom_instructions.as_deref(),
+        Some("Always explain trade-offs briefly.")
+    );
+
+    // Updating model/thinking preserves saved custom instructions.
+    let updated_model = store
+        .set_profile_preferences("near/model", ThinkingLevel::High)
+        .expect("update model");
+    assert_eq!(
+        updated_model.custom_instructions.as_deref(),
+        Some("Always explain trade-offs briefly.")
+    );
+
+    // A new thread freezes its creation-time instructions cleanly.
+    let frozen_id = SessionId::new();
+    store
+        .append_all(&[
+            envelope(
+                &frozen_id,
+                1,
+                AppEvent::SessionCreated {
+                    cwd: PathBuf::from("/tmp/project"),
+                    origin: Origin::Acp,
+                    profile: PermissionProfile::Web,
+                },
+            ),
+            envelope(
+                &frozen_id,
+                2,
+                AppEvent::CustomInstructionsSet {
+                    instructions: "Always explain trade-offs briefly.".into(),
+                },
+            ),
+        ])
+        .expect("create thread with frozen instructions");
+
+    // Changing or clearing global custom instructions never mutates existing threads.
+    let cleared = store.set_custom_instructions("   \n ").expect("clear");
+    assert_eq!(cleared.custom_instructions, None);
+
+    assert_eq!(
+        store
+            .thread_summary(&before_id)
+            .expect("before")
+            .custom_instructions,
+        None
+    );
+    assert_eq!(
+        store
+            .thread_summary(&frozen_id)
+            .expect("frozen")
+            .custom_instructions
+            .as_deref(),
+        Some("Always explain trade-offs briefly.")
+    );
+    let projected = store.load(&frozen_id).expect("load frozen");
+    assert!(projected.iter().any(|entry| matches!(
+        &entry.event,
+        AppEvent::CustomInstructionsSet { instructions }
+            if instructions == "Always explain trade-offs briefly."
+    )));
+
+    // Reject NUL bytes and over-limit inputs.
+    assert!(store.set_custom_instructions("bad\0input").is_err());
+    let too_long = "a".repeat(axiom_acp_extension::MAX_CUSTOM_INSTRUCTIONS_CHARS + 1);
+    assert!(store.set_custom_instructions(&too_long).is_err());
+}
+
+#[test]
 fn collection_mutations_return_authoritative_state_and_bump_thread_revision() {
     let store = SessionStore::in_memory().expect("store");
     let id = SessionId::new();
@@ -2351,6 +2771,7 @@ fn attachments_survive_reopen_and_revision_and_are_deleted_with_their_message() 
     let revision = axiom_acp_extension::PromptRevision {
         user_item_id: user.id.clone(),
         expected_revision: store.thread_summary(&id).unwrap().revision,
+        replace_attachments: false,
     };
     let retained = store.prompt_attachments(&id, &user.id).unwrap();
     let new_turn = TurnId::new();
@@ -3049,6 +3470,7 @@ fn earlier_turn_revisions_keep_exact_checkpoints_with_deduplicated_messages() {
     let revision = axiom_acp_extension::PromptRevision {
         user_item_id: second_user.id.clone(),
         expected_revision: snapshot.thread.revision,
+        replace_attachments: false,
     };
     let before = store.history_before_user_message(&id, &revision).unwrap();
     assert!(before.iter().any(|e| matches!(&e.event, AppEvent::ModelHistoryCheckpoint { messages, .. } if messages == &original)));
@@ -3143,15 +3565,31 @@ fn remote_mcp_authority_changes_clear_selections_and_preserve_historical_destina
             auth: McpAuthentication::None,
             client_id: None,
             client_metadata_url: None,
+            http_headers: std::collections::BTreeMap::new(),
+            legacy_sse: false,
         }),
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 30,
+        required: false,
+        cwd: None,
         tools: vec![DesktopMcpTool {
             name: "mcp__remote__echo".into(),
+            remote_name: None,
             description: "Echo".into(),
             schema_hash: "hash".into(),
         }],
+        tool_count: 1,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: None,
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -3249,4 +3687,148 @@ fn remote_mcp_authority_changes_clear_selections_and_preserve_historical_destina
     assert!(!store.load(&id).unwrap().iter().any(
         |event| matches!(&event.event, AppEvent::ToolStarted {call_id,..} if call_id == "denied")
     ));
+}
+
+#[test]
+fn a_2500_tool_catalog_paginates_and_keeps_server_selections() {
+    use crate::desktop_mcp::CatalogToolEntry;
+    use crate::session::mcp::DesktopMcpSelectionWrite;
+    use axiom_acp_extension::{DesktopMcpServer, DesktopMcpServerSelection, DesktopMcpTool};
+
+    let (_root, store) = routed_store();
+    store.activate_account("account-scale").unwrap();
+    let thread = SessionId::new();
+    create(&store, &thread);
+
+    // 1. Build a 2,500-tool catalog entry set for a single server and persist via v2 catalog writer.
+    let mut catalog = Vec::with_capacity(2_500);
+    for idx in 0..2_500usize {
+        let remote_name = if idx == 1_337 {
+            "create_github_enterprise_pull_request_review_comment_for_compliance_audit".to_owned()
+        } else {
+            format!("endpoint_action_{idx:04}")
+        };
+        let public_name = format!("mcp__mega__tool_{idx:04}");
+        catalog.push(CatalogToolEntry {
+            server_name: "mega".into(),
+            public_name,
+            remote_name,
+            description: format!("Tool number {idx} for scaling test"),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": { "type": "string" } }
+            }),
+            schema_hash: format!("hash_{idx:04}"),
+        });
+    }
+    let inline_preview: Vec<DesktopMcpTool> = catalog
+        .iter()
+        .take(200)
+        .map(|e| DesktopMcpTool {
+            name: e.public_name.clone(),
+            remote_name: Some(e.remote_name.clone()),
+            description: e.description.clone(),
+            schema_hash: e.schema_hash.clone(),
+        })
+        .collect();
+    let server = DesktopMcpServer {
+        display_name: Some("Mega Enterprise".into()),
+        remote: None,
+        name: "mega".into(),
+        command: "/usr/bin/true".into(),
+        args: vec![],
+        enabled: true,
+        environment_keys: vec![],
+        credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 15,
+        required: false,
+        cwd: None,
+        tool_count: catalog.len(),
+        tools: inline_preview,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: Some("stdio".into()),
+        catalog_stale: false,
+        diagnostics: None,
+        status: "tested".into(),
+        error: None,
+    };
+
+    store
+        .save_desktop_mcp_with_catalog(0, vec![server.clone()], Some(("mega", catalog)), None)
+        .expect("save 2500-tool catalog");
+
+    let snap = store.desktop_mcp_snapshot(Some(&thread)).unwrap();
+    assert_eq!(snap.revision, 1);
+    assert_eq!(snap.servers[0].tool_count, 2_500);
+    assert!(
+        snap.servers[0].tools.len() <= 200,
+        "snapshot inline tools must remain bounded"
+    );
+
+    // 2. Paginated list_tools returns pages + search hits beyond the 200-tool inline preview.
+    let page1 = store.desktop_mcp_list_tools("mega", None, 0, 50).unwrap();
+    assert_eq!(page1.total, 2_500);
+    assert_eq!(page1.tools.len(), 50);
+    assert_eq!(page1.next_offset, Some(50));
+
+    let searched = store
+        .desktop_mcp_list_tools("mega", Some("compliance_audit"), 0, 20)
+        .unwrap();
+    assert_eq!(searched.total, 1);
+    assert_eq!(searched.tools[0].name, "mcp__mega__tool_1337");
+    assert_eq!(
+        searched.tools[0].remote_name.as_deref(),
+        Some("create_github_enterprise_pull_request_review_comment_for_compliance_audit")
+    );
+
+    // 3. Compact ServerSelection::All selects all 2,500 tools without serializing 2,500 strings.
+    let mut sel_all = std::collections::BTreeMap::new();
+    sel_all.insert("mega".into(), DesktopMcpServerSelection::All);
+    store
+        .save_desktop_mcp_with_catalog(
+            1,
+            vec![server.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(&thread, sel_all)),
+        )
+        .expect("save ServerSelection::All");
+    let turn_all = store
+        .desktop_mcp_turn_catalog(&thread, 2)
+        .unwrap()
+        .expect("turn catalog present");
+    assert_eq!(turn_all.catalog.len(), 2_500);
+    assert!(turn_all.legacy_unindexed_servers.is_empty());
+
+    // 4. Compact ServerSelection::Exclude excludes specific tools cleanly.
+    let mut sel_excl = std::collections::BTreeMap::new();
+    sel_excl.insert(
+        "mega".into(),
+        DesktopMcpServerSelection::Exclude {
+            tools: vec!["mcp__mega__tool_1337".into()],
+        },
+    );
+    store
+        .save_desktop_mcp_with_catalog(
+            2,
+            vec![server],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(&thread, sel_excl)),
+        )
+        .expect("save ServerSelection::Exclude");
+    let turn_excl = store
+        .desktop_mcp_turn_catalog(&thread, 3)
+        .unwrap()
+        .expect("turn catalog present");
+    assert_eq!(turn_excl.catalog.len(), 2_499);
+    assert!(
+        !turn_excl
+            .catalog
+            .iter()
+            .any(|e| e.public_name == "mcp__mega__tool_1337")
+    );
 }

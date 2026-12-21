@@ -19,12 +19,15 @@ The TUI closes its terminal UI before downloading. On Unix it replaces itself
 with the copied helper and then the updated TUI. Windows' installed CMD/PowerShell
 launcher keeps the terminal open while the old binary exits; it runs the helper
 and resumes the same session/workspace. Update failures are recorded locally and
-shown on the next check. Restart resets all runtime-only attestation consent.
+shown on the next check while the failed target is newer than the installed version. Restart resets all runtime-only attestation consent.
 
 Installation identity comes from `axiom-install.json`. Desktop and its bundled
 CLI always update the complete Desktop package. Standalone CLI and proxy update
 as a pair. Update jobs must resolve inside their installation's private cache;
 both the job and cache directory are canonicalized before checking containment.
+Helper selection, readiness, artifact verification and installation all use
+that resolved job location. Downloads stream to a temporary sibling. The
+destination appears only after sync and final size and digest checks.
 This accounts for Windows' verbatim path namespace without accepting a job in
 a sibling directory or outside the cache. Installed CLI/ACP/proxy processes share
 an installation lock. The helper waits up to three minutes for them to close and
@@ -62,6 +65,10 @@ For the historical 0.1.12 Windows handoff failure, use the full signed
 installer or website Setup. A corrected job-path check, release of inherited
 pipe handles and handling of an exited parent are required for automatic
 handoff. Keep Store submission gated on signed Windows acceptance.
+
+Closing the native setup window requests cancellation once while the download
+is active. After installer handoff the window stays visible until installation
+finishes. A pending close exits the dispatcher after cleanup.
 
 The website's small native `AstreaSetup` executable fetches the latest stable
 inventory from the same public release API as the updater. It uses the shared

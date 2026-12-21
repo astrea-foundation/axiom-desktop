@@ -460,3 +460,13 @@ test("expanded search details expose bounded source summaries, not executable UR
   assert.equal(toolSearchSources({ ...search, content: [{ text: "invalid JSON" }] }), null);
   assert.deepEqual(toolSearchSources({ ...search, content: [{ text: '{"results":[]}' }] }), []);
 });
+
+test("get_pricing tool labels active, completed, and failed states cleanly", () => {
+  const pricing: ToolActivity = {
+    callId: "price", name: "get_pricing", title: "get_pricing", kind: "other",
+    status: "in_progress", input: { category: "image" }, content: [], locations: [],
+  };
+  assert.equal(toolLabel(pricing), "Checking pricing");
+  assert.equal(toolLabel({ ...pricing, status: "completed" }), "Checked pricing");
+  assert.equal(toolLabel({ ...pricing, status: "failed" }), "Pricing lookup failed: Action failed");
+});

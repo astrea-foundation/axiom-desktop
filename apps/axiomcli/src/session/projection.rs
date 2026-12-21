@@ -38,6 +38,19 @@ pub(super) fn project_runtime_events(
             profile,
         },
     );
+    if let Some(instructions) = thread
+        .custom_instructions
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        projection.push(
+            parse_time(&thread.created_at),
+            AppEvent::CustomInstructionsSet {
+                instructions: instructions.to_owned(),
+            },
+        );
+    }
     if let Some(model) = &thread.selected_model {
         projection.push(
             parse_time(&thread.created_at),

@@ -71,8 +71,8 @@ Categories=Utility;
 StartupWMClass=AstreaAI
 DESKTOP
 if [ -n "${APPDIR:-}" ] && [ -f "$APPDIR/resources/icon.png" ]; then
-  mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
-  cp "$APPDIR/resources/icon.png" "$HOME/.local/share/icons/hicolor/256x256/apps/stream.axiom.desktop.png"
+  mkdir -p "$HOME/.local/share/icons/hicolor/512x512/apps"
+  cp "$APPDIR/resources/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/stream.axiom.desktop.png"
 fi
 # Register for the common login/interactive shells, preserving existing contents.
 for profile in .profile .bashrc .zshrc; do

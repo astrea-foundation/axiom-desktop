@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { Check, CircleAlert, LoaderCircle, LockKeyhole, RefreshCw, Settings, ShieldCheck } from "lucide-react";
+import { Check, CircleAlert, LoaderCircle, LockKeyhole, LogOut, RefreshCw, Settings, ShieldCheck } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { AccountPresentation } from "@axiom/chat-core/account";
 import { AxiomMark } from "./AxiomLogo";
@@ -27,9 +27,10 @@ function observePhase(previous: Phase[], phase: Phase): Phase[] {
 }
 
 /** Replaces the composer using observed native stages; progress never advances on a timer. */
-export function ChatPreparationScreen({ account, onRetry, onOpenSettings }: {
+export function ChatPreparationScreen({ account, onRetry, onLogout, onOpenSettings }: {
   account: Preparation;
   onRetry: () => void | Promise<unknown>;
+  onLogout?: () => void;
   onOpenSettings?: (trigger: HTMLElement) => void;
 }) {
   const { t } = useChatLocale();
@@ -90,6 +91,7 @@ export function ChatPreparationScreen({ account, onRetry, onOpenSettings }: {
           <button type="button" disabled={retrying} onClick={() => void retry()} className="inline-flex items-center gap-2 rounded-full bg-brand px-4 py-2 text-[12px] font-medium text-on-brand hover:bg-brand-hover disabled:opacity-50">
             <RefreshCw size={13} aria-hidden="true" className={retrying ? "animate-spin motion-reduce:animate-none" : ""} />{t(retrying ? "preparation.retrying" : "action.retry")}
           </button>
+          {onLogout ? <button type="button" onClick={onLogout} className="inline-flex items-center gap-2 rounded-full bg-[var(--wash-chip)] px-4 py-2 text-[12px] text-[var(--color-text-primary)] hover:bg-[var(--wash-chip-hover)]"><LogOut size={13} aria-hidden="true" />{t("action.signOut")}</button> : null}
           {onOpenSettings ? <button type="button" onClick={event => onOpenSettings(event.currentTarget)} className="inline-flex items-center gap-2 rounded-full bg-[var(--wash-chip)] px-4 py-2 text-[12px] text-[var(--color-text-primary)] hover:bg-[var(--wash-chip-hover)]"><Settings size={13} aria-hidden="true" />{t("preparation.openSettings")}</button> : null}
         </div>
       </> : <LoadProgressBar className="mt-6" label={t("preparation.progress")}

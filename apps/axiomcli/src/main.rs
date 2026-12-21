@@ -146,6 +146,88 @@ enum Command {
         #[command(subcommand)]
         action: PermissionAction,
     },
+    /// Manage user-level CLI MCP server connections and OAuth credentials.
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpAction {
+    /// List configured CLI MCP servers.
+    List,
+    /// Add or update a local stdio MCP server in user config.toml.
+    AddLocal {
+        name: String,
+        #[arg(long)]
+        command: String,
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        #[arg(long = "env-var")]
+        env_vars: Vec<String>,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        #[arg(long = "read-only-tool")]
+        read_only_tools: Vec<String>,
+        #[arg(long = "enable-tool")]
+        enabled_tools: Vec<String>,
+        #[arg(long = "disable-tool")]
+        disabled_tools: Vec<String>,
+        #[arg(long, default_value_t = 15)]
+        startup_timeout_secs: u64,
+        #[arg(long, default_value_t = 300)]
+        tool_timeout_secs: u64,
+        #[arg(long)]
+        required: bool,
+    },
+    /// Add or update a remote Streamable HTTP (or legacy SSE) MCP server in user config.toml.
+    AddRemote {
+        name: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "none")]
+        auth: String,
+        #[arg(long)]
+        bearer_token_env: Option<String>,
+        #[arg(long = "header", value_name = "NAME=VALUE")]
+        headers: Vec<String>,
+        #[arg(long = "env-header", value_name = "NAME=ENV_VAR")]
+        env_headers: Vec<String>,
+        #[arg(long)]
+        client_id: Option<String>,
+        #[arg(long)]
+        client_metadata_url: Option<String>,
+        #[arg(long)]
+        legacy_sse: bool,
+        #[arg(long = "read-only-tool")]
+        read_only_tools: Vec<String>,
+        #[arg(long = "enable-tool")]
+        enabled_tools: Vec<String>,
+        #[arg(long = "disable-tool")]
+        disabled_tools: Vec<String>,
+        #[arg(long, default_value_t = 15)]
+        startup_timeout_secs: u64,
+        #[arg(long, default_value_t = 300)]
+        tool_timeout_secs: u64,
+        #[arg(long)]
+        required: bool,
+    },
+    /// Remove a configured CLI MCP server and clear any saved CLI OAuth grant.
+    Remove { name: String },
+    /// Connect to a configured CLI MCP server and list its discovered tools and prompts.
+    Test { name: String },
+    /// Run browser OAuth 2.1 sign-in for a remote CLI MCP server.
+    Login { name: String },
+    /// Clear the saved CLI OAuth grant for a remote MCP server.
+    Logout { name: String },
+    /// Explicitly fetch and print an MCP prompt template from a configured server.
+    Prompt {
+        name: String,
+        prompt: String,
+        #[arg(long = "arg", value_name = "KEY=VALUE")]
+        arguments: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -330,6 +412,9 @@ async fn main() -> anyhow::Result<()> {
     }
     let config =
         Config::load_for(frontend, &paths).context("failed to load AstreaAI CLI configuration")?;
+    if let Some(Command::Mcp { action }) = cli.command {
+        return manage_mcp(action, &config, &paths).await;
+    }
     let tui_mode = matches!(cli.command, None | Some(Command::Tui { .. }));
     let origin_notice = route_origin_notice(
         tui_mode,
@@ -418,6 +503,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Sessions { action } => manage_sessions(action, &account_store),
         Command::Plans { cwd, action } => manage_plans(&resolve_cwd(cwd)?, action),
         Command::Permissions { action } => manage_permissions(action),
+        Command::Mcp { .. } => unreachable!("mcp subcommands are handled before authentication"),
         Command::Tui { cwd, resume } => {
             let store = account_store.clone();
             let resume = resume
@@ -855,6 +941,9 @@ async fn build_runner(
         config.max_tool_output_bytes,
         Arc::new(HostedSearchClient::new(auth.clone())?),
     )?;
+    tools.register(Arc::new(axiomcli::pricing_tool::GetPricingTool {
+        provider: Arc::clone(&provider),
+    }))?;
     if provider.has_image_service() || provider.direct_capabilities().video_generation {
         tools.register(Arc::new(axiomcli::image_tool::ImageGenerationTool {
             provider: Arc::clone(&provider),
@@ -865,11 +954,20 @@ async fn build_runner(
         tools.register(Arc::new(axiomcli::video_tool::ViewVideoFramesTool))?;
         tools.register(Arc::new(axiomcli::image_tool::ViewImageTool))?;
     }
+    let mcp_pool = Arc::new(axiomcli::mcp::McpConnectionPool::new());
     if frontend == FrontendKind::Cli {
         let resolved_mcp = Config::resolve_mcp_credentials(&config.mcp_servers)?;
-        for tool in
-            axiomcli::mcp::connect_tools(&resolved_mcp, config.max_tool_output_bytes).await?
-        {
+        let (mcp_tools, warnings) = axiomcli::mcp::connect_cli_servers(
+            &mcp_pool,
+            &resolved_mcp,
+            config.max_tool_output_bytes,
+            &CancellationToken::new(),
+        )
+        .await?;
+        for warning in warnings {
+            eprintln!("astrea: warning: {warning}");
+        }
+        for tool in mcp_tools {
             tools.register(tool)?;
         }
     }
@@ -885,7 +983,8 @@ async fn build_runner(
             max_tool_output_bytes: config.max_tool_output_bytes,
             max_wall_time: config.max_turn_secs.map(std::time::Duration::from_secs),
         },
-    );
+    )
+    .with_mcp_pool(mcp_pool);
     if frontend == FrontendKind::DesktopChat {
         engine =
             engine.with_system_prompt(axiomcli::agent::DESKTOP_CHAT_SYSTEM_PROMPT.to_owned())?;
@@ -930,11 +1029,10 @@ fn build_provider(
     config: &Config,
     auth: &AuthManager,
 ) -> anyhow::Result<Arc<dyn InferenceProvider>> {
-    Ok(Arc::new(SecureAxiomProvider::with_auth(
-        &config.base_url,
-        auth.clone(),
-        config.request_timeout(),
-    )?))
+    Ok(Arc::new(
+        SecureAxiomProvider::with_auth(&config.base_url, auth.clone(), config.request_timeout())?
+            .with_image_routing(config.strict_image_routing),
+    ))
 }
 
 fn resolve_cwd(cwd: Option<PathBuf>) -> anyhow::Result<PathBuf> {
@@ -1024,6 +1122,7 @@ async fn run_headless(
 
     let (events_tx, mut events_rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
     let context = TurnContext {
+        exclude_previous_attachments: false,
         mcp: None,
         attachments: Vec::new(),
         session_id: session_id.clone(),
@@ -1032,6 +1131,7 @@ async fn run_headless(
         permission_profile: profile,
         web_enabled: true,
         image_tools_available: true,
+        free_tier: false,
         steering: None,
         approval: None,
         questions: None,
@@ -1124,5 +1224,325 @@ fn print_headless_event(event: AppEvent) {
             eprintln!("\n{detail}");
         }
         _ => {}
+    }
+}
+
+fn parse_key_value_pairs(
+    pairs: &[String],
+    flag: &str,
+) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let mut map = std::collections::BTreeMap::new();
+    for pair in pairs {
+        let Some((key, value)) = pair.split_once('=') else {
+            anyhow::bail!("invalid {flag} `{pair}`: expected KEY=VALUE");
+        };
+        let key = key.trim();
+        anyhow::ensure!(!key.is_empty(), "empty key in {flag} `{pair}`");
+        map.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(map)
+}
+
+fn save_cli_mcp_servers(
+    paths: &AxiomPaths,
+    servers: &[axiomcli::config::McpServerConfig],
+) -> anyhow::Result<PathBuf> {
+    let config_path = paths.frontend_config_path(FrontendKind::Cli);
+    if let Some(parent) = config_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if config_path.exists() {
+        let meta = std::fs::symlink_metadata(&config_path)?;
+        anyhow::ensure!(
+            !meta.file_type().is_symlink() && meta.is_file(),
+            "CLI config.toml must be a regular non-symlink file"
+        );
+    }
+    let mut document: toml::Value = if config_path.exists() {
+        toml::from_str(&std::fs::read_to_string(&config_path)?)
+            .with_context(|| format!("failed to parse {}", config_path.display()))?
+    } else {
+        toml::Value::Table(toml::map::Map::new())
+    };
+    let table = document
+        .as_table_mut()
+        .context("CLI config.toml root must be a TOML table")?;
+    if servers.is_empty() {
+        table.remove("mcp_servers");
+    } else {
+        let value =
+            toml::Value::try_from(servers).context("failed to serialize mcp_servers to TOML")?;
+        table.insert("mcp_servers".into(), value);
+    }
+    let serialized = toml::to_string_pretty(&document)?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(config_path.parent().unwrap_or_else(|| Path::new(".")))?;
+    std::io::Write::write_all(&mut tmp, serialized.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&config_path).map_err(|err| {
+        anyhow::anyhow!("failed to persist {}: {}", config_path.display(), err.error)
+    })?;
+    Ok(config_path)
+}
+
+async fn manage_mcp(action: McpAction, config: &Config, paths: &AxiomPaths) -> anyhow::Result<()> {
+    match action {
+        McpAction::List => {
+            if config.mcp_servers.is_empty() {
+                println!("No CLI MCP servers configured.");
+                return Ok(());
+            }
+            for server in &config.mcp_servers {
+                let kind = if let Some(remote) = &server.remote {
+                    let auth = match remote.auth {
+                        axiom_acp_extension::McpAuthentication::None => "none",
+                        axiom_acp_extension::McpAuthentication::Bearer => "bearer",
+                        axiom_acp_extension::McpAuthentication::Oauth => "oauth",
+                    };
+                    format!(
+                        "remote ({}, auth={auth}{})",
+                        remote.url,
+                        if remote.legacy_sse {
+                            ", legacy_sse"
+                        } else {
+                            ""
+                        }
+                    )
+                } else {
+                    format!("local ({})", server.command)
+                };
+                println!(
+                    "- {}: {kind}, required={}, startup={}s, timeout={}s",
+                    server.name,
+                    server.required,
+                    server.startup_timeout_secs,
+                    server.tool_timeout_secs
+                );
+            }
+            Ok(())
+        }
+        McpAction::AddLocal {
+            name,
+            command,
+            args,
+            env_vars,
+            cwd,
+            read_only_tools,
+            enabled_tools,
+            disabled_tools,
+            startup_timeout_secs,
+            tool_timeout_secs,
+            required,
+        } => {
+            let entry = axiomcli::config::McpServerConfig {
+                name: name.clone(),
+                display_name: None,
+                command,
+                args,
+                env_vars,
+                env: std::collections::BTreeMap::new(),
+                remote: None,
+                http_headers: std::collections::BTreeMap::new(),
+                env_http_headers: std::collections::BTreeMap::new(),
+                secret_headers: std::collections::BTreeMap::new(),
+                oauth_credentials: None,
+                oauth_identity: None,
+                bearer_token_env: None,
+                enabled_tools,
+                disabled_tools,
+                read_only_tools,
+                tool_timeout_secs,
+                startup_timeout_secs,
+                required,
+                cwd,
+            };
+            let mut next = config.clone();
+            next.mcp_servers.retain(|s| s.name != name);
+            next.mcp_servers.push(entry);
+            next.validate()?;
+            let path = save_cli_mcp_servers(paths, &next.mcp_servers)?;
+            println!("Saved local MCP server `{name}` to {}", path.display());
+            Ok(())
+        }
+        McpAction::AddRemote {
+            name,
+            url,
+            auth,
+            bearer_token_env,
+            headers,
+            env_headers,
+            client_id,
+            client_metadata_url,
+            legacy_sse,
+            read_only_tools,
+            enabled_tools,
+            disabled_tools,
+            startup_timeout_secs,
+            tool_timeout_secs,
+            required,
+        } => {
+            let auth = match auth.to_ascii_lowercase().as_str() {
+                "none" => axiom_acp_extension::McpAuthentication::None,
+                "bearer" => axiom_acp_extension::McpAuthentication::Bearer,
+                "oauth" => axiom_acp_extension::McpAuthentication::Oauth,
+                other => {
+                    anyhow::bail!("unsupported auth `{other}` (expected none, bearer, or oauth)")
+                }
+            };
+            let http_headers = parse_key_value_pairs(&headers, "--header")?;
+            let env_http_headers = parse_key_value_pairs(&env_headers, "--env-header")?;
+            let entry = axiomcli::config::McpServerConfig {
+                name: name.clone(),
+                display_name: None,
+                command: String::new(),
+                args: Vec::new(),
+                env_vars: Vec::new(),
+                env: std::collections::BTreeMap::new(),
+                remote: Some(axiom_acp_extension::McpRemoteConnection {
+                    url,
+                    auth,
+                    client_id,
+                    client_metadata_url,
+                    http_headers,
+                    legacy_sse,
+                }),
+                http_headers: std::collections::BTreeMap::new(),
+                env_http_headers,
+                secret_headers: std::collections::BTreeMap::new(),
+                oauth_credentials: None,
+                oauth_identity: None,
+                bearer_token_env,
+                enabled_tools,
+                disabled_tools,
+                read_only_tools,
+                tool_timeout_secs,
+                startup_timeout_secs,
+                required,
+                cwd: None,
+            };
+            let mut next = config.clone();
+            next.mcp_servers.retain(|s| s.name != name);
+            next.mcp_servers.push(entry);
+            next.validate()?;
+            let path = save_cli_mcp_servers(paths, &next.mcp_servers)?;
+            println!("Saved remote MCP server `{name}` to {}", path.display());
+            Ok(())
+        }
+        McpAction::Remove { name } => {
+            let existing = config.mcp_servers.iter().find(|s| s.name == name).cloned();
+            let Some(removed) = existing else {
+                anyhow::bail!("unknown MCP server `{name}`");
+            };
+            if let Some(remote) = &removed.remote
+                && remote.auth == axiom_acp_extension::McpAuthentication::Oauth
+                && let Err(error) = axiomcli::desktop_mcp::cli_logout(&removed.name, remote).await
+            {
+                eprintln!("astrea: warning: could not clear saved sign-in for `{name}`: {error}");
+            }
+            let mut servers = config.mcp_servers.clone();
+            servers.retain(|s| s.name != name);
+            let path = save_cli_mcp_servers(paths, &servers)?;
+            println!("Removed MCP server `{name}` from {}", path.display());
+            Ok(())
+        }
+        McpAction::Test { name } => {
+            let server = config
+                .mcp_servers
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .with_context(|| format!("unknown MCP server `{name}`"))?;
+            let resolved = Config::resolve_mcp_credentials(&[server])?;
+            match axiomcli::mcp::inspect_cli_server(&resolved[0], &CancellationToken::new()).await {
+                Ok(summary) => {
+                    println!(
+                        "MCP server `{name}` ready (transport={}, tools={}, prompts={}, resources={})",
+                        summary.transport_used,
+                        summary.tools.len(),
+                        summary.prompts.len(),
+                        summary.supports_resources
+                    );
+                    for tool in &summary.tools {
+                        println!("  tool: {} ({})", tool.remote_name, tool.public_name);
+                    }
+                    for prompt in &summary.prompts {
+                        println!("  prompt: {}", prompt.name);
+                    }
+                    Ok(())
+                }
+                Err((error, diagnostics)) => {
+                    eprintln!("MCP server `{name}` test failed: {error}");
+                    if let Some(diag) = diagnostics {
+                        eprintln!("Redacted stderr diagnostics:\n{diag}");
+                    }
+                    Err(anyhow::Error::from(error))
+                }
+            }
+        }
+        McpAction::Login { name } => {
+            let server = config
+                .mcp_servers
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .with_context(|| format!("unknown MCP server `{name}`"))?;
+            let remote = server
+                .remote
+                .as_ref()
+                .filter(|r| r.auth == axiom_acp_extension::McpAuthentication::Oauth)
+                .with_context(|| {
+                    format!("MCP server `{name}` is not configured with auth = \"oauth\"")
+                })?;
+            let cancellation = CancellationToken::new();
+            let cancel_clone = cancellation.clone();
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                cancel_clone.cancel();
+            });
+            axiomcli::desktop_mcp::cli_authorize(&server.name, remote, cancellation).await?;
+            println!("Authorized CLI MCP server `{name}`.");
+            Ok(())
+        }
+        McpAction::Logout { name } => {
+            let server = config
+                .mcp_servers
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .with_context(|| format!("unknown MCP server `{name}`"))?;
+            let remote = server
+                .remote
+                .as_ref()
+                .filter(|r| r.auth == axiom_acp_extension::McpAuthentication::Oauth)
+                .with_context(|| {
+                    format!("MCP server `{name}` is not configured with auth = \"oauth\"")
+                })?;
+            axiomcli::desktop_mcp::cli_logout(&server.name, remote).await?;
+            println!("Cleared saved OAuth credentials for CLI MCP server `{name}`.");
+            Ok(())
+        }
+        McpAction::Prompt {
+            name,
+            prompt,
+            arguments,
+        } => {
+            let server = config
+                .mcp_servers
+                .iter()
+                .find(|s| s.name == name)
+                .cloned()
+                .with_context(|| format!("unknown MCP server `{name}`"))?;
+            let resolved = Config::resolve_mcp_credentials(&[server])?;
+            let args = parse_key_value_pairs(&arguments, "--arg")?;
+            let rendered = axiomcli::mcp::fetch_cli_prompt(
+                &resolved[0],
+                &prompt,
+                args,
+                &CancellationToken::new(),
+            )
+            .await?;
+            println!("{rendered}");
+            Ok(())
+        }
     }
 }

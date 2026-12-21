@@ -15,21 +15,92 @@ use rmcp::{
     },
 };
 use sse_stream::{Sse, SseStream};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use tokio::sync::Mutex;
 
-const MAX_BODY: usize = 1024 * 1024;
-const MAX_ERROR_BODY: usize = 64 * 1024;
+pub(super) const MAX_BODY: usize = 1024 * 1024;
+pub(super) const MAX_ERROR_BODY: usize = 64 * 1024;
 const MAX_RETRY_AFTER_BYTES: usize = 128;
-const RESERVED_HEADERS: &[&str] = &[
+pub(crate) const RESERVED_HEADERS: &[&str] = &[
     "accept",
     "mcp-session-id",
+    "mcp-protocol-version",
     "last-event-id",
     "authorization",
     "host",
     "content-length",
     "content-type",
+    "connection",
+    "transfer-encoding",
+    "te",
+    "upgrade",
+    "proxy-authorization",
 ];
+
+pub(crate) const MAX_CUSTOM_HEADERS: usize = 32;
+pub(crate) const MAX_CUSTOM_HEADER_NAME_BYTES: usize = 128;
+pub(crate) const MAX_CUSTOM_HEADER_VALUE_BYTES: usize = 16_384;
+
+pub(crate) fn validate_custom_headers(headers: &BTreeMap<String, String>) -> crate::Result<()> {
+    if headers.len() > MAX_CUSTOM_HEADERS {
+        return Err(crate::AxiomError::Config(format!(
+            "at most {MAX_CUSTOM_HEADERS} custom HTTP headers are supported per MCP server"
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (name, value) in headers {
+        if name.is_empty()
+            || name.len() > MAX_CUSTOM_HEADER_NAME_BYTES
+            || HeaderName::from_bytes(name.as_bytes()).is_err()
+        {
+            return Err(crate::AxiomError::Config(format!(
+                "invalid MCP HTTP header name `{name}`"
+            )));
+        }
+        let lower = name.to_ascii_lowercase();
+        if RESERVED_HEADERS.contains(&lower.as_str()) {
+            return Err(crate::AxiomError::Config(format!(
+                "MCP HTTP header `{name}` is reserved and cannot be overridden"
+            )));
+        }
+        if !seen.insert(lower) {
+            return Err(crate::AxiomError::Config(format!(
+                "duplicate MCP HTTP header `{name}`"
+            )));
+        }
+        if value.len() > MAX_CUSTOM_HEADER_VALUE_BYTES
+            || value.chars().any(char::is_control)
+            || HeaderValue::from_str(value).is_err()
+        {
+            return Err(crate::AxiomError::Config(format!(
+                "invalid MCP HTTP header value for `{name}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn build_custom_header_map(
+    public_headers: &BTreeMap<String, String>,
+    secret_headers: &BTreeMap<String, String>,
+) -> crate::Result<HashMap<HeaderName, HeaderValue>> {
+    validate_custom_headers(public_headers)?;
+    validate_custom_headers(secret_headers)?;
+    let mut merged = HashMap::with_capacity(public_headers.len() + secret_headers.len());
+    for (name, value) in public_headers.iter().chain(secret_headers.iter()) {
+        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            crate::AxiomError::Config(format!("invalid MCP HTTP header name `{name}`"))
+        })?;
+        let header_value = HeaderValue::from_str(value).map_err(|_| {
+            crate::AxiomError::Config(format!("invalid MCP HTTP header value for `{name}`"))
+        })?;
+        merged.insert(header_name, header_value);
+    }
+    Ok(merged)
+}
 
 type HttpError = StreamableHttpError<reqwest::Error>;
 
@@ -53,7 +124,7 @@ fn bounded_retry_after(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn apply_forwarded_headers(
+pub(super) fn apply_forwarded_headers(
     mut builder: reqwest::RequestBuilder,
     headers: HashMap<HeaderName, HeaderValue>,
 ) -> Result<reqwest::RequestBuilder, HttpError> {
@@ -61,6 +132,7 @@ fn apply_forwarded_headers(
         if RESERVED_HEADERS
             .iter()
             .any(|reserved| name.as_str().eq_ignore_ascii_case(reserved))
+            && !name.as_str().eq_ignore_ascii_case("mcp-protocol-version")
         {
             return Err(StreamableHttpError::ReservedHeaderConflict(
                 name.to_string(),
@@ -103,7 +175,7 @@ pub(super) fn extract_scope_from_header(header: &str) -> Option<String> {
     None
 }
 
-fn bounded_sse_stream(
+pub(super) fn bounded_sse_stream(
     response: reqwest::Response,
     max_event: usize,
 ) -> BoxStream<'static, Result<Sse, sse_stream::Error>> {
@@ -491,25 +563,32 @@ impl StreamableHttpClient for BoundedHttpClient {
     }
 }
 
-/// Fail-closed OAuth transport client with single-flight token refresh deduplication.
+/// Fail-closed OAuth transport client with single-flight + cross-process token refresh deduplication.
 #[derive(Clone)]
 pub(super) struct SafeOAuthHttpClient {
     http_client: BoundedHttpClient,
     auth_manager: Arc<Mutex<AuthorizationManager>>,
+    lock_identity: Option<String>,
 }
 
 impl SafeOAuthHttpClient {
     pub(super) fn new(
         http_client: BoundedHttpClient,
         auth_manager: Arc<Mutex<AuthorizationManager>>,
+        lock_identity: Option<String>,
     ) -> Self {
         Self {
             http_client,
             auth_manager,
+            lock_identity,
         }
     }
 
-    async fn call_with_safe_refresh<T, F, Fut>(
+    pub(super) fn raw_client(&self) -> &reqwest::Client {
+        &self.http_client.0
+    }
+
+    pub(super) async fn call_with_safe_refresh<T, F, Fut>(
         &self,
         auth_token: Option<String>,
         call: F,
@@ -530,7 +609,25 @@ impl SafeOAuthHttpClient {
         match call(Some(sent_token.clone())).await {
             Err(StreamableHttpError::AuthRequired(challenge)) => {
                 let fresh_token = {
-                    let manager = self.auth_manager.lock().await;
+                    let _process_lock = if let Some(identity) = &self.lock_identity {
+                        Some(
+                            crate::desktop_mcp::remote::acquire_oauth_refresh_lock(identity)
+                                .await
+                                .map_err(|error| {
+                                    StreamableHttpError::Auth(AuthError::CredentialStoreError(
+                                        error.to_string(),
+                                    ))
+                                })?,
+                        )
+                    } else {
+                        None
+                    };
+                    let mut manager = self.auth_manager.lock().await;
+                    // Re-read the credential store after acquiring the cross-process lock:
+                    // another process may have already rotated the refresh token.
+                    if self.lock_identity.is_some() {
+                        let _ = manager.initialize_from_store().await;
+                    }
                     match manager.get_access_token().await {
                         Ok(current) if current != sent_token => current,
                         Ok(_) => match manager.refresh_token().await {

@@ -25,7 +25,8 @@ fn helper(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 pub fn spawn(path: &Path, parent: Option<u32>) -> anyhow::Result<()> {
-    let _ = read_job(path)?;
+    let (resolved, _) = read_job(path)?;
+    let path = resolved.as_path();
     ensure!(
         parent.is_some(),
         "Desktop update requires its parent process"
@@ -75,7 +76,8 @@ pub fn spawn(path: &Path, parent: Option<u32>) -> anyhow::Result<()> {
 }
 
 pub fn handoff(path: &Path) -> anyhow::Result<()> {
-    let _ = read_job(path)?;
+    let (resolved, _) = read_job(path)?;
+    let path = resolved.as_path();
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -286,7 +288,8 @@ fn relaunch(job: &Job) -> anyhow::Result<()> {
 }
 
 pub fn run(path: &Path, parent: Option<u32>, ready_file: bool) -> anyhow::Result<()> {
-    let mut job = read_job(path)?;
+    let (resolved, mut job) = read_job(path)?;
+    let path = resolved.as_path();
     let previous_installation = job.installation.clone();
     let directory = path.parent().context("Invalid update job")?;
     let lease = staging::lock(directory)?;
@@ -361,6 +364,8 @@ fn install_staged_with_installation(
     path: &Path,
     trusted_keys: &str,
 ) -> anyhow::Result<installation::Installation> {
+    let resolved = path.canonicalize()?;
+    let path = resolved.as_path();
     let guard = exclusive(&super::read_job_with_keys(path, trusted_keys)?)?;
     // Reverify after waiting: never install stale or changed staging bytes.
     let mut checked = super::read_job_with_keys(path, trusted_keys)?;

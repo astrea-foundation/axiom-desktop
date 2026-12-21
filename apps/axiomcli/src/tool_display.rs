@@ -42,6 +42,13 @@ pub(crate) fn describe_tool(
             "Failed to inspect video frames",
         )
         .into(),
+        "get_pricing" => phased(
+            phase,
+            "Checking pricing",
+            "Checked pricing",
+            "Failed to check pricing",
+        )
+        .into(),
         "save_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::SaveImage),
         "read_file" => describe_path_action(arguments, "path", phase, cwd, PathAction::Read),
         "read_image" => describe_path_action(arguments, "path", phase, cwd, PathAction::ViewImage),
@@ -75,6 +82,34 @@ pub(crate) fn describe_tool(
             phase,
             QueryAction::McpTools,
         ),
+        "list_mcp_resources" => phased(
+            phase,
+            "Listing MCP resources",
+            "Listed MCP resources",
+            "Failed to list MCP resources",
+        )
+        .into(),
+        "list_mcp_resource_templates" => phased(
+            phase,
+            "Listing MCP resource templates",
+            "Listed MCP resource templates",
+            "Failed to list MCP resource templates",
+        )
+        .into(),
+        "read_mcp_resource" => match argument_text(arguments, "uri") {
+            Some(uri) => format!(
+                "{} MCP resource {}",
+                phased(phase, "Reading", "Read", "Failed to read"),
+                truncate_chars(&uri, 72)
+            ),
+            None => phased(
+                phase,
+                "Reading MCP resource",
+                "Read MCP resource",
+                "Failed to read MCP resource",
+            )
+            .into(),
+        },
         "fetch_url" => describe_query_action(
             argument_text(arguments, "url").as_deref(),
             phase,
@@ -495,7 +530,7 @@ fn describe_mcp(
     phase: ToolDisplayPhase,
     cwd: Option<&Path>,
 ) -> String {
-    let mut parts = name.trim_start_matches("mcp__").splitn(2, "__");
+    let mut parts = name.strip_prefix("mcp__").unwrap_or(name).splitn(2, "__");
     let server = humanize_name(parts.next().unwrap_or("MCP"));
     let tool = humanize_name(parts.next().unwrap_or("tool"));
     let action = phased(phase, "Calling", "Called", "MCP call failed for");
@@ -798,6 +833,15 @@ mod tests {
 
     #[test]
     fn mcp_calls_keep_server_tool_and_a_useful_argument() {
+        assert_eq!(
+            describe_tool(
+                "mcp__mcp__search",
+                &json!({}),
+                ToolDisplayPhase::Running,
+                None
+            ),
+            "Calling MCP mcp: search"
+        );
         assert_eq!(
             describe_tool(
                 "mcp__github__create_issue",

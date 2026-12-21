@@ -1157,6 +1157,15 @@ pub(super) fn persist_event(
                 )
                 .map_err(storage_error)?;
         }
+        AppEvent::CustomInstructionsSet { instructions } => {
+            let instructions = super::preferences::validate_custom_instructions(instructions)?;
+            transaction
+                .execute(
+                    "UPDATE threads SET custom_instructions=?2 WHERE id=?1",
+                    params![thread_id, instructions],
+                )
+                .map_err(storage_error)?;
+        }
         AppEvent::ContextCompacted {
             summary,
             messages_before,

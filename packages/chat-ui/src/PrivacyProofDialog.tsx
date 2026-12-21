@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { McpPrivacyDetails } from "./McpPrivacy";
-import type { DesktopMcpServer } from "@axiom/chat-core/viewTypes";
+import type { DesktopMcpServer, DesktopMcpServerSelection } from "@axiom/chat-core/viewTypes";
 import { Check, ChevronRight, CircleHelp, Copy, FileCode2, Globe2, Minus, RotateCcw, Shield, ShieldCheck, X } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
@@ -85,7 +85,7 @@ function Fact({ label, children, mono = false }: { label: string; children: Reac
   </div>;
 }
 
-export function PrivacyProofDialog({ session, model, modelId, state, now, webEnabled, mcpServers, selectedMcpTools, error, disabledReason, onRefresh, onClose }: {
+export function PrivacyProofDialog({ session, model, modelId, state, now, webEnabled, mcpServers, selectedMcpTools, mcpServerSelections, error, disabledReason, onRefresh, onClose }: {
   session: ClientSessionState;
   model?: ProviderModel;
   modelId: string;
@@ -94,6 +94,7 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
   webEnabled: boolean;
   mcpServers?: DesktopMcpServer[];
   selectedMcpTools?: string[];
+  mcpServerSelections?: Record<string, DesktopMcpServerSelection>;
   error: string | null;
   disabledReason?: string;
   onRefresh: () => void;
@@ -219,7 +220,7 @@ export function PrivacyProofDialog({ session, model, modelId, state, now, webEna
             </details> : null}
           </div>
         </details> : null}
-        <McpPrivacyDetails servers={mcpServers} selectedTools={selectedMcpTools} session={session} />
+        <McpPrivacyDetails servers={mcpServers} selectedTools={selectedMcpTools} serverSelections={mcpServerSelections} session={session} />
         {webEnabled ? <p className="mt-4 flex items-start gap-2 text-[12px] leading-[18px] text-[var(--color-text-secondary)]"><Globe2 size={13} className="mt-0.5 shrink-0" aria-hidden="true" />{t("privacy.webSearchWarning")}</p> : null}
         {error ? <p role="alert" className="mt-4 rounded-[10px] bg-[var(--color-danger-soft)] px-3 py-2.5 text-[12px] text-[var(--color-danger-strong)]">{error}</p> : null}
         {state === "failed" && session.security?.detail ? <details className="mt-3 text-[12px]"><summary className="cursor-pointer text-[var(--color-text-secondary)]">{t("privacy.failureDetails")}</summary><p className="mt-2 whitespace-pre-wrap text-[var(--color-text-tertiary)] [overflow-wrap:anywhere]">{session.security.detail}</p></details> : null}

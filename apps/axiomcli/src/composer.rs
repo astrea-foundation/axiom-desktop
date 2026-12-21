@@ -24,6 +24,7 @@ pub struct ComposerImageInput {
     pub prompt: String,
     pub aspect_ratio: String,
     pub quality: Option<axiom_inference::ImageQuality>,
+    pub free_tier: bool,
     pub references: Vec<(String, ImageContent)>,
 }
 

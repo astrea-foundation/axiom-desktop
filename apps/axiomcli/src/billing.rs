@@ -128,6 +128,98 @@ fn validated_usage_spend(
     })
 }
 
+#[derive(Clone, Debug, Default)]
+struct BillingTierSnapshot {
+    paid_microusd: Option<i64>,
+    credits: Option<axiom_acp_extension::CreditSummary>,
+}
+
+/// Process-local view of the active account's paid vs. free-tier status,
+/// mirrored from billing status and credit summary responses so Chat/Composer
+/// tools match the renderer's `isFreeTierBilling` logic without extra round-trips.
+#[derive(Clone, Debug, Default)]
+pub struct BillingTierTracker(std::sync::Arc<std::sync::RwLock<BillingTierSnapshot>>);
+
+fn positive_credit_decimal(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 16
+        && bytes[0].is_ascii_digit()
+        && bytes[0] != b'0'
+        && bytes.iter().all(u8::is_ascii_digit)
+}
+
+impl BillingTierTracker {
+    pub fn record_billing_status(&self, status: &BillingStatus) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.paid_microusd = Some(status.paid_microusd);
+    }
+
+    pub fn record_credit_summary(&self, summary: &axiom_acp_extension::CreditSummary) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.credits = Some(summary.clone());
+    }
+
+    pub fn mark_paid(&self) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.paid_microusd.is_none_or(|paid| paid <= 0) {
+            guard.paid_microusd = Some(1);
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = BillingTierSnapshot::default();
+    }
+
+    #[must_use]
+    pub fn is_free_tier(&self) -> Option<bool> {
+        let guard = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(credits) = &guard.credits {
+            if credits
+                .subscription
+                .as_ref()
+                .is_some_and(|sub| matches!(sub.state.as_str(), "active" | "past_due"))
+            {
+                return Some(false);
+            }
+            if credits.allowance.resets_at.is_some()
+                || positive_credit_decimal(&credits.allowance.limit_units)
+            {
+                return Some(false);
+            }
+            if positive_credit_decimal(&credits.purchased.available_units) {
+                return Some(false);
+            }
+            if guard.paid_microusd.is_some_and(|paid| paid > 0) {
+                return Some(false);
+            }
+            return Some(true);
+        }
+        guard.paid_microusd.map(|paid| paid <= 0)
+    }
+
+    #[must_use]
+    pub fn is_free_tier_or_default(&self) -> bool {
+        self.is_free_tier().unwrap_or(false)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BillingClient {
     auth: AuthManager,
@@ -296,25 +388,23 @@ impl BillingClient {
             return Ok(None);
         }
         if response.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            return Err(AxiomError::Provider(
-                "Increase the amount or choose another crypto.".into(),
-            ));
+            return Err(AxiomError::CryptoAmountUnavailable);
         }
         if response.status() == StatusCode::CONFLICT {
             let value =
                 decode_bounded_json::<serde_json::Value>(response, cancellation, "crypto-payment")
                     .await?;
             self.ensure_account_current(&lease)?;
-            let message = if value
+            let error = if value
                 .pointer("/detail/code")
                 .and_then(serde_json::Value::as_str)
                 == Some("invoice_capacity")
             {
-                "You have 5 active invoices. Cancel an invoice to create another."
+                AxiomError::InvoiceCapacity
             } else {
-                "Invoice unavailable. Refresh its status before trying again."
+                AxiomError::InvoiceUnavailable
             };
-            return Err(AxiomError::Provider(message.into()));
+            return Err(error);
         }
         ensure_success(response.status(), "crypto payment")?;
         let result = decode_bounded_json(response, cancellation, "crypto-payment").await?;
@@ -597,9 +687,7 @@ impl BillingClient {
         )
         .await?;
         if response.status() == StatusCode::FORBIDDEN {
-            return Err(AxiomError::Provider(
-                "Sign in again before creating an API key.".into(),
-            ));
+            return Err(AxiomError::ApiKeyReauthentication);
         }
         ensure_success(response.status(), "API key creation")?;
         let mut value =
@@ -796,9 +884,7 @@ fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
         return Ok(());
     }
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return Err(AxiomError::Provider(
-            "native AstreaAI account authentication is required for billing".into(),
-        ));
+        return Err(AxiomError::BillingAuthentication);
     }
     Err(AxiomError::Provider(format!(
         "AstreaAI {operation} returned HTTP {status}"
@@ -808,8 +894,7 @@ fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
 fn parse_api_origin(value: &str) -> Result<Url> {
     let url = Url::parse(value)
         .map_err(|error| AxiomError::Config(format!("invalid API URL: {error}")))?;
-    let loopback_http =
-        url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    let loopback_http = crate::auth::local_http_origin(&url);
     if (url.scheme() != "https" && !loopback_http)
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -1154,6 +1239,7 @@ mod tests {
         struct ServerState {
             billing: RwLock<Value>,
             card_error: RwLock<Value>,
+            balance_plan: RwLock<Value>,
             payment: RwLock<Value>,
             gift_calls: AtomicUsize,
             provision_status: AtomicUsize,
@@ -1251,16 +1337,24 @@ mod tests {
             )
         }
 
-        async fn balance_plan_options(headers: HeaderMap) -> Json<Value> {
+        async fn balance_plan_options(
+            State(state): State<Arc<ServerState>>,
+            headers: HeaderMap,
+        ) -> Json<Value> {
             check_native_bearer(&headers);
-            Json(json!({
+            let mut options = json!({
                 "catalog": {"enabled": true, "currency": "usd", "billing_interval": "month",
                     "allowance_interval_days": 7, "plans": [{"key": "standard", "name": "Standard",
                     "amount_cents": 1000, "weekly_units": "5000000000", "version": "plans-fixture"}]},
                 "balance_subscription_id": null, "renewal_consent_version": "balance-renew-v1",
                 "renewal_authorized": false, "renewal_failure": null, "coverage_end_on": "2027-02-28",
                 "completion_reserved_units": "100000000"
-            }))
+            });
+            let overrides = state.balance_plan.read().expect("balance plan fixture");
+            for (key, value) in overrides.as_object().expect("plan overrides") {
+                options[key] = value.clone();
+            }
+            Json(options)
         }
 
         async fn purchase_balance_plan(
@@ -1345,6 +1439,7 @@ mod tests {
                     "zec_usd_quote": null, "trial_capacity": null
                 })),
                 card_error: RwLock::new(Value::Null),
+                balance_plan: RwLock::new(json!({})),
                 payment: RwLock::new(payment(true)),
                 gift_calls: AtomicUsize::new(0),
                 provision_status: AtomicUsize::new(200),
@@ -1499,6 +1594,88 @@ mod tests {
                 panic!("expected balance renewal status");
             };
             assert!(!renewal.enabled);
+        }
+
+        #[tokio::test]
+        async fn suspended_balance_renewal_is_optional_and_must_match_its_plan() {
+            use axiom_acp_extension::{
+                CreditBillingAction as Action, CreditBillingResult as Output, SuspendedRenewal,
+            };
+
+            let fixture = fixture(true).await;
+            let read = |overrides: Value| {
+                *fixture.state.balance_plan.write().expect("plan fixture") = overrides;
+                async {
+                    match fixture
+                        .client
+                        .credit_control(&Action::BalancePlanOptions, &CancellationToken::new())
+                        .await?
+                    {
+                        Output::BalancePlanOptions(Some(options)) => {
+                            Ok::<_, AxiomError>(options.suspended_renewal)
+                        }
+                        _ => panic!("expected balance plan options"),
+                    }
+                }
+            };
+            let id = uuid::Uuid::new_v4().to_string();
+            let suspended = json!({
+                "subscription_id": id, "plan_key": "standard", "amount_cents": 1000,
+                "weekly_units": "5000000000", "paid_through_at": "2027-01-28T00:30:00Z",
+                "can_resume": true, "coverage_end_on": "2027-02-28"
+            });
+            let paused = json!({
+                "balance_subscription_id": id, "renewal_authorized": true,
+                "renewal_failure": "payment_review", "suspended_renewal": suspended
+            });
+
+            // Older backends omit the field and current ones may send null.
+            assert_eq!(read(json!({})).await.expect("field absent"), None);
+            assert_eq!(
+                read(json!({"suspended_renewal": null}))
+                    .await
+                    .expect("field null"),
+                None
+            );
+            assert_eq!(
+                read(paused.clone()).await.expect("paused renewal"),
+                Some(SuspendedRenewal {
+                    subscription_id: id.clone(),
+                    plan_key: "standard".into(),
+                    amount_cents: 1000,
+                    weekly_units: "5000000000".into(),
+                    paid_through_at: "2027-01-28T00:30:00Z".into(),
+                    can_resume: true,
+                    coverage_end_on: "2027-02-28".into(),
+                })
+            );
+
+            for (field, value) in [
+                ("renewal_failure", Value::Null),
+                ("renewal_failure", json!("missed")),
+                (
+                    "balance_subscription_id",
+                    json!(uuid::Uuid::new_v4().to_string()),
+                ),
+            ] {
+                let mut invalid = paused.clone();
+                invalid[field] = value.clone();
+                assert!(read(invalid).await.is_err(), "{field}: {value}");
+            }
+            for (field, value) in [
+                ("subscription_id", json!("not-a-uuid")),
+                ("plan_key", json!("")),
+                ("amount_cents", json!(0)),
+                ("amount_cents", json!(1_000_001)),
+                ("weekly_units", json!("many")),
+                ("paid_through_at", json!("yesterday")),
+                ("coverage_end_on", json!("2027-02-30")),
+                ("unexpected", json!(true)),
+            ] {
+                let mut invalid = paused.clone();
+                invalid["suspended_renewal"][field] = value.clone();
+                assert!(read(invalid).await.is_err(), "{field}: {value}");
+            }
         }
 
         #[tokio::test]
@@ -2167,5 +2344,105 @@ mod tests {
         options.currencies[0].min_amount_microusd = None;
         options.currencies.push(options.currencies[0].clone());
         assert!(validate_crypto_options(&options).is_err());
+    }
+
+    #[test]
+    fn billing_tier_tracker_matches_renderer_free_tier_rules() {
+        let tracker = BillingTierTracker::default();
+        assert_eq!(tracker.is_free_tier(), None);
+        assert!(!tracker.is_free_tier_or_default());
+
+        let base_status = BillingStatus {
+            posted_microusd: 1_000_000,
+            available_microusd: 1_000_000,
+            ledger_sequence: 1,
+            trial_microusd: 1_000_000,
+            trial_granted_microusd: Some(1_000_000),
+            paid_microusd: 0,
+            payment_review_required: false,
+            currency: "USD".into(),
+            payment_account: None,
+            zec_usd_quote: None,
+            trial_capacity: None,
+        };
+        tracker.record_billing_status(&base_status);
+        assert_eq!(tracker.is_free_tier(), Some(true));
+        assert!(tracker.is_free_tier_or_default());
+
+        let base_summary = axiom_acp_extension::CreditSummary {
+            format: "credits@3".into(),
+            enabled: true,
+            scale: "1000000".into(),
+            revision: "1".into(),
+            policy_version: "v1".into(),
+            reference_microusd_per_credit: 10_000,
+            default_multiplier_ppm: 1_000_000,
+            paid_fallback: false,
+            payment_review_required: false,
+            purchased: axiom_acp_extension::PurchasedCredits {
+                currency: "usd".into(),
+                scale: "100000000".into(),
+                posted_units: "0".into(),
+                held_units: "0".into(),
+                available_units: "0".into(),
+            },
+            trial: axiom_acp_extension::TrialCredits {
+                posted_units: "100000000".into(),
+                held_units: "0".into(),
+            },
+            allowance: axiom_acp_extension::WeeklyCredits {
+                limit_units: "0".into(),
+                remaining_units: "0".into(),
+                held_units: "0".into(),
+                generation: None,
+                resets_at: None,
+                effective_until: None,
+            },
+            subscription: None,
+            capabilities: axiom_acp_extension::CreditCapabilities {
+                subscriptions: true,
+                auto_topup: true,
+                card: true,
+                crypto: true,
+                admin: false,
+            },
+        };
+        tracker.record_credit_summary(&base_summary);
+        assert_eq!(tracker.is_free_tier(), Some(true));
+
+        let mut active_sub = base_summary.clone();
+        active_sub.subscription = Some(axiom_acp_extension::CreditSubscription {
+            id: "sub_1".into(),
+            plan_key: "pro".into(),
+            amount_cents: 2500,
+            weekly_units: "1000000".into(),
+            state: "active".into(),
+            paid_through_at: None,
+            cancel_at_period_end: false,
+            pending_plan_key: None,
+        });
+        tracker.record_credit_summary(&active_sub);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        let mut allowance_only = base_summary.clone();
+        allowance_only.allowance.limit_units = "5000000".into();
+        tracker.record_credit_summary(&allowance_only);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        let mut purchased_only = base_summary.clone();
+        purchased_only.purchased.available_units = "500000000".into();
+        tracker.record_credit_summary(&purchased_only);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        tracker.record_credit_summary(&base_summary);
+        assert_eq!(tracker.is_free_tier(), Some(true));
+
+        let mut paid_status = base_status.clone();
+        paid_status.paid_microusd = 500_000;
+        tracker.record_billing_status(&paid_status);
+        assert_eq!(tracker.is_free_tier(), Some(false));
+
+        tracker.clear();
+        assert_eq!(tracker.is_free_tier(), None);
     }
 }

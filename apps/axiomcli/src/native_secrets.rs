@@ -446,7 +446,13 @@ fn with_store<T>(
     operation(&store, &backend)
 }
 
-pub(crate) fn contains(root: &Path, service: &str, account: &str) -> Result<bool> {
+/// A revision may contain other slots. Defer the slot-specific read so
+/// startup does not request keychain access before the user needs it.
+pub(crate) fn revision_or_legacy_entry_exists(
+    root: &Path,
+    service: &str,
+    account: &str,
+) -> Result<bool> {
     slot(service, account)?;
     with_store(root, |store, backend| {
         if backend.revision()?.is_some() {
@@ -483,4 +489,8 @@ pub(crate) fn restore_storage_key(root: &Path, account: &str, key: &[u8]) -> Res
     with_store(root, |store, backend| {
         store.restore_storage_key(backend, account, key)
     })
+}
+
+pub(crate) fn delete_user_keychain_item(service: &str, account: &str) -> Result<()> {
+    macos::delete_user_keychain_item(service, account)
 }

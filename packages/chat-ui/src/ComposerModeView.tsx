@@ -49,15 +49,6 @@ import type { MediaGenerationProgress } from "./queueWait";
 import type { ProviderModel } from "./types";
 import { COARSE_POINTER_QUERY, useMediaQuery } from "./useMediaQuery";
 
-export type MediaKind = "image" | "video";
-export type ImageQuality = "fast" | "quality" | "ultra";
-
-const IMAGE_QUALITY_CONFIG: Record<ImageQuality, { steps: number; maxPixels: number }> = {
-  fast: { steps: 8, maxPixels: 1280 * 1280 },
-  quality: { steps: 25, maxPixels: 1280 * 1280 },
-  ultra: { steps: 25, maxPixels: 2048 * 2048 },
-};
-
 import {
   COMPOSER_AUTO_ASPECT_RATIO,
   COMPOSER_AUTO_FALLBACK_ASPECT_RATIO,
@@ -69,16 +60,30 @@ import {
   resolveDraftAspectRatio,
   type ReferenceDimensions,
 } from "./composerAspectRatio";
+import {
+  DEFAULT_COMPOSER_IMAGE_QUALITY,
+  estimateImageMicrousd,
+  IMAGE_QUALITY_CONFIG,
+  resolveComposerImageQuality,
+  type ImageQuality,
+} from "./composerQuality";
 
 export {
   COMPOSER_AUTO_ASPECT_RATIO,
   COMPOSER_AUTO_FALLBACK_ASPECT_RATIO,
   COMPOSER_IMAGE_ASPECT_RATIOS,
   COMPOSER_VIDEO_ASPECT_RATIOS,
+  DEFAULT_COMPOSER_IMAGE_QUALITY,
+  estimateImageMicrousd,
+  IMAGE_QUALITY_CONFIG,
   resolveAutoAspectRatio,
+  resolveComposerImageQuality,
   resolveDraftAspectRatio,
+  type ImageQuality,
   type ReferenceDimensions,
 };
+
+export type MediaKind = "image" | "video";
 
 /** Image references are optional; video needs one or two. */
 const REFERENCE_LIMITS: Record<MediaKind, { min: number; max: number }> = {
@@ -308,19 +313,6 @@ async function readImageDimensions(file: File): Promise<ReferenceDimensions | nu
     }
   }
   return null;
-}
-
-function estimateImageMicrousd(aspectRatio: string, quality: ImageQuality, ratePerMpStep: number): number {
-  const [rw, rh] = ratioParts(aspectRatio);
-  let a = rw;
-  let b = rh;
-  while (b !== 0) [a, b] = [b, a % b];
-  const w = rw / a;
-  const h = rh / a;
-  const { steps, maxPixels } = IMAGE_QUALITY_CONFIG[quality];
-  const scale = Math.floor(Math.sqrt(maxPixels / (1024 * w * h)));
-  const pixels = scale > 0 ? (w * scale * 32) * (h * scale * 32) : maxPixels;
-  return Math.ceil((pixels * steps * ratePerMpStep) / 1_000_000);
 }
 
 function formatMediaPrice(microusd: number): string {
@@ -1234,7 +1226,7 @@ const emptyDraft = (aspectRatio: string): Draft => ({
   prompt: "",
   references: [],
   aspectRatio,
-  imageQuality: "fast",
+  imageQuality: DEFAULT_COMPOSER_IMAGE_QUALITY,
   videoDurationSeconds: 5,
   beforeRewrite: null,
   notice: null,
@@ -1603,11 +1595,11 @@ export function ComposerModeView({
     const prompt = latest.prompt.trim();
     const references = latest.references.map((reference) => reference.file);
     if (!prompt || references.length < REFERENCE_LIMITS[target].min) return;
-    const resolvedQuality = freeTier
-      ? "fast"
-      : latest.imageQuality === "ultra" && !imageUltraEnabled
-        ? "quality"
-        : latest.imageQuality;
+    const resolvedQuality = resolveComposerImageQuality(latest.imageQuality, {
+      imageQualityModes,
+      freeTier,
+      imageUltraEnabled,
+    });
     const allowedDurations = freeTier && videoDurationsSeconds?.length
       ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
       : videoDurationsSeconds;
@@ -1996,9 +1988,11 @@ export function ComposerModeView({
               const qualityOptions: readonly ImageQuality[] = imageUltraEnabled
                 ? ["fast", "quality", "ultra"]
                 : ["fast", "quality"];
-              const selectedQuality: ImageQuality = freeTier
-                ? "fast"
-                : draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              const selectedQuality: ImageQuality = resolveComposerImageQuality(draft.imageQuality, {
+                imageQualityModes,
+                freeTier,
+                imageUltraEnabled,
+              });
               return (
                 <div className="cm-card cm-segmented-card" role="group" aria-label={t("composerMode.quality")}>
                   <span className="cm-field-label">{t("composerMode.quality")}</span>
@@ -2097,9 +2091,11 @@ export function ComposerModeView({
 
           <div className="cm-generate-dock">
             {(() => {
-              const activeQuality: ImageQuality = freeTier
-                ? "fast"
-                : draft.imageQuality === "ultra" && !imageUltraEnabled ? "quality" : draft.imageQuality;
+              const activeQuality: ImageQuality = resolveComposerImageQuality(draft.imageQuality, {
+                imageQualityModes,
+                freeTier,
+                imageUltraEnabled,
+              });
               const availableDurations = freeTier && videoDurationsSeconds?.length
                 ? videoDurationsSeconds.filter((seconds) => seconds <= 5)
                 : videoDurationsSeconds;

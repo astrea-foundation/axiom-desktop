@@ -1104,7 +1104,7 @@ test("desktop deletion retries only the native work-draining condition", async (
     await client.deleteConfirm(preview.confirmationToken, [created.sessionId]);
     previews = 0;
     await assert.rejects(client.deletePreview([created.sessionId], { cancelActiveWork: true }), (error: unknown) =>
-      error instanceof AcpError && String(error.data).includes("session not found"),
+      error instanceof AcpError && error.code === -32014,
     );
     // Two simulated busy responses, then the real missing-thread error: it is
     // surfaced immediately instead of being retried until the deadline.
@@ -1357,6 +1357,92 @@ test("real ACP attachment submission, inspection, reload, and text revision reta
   } finally { await client.close(); }
 });
 
+test("real ACP message revision with replaceAttachments replaces, removes attachments, survives reload, and fails closed on v1 sidecars", async () => {
+  let { client, workspace } = await fixture();
+  try {
+    const { sessionId } = await client.newSession(workspace);
+    const firstFile = { kind: "file" as const, name: "first.txt", file: { name: "first.txt", mimeType: "text/plain", data: Buffer.from("original file content").toString("base64") } };
+    const secondFile = { kind: "file" as const, name: "second.txt", file: { name: "second.txt", mimeType: "text/plain", data: Buffer.from("replacement file content").toString("base64") } };
+    await client.prompt(sessionId, "Check first file", "rev-att-initial", false, 0, undefined, [firstFile]);
+    let session = client.getState().sessions[sessionId]!;
+    let user = session.timeline.find((item) => item.clientItemId === "rev-att-initial")!;
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, [firstFile]);
+
+    // Replace existing attachment with a new set of two files.
+    await client.prompt(
+      sessionId,
+      "Check both files",
+      "rev-att-replaced",
+      false,
+      0,
+      { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+      [firstFile, secondFile],
+    );
+    session = client.getState().sessions[sessionId]!;
+    user = session.timeline.find((item) => item.clientItemId === "rev-att-replaced")!;
+    assert.equal(user.text, "Check both files");
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, [firstFile, secondFile]);
+
+    // Remove all attachments while editing text.
+    await client.prompt(
+      sessionId,
+      "Now without any files",
+      "rev-att-cleared",
+      false,
+      0,
+      { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+      [],
+    );
+    session = client.getState().sessions[sessionId]!;
+    user = session.timeline.find((item) => item.clientItemId === "rev-att-cleared")!;
+    assert.equal(user.text, "Now without any files");
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, []);
+
+    // Reject empty text with empty replacement attachments.
+    await assert.rejects(
+      client.prompt(
+        sessionId,
+        "   ",
+        "rev-att-empty",
+        false,
+        0,
+        { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+        [],
+      ),
+      /empty|message|attach/i,
+    );
+
+    // Reload from SQLite and verify cleared attachments persisted.
+    await client.close();
+    const root = dirname(workspace);
+    client = new AxiomAcpClient({ command: binary, args: ["acp"], env: {
+      AXIOMCLI_TEST_RUNNER: "echo", XDG_CONFIG_HOME: resolve(root, "config"), XDG_DATA_HOME: resolve(root, "data"),
+    } });
+    await client.initialize();
+    await client.loadSession(sessionId, workspace);
+    session = client.getState().sessions[sessionId]!;
+    user = session.timeline.find((item) => item.clientItemId === "rev-att-cleared")!;
+    assert.equal(user.text, "Now without any files");
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, []);
+
+    // Fail closed if sidecar only negotiated messageRevision v1.
+    const internal = client as unknown as { supportsRevisionAttachments: boolean };
+    internal.supportsRevisionAttachments = false;
+    await assert.rejects(
+      client.prompt(
+        sessionId,
+        "Try replacing on v1",
+        "rev-att-v1",
+        false,
+        0,
+        { userItemId: user.id, expectedRevision: session.threadRevision, replaceAttachments: true },
+        [secondFile],
+      ),
+      /restart/i,
+    );
+  } finally { await client.close(); }
+});
+
 test("timeline assembly independently drains accounting pages and rejects repeated cursors", async (t) => {
   const first = timelinePage();
   const a = { requestId: "a".repeat(32), modelId: "model", providerId: "near" };
@@ -1416,13 +1502,20 @@ lines.on('line', line => {
     const server = { name: "local", command: process.execPath, args: [script], enabled: true };
     const saved = await client.desktopMcp({ expectedRevision: initial.revision, action: { kind: "save", server } });
     const tested = await client.desktopMcp({ expectedRevision: saved.revision, action: { kind: "test", name: "local" } });
+    assert.equal(tested.v3Supported, true);
     assert.equal(tested.servers[0]?.status, "tested");
     assert.equal(tested.servers[0]?.tools[0]?.name, "mcp__local__echo");
+    assert.equal(tested.servers[0]?.toolCount, 1);
+    assert.equal(tested.servers[0]?.transportUsed, "stdio");
     assert.equal(tested.servers[0]?.environmentKeys.length, 0);
     assert.equal(tested.servers[0]?.credentialId, null);
+    const paged = await client.desktopMcp({ action: { kind: "list_tools", name: "local", query: "echo", offset: 0, limit: 10 } });
+    assert.equal(paged.toolPage?.total, 1);
+    assert.equal(paged.toolPage?.tools[0]?.name, "mcp__local__echo");
     await assert.rejects(client.desktopMcp({ threadId: first.sessionId, expectedRevision: tested.revision, action: { kind: "select", tools: ["run_command"] } }));
-    const selected = await client.desktopMcp({ threadId: first.sessionId, expectedRevision: tested.revision, action: { kind: "select", tools: ["mcp__local__echo"] } });
+    const selected = await client.desktopMcp({ threadId: first.sessionId, expectedRevision: tested.revision, action: { kind: "select_servers", servers: { local: { mode: "all" } } } });
     assert.deepEqual(selected.selectedTools, ["mcp__local__echo"]);
+    assert.deepEqual(selected.serverSelections, { local: { mode: "all" } });
     assert.equal(client.getState().sessions[first.sessionId]?.desktopAgent?.enabled, false);
     assert.deepEqual(client.getState().sessions[second.sessionId]?.desktopMcp?.selectedTools, []);
     await assert.rejects(client.prompt(first.sessionId, "stale tools", "stale-mcp", false, 0, undefined, [], tested.revision));
@@ -1647,4 +1740,94 @@ test("cancel resolves prompt waiting on stalled verifySecurity immediately and a
   client.process.request = originalRequest;
   const reused = await client.prompt(created.sessionId, "follow-up prompt", "preflight-reuse");
   assert.equal(reused.stopReason, "end_turn");
+});
+
+test("profile custom instructions save before model selection, reject invalid values, and persist across restarts", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "axiom-custom-instructions-"));
+  const create = () => new AxiomAcpClient({
+    command: binary,
+    args: ["acp", "--frontend", "desktop-chat"],
+    env: {
+      AXIOMCLI_TEST_RUNNER: "echo",
+      XDG_CONFIG_HOME: resolve(root, "config"),
+      XDG_DATA_HOME: resolve(root, "data"),
+    },
+  });
+  let client = create();
+  let firstThreadId = "";
+  try {
+    await client.initialize();
+    const boot = await client.bootstrapDesktop();
+    assert.equal(boot.newThreadSettings.customInstructions ?? null, null);
+
+    const saved = await client.setProfilePreferences({ customInstructions: "  Respond concisely in bullet points.  " });
+    assert.equal(saved.preferences.customInstructions, "Respond concisely in bullet points.");
+    assert.equal(client.getState().preferences?.customInstructions, "Respond concisely in bullet points.");
+
+    await assert.rejects(
+      client.setProfilePreferences({ customInstructions: "bad\0value" }),
+      (error: unknown) => error instanceof AcpError,
+    );
+    await assert.rejects(
+      client.setProfilePreferences({ customInstructions: "x".repeat(8_001) }),
+      (error: unknown) => error instanceof AcpError,
+    );
+    assert.equal(client.getState().preferences?.customInstructions, "Respond concisely in bullet points.");
+
+    const first = await client.newChat();
+    firstThreadId = first.sessionId;
+    assert.equal((await client.prompt(firstThreadId, "hello", "custom-1")).stopReason, "end_turn");
+  } finally {
+    await client.close();
+  }
+
+  client = create();
+  try {
+    await client.initialize();
+    const reopened = await client.bootstrapDesktop();
+    assert.equal(reopened.newThreadSettings.customInstructions, "Respond concisely in bullet points.");
+    await client.loadChat(firstThreadId);
+
+    const cleared = await client.setProfilePreferences({ customInstructions: "   " });
+    assert.equal(cleared.preferences.customInstructions ?? null, null);
+    assert.equal(client.getState().preferences?.customInstructions ?? null, null);
+  } finally {
+    await client.close();
+  }
+
+  client = create();
+  try {
+    await client.initialize();
+    const afterClear = await client.bootstrapDesktop();
+    assert.equal(afterClear.newThreadSettings.customInstructions ?? null, null);
+  } finally {
+    await client.close();
+  }
+});
+
+test("prior upload exclusion requires a negotiated capability and applies to one prompt", async t => {
+  for (const supported of [false, true]) {
+    const client = new AxiomAcpClient({command:process.execPath, args:["-e", "process.stdin.resume()"]});
+    t.after(() => client.close());
+    const sent: unknown[] = [];
+    t.mock.method(client.process, "request", async (method: string, params: unknown) => {
+      if (method === "initialize") return { protocolVersion: 1, agentCapabilities: { _meta: { axiom: {
+        protocolVersion: "0.2", runtimeInstanceId: "fixture",
+        features: {desktopChat:1, threadCatalog:1, timeline:2, modelCatalog:1, profilePreferences:1, collections:1,
+          account:2, billing:9, securityEvidence:4, webConsent:1, excludePreviousAttachments:supported ? 1 : 0},
+      } } } };
+      if (method === "session/prompt") {
+        sent.push((params as {_meta:{axiom:{excludePreviousAttachments?:boolean}}})._meta.axiom.excludePreviousAttachments);
+        return {stopReason:"end_turn"};
+      }
+      throw new Error("No fixture timeline");
+    });
+    await client.initialize();
+    client.state.addSession("thread", "");
+    const first = client.prompt("thread", "skip", "skip", false, 0, undefined, [], undefined, true);
+    if (supported) await first;
+    else await assert.rejects(first, /skip earlier files/);
+    await client.prompt("thread", "ordinary", "ordinary");
+    assert.deepEqual(sent, supported ? [true, undefined] : [undefined]);
+  }
 });

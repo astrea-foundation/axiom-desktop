@@ -176,17 +176,32 @@ fn encode(
                 });
             }
         }
-        let (width, height) = (rgba.width(), rgba.height());
-        let next_width = (width * 3 / 4).max(1);
-        let next_height = (height * 3 / 4).max(1);
-        if u64::from(next_width) * u64::from(next_height) < minimum_pixels {
-            return Err(SecureClientError::new(
-                ProviderFailureKind::InvalidRequest,
-                crate::request::REQUEST_TOO_LARGE,
-            ));
+        if cancellation.is_cancelled() {
+            return Err(SecureClientError::cancelled());
         }
+        let (next_width, next_height) =
+            next_dimensions(rgba.width(), rgba.height(), minimum_pixels)?;
         rgba = image::imageops::resize(&rgba, next_width, next_height, FilterType::Triangle);
     }
+}
+
+fn next_dimensions(width: u32, height: u32, minimum_pixels: u64) -> Result<(u32, u32)> {
+    let next = ((width * 3 / 4).max(1), (height * 3 / 4).max(1));
+    if next == (width, height) || u64::from(next.0) * u64::from(next.1) < minimum_pixels {
+        return Err(SecureClientError::new(
+            ProviderFailureKind::InvalidRequest,
+            crate::request::REQUEST_TOO_LARGE,
+        ));
+    }
+    Ok(next)
+}
+
+#[test]
+fn resize_makes_progress_or_returns_size_error() {
+    assert!(next_dimensions(1, 1, 1).is_err());
+    assert!(next_dimensions(4, 4, 10).is_err());
+    assert_eq!(next_dimensions(1, 4, 1).unwrap(), (1, 3));
+    assert_eq!(next_dimensions(4, 4, 9).unwrap(), (3, 3));
 }
 
 fn clean_webp(bytes: &[u8]) -> bool {
@@ -211,7 +226,7 @@ pub async fn prepare_vision_request(
     cache: Arc<VisionCache>,
     cancellation: &CancellationToken,
 ) -> Result<InferenceRequest> {
-    prepare_with_cache(request, usize::MAX, cache, cancellation).await
+    prepare_with_cache(request, usize::MAX, cache, cancellation, None).await
 }
 
 pub(crate) async fn prepare_near_request(
@@ -220,8 +235,30 @@ pub(crate) async fn prepare_near_request(
     cache: Arc<VisionCache>,
     cancellation: &CancellationToken,
 ) -> Result<InferenceRequest> {
+    prepare_near_for_stream(model, request, cache, cancellation, None).await
+}
+
+pub(crate) async fn prepare_near_for_stream(
+    model: &axiom_inference::ModelInfo,
+    request: InferenceRequest,
+    cache: Arc<VisionCache>,
+    cancellation: &CancellationToken,
+    originals: Option<&mut Vec<ImageContent>>,
+) -> Result<InferenceRequest> {
     let start = request.messages.len().saturating_sub(1);
-    prepare_near_turn(model, request, cache, cancellation, start).await
+    let sources = request
+        .messages
+        .last()
+        .map_or_else(Vec::new, |m| m.images.clone());
+    let prepared = prepare_with_cache(
+        request,
+        usize::MAX,
+        Arc::clone(&cache),
+        cancellation,
+        originals,
+    )
+    .await?;
+    fit_near_turn(model, prepared, cache, cancellation, start, sources).await
 }
 
 /// Budget the complete current exchange, even when the last message is a
@@ -340,6 +377,7 @@ pub(crate) async fn prepare_request(
         image_byte_budget,
         Arc::new(VisionCache::default()),
         cancellation,
+        None,
     )
     .await
 }
@@ -349,6 +387,7 @@ async fn prepare_with_cache(
     image_byte_budget: usize,
     cache: Arc<VisionCache>,
     cancellation: &CancellationToken,
+    originals: Option<&mut Vec<ImageContent>>,
 ) -> Result<InferenceRequest> {
     request.validate().map_err(|_| {
         SecureClientError::new(
@@ -376,21 +415,31 @@ async fn prepare_with_cache(
     }
     let worker_cancel = cancellation.child_token();
     let _cancel_on_drop = worker_cancel.clone().drop_guard();
+    let keep = originals.is_some();
     let task = tokio::task::spawn_blocking(move || {
+        let mut saved = Vec::new();
         // Decode and encode sequentially so image count does not multiply peak
         // raster memory. Do not mutate the caller's stored history or catalog.
         for message in &mut request.messages {
             for image in &mut message.images {
-                *image = cache.prepare_bounded(image, byte_limit, &worker_cancel)?;
+                let prepared = cache.prepare_bounded(image, byte_limit, &worker_cancel)?;
+                let original = std::mem::replace(image, prepared);
+                if keep {
+                    saved.push(original);
+                }
             }
         }
-        Ok(request)
+        Ok::<_, SecureClientError>((request, saved))
     });
-    tokio::select! {
+    let (request, saved) = tokio::select! {
         biased;
         () = cancellation.cancelled() => Err(SecureClientError::cancelled()),
         result = task => result.map_err(|_| invalid_image())?,
+    }?;
+    if let Some(originals) = originals {
+        *originals = saved;
     }
+    Ok(request)
 }
 
 #[cfg(test)]

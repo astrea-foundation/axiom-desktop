@@ -13,6 +13,7 @@ use crate::{AxiomError, Result, app::PermissionProfile};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolAccess {
+    Info,
     Interaction,
     Web,
     Image,
@@ -26,9 +27,12 @@ impl ToolAccess {
     pub const fn is_exposed_to(self, profile: PermissionProfile) -> bool {
         match profile {
             PermissionProfile::None => false,
-            PermissionProfile::Web => matches!(self, Self::Web | Self::Image),
+            PermissionProfile::Web => matches!(self, Self::Info | Self::Web | Self::Image),
             PermissionProfile::Observe => {
-                matches!(self, Self::Read | Self::Interaction | Self::Image)
+                matches!(
+                    self,
+                    Self::Info | Self::Read | Self::Interaction | Self::Image
+                )
             }
             PermissionProfile::Confirm | PermissionProfile::FullAccess => true,
         }
@@ -686,14 +690,14 @@ impl PolicyEngine {
                 Ok(Effect::ToolUse { name, access })
             }
             Effect::FileRead { path } => Ok(Effect::FileRead {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
             Effect::FileWrite { path } => Ok(Effect::FileWrite {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
             Effect::ImageExport { path } => {
                 // Keep authorization bound to the destination resolved by the tool.
-                if self.normalize_path(path.clone()) != path {
+                if self.normalize_path(path.clone())? != path {
                     return Err(AxiomError::PermissionDenied(
                         "The image save destination changed before approval.".into(),
                     ));
@@ -701,7 +705,7 @@ impl PolicyEngine {
                 Ok(Effect::ImageExport { path })
             }
             Effect::FileDelete { path } => Ok(Effect::FileDelete {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
             Effect::Process {
                 program,
@@ -732,7 +736,7 @@ impl PolicyEngine {
                     program,
                     args,
                     shell,
-                    cwd: self.normalize_path(cwd),
+                    cwd: self.normalize_path(cwd)?,
                     env,
                 })
             }
@@ -745,7 +749,7 @@ impl PolicyEngine {
                 }
                 Ok(Effect::RepositoryMutation {
                     operation,
-                    cwd: self.normalize_path(cwd),
+                    cwd: self.normalize_path(cwd)?,
                 })
             }
             Effect::Network { url } => {
@@ -808,18 +812,20 @@ impl PolicyEngine {
                 Ok(Effect::CredentialAccess { service })
             }
             Effect::PlanWrite { path } => Ok(Effect::PlanWrite {
-                path: self.normalize_path(path),
+                path: self.normalize_path(path)?,
             }),
         }
     }
 
-    fn normalize_path(&self, path: PathBuf) -> PathBuf {
+    fn normalize_path(&self, path: PathBuf) -> Result<PathBuf> {
+        // Check before joining: joining onto a verbatim Windows root resolves `..`.
+        crate::workspace::reject_parent_components(&path)?;
         let absolute = if path.is_absolute() {
             path
         } else {
             self.roots[0].join(path)
         };
-        normalize_for_policy(&absolute)
+        Ok(normalize_for_policy(&absolute))
     }
 
     fn hard_denial(&self, effect: &Effect) -> Option<String> {
@@ -902,6 +908,7 @@ fn normalize_rule(mut rule: PolicyRule, root: &Path) -> Result<PolicyRule> {
         | EffectClass::FileDelete
         | EffectClass::PlanWrite => {
             let path = PathBuf::from(prefix);
+            crate::workspace::reject_parent_components(&path)?;
             let absolute = if path.is_absolute() {
                 path
             } else {
@@ -959,6 +966,17 @@ fn profile_default(
 ) -> (DecisionKind, &'static str, bool) {
     match (profile, effect) {
         (PermissionProfile::None, _) => (DecisionKind::Deny, "tools are disabled", false),
+        (
+            _,
+            Effect::ToolUse {
+                access: ToolAccess::Info,
+                ..
+            },
+        ) => (
+            DecisionKind::Allow,
+            "read-only pricing and metadata lookup has no side effects",
+            false,
+        ),
         (
             _,
             Effect::ToolUse {
@@ -1317,6 +1335,19 @@ mod tests {
             },
         );
         assert_eq!(external_write.kind, DecisionKind::Deny);
+    }
+
+    #[test]
+    fn workspace_and_policy_share_path_rules_for_missing_targets() {
+        let root = tempdir().unwrap();
+        let policy = PolicyEngine::for_workspace_with_rules(root.path(), Vec::new()).unwrap();
+        let workspace = crate::workspace::Workspace::new(root.path()).unwrap();
+        for path in ["next.txt", "./next.txt", "missing/../next.txt"] {
+            assert_eq!(
+                policy.normalize_path(path.into()).ok(),
+                workspace.resolve_for_write(path).ok()
+            );
+        }
     }
 
     #[test]
@@ -1750,6 +1781,39 @@ mod desktop_mcp_tests {
                     Effect::ToolUse {
                         name: "run_command".into(),
                         access: ToolAccess::Write
+                    }
+                )
+                .kind,
+            DecisionKind::Deny
+        );
+        for profile in [
+            PermissionProfile::Web,
+            PermissionProfile::Observe,
+            PermissionProfile::Confirm,
+            PermissionProfile::FullAccess,
+        ] {
+            assert!(ToolAccess::Info.is_exposed_to(profile));
+            assert_eq!(
+                policy
+                    .evaluate(
+                        profile,
+                        Effect::ToolUse {
+                            name: "get_pricing".into(),
+                            access: ToolAccess::Info
+                        }
+                    )
+                    .kind,
+                DecisionKind::Allow
+            );
+        }
+        assert!(!ToolAccess::Info.is_exposed_to(PermissionProfile::None));
+        assert_eq!(
+            policy
+                .evaluate(
+                    PermissionProfile::None,
+                    Effect::ToolUse {
+                        name: "get_pricing".into(),
+                        access: ToolAccess::Info
                     }
                 )
                 .kind,

@@ -64,6 +64,7 @@ export class ProxySupervisor {
     this.requireAccount(accountId, runtimeId);
     const token = randomBytes(32).toString("hex");
     this.publish({ ...initialProxyState(), accountId, port, status: "starting" });
+    let failure: string | undefined;
     try {
       const child = await this.launch(port, accountId, token);
       if (generation !== this.generation || this.disposed) {
@@ -81,10 +82,12 @@ export class ProxySupervisor {
         const owned = () => this.child === child && generation === this.generation;
         const timer = setTimeout(() => fail("The proxy did not become ready. Check your account and try again."), this.startupTimeout);
         const fail = (message: string) => {
+          if (failure) return;
           clearTimeout(timer);
           if (owned()) {
+            failure = message;
             this.token = null;
-            this.publish({ status: "failed", baseUrl: null, error: message });
+            if (ready) this.publish({ status: "failed", baseUrl: null, error: message });
             child.stdin.end();
             child.kill();
           }
@@ -96,14 +99,14 @@ export class ProxySupervisor {
           if (owned()) {
             this.child = null;
             this.token = null;
-            this.publish({ status: "failed", baseUrl: null, error: "The proxy stopped unexpectedly. Check your account and whether the port is already in use." });
+            if (!failure) this.publish({ status: "failed", baseUrl: null, error: "The proxy stopped unexpectedly. Check your account and whether the port is already in use." });
           }
           if (!ready) reject(new Error("The proxy could not start. Check your account and whether the port is already in use."));
         });
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => {
-          if (!owned()) return;
+          if (!owned() || failure) return;
           stdout += chunk;
           if (Buffer.byteLength(stdout) > MAX_LINE) return fail("The native proxy returned invalid startup data.");
           const newline = stdout.indexOf("\n");
@@ -121,16 +124,17 @@ export class ProxySupervisor {
           } catch { fail("The native proxy returned invalid startup data. Update AstreaAI and try again."); }
         });
         child.stderr.on("data", (chunk: string) => {
-          if (!owned()) return;
+          if (!owned() || failure) return;
           stderr += chunk;
-          if (Buffer.byteLength(stderr) > MAX_LINE) return fail("The native proxy exceeded its status output limit.");
           let newline: number;
           while ((newline = stderr.indexOf("\n")) >= 0) {
             const line = stderr.slice(0, newline);
+            if (Buffer.byteLength(line) > MAX_LINE) return fail("The native proxy exceeded its status output limit.");
             stderr = stderr.slice(newline + 1);
             // Never forward raw diagnostics or unknown fields to the renderer.
             try { this.acceptMetadata(JSON.parse(line)); } catch { /* non-JSON diagnostic */ }
           }
+          if (Buffer.byteLength(stderr) > MAX_LINE) fail("The native proxy exceeded its status output limit.");
         });
       });
       this.requireAccount(accountId, runtimeId);
@@ -141,7 +145,7 @@ export class ProxySupervisor {
         const stopped = this.stop();
         const stoppedGeneration = this.generation;
         await stopped;
-        if (stoppedGeneration === this.generation) this.publish({ status: "failed", error: "Could not start the proxy. Check your account, update the native app, or try a different port." });
+        if (stoppedGeneration === this.generation) this.publish({ status: "failed", error: failure ?? "Could not start the proxy. Check your account, update the native app, or try a different port." });
       }
       throw error instanceof Error ? error : new Error("Could not start the proxy.");
     }

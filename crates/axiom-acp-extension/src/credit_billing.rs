@@ -91,7 +91,21 @@ pub struct SubscriptionPlans {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct SuspendedRenewal {
+    pub subscription_id: String,
+    pub plan_key: String,
+    pub amount_cents: u32,
+    pub weekly_units: String,
+    pub paid_through_at: String,
+    pub can_resume: bool,
+    pub coverage_end_on: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct BalancePlanOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspended_renewal: Option<SuspendedRenewal>,
     pub catalog: SubscriptionPlans,
     pub balance_subscription_id: Option<String>,
     pub renewal_consent_version: String,

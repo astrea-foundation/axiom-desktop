@@ -626,6 +626,7 @@ pub(super) fn billing_status(
             }
         };
         let status = respond_or_return!(responder, result.map_err(agent_error));
+        task_extension.record_billing_status(&status);
         let status = extension_billing_status(status, task_extension.next_billing_revision());
         send_extension_activity(
             &task_connection,
@@ -674,6 +675,7 @@ pub(super) fn redeem_gift_code(
             }
         };
         let receipt = respond_or_return!(responder, result.map_err(agent_error));
+        state.record_billing_status(&receipt.status);
         let status = extension_billing_status(receipt.status, state.next_billing_revision());
         send_extension_activity(
             &task_connection,
@@ -719,6 +721,7 @@ pub(super) fn credit_billing(
         return responder.respond_with_error(extension_not_negotiated());
     }
     let client = context.billing.clone();
+    let extension = context.extension_state.clone();
     let cancellation = CancellationToken::new();
     let guard = respond_or_return!(
         responder,
@@ -738,6 +741,15 @@ pub(super) fn credit_billing(
             () = request_cancellation.cancelled() => { cancellation.cancel(); operation.await }
         };
         let result = respond_or_return!(responder, result.map_err(agent_error));
+        match &result {
+            extension::CreditBillingResult::Summary(Some(summary)) => {
+                extension.record_credit_summary(summary);
+            }
+            extension::CreditBillingResult::BalancePlanPurchase(_) => {
+                extension.mark_billing_paid();
+            }
+            _ => {}
+        }
         responder.respond(extension::CreditBillingResponse { result })
     })?;
     Ok(())

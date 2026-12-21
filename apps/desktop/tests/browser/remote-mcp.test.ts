@@ -259,3 +259,54 @@ test("import configuration validates remote entries and respects native remote s
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
+
+test("Agent settings supports expandable per-tool selection and Settings exposes advanced headers, legacy SSE, and redacted diagnostics",async()=>{
+  const {page,errors}=await open();try{
+    // 1. Expand Customize tools in Agent settings and toggle individual tools cleanly.
+    await page.getByRole("button",{name:"Agent",exact:true}).click();
+    const dialog=page.getByRole("dialog",{name:"Agent settings"});
+    const trackerGroup=dialog.getByRole("group",{name:"Project tracker"});
+    assert.equal(await trackerGroup.getByText("search_issues",{exact:true}).count(),0,"tools remain collapsed by default");
+    await trackerGroup.getByRole("button",{name:/Customize tools/}).click();
+    const searchCb=trackerGroup.getByRole("checkbox",{name:"Use tool search_issues from Project tracker"});
+    const createCb=trackerGroup.getByRole("checkbox",{name:"Use tool create_issue from Project tracker"});
+    assert.equal(await searchCb.isChecked(),true);
+    assert.equal(await createCb.isChecked(),false);
+    await createCb.check();
+    assert.equal(await trackerGroup.getByRole("checkbox",{name:"Use Project tracker in this conversation"}).isChecked(),true);
+    await searchCb.uncheck();
+    const parentIndeterminate=await trackerGroup.getByRole("checkbox",{name:"Use Project tracker in this conversation"}).evaluate((el:HTMLInputElement)=>el.indeterminate);
+    assert.equal(parentIndeterminate,true,"partial per-tool selection sets indeterminate parent checkbox");
+    await dialog.getByRole("button",{name:"Close Agent settings",exact:true}).click();
+    await dialog.waitFor({state:"hidden"});
+    const sel=await page.evaluate(()=>(window as any).__remoteMcpTest.selection());
+    assert.deepEqual(sel.mcpTools,["mcp__project_tracker__create_issue"]);
+
+    // 2. Settings Advanced settings saves secret headers (write-only) + legacy SSE, and renders redacted diagnostics.
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setView("settings"));
+    await page.getByRole("button",{name:"Add connection",exact:true}).click();
+    await page.getByRole("textbox",{name:/^Name/}).fill("Legacy Gateway");
+    await page.getByRole("textbox",{name:"Service URL",exact:true}).fill("https://legacy.example.com/sse");
+    await page.getByRole("combobox",{name:"Authentication",exact:true}).selectOption("none");
+    await page.locator("summary").filter({hasText:"Advanced settings"}).click();
+    await page.getByLabel(/Prefer legacy HTTP\+SSE transport/).check();
+    await page.getByRole("button",{name:"Add secret header",exact:true}).click();
+    await page.getByLabel("Secret header 1 name").fill("X-Api-Key");
+    await page.getByLabel("Secret header 1 value").fill("top-secret-ui-header-val");
+    await page.getByRole("button",{name:"Connect",exact:true}).click();
+    const legacyCard=page.getByRole("region",{name:"Legacy Gateway connection"});
+    await legacyCard.getByText("Ready with 1 tool",{exact:true}).waitFor();
+    assert.match(await legacyCard.innerText(),/Saved secret headers: X-Api-Key/);
+    assert.doesNotMatch(await page.locator("body").innerText(),/top-secret-ui-header-val/);
+
+    await page.evaluate(()=>(window as any).__remoteMcpTest.setBehavior({
+      testFailure:{status:"error",error:"MCP server `local_files`: process exited during initialize",diagnostics:"stderr: failed to load config key=[REDACTED]"}
+    }));
+    const localCard=page.getByRole("region",{name:"Local files connection"});
+    await localCard.getByRole("button",{name:"Test connection",exact:true}).click();
+    await localCard.getByText("Connection failed",{exact:true}).waitFor();
+    await localCard.locator("summary").filter({hasText:"Error diagnostics"}).click();
+    assert.match(await localCard.innerText(),/failed to load config key=\[REDACTED\]/);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});

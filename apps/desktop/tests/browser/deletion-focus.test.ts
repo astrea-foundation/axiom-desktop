@@ -129,7 +129,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
       preferences: null, account: initialAccount ?? { revision: 1, state: "valid", account: { id: "test-account", displayName: "Test User", verifiedEmail: "test@example.invalid", linkedMethods: ["password"] } } as AccountStatus,
       billing: null as BillingStatus | null, diagnostic: "", error: null as string | null,
     };
-    const calls: { method: string; id?: string; text?: string; webEnabled?: boolean; userItemId?: string; expectedRevision?: number }[] = [];
+    const calls: { method: string; id?: string; text?: string; webEnabled?: boolean; userItemId?: string; expectedRevision?: number; attachments?: unknown[] }[] = [];
     let failRename = false;
     let failAgent = false;
     let failBalance = false;
@@ -248,6 +248,12 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         emit();
         return { stopReason: "end_turn" };
       },
+      promptExcludingPreviousAttachments: async (id: string, text: string, clientItemId: string, webEnabled: boolean) => {
+        calls.push({ method: "skipFiles", id, text, webEnabled });
+        state.sessions[id]!.timeline.push({ id: clientItemId, clientItemId, kind: "user", text, status: "completed" });
+        emit();
+        return { stopReason: "end_turn" };
+      },
       promptWithAttachments: async (id: string, text: string, clientItemId: string, webEnabled: boolean, _revision: number, attachments: any[]) => {
         calls.push({ method: "attachments", id, text: JSON.stringify({ text, attachments }), webEnabled });
         await waitForSetup("prompt");
@@ -259,8 +265,9 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         await waitForSetup("continue");
         return { stopReason: "end_turn" };
       },
-      revisePrompt: async (id: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean) => {
-        calls.push({ method: "revise", id, text, userItemId, expectedRevision, webEnabled });
+      revisePrompt: async (id: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean, _agentRevision?: number, _mcpRevision?: number, attachments?: unknown[]) => {
+        calls.push({ method: "revise", id, text, userItemId, expectedRevision, webEnabled, ...(attachments !== undefined ? { attachments } : {}) });
+        await waitForSetup("revise");
         return { stopReason: "end_turn" };
       },
       steer: async () => { calls.push({ method: "steer" }); throw new Error("Desktop queue must send a new turn"); },
@@ -1575,7 +1582,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.equal(status.status, "failed");
       assert.equal(status.terminalVerified, false);
       await transcript.getByRole("button", { name: "Regenerate", exact: true }).click();
-      await transcript.getByRole("button", { name: "Regenerate from here", exact: true }).click();
+      await page.getByRole("button", { name: "Regenerate from here", exact: true }).click();
       await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "revise"));
       const revisions = await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "revise"));
       assert.equal(revisions.length, 1);
@@ -2606,6 +2613,29 @@ async function openAccountScreen(page: Page, name: "Settings" | "Billing") {
   await page.getByRole("region", { name, exact: true }).waitFor();
 }
 
+test("image routing is persisted through the preference bridge and clearly requires restart", async () => {
+  const { page, errors } = await openApp();
+  try {
+    await page.evaluate(() => {
+      let strict = false;
+      const agent = (window as any).axiomDesktop.agent;
+      agent.imageRouting = async () => strict;
+      agent.setImageRouting = async (value: boolean) => { strict = value; };
+    });
+    await openAccountScreen(page, "Settings");
+    const chats = page.getByRole("tab", { name: "Chats", exact: true });
+    await chats.click();
+    const setting = page.getByRole("checkbox", { name: "Skip Chutes for image generation" });
+    await setting.check();
+    await page.getByText(/Restart AstreaAI after changing this setting/).waitFor();
+    await page.getByRole("tab", {name:"Appearance", exact:true}).click();
+    await chats.click();
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[role=tabpanel] input[type=checkbox]')?.checked);
+    assert.equal(await setting.isChecked(), true);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("Desktop follows the system language on launch and remembers an explicit choice", async () => {
   const { page, errors } = await openApp("darwin");
   try {
@@ -2919,13 +2949,17 @@ test("deposit monitoring resumes when a later refresh enables a payment account"
     let previous = await count();
     await page.clock.runFor(15_000);
     assert.equal(await count(), previous, "there is no deposit monitoring before it is enabled");
-    await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), depositBilling(1_000_000, 2));
+    const pending = depositBilling(1_000_000, 2);
+    pending.paymentAccount!.confirming_zatoshis = "100";
+    await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), pending);
     await page.getByLabel("Mainnet deposit address", { exact: true }).waitFor();
-    await page.waitForFunction((before) => (window as any).__deletionTest.calls.filter((call: any) => call.method === "billingStatus").length > before, previous);
+    await page.clock.runFor(5_001);
+    assert.equal(await count(), previous + 1, "a pending deposit starts just one timer");
     await page.waitForFunction(() => !(document.querySelector('[aria-label="Refresh balance"]') as HTMLButtonElement)?.disabled);
     previous = await count();
-    await page.clock.runFor(5_001);
-    await page.waitForFunction((before) => (window as any).__deletionTest.calls.filter((call: any) => call.method === "billingStatus").length > before, previous);
+    await page.evaluate((billing) => (window as any).__deletionTest.setBilling(billing), depositBilling(1_000_000, 3));
+    await page.clock.runFor(15_001);
+    assert.equal(await count(), previous, "completed deposits stop polling");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -3072,6 +3106,7 @@ test("a real chat-storage failure stays in the preparation screen with retry and
     assert.equal(await page.locator("textarea[data-chat-input]").count(), 0);
     assert.equal(await screen.getByText("In progress", { exact: true }).count(), 0);
     await screen.getByRole("button", { name: "Try again", exact: true }).waitFor();
+    await screen.getByRole("button", { name: "Sign out", exact: true }).waitFor();
     await screen.getByText("Details", { exact: true }).click();
     await screen.getByText(/Synthetic key access was denied/).waitFor();
     if (process.env.AXIOM_STARTUP_CAPTURE_DIR) await page.screenshot({ path: `${process.env.AXIOM_STARTUP_CAPTURE_DIR}/startup-failure.png`, animations: "disabled" });
@@ -3090,6 +3125,67 @@ test("a real chat-storage failure stays in the preparation screen with retry and
     await screen.getByRole("button", { name: "Try again", exact: true }).click();
     await screen.getByRole("heading", { name: "Checking your sign-in", exact: true }).waitFor();
     assert.equal(await screen.getByText("Done", { exact: true }).count(), 0, "a failed stage never becomes a completed stage on retry");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("broken sign-in exposes Sign out across Welcome, Account menu, Settings, Billing, and recovers to signed-out", async () => {
+  const { page, errors } = await openApp();
+  try {
+    await page.evaluate(() => {
+      (window as any).__logoutCalls = 0;
+      (window as any).axiomDesktop.agent.logout = async () => {
+        (window as any).__logoutCalls += 1;
+        (window as any).__deletionTest.setAccountState({ revision: 9, state: "signed_out" });
+        return { status: { revision: 9, state: "signed_out" } };
+      };
+      (window as any).__deletionTest.setAccountState({
+        revision: 2,
+        state: "unavailable",
+        detail: "AstreaAI session refresh returned HTTP 503; your saved session was kept for retry",
+      });
+    });
+
+    // Welcome notice shows Sign out prominently alongside Try again.
+    const notice = page.getByRole("alert").filter({ hasText: "Couldn’t check your sign-in" });
+    await notice.waitFor();
+    await notice.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+    await notice.getByRole("button", { name: "Try again", exact: true }).waitFor();
+
+    // Sidebar account menu exposes Log out while sign-in is unavailable.
+    const accountTrigger = page.getByRole("button", { name: "Account menu", exact: true });
+    await accountTrigger.getByText("Couldn’t check your sign-in", { exact: true }).waitFor();
+    await accountTrigger.click();
+    const menu = page.getByRole("menu", { name: "Account actions", exact: true });
+    await menu.getByRole("menuitem", { name: "Log out", exact: true }).waitFor();
+    await menu.getByRole("menuitem", { name: "Settings", exact: true }).click();
+
+    // Settings -> Account, MCP, Usage, and API keys show Sign out instead of a broken Sign in button.
+    const settings = page.getByRole("region", { name: "Settings", exact: true });
+    await settings.waitFor();
+    for (const category of ["account", "mcp", "usage", "api-keys"]) {
+      await settings.locator(`[role="tab"][data-category="${category}"]`).click();
+      const panel = settings.locator('[role="tabpanel"]:not([hidden])');
+      await panel.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "Sign in", exact: true }).count(), 0);
+    }
+    await settings.getByRole("button", { name: "Back", exact: true }).click();
+    await settings.waitFor({ state: "detached" });
+
+    // Billing screen also offers Sign out instead of Sign in when unavailable.
+    await accountTrigger.click();
+    await page.getByRole("menuitem", { name: /^Billing/ }).click();
+    const billing = page.getByRole("region", { name: "Billing", exact: true });
+    await billing.waitFor();
+    await billing.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+    assert.equal(await billing.getByRole("button", { name: "Sign in", exact: true }).count(), 0);
+    await billing.getByRole("button", { name: "Back", exact: true }).click();
+    await billing.waitFor({ state: "detached" });
+
+    // Clicking Sign out on the Welcome card signs out cleanly and restores Sign in.
+    await notice.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign in", exact: true }).first().waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__logoutCalls), 1);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -3419,29 +3515,56 @@ test("Edit and Regenerate confirm native revisions and disable while a reply is 
       { id: "user", kind: "user", text: "Original message", status: "completed" },
       { id: "assistant", kind: "assistant", text: "Original response", status: "completed" },
     ]));
+    const composer = page.locator("textarea[data-chat-input]");
+    await composer.fill("Keep this normal draft");
     await page.getByRole("button", { name: "Edit message", exact: true }).click();
-    await page.getByRole("textbox", { name: "Edited message" }).fill("Changed message");
-    assert.match(await page.locator("body").innerText(), /Files already changed stay as they are/);
+    // No separate inline edit box inside the message bubble; the main composer is used.
+    assert.equal(await page.getByRole("textbox", { name: "Edited message" }).count(), 0);
+    const editBanner = page.locator('[data-revision-banner="edit"]');
+    await editBanner.waitFor();
+    assert.match(await editBanner.innerText(), /Files already changed stay as they are/);
+    assert.equal(await composer.inputValue(), "Original message");
+    // Editing turn 0 visually hides the messages without unmounting them and shows the empty-state notice.
+    await page.locator("[data-editing-first-message]").waitFor();
+    assert.equal(await page.locator('[data-timeline-kind="user"]').first().isVisible(), false);
+    assert.equal(await page.locator('[data-timeline-kind="assistant"]').first().isVisible(), false);
     assert.equal(await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "revise").length), 0);
+    // Cancel restores the full transcript and untouched normal draft without calling revise.
+    await editBanner.getByRole("button", { name: "Cancel", exact: true }).click();
+    await editBanner.waitFor({ state: "hidden" });
+    assert.equal(await page.locator('[data-timeline-kind="user"]').first().isVisible(), true);
+    assert.equal(await composer.inputValue(), "Keep this normal draft");
+    assert.equal(await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "revise").length), 0);
+    // Edit again and submit from the main composer.
+    await page.getByRole("button", { name: "Edit message", exact: true }).click();
+    await editBanner.waitFor();
+    await composer.fill("Changed message");
     await page.getByRole("button", { name: "Save and send", exact: true }).click();
-    await page.getByRole("textbox", { name: "Edited message" }).waitFor({ state: "hidden" });
+    await editBanner.waitFor({ state: "hidden" });
     const regenerateMessage = page.getByRole("button", { name: "Regenerate message", exact: true });
     assert.equal(await page.getByRole("button", { name: "Edit message", exact: true }).evaluate((button) => button.nextElementSibling?.getAttribute("aria-label")), "Regenerate message");
     await regenerateMessage.click();
+    const regenBanner = page.locator('[data-revision-banner="regenerate"]');
+    await regenBanner.waitFor();
     assert.equal(await page.getByRole("textbox", { name: "Edited message" }).count(), 0);
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    // Regenerate keeps the user message visible while visually hiding its reply.
+    assert.equal(await page.locator('[data-timeline-kind="user"]').first().isVisible(), true);
+    assert.equal(await page.locator('[data-timeline-kind="assistant"]').first().isVisible(), false);
+    await regenBanner.getByRole("button", { name: "Cancel", exact: true }).click();
+    await regenBanner.waitFor({ state: "hidden" });
+    assert.equal(await page.locator('[data-timeline-kind="assistant"]').first().isVisible(), true);
     assert.equal(await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "revise").length), 1);
     await regenerateMessage.click();
-    await page.getByRole("button", { name: "Regenerate from here", exact: true }).click();
-    await page.getByRole("button", { name: "Regenerate from here", exact: true }).waitFor({ state: "hidden" });
+    await regenBanner.getByRole("button", { name: "Regenerate from here", exact: true }).click();
+    await regenBanner.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Regenerate", exact: true }).click();
-    await page.getByRole("button", { name: "Regenerate from here", exact: true }).click();
-    await page.getByRole("button", { name: "Regenerate from here", exact: true }).waitFor({ state: "hidden" });
+    await regenBanner.getByRole("button", { name: "Regenerate from here", exact: true }).click();
+    await regenBanner.waitFor({ state: "hidden" });
     const calls = await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "revise"));
-    assert.deepEqual(calls.map(({ id, text, userItemId, expectedRevision }: any) => ({ id, text, userItemId, expectedRevision })), [
-      { id: "old-thread", text: "Changed message", userItemId: "user", expectedRevision: 1 },
-      { id: "old-thread", text: "Original message", userItemId: "user", expectedRevision: 1 },
-      { id: "old-thread", text: "Original message", userItemId: "user", expectedRevision: 1 },
+    assert.deepEqual(calls.map(({ id, text, userItemId, expectedRevision, attachments }: any) => ({ id, text, userItemId, expectedRevision, attachments })), [
+      { id: "old-thread", text: "Changed message", userItemId: "user", expectedRevision: 1, attachments: undefined },
+      { id: "old-thread", text: "Original message", userItemId: "user", expectedRevision: 1, attachments: undefined },
+      { id: "old-thread", text: "Original message", userItemId: "user", expectedRevision: 1, attachments: undefined },
     ]);
     await page.evaluate(() => (window as any).__deletionTest.setTimeline([
       { id: "user", kind: "user", text: "Original message", status: "completed" },
@@ -3490,7 +3613,9 @@ test("user-message regeneration resends the selected original text or attachment
       }
       await row.getByRole("button", { name: "Regenerate message", exact: true }).click();
       assert.equal(await page.getByRole("textbox", { name: "Edited message" }).count(), 0);
-      const confirm = row.getByRole("button", { name: "Regenerate from here", exact: true });
+      assert.equal(await row.isVisible(), true);
+      assert.equal(await page.locator('[data-timeline-kind="user"]').nth(1).isVisible(), false);
+      const confirm = page.locator('[data-revision-banner="regenerate"]').getByRole("button", { name: "Regenerate from here", exact: true });
       assert.equal(await confirm.isEnabled(), true);
       await confirm.click();
       await confirm.waitFor({ state: "hidden" });
@@ -3928,6 +4053,12 @@ test("direct file bytes are sent intact through the attachment-aware bridge and 
     assert.deepEqual(JSON.parse(call.text!), { text: "", attachments: [{ kind: "file", name: "notes.txt", file: { name: "notes.txt", mimeType: "text/plain", data: Buffer.from(content).toString("base64") } }] });
     await page.getByRole("region", { name: "Chat messages", exact: true }).getByText("notes.txt", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Remove notes.txt" }).count(), 0);
+    const skip = page.getByRole("checkbox", {name:/Skip earlier files for this message/});
+    await skip.check();
+    await page.locator("textarea[data-chat-input]").fill("skip once");
+    await page.getByRole("button", {name:"Send", exact:true}).click();
+    await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "skipFiles"));
+    assert.equal(await skip.isChecked(), false);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -5325,7 +5456,7 @@ test("image card viewer enlarges local images, fits the window, and restores key
     const normalized = await image.evaluate(element => ({ width: element.naturalWidth, height: element.naturalHeight, src: element.src }));
     assert.deepEqual([normalized.width, normalized.height], [1600, 896]);
     assert.ok(Math.abs(normalized.width / normalized.height - 16 / 9) < .01);
-    assert.match(normalized.src, /^data:image\/(png|jpeg);base64,/);
+    assert.match(normalized.src, /^(?:blob:|data:image\/(?:png|jpeg);base64,)/);
     assert.notEqual(normalized.src, `data:image/png;base64,${data}`);
     const enlarged = await image.boundingBox();
     assert.ok(enlarged && thumbnail && enlarged.width > thumbnail.width * 3 && enlarged.height > thumbnail.height * 3);
@@ -5389,7 +5520,7 @@ test("image card viewer opens during sending and after acknowledgement without r
       const dialog = page.getByRole("dialog", { name: "Image preview: pixel.png" });
       await dialog.waitFor();
       const source = await dialog.getByRole("img").getAttribute("src");
-      assert.ok(source?.startsWith("data:image/png;base64,"));
+      assert.ok(source?.startsWith("blob:") || source?.startsWith("data:image/png;base64,"));
       if (normalizedSource) assert.equal(source, normalizedSource);
       normalizedSource = source;
       await page.keyboard.press("Escape");
@@ -5746,6 +5877,180 @@ test("MCP settings add and test a local server without displaying saved secrets"
     await server.getByRole("button", { name: "Edit", exact: true }).click();
     assert.equal(await page.getByLabel("Variable 1 value").count(), 0);
     assert.doesNotMatch(await page.locator("body").innerText(), /browser-fixture-secret-value/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("composer edit visually rewinds without unmounting images, preserves draft/scroll on cancel, and edits attachments", async () => {
+  const { page, errors } = await openApp("linux", false, [], "medium", true);
+  try {
+    await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+    // Generate a realistic >64 KiB PNG so StoredAttachments exercises the blob: URL cache path.
+    await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext("2d")!;
+      const imgData = ctx.createImageData(256, 256);
+      let seed = 1337;
+      for (let i = 0; i < imgData.data.length; i += 4) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        imgData.data[i] = seed & 255;
+        imgData.data[i + 1] = (seed >>> 8) & 255;
+        imgData.data[i + 2] = (seed >>> 16) & 255;
+        imgData.data[i + 3] = 255;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      const image = canvas.toDataURL("image/png").split(",")[1]!;
+      const savedImage = { kind: "image", name: "photo.png", image: { mimeType: "image/png", data: image } };
+      (window as any).axiomDesktop.agent.getAttachments = async (_threadId: string, itemId: string) =>
+        ({ attachments: itemId === "u2" ? [savedImage] : [] });
+      (window as any).__deletionTest.setTimeline([
+        { id: "u1", turnId: "t1", kind: "user", text: "Turn one question", status: "completed" },
+        { id: "a1", turnId: "t1", kind: "assistant", text: "Turn one answer\n\n" + "Spacer paragraph.\n\n".repeat(12), status: "completed" },
+        { id: "u2", turnId: "t2", kind: "user", text: "Inspect this photo", status: "completed", raw: { metadata: { attachments: [{ name: "photo.png", kind: "image" }] } } },
+        { id: "a2", turnId: "t2", kind: "assistant", text: "Turn two answer\n\n" + "More text.\n\n".repeat(12), status: "completed" },
+        { id: "u3", turnId: "t3", kind: "user", text: "Turn three follow-up", status: "completed" },
+        { id: "a3", turnId: "t3", kind: "assistant", text: "Turn three answer", status: "completed" },
+      ]);
+    });
+
+    // Wait for the multi-turn transcript to overflow before pausing auto-scroll with a real
+    // wheel gesture upward, then scroll turn 2 into view so StoredAttachments' IntersectionObserver
+    // loads it and we verify blob: URL usage.
+    const scroller = page.locator("[data-chat-scroll]");
+    await page.waitForFunction(() => {
+      const el = document.querySelector("[data-chat-scroll]") as HTMLElement | null;
+      return Boolean(el && el.scrollHeight > el.clientHeight + 200 && el.scrollTop > 0);
+    });
+    await scroller.hover();
+    await page.mouse.wheel(0, -120);
+    const turnTwoRow = page.locator('[data-timeline-kind="user"]').nth(1);
+    const turnTwoEditBtn = turnTwoRow.getByRole("button", { name: "Edit message", exact: true });
+    await turnTwoRow.scrollIntoViewIfNeeded();
+    const storedImg = turnTwoRow.locator("img");
+    await storedImg.waitFor();
+    await page.waitForFunction(() => {
+      const img = document.querySelectorAll('[data-timeline-kind="user"]')[1]?.querySelector("img");
+      return Boolean(img && img.src.startsWith("blob:") && img.complete && img.naturalWidth > 0);
+    });
+    await turnTwoEditBtn.scrollIntoViewIfNeeded();
+
+    // Save an unsent normal draft and record the scrolled non-bottom position.
+    const composer = page.locator("textarea[data-chat-input]");
+    await composer.fill("Unsent normal draft to keep");
+    const savedBefore = await page.evaluate(() => {
+      const scroller = document.querySelector("[data-chat-scroll]") as HTMLElement;
+      const img = document.querySelectorAll('[data-timeline-kind="user"]')[1]?.querySelector("img") as HTMLImageElement;
+      (window as any).__savedEditImg = img;
+      return { scrollTop: scroller.scrollTop, src: img.src };
+    });
+    assert.ok(savedBefore.scrollTop > 0);
+
+    // Entering Regenerate on turn 2 and then clicking Edit on that same user message switches cleanly into Edit mode.
+    await turnTwoRow.getByRole("button", { name: "Regenerate message", exact: true }).click();
+    await page.locator('[data-revision-banner="regenerate"]').waitFor();
+    await turnTwoEditBtn.click();
+    const editBanner = page.locator('[data-revision-banner="edit"]');
+    await editBanner.waitFor();
+    assert.equal(await composer.inputValue(), "Inspect this photo");
+    await page.locator('.composer-shell [data-attachment-card]').getByText("photo.png", { exact: true }).waitFor();
+    assert.equal(await page.locator('[data-timeline-kind="user"]').nth(0).isVisible(), true);
+    assert.equal(await page.locator('[data-timeline-kind="user"]').nth(1).isVisible(), false);
+    assert.equal(await page.locator('[data-timeline-kind="user"]').nth(2).isVisible(), false);
+
+    // Cancel via Escape: hidden rows reappear with the EXACT same DOM <img> element, original scrollTop, and untouched normal draft.
+    await composer.press("Escape");
+    await editBanner.waitFor({ state: "hidden" });
+    assert.equal(await composer.inputValue(), "Unsent normal draft to keep");
+    assert.equal(await page.locator('[data-timeline-kind="user"]').nth(1).isVisible(), true);
+    assert.equal(await page.locator('[data-timeline-kind="user"]').nth(2).isVisible(), true);
+    const afterCancel = await page.evaluate(() => {
+      const scroller = document.querySelector("[data-chat-scroll]") as HTMLElement;
+      const img = document.querySelectorAll('[data-timeline-kind="user"]')[1]?.querySelector("img") as HTMLImageElement;
+      return {
+        sameNode: img === (window as any).__savedEditImg,
+        src: img.src,
+        scrollTop: scroller.scrollTop,
+      };
+    });
+    assert.equal(afterCancel.sameNode, true, "cancelling edit must not unmount or remount timeline images");
+    assert.equal(afterCancel.src, savedBefore.src);
+    assert.ok(Math.abs(afterCancel.scrollTop - savedBefore.scrollTop) <= 2, `scrollTop mismatch: ${afterCancel.scrollTop} vs ${savedBefore.scrollTop}`);
+
+    // Re-enter edit, remove photo.png, add replacement.txt, and send.
+    await page.locator('[data-timeline-kind="user"]').nth(1).getByRole("button", { name: "Edit message", exact: true }).click();
+    await editBanner.waitFor();
+    await page.locator('.composer-shell').getByRole("button", { name: "Remove photo.png", exact: true }).click();
+    await page.locator('.composer-shell input[type="file"]').setInputFiles({
+      name: "replacement.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("updated notes"),
+    });
+    await page.locator('.composer-shell [data-attachment-card]').getByText("replacement.txt", { exact: true }).waitFor();
+    await composer.fill("Inspect this replacement file");
+    await page.getByRole("button", { name: "Save and send", exact: true }).click();
+    await editBanner.waitFor({ state: "hidden" });
+    assert.equal(await composer.inputValue(), "Unsent normal draft to keep");
+
+    // Re-enter edit and remove ALL attachments, sending text-only (attachments: []).
+    await page.locator('[data-timeline-kind="user"]').nth(1).getByRole("button", { name: "Edit message", exact: true }).click();
+    await editBanner.waitFor();
+    await page.locator('.composer-shell').getByRole("button", { name: "Remove photo.png", exact: true }).click();
+    await composer.fill("Text only now");
+    await page.getByRole("button", { name: "Save and send", exact: true }).click();
+    await editBanner.waitFor({ state: "hidden" });
+
+    const reviseCalls = await page.evaluate(() => (window as any).__deletionTest.calls.filter((call: any) => call.method === "revise"));
+    assert.equal(reviseCalls.length, 2);
+    assert.equal(reviseCalls[0].userItemId, "u2");
+    assert.equal(reviseCalls[0].text, "Inspect this replacement file");
+    assert.equal(reviseCalls[0].attachments?.length, 1);
+    assert.equal(reviseCalls[0].attachments[0].name, "replacement.txt");
+    assert.equal(reviseCalls[1].userItemId, "u2");
+    assert.equal(reviseCalls[1].text, "Text only now");
+    assert.deepEqual(reviseCalls[1].attachments, []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("mobile viewport edit and regenerate exit revision immediately when streaming begins", async () => {
+  const { page, errors } = await openApp("linux", false, [], "medium", true);
+  try {
+    await page.getByRole("button", { name: "Viewed Existing thread", exact: true }).click();
+    await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      (window as any).__deletionTest.setTimeline([
+        { id: "u1", turnId: "t1", kind: "user", text: "Mobile question", status: "completed" },
+        { id: "a1", turnId: "t1", kind: "assistant", text: "Mobile answer", status: "completed" },
+      ]);
+      // Hold revisePrompt pending like a real Desktop streaming turn.
+      (window as any).__deletionTest.holdSetup("revise");
+    });
+
+    await page.getByRole("button", { name: "Edit message", exact: true }).click();
+    const editBanner = page.locator('[data-revision-banner="edit"]');
+    await editBanner.waitFor();
+    const composer = page.locator("textarea[data-chat-input]");
+    await composer.fill("Edited mobile question");
+    await page.getByRole("button", { name: "Save and send", exact: true }).click();
+    await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "revise"));
+
+    // Simulate sidecar accepting revision and starting the streaming turn BEFORE revisePrompt resolves.
+    await page.evaluate(() => {
+      (window as any).__deletionTest.setTimeline([
+        { id: "u1-new", turnId: "t2", kind: "user", text: "Edited mobile question", status: "completed" },
+        { id: "a1-new", turnId: "t2", kind: "assistant", text: "Streaming reply…", status: "streaming" },
+      ], true);
+    });
+
+    // Edit banner must disappear immediately and the Stop button must be active while revisePrompt is still pending.
+    await editBanner.waitFor({ state: "hidden" });
+    const stopButton = page.getByRole("button", { name: "Stop generating", exact: true });
+    await stopButton.waitFor();
+    assert.equal(await stopButton.isEnabled(), true);
+    await page.evaluate(() => (window as any).__deletionTest.releaseSetup("revise"));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

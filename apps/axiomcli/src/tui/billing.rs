@@ -44,6 +44,7 @@ pub(super) struct BillingView {
     pub busy: bool,
     pub redeem: bool,
     pub message: Option<String>,
+    receipt: Option<String>,
     code: GiftInput,
 }
 
@@ -128,6 +129,9 @@ impl BillingView {
             );
         }
         let mut body = String::new();
+        if let Some(receipt) = &self.receipt {
+            let _ = writeln!(body, "{receipt}");
+        }
         if let Some(credits) = &self.credits {
             let _ = writeln!(
                 body,
@@ -353,23 +357,48 @@ impl BillingFlow {
                         message: None,
                     })
             };
-            let result = match result {
-                Ok(mut update) => match client
-                    .credit_control(
-                        &axiom_acp_extension::CreditBillingAction::Summary,
-                        &cancellation,
-                    )
+            // Queue the committed receipt before starting the independent read.
+            if let Ok(update) = &result
+                && let Some(receipt) = &update.message
+                && tx
+                    .send(UiMessage::BillingReceipt {
+                        generation,
+                        account_generation,
+                        status: update.status.clone(),
+                        receipt: receipt.clone(),
+                    })
                     .await
-                {
-                    Ok(axiom_acp_extension::CreditBillingResult::Summary(value)) => {
-                        update.credits = value;
-                        Ok(update)
+                    .is_err()
+            {
+                return;
+            }
+            let result = match result {
+                Ok(mut update) => {
+                    match client
+                        .credit_control(
+                            &axiom_acp_extension::CreditBillingAction::Summary,
+                            &cancellation,
+                        )
+                        .await
+                    {
+                        Ok(axiom_acp_extension::CreditBillingResult::Summary(value)) => {
+                            update.message = None;
+                            update.credits = value;
+                            Ok(update)
+                        }
+                        _ if update.message.is_some() => {
+                            update.message = Some(
+                                "Balance refresh failed. Press R to refresh without redeeming again."
+                                    .into(),
+                            );
+                            Ok(update)
+                        }
+                        Ok(_) => Err(crate::AxiomError::Protocol(
+                            "Unexpected credit summary".into(),
+                        )),
+                        Err(error) => Err(error),
                     }
-                    Ok(_) => Err(crate::AxiomError::Protocol(
-                        "Unexpected credit summary".into(),
-                    )),
-                    Err(error) => Err(error),
-                },
+                }
                 Err(error) => Err(error),
             };
             let _ = tx
@@ -380,6 +409,26 @@ impl BillingFlow {
                 })
                 .await;
         });
+    }
+
+    pub fn record_receipt(
+        &self,
+        state: &mut TuiState,
+        generation: u64,
+        account_generation: u64,
+        status: BillingStatus,
+        receipt: String,
+    ) {
+        if generation == self.generation
+            && account_generation == self.auth.generation()
+            && let Some(Overlay::Billing(view)) = &mut state.overlay
+        {
+            view.status = Some(status);
+            view.credits = None;
+            view.receipt = Some(receipt);
+            view.redeem = false;
+            state.overlay_scroll = 0;
+        }
     }
 
     pub fn finish(
@@ -490,6 +539,41 @@ mod tests {
         };
         assert!(view.message.is_none());
         let previous = auth.generation();
+        let status = BillingStatus {
+            posted_microusd: 1_000_000,
+            available_microusd: 1_000_000,
+            trial_microusd: 0,
+            trial_granted_microusd: None,
+            paid_microusd: 1_000_000,
+            ledger_sequence: 1,
+            payment_review_required: false,
+            currency: "microUSD".into(),
+            payment_account: None,
+            zec_usd_quote: None,
+            trial_capacity: None,
+        };
+        flow.record_receipt(
+            &mut state,
+            flow.generation,
+            previous,
+            status,
+            "Credit added".into(),
+        );
+        flow.finish(
+            &mut state,
+            flow.generation,
+            previous,
+            Err(crate::AxiomError::Provider("offline".into())),
+        );
+        let Some(Overlay::Billing(view)) = &mut state.overlay else {
+            panic!("billing")
+        };
+        assert!(view.body().contains("Credit added"));
+        assert!(view.body().contains("offline"));
+        assert!(matches!(
+            view.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+            BillingAction::Refresh
+        ));
         auth.logout_async().await.unwrap();
         flow.finish(
             &mut state,

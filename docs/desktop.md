@@ -98,6 +98,12 @@ opens the hosted account app; **Sign out** stays available as a separate action.
 Settings tabs keep keyboard focus inside their selected shape so the scrolling
 navigation does not clip it.
 
+**Settings → Chats → Custom instructions** saves an optional account-local
+addition (up to 8,000 characters) appended to Astrea's built-in system prompt
+for newly created chats. Existing chats keep whatever instructions they started
+with, and custom instructions never replace Astrea's runtime prompt or change
+tool, Web, or Agent permissions.
+
 **Settings → Chats → Clear all chats…** permanently deletes every chat listed
 for the signed-in account on this computer after an in-app confirmation that
 shows the count. Active responses stop first. Folders, settings, sign-ins and
@@ -159,8 +165,10 @@ temporary deposit-service failure leaves validated credit visible while an
 unfinished address remains pending. If the balance read itself fails, the screen
 shows **Balance unavailable** and the error instead of loading indefinitely or
 assuming the credit is zero. **Refresh balance** retries immediately. Automatic
-monitoring backs off after failures, up to one refresh per minute, and stops when
-you leave the screen or disconnect.
+monitoring runs for pending deposits and initial read failures. It backs off
+after failures, up to one refresh per minute, and stops on settlement,
+disconnect or leaving the screen. A successful read without a payment account
+does not start a timer.
 
 Choose **Other crypto** to open the deposit window. Pick a coin from the dropdown
 with its icon, enter the USD credit amount and create a payment. Send the exact
@@ -202,7 +210,8 @@ requests with a retry time. Already running responses finish normally. Paid cred
 remains usable and is spent first while trial capacity is full. Gift
 redemption does not clear payment-review holds. It requires a native interactive
 account and a backend with gift redemption deployed. Desktop and its bundled
-sidecar negotiate `billing@4`; older sidecars must be updated together.
+sidecar negotiate [billing capabilities](acp-compatibility.md#current-feature-versions).
+See [plan examples and credit units](billing.md#credit-values-and-plan-examples).
 
 ## Agent and Web controls
 
@@ -305,7 +314,9 @@ after Stop can start normally when no older queued message needs review.
 Normal window close, quit and explicit account changes wait for pending native
 draft/outbox writes. A failed save keeps Astrea open for retry. Text edits are
 debounced; an abrupt process kill or raw page reload before acknowledgement can
-lose an uncommitted edit.
+lose an uncommitted edit. OS termination signals (`SIGINT`, `SIGTERM`, and POSIX
+`SIGHUP`) stop native sidecar/proxy processes within a bounded timeout and exit
+cleanly without waiting on a killed renderer or failing on a closed terminal.
 
 A new window whose application never mounted has no in-memory draft writer and
 can close immediately. Once the app registers its writer, it must acknowledge
@@ -313,6 +324,19 @@ saves even after a renderer failure or reload; losing the renderer cannot bypass
 that protection.
 
 ## Images and files
+
+**Skip earlier files for this message** omits previous file uploads for a
+single send, including retries of that queued message. Earlier text, answers,
+images and summaries remain in context. Current uploads are included. The
+control resets after the message is saved to the queue.
+
+If an account changes unexpectedly before a draft saves, AstreaAI keeps the
+pending text and files under the original account and conversation. Closing
+saves inactive drafts under `pending-drafts` in the app profile using OS-backed
+encryption. If secure storage is unavailable the window stays open for retry.
+Reopening the conversation as its owner imports those edits into native
+encrypted storage and removes the recovery copy. Factory reset removes the
+profile. Anonymous drafts remain in memory.
 
 Image creation and editing are automatically available to tool-capable chat
 models when the native image service is installed and passes its verified
@@ -323,15 +347,26 @@ Ask the model to create an image or edit an uploaded or earlier generated image;
 an upload or request to describe it does not by itself request generation.
 The model uses `generate` for both operations, with up to five optional reference
 images. It refers to them as `<image1>`, `<image2>`, etc. in the order supplied
-to the tool. The image service uses ComfyUI inside the encrypted worker.
+to the tool. When image quality modes are enabled on a paid account, both
+Composer Mode and Chat's `generate` tool default to `quality` (25-step) unless
+the user specifies otherwise (`fast` or flag-gated `ultra`); free-tier accounts
+remain on `fast` (8-step). Tool-capable models also receive a read-only
+`get_pricing` tool backed by live verified client capabilities and catalog rates
+so they can answer image, video, and chat pricing questions before generating.
+The image service uses ComfyUI inside the encrypted worker.
 With AstreaAI installed, NEAR and Tinfoil chats use that same
 attested image service while keeping their selected chat model. Image receipts
-and billing identify the AstreaAI worker; saved image provenance retains the
-originating chat model for regeneration.
-Images from chat models with the catalog's **Uncensored** tag (such as the
-abliterated DeepSeek V4.1 Flash and Qwen3.8 Uncensored) use the pinned uncensored
-LoRA at strength 0.9; other chat models use the base image model. Vision-capable
-chat models automatically receive a bounded preview of each generated or edited
+and billing identify the actual image provider. Saved image provenance retains the
+originating chat model for regeneration. The AstreaAI image LoRA is disabled
+for all chat models, including for edits and regeneration.
+
+Under **Settings → Chats**, **Skip Chutes for image generation** disables the
+optional overflow route after restarting AstreaAI. The setting persists for this
+app profile. When the route is used, verification covers the worker hardware
+and encryption key. Chutes manages the serving software and model weights.
+This setting never grants consent to outdated TEE evidence.
+
+Vision-capable chat models automatically receive a bounded preview of each generated or edited
 result, so they can inspect it before finishing without a separate tool call.
 They can use `view_image` for an image absent from their current visual context,
 including after compaction. Its row names the inspected image ID; expand it to
@@ -344,7 +379,7 @@ click closes it. Click the image to zoom in, scroll to move around the larger
 image, and click again to fit it in the viewer. Enter or Space on the image
 performs the same zoom toggle. Right-click an image in the chat or viewer to choose
 Copy image, which puts the image itself on the system clipboard, or Save image as…
-to select a destination. Generated images are attributed to AstreaAI beneath the result.
+to select a destination. The image caption identifies the provider.
 Save image also remains available beneath the result;
 each save suggests a fresh random PNG filename. Image generation and editing show a
 sampling percentage and progress bar. Queued work displays 0%. Once the worker
@@ -413,7 +448,7 @@ older image history while keeping originals by ID. The model is instructed to
 inspect pixels already inline; redundant `view_image` calls acknowledge the
 existing image without adding another copy. See [configuration](configuration.md#image-generation-and-editing).
 Display, Save and generation references retain their detailed local assets.
-2K RGBA outputs may be up to 20 MiB. The Turbo sampler and LoRA policy are unchanged.
+2K RGBA outputs may be up to 20 MiB.
 
 Copy and Regenerate appear after the full response turn finishes, including any
 tool calls; an introductory message or completed tool-call segment does not

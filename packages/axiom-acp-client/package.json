@@ -19,6 +19,7 @@
     "typescript": "~5.9.2"
   },
   "dependencies": {
-    "@axiom/chat-core": "workspace:*"
+    "@axiom/chat-core": "workspace:*",
+    "ajv": "8.20.0"
   }
 }

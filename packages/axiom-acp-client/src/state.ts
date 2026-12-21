@@ -88,7 +88,7 @@ export interface ClientSessionState {
   /** Turn whose model output is currently writing a tool call; display-only. */
   toolCallDraftTurnId?: string | null;
   desktopAgent?: DesktopAgentSettings | null;
-  desktopMcp?: Pick<DesktopMcpResponse, "revision" | "selectedTools"> | null;
+  desktopMcp?: Pick<DesktopMcpResponse, "revision" | "selectedTools" | "serverSelections"> | null;
   needsResync: boolean;
   threadRevision: number;
   lastTimelineSequence: number;
@@ -665,11 +665,21 @@ export class AxiomStateStore extends EventEmitter {
     const touched: string[] = [];
     for (const session of Object.values(this.value.sessions)) {
       if (!session.desktopMcp) continue;
-      if (session.desktopMcp.revision !== response.revision || (resetSelections && session.desktopMcp.selectedTools.length)) touched.push(session.sessionId);
-      session.desktopMcp = { revision: response.revision, selectedTools: resetSelections ? [] : session.desktopMcp.selectedTools };
+      const hadSelections = session.desktopMcp.selectedTools.length > 0
+        || Object.keys(session.desktopMcp.serverSelections ?? {}).length > 0;
+      if (session.desktopMcp.revision !== response.revision || (resetSelections && hadSelections)) touched.push(session.sessionId);
+      session.desktopMcp = {
+        revision: response.revision,
+        selectedTools: resetSelections ? [] : session.desktopMcp.selectedTools,
+        ...(resetSelections ? {} : session.desktopMcp.serverSelections ? { serverSelections: session.desktopMcp.serverSelections } : {}),
+      };
     }
     if (threadId && this.value.sessions[threadId]) {
-      this.value.sessions[threadId].desktopMcp = { revision: response.revision, selectedTools: response.selectedTools };
+      this.value.sessions[threadId].desktopMcp = {
+        revision: response.revision,
+        selectedTools: response.selectedTools,
+        ...(response.serverSelections ? { serverSelections: response.serverSelections } : {}),
+      };
       touched.push(threadId);
     }
     this.changed(touched);

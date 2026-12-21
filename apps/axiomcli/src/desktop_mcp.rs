@@ -1,11 +1,15 @@
 //! Desktop-owned MCP configuration. No tool payload crosses the hosted backend.
 pub(crate) mod remote;
 use crate::{AxiomError, Result, app::SessionId, config::McpServerConfig, session::SessionStore};
-use axiom_acp_extension::{DesktopMcpResponse, DesktopMcpServer, DesktopMcpServerInput};
-pub use remote::authorize_with_store_and_opener;
+use axiom_acp_extension::{
+    DesktopMcpPrompt, DesktopMcpResponse, DesktopMcpServer, DesktopMcpServerInput,
+    DesktopMcpServerSelection, DesktopMcpToolPage,
+};
+pub use remote::{authorize_with_store_and_opener, cli_authorize, cli_logout};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 pub(crate) const KEYRING_SERVICE: &str = "stream.axiom.desktop.mcp";
 
@@ -29,9 +33,31 @@ pub(crate) async fn credential_task<T: Send + 'static>(
     .map_err(|_| AxiomError::Storage("MCP credential operation failed".into()))?
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CatalogToolEntry {
+    pub server_name: String,
+    pub public_name: String,
+    pub remote_name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+    pub schema_hash: String,
+}
+
 #[derive(Clone, Default)]
 pub struct DesktopMcpTurn {
     pub servers: Vec<McpServerConfig>,
+    pub tools: BTreeSet<String>,
+    pub schemas: BTreeMap<String, String>,
+    /// Cached full tool descriptors from encrypted `SQLite` (`desktop_mcp_catalog`)
+    /// enabling instant (<5ms) lazy turn setup with zero upfront spawns/HTTP calls.
+    pub catalog: Vec<CatalogToolEntry>,
+    /// Servers whose selected tools do not yet have cached `input_schema` (pre-v10 rows)
+    /// and therefore require eager discovery at turn start.
+    pub legacy_unindexed_servers: BTreeSet<String>,
+    /// Selected servers that advertise MCP `resources`.
+    pub resource_servers: Vec<McpServerConfig>,
+    /// Prompts discovered on selected servers.
+    pub prompts: BTreeMap<String, Vec<DesktopMcpPrompt>>,
 }
 
 pub(crate) fn validate_input(input: &DesktopMcpServerInput) -> Result<()> {
@@ -78,9 +104,10 @@ pub(crate) fn validate_input(input: &DesktopMcpServerInput) -> Result<()> {
         if !input.command.is_empty()
             || !input.args.is_empty()
             || input.env.as_ref().is_some_and(|e| !e.is_empty())
+            || input.cwd.as_ref().is_some_and(|c| !c.is_empty())
         {
             return Err(AxiomError::Config(
-                "remote MCP connections cannot contain process commands or environment variables"
+                "remote MCP connections cannot contain process commands, working directories, or environment variables"
                     .into(),
             ));
         }
@@ -91,9 +118,61 @@ pub(crate) fn validate_input(input: &DesktopMcpServerInput) -> Result<()> {
                 "a bearer token requires bearer authentication".into(),
             ));
         }
-    } else if input.bearer_token.is_some() {
+        if let Some(secret_headers) = &input.secret_headers {
+            crate::mcp::validate_custom_headers(secret_headers)?;
+        }
+    } else {
+        if input.bearer_token.is_some() {
+            return Err(AxiomError::Config(
+                "bearer tokens are only valid for remote MCP connections".into(),
+            ));
+        }
+        if input
+            .secret_headers
+            .as_ref()
+            .is_some_and(|headers| !headers.is_empty())
+        {
+            return Err(AxiomError::Config(
+                "secret HTTP headers are only valid for remote MCP connections".into(),
+            ));
+        }
+        if let Some(cwd) = &input.cwd
+            && !cwd.is_empty()
+        {
+            let path = std::path::Path::new(cwd);
+            if cwd.len() > 4096
+                || cwd.chars().any(char::is_control)
+                || !path.is_absolute()
+                || !path.is_dir()
+            {
+                return Err(AxiomError::Config(
+                    "local MCP working directory must be an existing absolute directory".into(),
+                ));
+            }
+        }
+    }
+    if let Some(secs) = input.tool_timeout_secs
+        && !(1..=86_400).contains(&secs)
+    {
         return Err(AxiomError::Config(
-            "bearer tokens are only valid for remote MCP connections".into(),
+            "MCP tool_timeout_secs must be between 1 and 86400".into(),
+        ));
+    }
+    if let Some(secs) = input.startup_timeout_secs
+        && !(1..=120).contains(&secs)
+    {
+        return Err(AxiomError::Config(
+            "MCP startup_timeout_secs must be between 1 and 120".into(),
+        ));
+    }
+    if let Some(read_only) = &input.read_only_tools
+        && (read_only.len() > 2048
+            || read_only
+                .iter()
+                .any(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control)))
+    {
+        return Err(AxiomError::Config(
+            "invalid MCP read_only_tools list".into(),
         ));
     }
     if input.bearer_token.as_ref().is_some_and(|s| {
@@ -128,6 +207,23 @@ pub(crate) fn credential_entry(store: &SessionStore, name: &str) -> Result<keyri
         .map_err(|_| AxiomError::Storage("MCP system credential store is unavailable".into()))
 }
 
+pub(crate) fn delete_credential_entry(entry: &keyring::Entry) -> keyring::Result<()> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(keyring::Error::NoStorageAccess(_)) => {
+            let Some((service, account)) = entry.inner.get_specifiers() else {
+                return Err(keyring::Error::NoStorageAccess(
+                    "Missing credential specifiers".into(),
+                ));
+            };
+            crate::native_secrets::delete_user_keychain_item(&service, &account)
+                .map_err(|detail| keyring::Error::NoStorageAccess(detail.into()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn write_environment(
     store: &SessionStore,
     name: &str,
@@ -135,8 +231,8 @@ pub(crate) fn write_environment(
 ) -> Result<()> {
     let entry = credential_entry(store, name)?;
     if env.is_empty() {
-        return match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        return match delete_credential_entry(&entry) {
+            Ok(()) => Ok(()),
             Err(_) => Err(AxiomError::Storage(
                 "could not clear MCP credentials in the system credential store".into(),
             )),
@@ -172,18 +268,37 @@ pub(crate) fn launch_config(
         }
         env
     };
+    let tool_timeout_secs = if (1..=86_400).contains(&server.tool_timeout_secs) {
+        server.tool_timeout_secs
+    } else {
+        crate::config::default_mcp_tool_timeout_secs()
+    };
+    let startup_timeout_secs = if (1..=120).contains(&server.startup_timeout_secs) {
+        server.startup_timeout_secs
+    } else {
+        crate::config::default_mcp_startup_timeout_secs()
+    };
     Ok(McpServerConfig {
         name: server.name.clone(),
         display_name: server.display_name.clone(),
         command: server.command.clone(),
         args: server.args.clone(),
+        env_vars: Vec::new(),
         env,
         remote: None,
+        http_headers: BTreeMap::new(),
+        env_http_headers: BTreeMap::new(),
+        secret_headers: BTreeMap::new(),
         oauth_credentials: None,
         oauth_identity: None,
         bearer_token_env: None,
-        read_only_tools: Vec::new(),
-        tool_timeout_secs: 300,
+        enabled_tools: Vec::new(),
+        disabled_tools: Vec::new(),
+        read_only_tools: server.read_only_tools.clone(),
+        tool_timeout_secs,
+        startup_timeout_secs,
+        required: server.required,
+        cwd: server.cwd.as_ref().map(PathBuf::from),
     })
 }
 
@@ -192,26 +307,32 @@ pub fn turn_config(
     thread: &SessionId,
     expected: u64,
 ) -> Result<Option<DesktopMcpTurn>> {
-    let response = store.desktop_mcp_snapshot(Some(thread))?;
-    if response.revision != expected {
-        return Err(AxiomError::InvalidTransition(
-            "MCP settings changed since this message was queued. Review and resend it.".into(),
-        ));
-    }
-    if response.selected_tools.is_empty() {
+    let resolved = store.desktop_mcp_turn_catalog(thread, expected)?;
+    let Some(resolved) = resolved else {
         return Ok(None);
-    }
-    let tools: BTreeSet<_> = response.selected_tools.into_iter().collect();
+    };
     let mut servers = Vec::new();
-    for server in response.servers {
-        if server.enabled && server.tools.iter().any(|tool| tools.contains(&tool.name)) {
-            servers.push(launch_config(store, &server)?);
+    let mut resource_servers = Vec::new();
+    let mut prompts = BTreeMap::new();
+    for server in resolved.servers {
+        let cfg = launch_config(store, &server)?;
+        if server.supports_resources {
+            resource_servers.push(cfg.clone());
         }
+        if !server.prompts.is_empty() {
+            prompts.insert(server.name.clone(), server.prompts.clone());
+        }
+        servers.push(cfg);
     }
-    if servers.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(DesktopMcpTurn { servers }))
+    Ok(Some(DesktopMcpTurn {
+        servers,
+        tools: resolved.selected_tools,
+        schemas: resolved.schemas,
+        catalog: resolved.catalog,
+        legacy_unindexed_servers: resolved.legacy_unindexed_servers,
+        resource_servers,
+        prompts,
+    }))
 }
 
 fn write_canonical_json(value: &serde_json::Value, out: &mut Vec<u8>) {
@@ -255,12 +376,21 @@ pub fn schema_hash(value: &serde_json::Value) -> String {
     format!("{:x}", Sha256::digest(&canonical))
 }
 
-pub(crate) fn response(state: DesktopMcpState, selected_tools: Vec<String>) -> DesktopMcpResponse {
+pub(crate) fn response(
+    state: DesktopMcpState,
+    selected_tools: Vec<String>,
+    server_selections: BTreeMap<String, DesktopMcpServerSelection>,
+    tool_page: Option<DesktopMcpToolPage>,
+) -> DesktopMcpResponse {
     DesktopMcpResponse {
         remote_supported: true,
+        v3_supported: true,
         revision: state.revision,
         servers: state.servers.into_values().collect(),
         selected_tools,
+        server_selections,
+        tool_page,
+        prompt_text: None,
     }
 }
 
@@ -273,6 +403,12 @@ mod tests {
             display_name: None,
             remote: None,
             bearer_token: None,
+            secret_headers: None,
+            read_only_tools: None,
+            tool_timeout_secs: None,
+            startup_timeout_secs: None,
+            required: None,
+            cwd: None,
             name: "local".into(),
             command: "server".into(),
             args: vec![],

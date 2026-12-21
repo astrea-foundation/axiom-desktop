@@ -1,3 +1,5 @@
+import { snapshotReader } from "../src/preload/snapshot-reader";
+import { agentFailureReason } from "../src/shared/agent-failure";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -19,6 +21,8 @@ function preload(invoke: (channel: string, ...args: unknown[]) => Promise<unknow
     exports,
     window: { addEventListener: () => {} },
     require: (name: string) => {
+      if (name === "./snapshot-reader") return { snapshotReader };
+      if (name === "../shared/agent-failure") return { agentFailureReason };
       if (name === "./agent-state-images") return { AgentStateImages };
       assert.equal(name, "electron");
       return { ipcRenderer: { invoke, on: () => {}, removeListener: () => {} } };
@@ -107,4 +111,30 @@ test("image creation has no per-message toggle in the preload", async () => {
     ["agent:prompt-with-attachments", "thread", "make it blue", "edit-request", false, 7, [], 12],
     ["agent:prompt-revise", "thread", "draw a mug", "user-item", 3, false, 7, 12],
   ]);
+});
+
+test("revisePrompt forwards replacement attachments only when explicitly provided", async () => {
+  const calls: unknown[][] = [];
+  const api = preload(async (...args) => { calls.push(args); return {}; });
+  const replacement = [{ kind: "file" as const, name: "updated.txt", file: { name: "updated.txt", mimeType: "text/plain", data: "aGVsbG8=" } }];
+  await api.revisePrompt("thread", "unchanged files", "user-1", 2, false, 1, 4);
+  await api.revisePrompt("thread", "replaced files", "user-1", 2, false, 1, 4, replacement);
+  await api.revisePrompt("thread", "removed files", "user-1", 2, false, 1, 4, []);
+  assert.deepEqual(calls, [
+    ["agent:prompt-revise", "thread", "unchanged files", "user-1", 2, false, 1, 4],
+    ["agent:prompt-revise", "thread", "replaced files", "user-1", 2, false, 1, 4, replacement],
+    ["agent:prompt-revise", "thread", "removed files", "user-1", 2, false, 1, 4, []],
+  ]);
+});
+
+test("exclude previous uploads cannot fall through to a legacy IPC prompt", async () => {
+  const calls: unknown[][] = [];
+  const api = preload(async (...args) => { calls.push(args); return {}; });
+  await api.promptExcludingPreviousAttachments("thread", "next", "message", false, 2, [], 7);
+  assert.deepEqual(calls, [["agent:prompt-excluding-previous-attachments", "thread", "next", "message", false, 2, [], 7]]);
+});
+
+test("preload carries billing reasons as data without serializing display strings", async () => {
+  const api = preload(async () => ({ agentFailure: "unsupported" }));
+  await assert.rejects(api.creditBilling({kind: "summary"}, "account"), error => agentFailureReason(error) === "unsupported");
 });

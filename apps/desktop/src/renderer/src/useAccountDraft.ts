@@ -60,7 +60,7 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
     if (draft.loaded) return Promise.resolve();
     if (draft.read?.revision === connectionRevision) return draft.read.result;
     const read = async () => {
-      const saved = await localPayloads.get(draft.account, draft.id);
+      const saved = await localPayloads.get(draft.account, draft.id, !!draft.pending);
       if (!currentOwner()) throw new Error("Draft owner changed during load.");
       const anonymous = drafts.current.get(key(null, null));
       if (accountId && draft.id === key(accountId, null) && !saved?.text && !draft.adoption && anonymous?.text) {
@@ -118,7 +118,10 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
       }
       if (!draft.pending) return;
       if (draft.account === account) await flush(draft);
-      else if (reason !== "account") await commit(draft);
+      else if (draft.account === "anonymous") await commit(draft);
+      else if (reason !== "account") await localPayloads.preserveDraft(draft.account, draft.id, {
+        kind: "text", text: draft.pending.text, loaded: draft.loaded, adoption: draft.adoption,
+      });
     }));
     await localPayloads.flush();
   }), [accountId, flush, load]);

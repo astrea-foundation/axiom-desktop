@@ -42,17 +42,32 @@ export function useChatAutoScroll(threadId: string) {
       else syncShowJump();
     });
   }, [scrollToBottom, syncShowJump]);
-  const pause = () => {
+  const pause = useCallback(() => {
     following.current = false;
     scrollingDown.current = false;
     syncShowJump();
-  };
-  const resume = () => {
+  }, [syncShowJump]);
+  const resume = useCallback(() => {
     following.current = true;
     scrollingDown.current = false;
     setShowJump(false);
     scrollToBottom();
-  };
+  }, [scrollToBottom]);
+  const isFollowing = useCallback(() => following.current, []);
+  const restoreScroll = useCallback((scrollTop: number, shouldFollow: boolean) => {
+    if (shouldFollow) {
+      resume();
+      return;
+    }
+    following.current = false;
+    scrollingDown.current = false;
+    const el = viewportRef.current;
+    if (el) {
+      el.scrollTop = Math.max(0, Math.min(scrollTop, el.scrollHeight - el.clientHeight));
+      previousTop.current = el.scrollTop;
+    }
+    syncShowJump();
+  }, [resume, syncShowJump]);
   const scrollIntent = (up: boolean) => {
     if (up) pause();
     else {
@@ -141,7 +156,7 @@ export function useChatAutoScroll(threadId: string) {
   };
 
   return {
-    viewportRef, contentRef, showJump, resume, onOverlayWheel,
+    viewportRef, contentRef, showJump, resume, pause, scrollToBottom, isFollowing, restoreScroll, onOverlayWheel,
     handlers: { onScroll, onWheelCapture, onPointerDownCapture, onClickCapture, onTouchStartCapture, onTouchMoveCapture, onKeyDownCapture },
   };
 }

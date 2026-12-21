@@ -303,7 +303,11 @@ impl KeyringStore {
 
     #[cfg(target_os = "macos")]
     fn contains_slot(&self, account: &str) -> std::result::Result<bool, String> {
-        crate::native_secrets::contains(&self.data_root, KEYRING_SERVICE, account)
+        crate::native_secrets::revision_or_legacy_entry_exists(
+            &self.data_root,
+            KEYRING_SERVICE,
+            account,
+        )
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
@@ -1693,10 +1697,14 @@ impl AuthManager {
                     .into(),
             ));
         }
-        let bearer = match self.access_token(Duration::ZERO, cancellation).await {
-            Ok(lease) => Some(lease),
-            Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
-            Err(_) => None,
+        let bearer = if self.unavailable_detail().is_some() {
+            None
+        } else {
+            match self.access_token(Duration::ZERO, cancellation).await {
+                Ok(lease) => Some(lease),
+                Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
+                Err(_) => None,
+            }
         };
         let operation_future = Arc::clone(&self.shared.operations).lock_owned();
         let _operation = tokio::select! {
@@ -1712,7 +1720,7 @@ impl AuthManager {
                 .send()
                 .await;
         }
-        self.delete_persisted_and_clear().await
+        self.force_delete_persisted_and_clear().await
     }
 
     fn endpoint(&self, path: &str) -> Url {
@@ -2162,6 +2170,24 @@ impl AuthManager {
             &credential_lock,
         )
         .await
+    }
+
+    /// Unconditionally remove the saved credential for this deployment scope on
+    /// explicit user sign-out, even when the local state was still pending,
+    /// rotated by a peer, or unavailable after an earlier validation or storage
+    /// error.
+    async fn force_delete_persisted_and_clear(&self) -> Result<u64> {
+        if self.credential_source() == CredentialSource::Environment {
+            return Err(AxiomError::InvalidTransition(
+                "AXIOM_API_KEY is controlled by the process environment; unset it to sign out"
+                    .into(),
+            ));
+        }
+        let credential_lock = self.acquire_credential_lock().await?;
+        let deletion = self.delete_persisted_credential(&credential_lock).await;
+        let revision = self.clear_local_authorization(deletion.as_ref().err().cloned());
+        deletion.map_err(AxiomError::Storage)?;
+        Ok(revision)
     }
 
     async fn delete_if_matches_and_clear_under_credential_lock(
@@ -2689,6 +2715,39 @@ impl NativeLogin {
     }
 }
 
+async fn callback_headers(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Vec<u8>> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut bytes = vec![0; MAX_HTTP_REQUEST_BYTES];
+        let mut size = 0;
+        while size < bytes.len() {
+            let read = reader.read(&mut bytes[size..]).await?;
+            if read == 0 {
+                break;
+            }
+            let start = size.saturating_sub(3);
+            size += read;
+            if let Some(end) = bytes[start..size].windows(4).position(|w| w == b"\r\n\r\n") {
+                bytes.truncate(start + end + 4);
+                return Ok(bytes);
+            }
+        }
+        Ok(Vec::new())
+    })
+    .await
+    .map_err(|_| AxiomError::Protocol("loopback callback timed out".into()))?
+}
+
+#[tokio::test(start_paused = true)]
+async fn callback_headers_accept_split_input_and_bound_incomplete_reads() {
+    let (mut writer, mut reader) = tokio::io::duplex(5);
+    let expected = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let (write, result) = tokio::join!(writer.write_all(expected), callback_headers(&mut reader));
+    write.unwrap();
+    assert_eq!(result.unwrap(), expected);
+    writer.write_all(b"GET").await.unwrap();
+    assert!(callback_headers(&mut reader).await.is_err());
+}
+
 async fn handle_loopback_request(
     socket: &mut TcpStream,
     allowed_origin: &str,
@@ -2696,24 +2755,18 @@ async fn handle_loopback_request(
     authorization_id: &str,
     expected_state: &str,
 ) -> Result<bool> {
-    let mut request = vec![0_u8; MAX_HTTP_REQUEST_BYTES];
-    let size = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut request))
-        .await
-        .map_err(|_| AxiomError::Protocol("loopback callback timed out".into()))??;
-    if size == 0 {
-        return Ok(false);
-    }
-    if size == request.len() {
+    let request = callback_headers(socket).await?;
+    if request.is_empty() || request.len() >= MAX_HTTP_REQUEST_BYTES {
         write_loopback_response(socket, StatusCode::BAD_REQUEST, allowed_origin, false).await?;
         return Ok(false);
     }
-    let request = String::from_utf8_lossy(&request[..size]);
+    let request = String::from_utf8_lossy(&request);
     let mut lines = request.split("\r\n");
     let request_line = lines.next().unwrap_or_default();
     let mut origin = None;
     let mut host = None;
     let mut duplicate_security_header = false;
-    for line in lines {
+    for line in lines.take_while(|line| !line.is_empty()) {
         if let Some((name, value)) = line.split_once(':') {
             if name.eq_ignore_ascii_case("origin") {
                 duplicate_security_header |= origin.replace(value.trim()).is_some();
@@ -3248,8 +3301,7 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
     if let Some(avatar_url) = &account.avatar_url {
         let url = Url::parse(avatar_url)
             .map_err(|_| AxiomError::Protocol("AstreaAI returned an invalid avatar URL".into()))?;
-        let loopback_http = url.scheme() == "http"
-            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+        let loopback_http = crate::auth::local_http_origin(&url);
         if avatar_url.len() > 2_048
             || (url.scheme() != "https" && !loopback_http)
             || url.host_str().is_none()
@@ -3349,11 +3401,32 @@ fn validate_created_authorization(
     Ok(())
 }
 
+pub(crate) fn local_http_origin(url: &Url) -> bool {
+    url.scheme() == "http"
+        && match url.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+            Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+            _ => false,
+        }
+}
+
+#[test]
+fn local_http_origin_accepts_both_loopback_literals() {
+    for host in ["127.0.0.1", "[::1]", "localhost"] {
+        assert!(local_http_origin(
+            &Url::parse(&format!("http://{host}:9000")).unwrap()
+        ));
+    }
+    assert!(!local_http_origin(
+        &Url::parse("http://example.org").unwrap()
+    ));
+}
+
 fn parse_service_url(value: &str, label: &str) -> Result<Url> {
     let url = Url::parse(value)
         .map_err(|error| AxiomError::Config(format!("invalid {label} URL: {error}")))?;
-    let loopback_http =
-        url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    let loopback_http = crate::auth::local_http_origin(&url);
     if (url.scheme() != "https" && !loopback_http)
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -5238,6 +5311,107 @@ mod tests {
         assert!(auth.active_account_id().is_none());
         assert!(auth.unavailable_detail().is_some());
         assert!(!format!("{auth:?}").contains("refresh-token-with-enough-entropy"));
+    }
+
+    #[tokio::test]
+    async fn logout_clears_unavailable_broken_refresh_session_and_allows_fresh_login() {
+        let (auth, state, store) = manager().await;
+        let refresh = "broken-session-refresh-token-with-enough-entropy";
+        *store.credential.lock().expect("credential lock") = Some(refresh.into());
+        auth.shared
+            .state
+            .write()
+            .expect("state lock")
+            .refresh_token_pending = true;
+        state.refresh_failure.store(2, Ordering::Release);
+
+        assert!(matches!(
+            auth.validate().await,
+            ValidationStatus::Unavailable(_)
+        ));
+        assert!(auth.has_credential());
+        let login_error = auth
+            .start_native_login(None)
+            .await
+            .expect_err("cannot start login while broken credential remains");
+        assert!(
+            login_error
+                .to_string()
+                .contains("sign out of the current AstreaAI account")
+        );
+
+        auth.logout_async()
+            .await
+            .expect("explicit logout clears broken session");
+        assert!(!auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert!(store.load().expect("load").is_none());
+        assert!(matches!(auth.validate().await, ValidationStatus::Missing));
+
+        let login = auth
+            .start_native_login(None)
+            .await
+            .expect("fresh login starts cleanly after logout");
+        login.cancel().await.expect("cancel login");
+    }
+
+    #[tokio::test]
+    async fn logout_clears_peer_rotated_and_pending_credential_so_native_login_can_start() {
+        let (auth, state, store) = manager().await;
+        let local_refresh = "stale-local-refresh-token-with-enough-entropy";
+        let peer_rotated = "peer-rotated-refresh-token-with-enough-entropy";
+        *store.credential.lock().expect("credential lock") = Some(peer_rotated.into());
+        auth.shared.state.write().expect("state lock").refresh_token =
+            Some(SecretString::from(local_refresh.to_owned()));
+        state.refresh_failure.store(2, Ordering::Release);
+
+        auth.logout_async()
+            .await
+            .expect("explicit logout removes peer-rotated persisted token");
+        assert!(!auth.has_credential());
+        assert!(store.load().expect("load").is_none());
+        let login = auth
+            .start_native_login(None)
+            .await
+            .expect("native login succeeds after explicit logout");
+        login.cancel().await.expect("cancel login");
+    }
+
+    #[tokio::test]
+    async fn logout_clears_unreadable_credential_and_unavailable_detail_once_deletable() {
+        let (auth, _state, store) = manager().await;
+        *store.credential.lock().expect("credential lock") =
+            Some("corrupt-unreadable-refresh-token-with-enough-entropy".into());
+        auth.shared
+            .state
+            .write()
+            .expect("state lock")
+            .refresh_token_pending = true;
+        store.fail_load.store(true, Ordering::Release);
+
+        assert!(matches!(
+            auth.validate().await,
+            ValidationStatus::Unavailable(_)
+        ));
+        assert!(auth.unavailable_detail().is_some());
+
+        // Even while load() fails (e.g. corrupt stored value), explicit logout
+        // deletes the persisted credential and clears unavailable_detail.
+        auth.logout_async()
+            .await
+            .expect("explicit logout deletes unreadable credential");
+        assert!(!auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert_eq!(store.deletes.load(Ordering::Acquire), 1);
+
+        store.fail_load.store(false, Ordering::Release);
+        assert!(store.load().expect("load").is_none());
+        assert!(matches!(auth.validate().await, ValidationStatus::Missing));
+        let login = auth
+            .start_native_login(None)
+            .await
+            .expect("fresh login works after clearing unreadable credential");
+        login.cancel().await.expect("cancel login");
     }
 
     #[tokio::test]

@@ -260,9 +260,19 @@ fn session_config_options(
 
 fn tool_kind(name: &str) -> protocol::ToolKind {
     match name {
-        "read_file" | "read_image" | "list_files" | "glob_files" | "inspect_metadata"
-        | "inspect_git" | "select_context" | "view_session_diff" | "view_image"
-        | "view_video_frames" => protocol::ToolKind::Read,
+        "read_file"
+        | "read_image"
+        | "list_files"
+        | "glob_files"
+        | "inspect_metadata"
+        | "inspect_git"
+        | "select_context"
+        | "view_session_diff"
+        | "view_image"
+        | "view_video_frames"
+        | "list_mcp_resources"
+        | "list_mcp_resource_templates"
+        | "read_mcp_resource" => protocol::ToolKind::Read,
         "apply_patch" | "replace_text" | "save_image" | "plan_create" | "plan_revise" => {
             protocol::ToolKind::Edit
         }
@@ -693,6 +703,7 @@ fn extension_preferences(
     extension::ProfilePreferences {
         model: value.model,
         thinking_level: value.thinking_level.to_string(),
+        custom_instructions: value.custom_instructions,
         updated_at: value.updated_at,
     }
 }
@@ -1159,6 +1170,8 @@ fn apply_session_model_settings(
 
 #[derive(Default)]
 struct SessionRegistry {
+    runner: Option<std::sync::Weak<dyn TurnRunner>>,
+    runtime: Option<Runtime>,
     sessions: HashMap<protocol::SessionId, AcpSession>,
     active_work: HashMap<SessionId, SessionWork>,
     account_switching: bool,
@@ -1457,7 +1470,22 @@ async fn drain_account_switch(
     work_tracker.drain_switch().await?;
     let mut registry = sessions.lock().await;
     registry.active_work.clear();
-    registry.sessions.clear();
+    let runtime = registry.runtime.clone();
+    let runner = registry.runner.as_ref().and_then(std::sync::Weak::upgrade);
+    let ids = registry
+        .sessions
+        .drain()
+        .map(|(_, s)| s.internal_id)
+        .collect::<HashSet<_>>();
+    drop(registry);
+    for id in ids {
+        if let Some(runner) = &runner {
+            runner.retire_session(&id).await;
+        }
+        if let Some(runtime) = &runtime {
+            runtime.retire_session(&id).await;
+        }
+    }
     Ok(())
 }
 
@@ -1770,6 +1798,7 @@ enum ExtensionFeature {
     VideoResources = 1 << 33,
     Composer = 1 << 34,
     Feedback = 1 << 35,
+    DesktopMcpV3 = 1 << 36,
 }
 
 struct ExtensionState {
@@ -1777,6 +1806,7 @@ struct ExtensionState {
     runtime_instance_id: String,
     sequence: AtomicU64,
     billing_revision: AtomicU64,
+    billing_tier: crate::billing::BillingTierTracker,
     pending_deletes: Mutex<HashMap<String, PendingDelete>>,
     native_logins: Mutex<HashMap<String, crate::auth::NativeLogin>>,
     composer_tasks: Mutex<HashMap<String, CancellationToken>>,
@@ -1789,10 +1819,27 @@ impl ExtensionState {
             runtime_instance_id: uuid::Uuid::new_v4().to_string(),
             sequence: AtomicU64::new(0),
             billing_revision: AtomicU64::new(0),
+            billing_tier: crate::billing::BillingTierTracker::default(),
             pending_deletes: Mutex::new(HashMap::new()),
             native_logins: Mutex::new(HashMap::new()),
             composer_tasks: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn record_billing_status(&self, status: &crate::billing::BillingStatus) {
+        self.billing_tier.record_billing_status(status);
+    }
+
+    fn record_credit_summary(&self, summary: &axiom_acp_extension::CreditSummary) {
+        self.billing_tier.record_credit_summary(summary);
+    }
+
+    fn mark_billing_paid(&self) {
+        self.billing_tier.mark_paid();
+    }
+
+    fn is_free_tier(&self) -> bool {
+        self.billing_tier.is_free_tier_or_default()
     }
 
     async fn register_composer_task(&self, request_id: String, token: CancellationToken) {
@@ -1826,6 +1873,7 @@ impl ExtensionState {
 
     async fn clear_pending_deletes_for_account_switch(&self) {
         self.pending_deletes.lock().await.clear();
+        self.billing_tier.clear();
     }
 
     fn negotiate(&self, features: Option<FeatureVersions>) {
@@ -1923,6 +1971,9 @@ impl ExtensionState {
         }
         if features.desktop_mcp >= 2 {
             mask |= ExtensionFeature::RemoteMcp as u64;
+        }
+        if features.desktop_mcp >= 3 {
+            mask |= ExtensionFeature::DesktopMcpV3 as u64;
         }
         if features.image_generation >= 3 {
             mask |= ExtensionFeature::ImageGeneration as u64;
@@ -2672,8 +2723,61 @@ fn send_text(
     ))
 }
 
+fn unknown_session_error() -> agent_client_protocol::Error {
+    extension_rpc_error(
+        -32014,
+        ExtensionErrorCode::NotFound,
+        "unknown ACP session",
+        false,
+    )
+}
+
 fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
+    use crate::AxiomError;
     match error {
+        AxiomError::BillingAuthentication => extension_rpc_error(
+            -32001,
+            ExtensionErrorCode::AuthenticationRequired,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::CardProcessorUnavailable => extension_rpc_error(
+            -32011,
+            ExtensionErrorCode::ProviderUnavailable,
+            error.to_string(),
+            true,
+        ),
+        AxiomError::BalancePlanConflict => extension_rpc_error(
+            -32012,
+            ExtensionErrorCode::Conflict,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::ApiKeyReauthentication => extension_rpc_error(
+            -32013,
+            ExtensionErrorCode::AuthenticationRequired,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::SessionNotFound(_) => unknown_session_error(),
+        AxiomError::InvoiceCapacity => extension_rpc_error(
+            -32015,
+            ExtensionErrorCode::Conflict,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::CryptoAmountUnavailable => extension_rpc_error(
+            -32016,
+            ExtensionErrorCode::InvalidRequest,
+            error.to_string(),
+            false,
+        ),
+        AxiomError::InvoiceUnavailable => extension_rpc_error(
+            -32017,
+            ExtensionErrorCode::Conflict,
+            error.to_string(),
+            false,
+        ),
         crate::AxiomError::SecureProvider {
             code: "PROVIDER_TDX_OUT_OF_DATE",
             message,
@@ -2704,6 +2808,23 @@ fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn billing_recovery_actions_use_distinct_rpc_codes() {
+        use crate::AxiomError;
+        for (error, expected) in [
+            (AxiomError::BillingAuthentication, -32001),
+            (AxiomError::CardProcessorUnavailable, -32011),
+            (AxiomError::BalancePlanConflict, -32012),
+            (AxiomError::ApiKeyReauthentication, -32013),
+            (AxiomError::SessionNotFound("old".into()), -32014),
+            (AxiomError::InvoiceCapacity, -32015),
+            (AxiomError::CryptoAmountUnavailable, -32016),
+            (AxiomError::InvoiceUnavailable, -32017),
+        ] {
+            assert_eq!(agent_error(error).code, expected.into());
+        }
+    }
 
     #[test]
     fn account_preparation_is_progress_and_withholds_the_previous_identity() {
@@ -3075,6 +3196,9 @@ mod tests {
             "web_search",
             "fetch_url",
             "search_mcp_tools",
+            "list_mcp_resources",
+            "list_mcp_resource_templates",
+            "read_mcp_resource",
             "stop_background",
             "plan_create",
             "plan_revise",

@@ -4,15 +4,15 @@
   "package": "axiom-pool-client",
   "files": {
     "Cargo.toml": "c4a47cef973c84cf75607948243dcdec8ba23be25790c0700ff441ec768218fc",
+    "src/attestation.rs": "cccc58fbdac2a328dd431ce05ccdb40e5f879fa9e14f3c9d5b0c589cbda1b0fc",
+    "src/direct.rs": "f1404eee65fb38d96469c95640d3add8d93a627030e12a3b998e6e07871fd1c1",
+    "src/lib.rs": "b72557e5977551596cdc07eb05e45f88d04cdc37544c1a92ab49b868823debdf",
     "examples/direct-account.rs": "f0407181db302ca5161c8f058f34d8a7a20d97d73be35d5dfc7706898f4dacaa",
     "examples/direct-latency.rs": "c70c6b45c710b443fa9dff1aab55ee6682ef81eb5973eef00ce09519911164c9",
     "examples/direct-video.rs": "a1c01017cb3af62da4002fb768ceff328f01dbea135dcb545e62013cf82f5409",
     "examples/direct-vision.rs": "29f4f662a6e13cfe3842207bf9e6394c1be96505a8baf30e0a2ecfc0a12cdd1d",
     "examples/direct.rs": "7b2193f9983ed9ec6120ec6df71cfc3b8ccd6858154f0077ad33dbd41b92de2c",
     "examples/direct_capacity.rs": "ca6c288b2618b9c69b705dee82a54e3c23b84a8607c81addc5f22799a72c5803",
-    "examples/smoke.rs": "26e998768dfd544a6ae8353485e9843cc3f6a0847d8f3afcbfc205491a093fdd",
-    "src/attestation.rs": "0a287524c878503e34705d4c095c6d82a009459dc4b822f0f22df04b4fd54337",
-    "src/direct.rs": "2dc78dd18cadd70faf5c7a8191e00565d99d6637407a8fa561605ef32eddc876",
-    "src/lib.rs": "ef3790b251f228b7a3664a547ce6450f78c56de007bba4cd86a307a10b23ae90"
+    "examples/smoke.rs": "26e998768dfd544a6ae8353485e9843cc3f6a0847d8f3afcbfc205491a093fdd"
   }
 }

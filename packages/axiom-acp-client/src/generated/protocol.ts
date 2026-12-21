@@ -52,8 +52,44 @@ export type DesktopMcpAction =
       kind: "select";
     }
   | {
+      servers: {
+        [k: string]: DesktopMcpServerSelection;
+      };
+      kind: "select_servers";
+    }
+  | {
+      name: string;
+      query?: string | null;
+      offset?: number | null;
+      limit?: number | null;
+      kind: "list_tools";
+    }
+  | {
+      name: string;
+      prompt: string;
+      arguments?: {
+        [k: string]: string;
+      };
+      kind: "get_prompt";
+    }
+  | {
       servers: DesktopMcpServerInput[];
       kind: "import";
+    };
+/**
+ * Compact per-server selection rule for a thread (scales cleanly to 2,000+ tools).
+ */
+export type DesktopMcpServerSelection =
+  | {
+      mode: "all";
+    }
+  | {
+      tools: string[];
+      mode: "include";
+    }
+  | {
+      tools: string[];
+      mode: "exclude";
     };
 export type DesktopAgentPermission = "approve_commands" | "full_access";
 export type ThreadLifecycle =
@@ -488,7 +524,7 @@ export interface DesktopMcpRequest {
 }
 /**
  * Missing remote configuration preserves existing local stdio connections.
- * Environment values and bearer tokens are write-only secrets.
+ * Environment values, bearer tokens, and secret headers are write-only secrets.
  */
 export interface DesktopMcpServerInput {
   name: string;
@@ -507,6 +543,35 @@ export interface DesktopMcpServerInput {
    * None preserves the saved token; an empty string clears it.
    */
   bearerToken?: string | null;
+  /**
+   * Write-only remote secret headers stored in the OS credential store.
+   * None preserves existing secret headers; an empty map clears them.
+   */
+  secretHeaders?: {
+    [k: string]: string;
+  } | null;
+  /**
+   * Remote tool names explicitly trusted by the user as read-only.
+   * None preserves the existing list on edit.
+   */
+  readOnlyTools?: string[] | null;
+  /**
+   * Per-call absolute tool timeout in seconds (1..=86400; default 300).
+   */
+  toolTimeoutSecs?: number | null;
+  /**
+   * Per-server startup/initialization timeout in seconds (1..=120; default 15).
+   */
+  startupTimeoutSecs?: number | null;
+  /**
+   * When true, a connection failure aborts turns that select this server.
+   */
+  required?: boolean | null;
+  /**
+   * Explicit absolute working directory for local stdio processes.
+   * None preserves existing value; empty string clears back to default.
+   */
+  cwd?: string | null;
 }
 /**
  * Public remote connection identity. Secrets never appear in snapshots.
@@ -516,12 +581,28 @@ export interface McpRemoteConnection {
   auth?: "none" | "bearer" | "oauth";
   clientId?: string | null;
   clientMetadataUrl?: string | null;
+  /**
+   * Non-secret static HTTP headers forwarded with every remote MCP request.
+   */
+  httpHeaders?: {
+    [k: string]: string;
+  };
+  /**
+   * Prefer legacy HTTP+SSE transport directly (Streamable HTTP also auto-falls back).
+   */
+  legacySse?: boolean;
 }
 export interface DesktopMcpResponse {
   remoteSupported?: boolean;
+  v3Supported?: boolean;
   revision: number;
   servers: DesktopMcpServer[];
   selectedTools: string[];
+  serverSelections?: {
+    [k: string]: DesktopMcpServerSelection;
+  };
+  toolPage?: DesktopMcpToolPage | null;
+  promptText?: string | null;
   [k: string]: unknown;
 }
 export interface DesktopMcpServer {
@@ -533,15 +614,55 @@ export interface DesktopMcpServer {
   enabled: boolean;
   environmentKeys: string[];
   credentialId?: string | null;
+  secretHeaderKeys?: string[];
+  secretHeadersCredentialId?: string | null;
+  readOnlyTools?: string[];
+  toolTimeoutSecs?: number;
+  startupTimeoutSecs?: number;
+  required?: boolean;
+  cwd?: string | null;
+  /**
+   * Total discovered tools in the encrypted catalog (may exceed inline `tools` when paginated).
+   */
+  toolCount?: number;
   tools: DesktopMcpTool[];
+  prompts?: DesktopMcpPrompt[];
+  supportsResources?: boolean;
+  transportUsed?: string | null;
+  catalogStale?: boolean;
   status: string;
   error?: string | null;
+  /**
+   * Bounded, redacted stderr diagnostics from the most recent local test failure.
+   */
+  diagnostics?: string | null;
   [k: string]: unknown;
 }
 export interface DesktopMcpTool {
   name: string;
+  remoteName?: string | null;
   description: string;
   schemaHash: string;
+  [k: string]: unknown;
+}
+export interface DesktopMcpPrompt {
+  name: string;
+  description?: string | null;
+  arguments?: DesktopMcpPromptArgument[];
+  [k: string]: unknown;
+}
+export interface DesktopMcpPromptArgument {
+  name: string;
+  description?: string | null;
+  required?: boolean;
+  [k: string]: unknown;
+}
+export interface DesktopMcpToolPage {
+  serverName: string;
+  total: number;
+  offset: number;
+  nextOffset?: number | null;
+  tools: DesktopMcpTool[];
   [k: string]: unknown;
 }
 export interface ConfigureDesktopAgentRequest {
@@ -635,8 +756,12 @@ export interface FeatureVersions {
    */
   videoResources?: number;
   steering?: number;
+  /**
+   * Version 2 adds `replaceAttachments` to revise prompts with updated files/images.
+   */
   messageRevision?: number;
   attachments?: number;
+  excludePreviousAttachments?: number;
   compaction?: number;
   /**
    * Version 2 adds display-only tool-call drafting activity.
@@ -686,6 +811,7 @@ export interface DesktopBootstrapResponse {
 export interface ProfilePreferences {
   model?: string | null;
   thinkingLevel: string;
+  customInstructions?: string | null;
   updatedAt: string;
   [k: string]: unknown;
 }
@@ -700,6 +826,11 @@ export interface PromptMetadata {
    * inherited from an earlier turn, saved thread, or permission profile.
    */
   webEnabled?: boolean;
+  /**
+   * Omit prior file uploads from this turn. Current uploads, images,
+   * text and previous answers remain. Does not delete saved history.
+   */
+  excludePreviousAttachments?: boolean | null;
   /**
    * Bind queued input to the exact locally approved Agent configuration.
    */
@@ -716,6 +847,12 @@ export interface PromptMetadata {
 export interface PromptRevision {
   userItemId: string;
   expectedRevision: number;
+  /**
+   * When true, use the attachments supplied with this prompt (including an
+   * empty list to remove all attachments) instead of copying the original
+   * message's stored attachments.
+   */
+  replaceAttachments?: boolean;
 }
 export interface ImageContent {
   mimeType: string;
@@ -1059,6 +1196,11 @@ export interface GetProfilePreferencesRequest {
 export interface SetProfilePreferencesRequest {
   model?: string | null;
   thinkingLevel?: string | null;
+  /**
+   * Additional user instructions appended for newly created chats.
+   * `Some("")` clears saved instructions; `None` leaves them unchanged.
+   */
+  customInstructions?: string | null;
   [k: string]: unknown;
 }
 export interface ProfilePreferencesResponse {
@@ -1068,6 +1210,7 @@ export interface ProfilePreferencesResponse {
 export interface ProfilePreferences1 {
   model?: string | null;
   thinkingLevel: string;
+  customInstructions?: string | null;
   updatedAt: string;
   [k: string]: unknown;
 }
@@ -1360,6 +1503,7 @@ export interface SubscriptionPlan {
   version: string;
 }
 export interface BalancePlanOptions {
+  suspended_renewal?: SuspendedRenewal | null;
   catalog: SubscriptionPlans;
   balance_subscription_id?: string | null;
   renewal_consent_version: string;
@@ -1367,6 +1511,15 @@ export interface BalancePlanOptions {
   renewal_failure?: string | null;
   coverage_end_on?: string | null;
   completion_reserved_units: string;
+}
+export interface SuspendedRenewal {
+  subscription_id: string;
+  plan_key: string;
+  amount_cents: number;
+  weekly_units: string;
+  paid_through_at: string;
+  can_resume: boolean;
+  coverage_end_on: string;
 }
 export interface BalancePlanPurchase {
   id: string;

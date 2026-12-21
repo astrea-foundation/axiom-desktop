@@ -37,7 +37,9 @@ fn security_inspector_retains_failure_details_independently_of_the_status_line()
         assert!(text.contains("Update required"));
         assert!(!text.contains('\x1b'));
     }
+    state.security_refreshing = true;
     state.open_security();
+    assert!(render_symbols(100, 30, &state).contains("Refreshing evidence"));
     assert!(render_symbols(100, 30, &state).contains("OutOfDate"));
     for status in [
         crate::app::SecurityStatus::Verifying,
@@ -360,6 +362,41 @@ fn request(turn: &TurnId) -> RequestUsage {
         started_at_ms: "1000".into(),
         ..RequestUsage::default()
     }
+}
+
+#[test]
+fn steered_usage_belongs_to_the_latest_task() {
+    let mut state = state();
+    let turn = TurnId::new();
+    let mut usage = request(&turn);
+    usage.state = InvocationState::Running;
+    usage.purpose = InvocationPurpose::Conversation;
+    let first = state.push_task(turn.clone(), "first".into());
+    state.apply(&AppEvent::RequestUsageUpdated {
+        usage: usage.clone(),
+    });
+    let second = state.push_task(turn.clone(), "second".into());
+    usage.request_id = "request-2".into();
+    state.apply(&AppEvent::RequestUsageUpdated { usage });
+    assert_eq!(
+        state.entries[first]
+            .task
+            .as_ref()
+            .unwrap()
+            .request_id
+            .as_deref(),
+        Some("request-1")
+    );
+    assert_eq!(
+        state.entries[second]
+            .task
+            .as_ref()
+            .unwrap()
+            .request_id
+            .as_deref(),
+        Some("request-2")
+    );
+    assert_eq!(state.request_usage.len(), 2);
 }
 
 #[test]

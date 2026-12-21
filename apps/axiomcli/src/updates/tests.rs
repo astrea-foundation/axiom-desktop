@@ -246,8 +246,47 @@ async fn download_rejects_corruption_truncation_and_redirects_without_credential
         file.url = format!("http://{address}/{route}");
         let result = download(&file, &dir.path().join(route), false).await;
         assert_eq!(result.is_ok(), route == "good", "{route}: {result:?}");
+        assert_eq!(dir.path().join(route).exists(), route == "good");
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn cancelled_download_never_publishes_partial_output() {
+    use axum::{Router, routing::get};
+    let app = Router::new().route(
+        "/pending",
+        get(|| async {
+            use futures::StreamExt as _;
+            let bytes =
+                futures::stream::once(async { Ok::<_, std::io::Error>(b"partial".as_slice()) })
+                    .chain(futures::stream::pending());
+            axum::body::Body::from_stream(bytes)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (release, _) = signed_fixture();
+    let mut file = release.downloads[0].clone();
+    file.url = format!("http://{address}/pending");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("installer");
+    let (progress, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let download = axiom_update_client::download_verified(&file, &path, |bytes, _| {
+            let _ = progress.send(bytes);
+        });
+        tokio::pin!(download);
+        tokio::select! {
+            result = &mut download => panic!("unexpected completion {result:?}"),
+            delta = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv()) => {
+                assert_eq!(delta.unwrap(), Some(7));
+            }
+        }
+    }
+    server.abort();
+    assert!(!path.exists());
 }
 #[tokio::test]
 async fn bounded_anonymous_transport_rejects_redirects_and_oversized_bodies() {
@@ -939,7 +978,10 @@ fn m20_rename_preserves_accepted_rollback_floor_and_rejects_downgrade() {
 fn m20_outcomes_and_legacy_staging_pruning_span_equivalent_caches() {
     let temp = tempfile::tempdir().unwrap();
     let (axiom_inst, astrea_inst) = make_m20_install_pair(temp.path());
-    let (release, _) = signed_fixture();
+    let (template, _) = signed_fixture();
+    let current = version_parts(env!("CARGO_PKG_VERSION")).unwrap();
+    let next = format!("{}.{}.{}", current[0], current[1], current[2] + 1);
+    let (release, _) = make_release(&template, template.sequence + 1, &next);
     let job = Job {
         installation: axiom_inst.clone(),
         release,
@@ -1028,4 +1070,18 @@ fn corrupt_legacy_accepted_history_cannot_silently_reset_the_floor() {
     let target = temp.path().join("new");
     assert!(seed_target_cache(&target, &[old], Some(&release), &keys).is_err());
     assert!(!target.join("accepted.json").exists());
+}
+
+#[test]
+fn old_update_failure_retires_at_install() {
+    let outcome: Outcome = serde_json::from_value(
+        serde_json::json!({"success":false,"version":"0.2.0","error":"offline"}),
+    )
+    .unwrap();
+    assert_eq!(
+        applicable_failure(&outcome, "0.1.9").unwrap().as_deref(),
+        Some("offline")
+    );
+    assert!(applicable_failure(&outcome, "0.2.0").unwrap().is_none());
+    assert!(applicable_failure(&outcome, "0.3.0").unwrap().is_none());
 }

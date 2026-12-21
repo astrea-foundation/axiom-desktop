@@ -14,20 +14,26 @@ import { useChatLocale } from "./ChatLocale";
 import { FreeLimitHistory } from "./FreeLimitNotice";
 import { hasActiveResponse, messageRevisionSources, presentTimeline, resolveTimelineErrorCode } from "./timelinePresentation";
 
-function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem }: {
+export interface TimelineRevisionCutoff {
+  userItemId: string;
+  hideTargetUserMessage: boolean;
+}
+
+const ActivityRow = memo(function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem, hidden = false }: {
   item: ClientTimelineItem;
   requestUsage?: ClientSessionState["requestUsage"];
   onRetry?: () => Promise<void>;
   onUpgrade?: () => void;
   onReportProblem?: (context: { errorCode?: string }) => void;
+  hidden?: boolean;
 }) {
   const { t } = useChatLocale();
   const error = item.kind === "error";
   const freeLimit = error ? parseFreeTierLimitError(item.text) : null;
-  if (freeLimit) return <FreeLimitHistory limit={freeLimit} />;
+  if (freeLimit) return <div hidden={hidden} aria-hidden={hidden || undefined}><FreeLimitHistory limit={freeLimit} /></div>;
   const capacity = error ? trialCapacityMessage(item.text) : null;
   // Plans and paid credit are not limited by the shared free-trial window.
-  if (capacity) return <DismissibleNotice data-timeline-kind="activity" role="alert" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
+  if (capacity) return <DismissibleNotice hidden={hidden} aria-hidden={hidden || undefined} data-timeline-kind="activity" role="alert" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
     <div className="min-w-0">
       <p className="break-words">{capacity}</p>
@@ -38,7 +44,7 @@ function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem }
       </div> : null}
     </div>
   </DismissibleNotice>;
-  if (error && item.text.includes("Intel TDX environment is OutOfDate")) return <div role="status" data-timeline-kind="activity"
+  if (error && item.text.includes("Intel TDX environment is OutOfDate")) return <div hidden={hidden} aria-hidden={hidden || undefined} role="status" data-timeline-kind="activity"
     className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[12.5px] text-[var(--color-warning)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
     <span>{t("timeline.tdxOutdated")}</span>
@@ -46,7 +52,7 @@ function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem }
   const failure = error ? replyErrorPresentation(item.text) : null;
   const errorCode = error ? resolveTimelineErrorCode(item, requestUsage, failure) : undefined;
   if (failure) return (
-    <DismissibleNotice data-timeline-kind="activity" role={failure.interrupted ? "status" : "alert"} className={`flex items-start gap-2 rounded-lg px-3 py-2 text-[12.5px] ${failure.interrupted ? "bg-[var(--wash-row)] text-[var(--color-text-secondary)]" : "bg-[var(--color-danger-soft)] text-[var(--color-danger-strong)]"}`}>
+    <DismissibleNotice hidden={hidden} aria-hidden={hidden || undefined} data-timeline-kind="activity" role={failure.interrupted ? "status" : "alert"} className={`flex items-start gap-2 rounded-lg px-3 py-2 text-[12.5px] ${failure.interrupted ? "bg-[var(--wash-row)] text-[var(--color-text-secondary)]" : "bg-[var(--color-danger-soft)] text-[var(--color-danger-strong)]"}`}>
       <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
       <div className="min-w-0">
         <p>{failure.message}</p>
@@ -63,7 +69,7 @@ function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem }
       </div>
     </DismissibleNotice>
   );
-  if (error) return <DismissibleNotice data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
+  if (error) return <DismissibleNotice hidden={hidden} aria-hidden={hidden || undefined} data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--color-danger-soft)] px-3 py-2 text-[12.5px] text-[var(--color-danger-strong)]">
     <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
     <span className="min-w-0 break-words">
       <span>{item.text}</span>
@@ -72,19 +78,22 @@ function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem }
     </span>
   </DismissibleNotice>;
   return (
-    <div role="status" data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--wash-row)] px-3 py-2 text-[12.5px] text-[var(--color-text-tertiary)]">
+    <div hidden={hidden} aria-hidden={hidden || undefined} role="status" data-timeline-kind="activity" className="flex items-start gap-2 rounded-lg bg-[var(--wash-row)] px-3 py-2 text-[12.5px] text-[var(--color-text-tertiary)]">
       {item.status === "in_progress" ? <LoaderCircle size={14} className="mt-0.5 shrink-0 animate-spin motion-reduce:animate-none" /> : item.kind === "plan" ? <ListChecks size={14} className="mt-0.5 shrink-0" /> : <CheckCircle2 size={14} className="mt-0.5 shrink-0" />}
       <span>{item.text}</span>
     </div>
   );
-}
+});
 
 export const TimelineView = memo(function TimelineView({
   session,
   activeLimitId,
   isStopping = false,
   pendingUserMessage,
-  onRevise,
+  onEditMessage,
+  onRegenerateMessage,
+  revisionCutoff = null,
+  revisionBusy = false,
   onContinue,
   onUpgrade,
   onReportProblem,
@@ -94,7 +103,10 @@ export const TimelineView = memo(function TimelineView({
   activeLimitId?: string;
   isStopping?: boolean;
   pendingUserMessage?: PendingUserMessage | null;
-  onRevise?: (userItemId: string, text: string) => Promise<void>;
+  onEditMessage?: (userItemId: string) => void;
+  onRegenerateMessage?: (userItemId: string) => void;
+  revisionCutoff?: TimelineRevisionCutoff | null;
+  revisionBusy?: boolean;
   onContinue?: () => Promise<void>;
   /** Opens the host's plans or billing screen from a free-trial capacity notice. */
   onUpgrade?: () => void;
@@ -131,8 +143,18 @@ export const TimelineView = memo(function TimelineView({
     if (turnId) turnReplies.set(turnId, [...turnReplies.get(turnId) ?? [], row.message.content.trim()]);
   }
   const turnsWithErrors = new Set(session.timeline.filter((item) => item.kind === "error" && item.turnId).map((item) => item.turnId));
+
+  // Locate the visual rewind point without unmounting rows after it so
+  // cancelling an edit or regeneration restores images and DOM instantaneously.
+  const targetRowIndex = revisionCutoff
+    ? presentation.findIndex((row) => row.kind === "message" && row.message.role === "user" && row.message.id === revisionCutoff.userItemId)
+    : -1;
+  const isRewound = targetRowIndex >= 0;
+  const editingFirstMessage = isRewound && Boolean(revisionCutoff?.hideTargetUserMessage) && targetRowIndex === 0;
+
   let hasThinking = false;
-  const rows = presentation.map((row) => {
+  const rows = presentation.map((row, rowIndex) => {
+    const isHidden = isRewound && (revisionCutoff!.hideTargetUserMessage ? rowIndex >= targetRowIndex : rowIndex > targetRowIndex);
     if (row.kind === "message") {
       if ((session.compaction || isStopping) && row.message.role === "assistant" && !row.message.content && !row.message.reasoningContent) return null;
       const source = sources.get(row.message.id);
@@ -144,31 +166,35 @@ export const TimelineView = memo(function TimelineView({
       const isThinking = showGenerationIndicator && Boolean(row.message.reasoningStreaming && row.message.reasoningContent?.trim())
         && !row.message.content.trim() && !row.message.continues;
       hasThinking ||= isThinking;
-      return <div key={row.key} data-timeline-kind={row.message.role}>
+      return <div key={row.key} data-timeline-kind={row.message.role} hidden={isHidden} aria-hidden={isHidden || undefined}>
         {row.message.role === "user" ? <StoredAttachments key={`${session.sessionId}:${row.message.id}`} threadId={session.sessionId} userItemId={row.message.id} summaries={summaries}
           initialFiles={attachmentPreviews?.get(source?.clientItemId)} /> : null}
-        <MessageBubble message={row.message} revisionHasAttachments={Boolean(summaries.length)}
-        onContinue={!responseActive && turnId === latestReplyTurn ? onContinue : undefined}
-        responseActive={rowResponseActive}
-        isThinking={isThinking}
-        showGenerationIndicator={showGenerationIndicator}
-        showFailureNotice={!turnId || !turnsWithErrors.has(turnId)}
-        copyContent={turnId && row.message.role === "assistant" && !["failed", "interrupted", "cancelled"].includes(row.message.status) ? turnReplies.get(turnId)?.join("\n\n") : undefined}
-        revisionText={source?.text} onRevise={source && onRevise ? (text) => onRevise(source.id, text) : undefined} /></div>;
+        <MessageBubble message={row.message}
+          revisionSourceId={source?.id}
+          onEdit={onEditMessage}
+          onRegenerate={onRegenerateMessage}
+          revisionDisabled={revisionBusy}
+          onContinue={!responseActive && !isRewound && turnId === latestReplyTurn ? onContinue : undefined}
+          responseActive={rowResponseActive}
+          isThinking={isThinking}
+          showGenerationIndicator={showGenerationIndicator}
+          showFailureNotice={!turnId || !turnsWithErrors.has(turnId)}
+          copyContent={turnId && row.message.role === "assistant" && !["failed", "interrupted", "cancelled"].includes(row.message.status) ? turnReplies.get(turnId)?.join("\n\n") : undefined} /></div>;
     }
     if (row.kind === "tool" && row.item.tool) {
-      return <div key={row.item.tool.callId} data-timeline-kind="tool"><ToolCallCard tool={row.item.tool} threadId={session.sessionId} responseActive={responseActive} /></div>;
+      return <div key={row.item.tool.callId} data-timeline-kind="tool" hidden={isHidden} aria-hidden={isHidden || undefined}><ToolCallCard tool={row.item.tool} threadId={session.sessionId} responseActive={responseActive} /></div>;
     }
     if (row.item.kind === "error" && row.item.id === activeLimitId) return null;
     return <ActivityRow key={JSON.stringify([session.sessionId, row.key, row.item.text])} item={row.item}
+      hidden={isHidden}
       requestUsage={session.requestUsage}
-      onRetry={!responseActive && row.item.kind === "error" && row.item.turnId === latestReplyTurn ? onContinue : undefined}
+      onRetry={!responseActive && !isRewound && row.item.kind === "error" && row.item.turnId === latestReplyTurn ? onContinue : undefined}
       onUpgrade={onUpgrade}
       onReportProblem={row.item.kind === "error" ? onReportProblem : undefined} />;
   });
   if (showPendingUser && pendingUserMessage) {
     rows.push(
-      <div key={pendingUserMessage.id} data-timeline-kind="user"><AttachmentCards files={pendingUserMessage.attachments ?? []} /><MessageBubble
+      <div key={pendingUserMessage.id} data-timeline-kind="user" hidden={isRewound} aria-hidden={isRewound || undefined}><AttachmentCards files={pendingUserMessage.attachments ?? []} /><MessageBubble
         message={{
           id: pendingUserMessage.id,
           role: "user",
@@ -184,13 +210,22 @@ export const TimelineView = memo(function TimelineView({
   return (
     <div className="chat-timeline">
       {rows}
-      {isStopping ? (
+      {editingFirstMessage ? (
+        <div
+          data-editing-first-message
+          role="status"
+          className="my-12 rounded-2xl border border-[var(--color-border)] bg-[var(--wash-row)] px-5 py-4 text-center text-[13px] leading-5 text-[var(--color-text-secondary)]"
+        >
+          {t("message.editingFirstEmpty")}
+        </div>
+      ) : null}
+      {!isRewound && isStopping ? (
         <div role="status" aria-live="polite" aria-atomic="true" data-timeline-kind="stopping"
           className="flex items-center gap-2 px-1 py-3 text-[13px] text-[var(--color-text-secondary)]">
           <LoaderCircle aria-hidden="true" size={14} className="shrink-0 animate-spin motion-reduce:animate-none" />
           <span>{t("timeline.stopping")}</span>
         </div>
-      ) : session.compaction ? (
+      ) : !isRewound && session.compaction ? (
         <div role="status" aria-live="polite" aria-atomic="true" data-timeline-kind="compaction"
           className="flex items-center gap-2 px-1 py-3 text-[12.5px] text-[var(--color-text-secondary)]">
           <LoaderCircle aria-hidden="true" size={15} className="shrink-0 animate-spin motion-reduce:animate-none" />
@@ -200,22 +235,22 @@ export const TimelineView = memo(function TimelineView({
           </span>
         </div>
       ) : null}
-      {!isStopping && draftingToolCall && !session.compaction ? (
+      {!isRewound && !isStopping && draftingToolCall && !session.compaction ? (
         <div data-timeline-kind="tool" data-tool-call-draft role="status" className="min-w-0 text-[13px]">
           <div className="flex min-h-8 max-w-full items-center gap-2 rounded-md px-1.5 py-1 leading-5 text-[var(--color-text-secondary)]">
             <span className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" /></span>
             <span className="min-w-0 truncate">{t("timeline.writingTool")}</span>
           </div>
         </div>
-      ) : !isStopping && session.running && !session.compaction && !lastAlreadyShowsGeneration ? (
+      ) : !isRewound && !isStopping && session.running && !session.compaction && !lastAlreadyShowsGeneration ? (
         <div data-timeline-kind="assistant"><MessageBubble
           responseActive
           message={{ id: "active-generation", role: "assistant", status: "streaming", content: "" }}
         /></div>
       ) : null}
-      {session.interactions.map((interaction) => (
+      {!isRewound ? session.interactions.map((interaction) => (
         <div key={interaction.id} data-timeline-kind="interaction" data-preserve-follow><InteractionCard interaction={interaction} /></div>
-      ))}
+      )) : null}
     </div>
   );
 });

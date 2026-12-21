@@ -82,3 +82,15 @@ test("an expired authorization keeps its own message and can be dismissed", asyn
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test("a native login state conflict offers Sign out instead of Try again", async () => {
+  const { page, errors } = await open("dark", 1120, "requires-sign-out");
+  try {
+    const banner = page.getByRole("region", { name: "Browser sign-in" });
+    await banner.getByText("Sign-in didn’t finish", { exact: true }).waitFor();
+    assert.equal(await banner.getByRole("button", { name: "Try again", exact: true }).count(), 0);
+    await banner.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByText("Signed out cleanly", { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

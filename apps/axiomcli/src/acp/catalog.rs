@@ -163,6 +163,11 @@ pub(super) fn set_profile_preferences(
     {
         return responder.respond_with_internal_error("profile preference is invalid");
     }
+    if let Some(raw_instructions) = request.custom_instructions.as_deref()
+        && let Err(error) = crate::session::validate_custom_instructions(raw_instructions)
+    {
+        return responder.respond_with_error(agent_error(error));
+    }
     let task_extension = ctx_extension_state.clone();
     let task_runner = ctx_runner.clone();
     let task_lock = ctx_profile_settings_lock.clone();
@@ -191,6 +196,17 @@ pub(super) fn set_profile_preferences(
                     return Err(agent_client_protocol::Error::request_cancelled());
                 }
             };
+            if request.model.is_none()
+                && request.thinking_level.is_none()
+                && let Some(raw_instructions) = request.custom_instructions.as_deref()
+            {
+                let preferences = extension_preferences(
+                    account_store
+                        .mutate(|store| store.set_custom_instructions(raw_instructions))
+                        .map_err(agent_error)?,
+                );
+                return Ok(preferences);
+            }
             let current = account_store
                 .read(SessionStore::profile_preferences)
                 .map_err(agent_error)?;
@@ -228,9 +244,16 @@ pub(super) fn set_profile_preferences(
             if request_cancellation.is_cancelled() || cancellation.is_cancelled() {
                 return Err(agent_client_protocol::Error::request_cancelled());
             }
+            let raw_instructions = request.custom_instructions;
             let preferences = extension_preferences(
                 account_store
-                    .mutate(|store| store.set_profile_preferences(&next_model, next_thinking))
+                    .mutate(|store| {
+                        store.set_profile_preferences_full(
+                            &next_model,
+                            next_thinking,
+                            raw_instructions.as_deref(),
+                        )
+                    })
                     .map_err(agent_error)?,
             );
             Ok(preferences)

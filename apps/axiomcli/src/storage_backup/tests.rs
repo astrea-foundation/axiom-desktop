@@ -354,3 +354,113 @@ fn malformed_or_unsafe_archive_entries_are_rejected() {
     assert!(validate_entry_path("database").is_ok());
     assert!(validate_entry_path("assets/91fc2e43-1d97-450f-b552-2c58ef67ce18").is_ok());
 }
+
+#[test]
+fn desktop_restore_rebinds_default_workspaces_onto_new_profile_root_while_preserving_custom_dirs() {
+    use crate::app::{
+        AppEvent, CorrelationId, EventEnvelope, Origin, PermissionProfile, SessionId,
+    };
+    use chrono::Utc;
+
+    let source_root = tempfile::tempdir().unwrap();
+    let target_root = tempfile::tempdir().unwrap();
+    let custom_dir = tempfile::tempdir().unwrap();
+    let custom_canonical = custom_dir.path().canonicalize().unwrap();
+    let account = "0a745622-a351-4ad5-909b-40f3e3ece132";
+    let source_paths = paths(source_root.path());
+    let target_paths = paths(target_root.path());
+    source_paths.prepare_account(account).unwrap();
+    let source_db = source_paths
+        .account_state_database(account, FrontendKind::DesktopChat)
+        .unwrap();
+    let key = Arc::new(StorageKey::from_bytes([0x42; 32]));
+    let store = SessionStore::open_protected_with_key(&source_db, key.clone()).unwrap();
+
+    let env = |session_id: &SessionId, sequence: u64, event: AppEvent| EventEnvelope {
+        schema_version: 1,
+        turn_id: None,
+        sequence,
+        occurred_at: Utc::now(),
+        correlation_id: CorrelationId::new(),
+        origin: Origin::Acp,
+        session_id: session_id.clone(),
+        event,
+    };
+
+    let default_thread = SessionId::new();
+    let default_cwd = source_paths
+        .account_desktop_thread_cwd(account, &default_thread)
+        .unwrap();
+    store
+        .append(&env(
+            &default_thread,
+            1,
+            AppEvent::SessionCreated {
+                cwd: default_cwd,
+                origin: Origin::Acp,
+                profile: PermissionProfile::Confirm,
+            },
+        ))
+        .unwrap();
+
+    let custom_thread = SessionId::new();
+    let custom_default_cwd = source_paths
+        .account_desktop_thread_cwd(account, &custom_thread)
+        .unwrap();
+    store
+        .append(&env(
+            &custom_thread,
+            1,
+            AppEvent::SessionCreated {
+                cwd: custom_default_cwd.clone(),
+                origin: Origin::Acp,
+                profile: PermissionProfile::Confirm,
+            },
+        ))
+        .unwrap();
+    let custom_settings = axiom_acp_extension::DesktopAgentSettings {
+        enabled: true,
+        permission: axiom_acp_extension::DesktopAgentPermission::ApproveCommands,
+        working_directory: custom_canonical.to_str().unwrap().to_owned(),
+        default_working_directory: custom_default_cwd.to_str().unwrap().to_owned(),
+        uses_default_directory: false,
+        revision: 1,
+    };
+    store
+        .append(&env(
+            &custom_thread,
+            2,
+            AppEvent::DesktopAgentConfigured {
+                settings: custom_settings,
+            },
+        ))
+        .unwrap();
+    drop(store);
+
+    let archive_path = source_root.path().join("desktop.axbkp");
+    let recovery = [0x99; 32];
+    create_archive(
+        &source_db,
+        account,
+        FrontendKind::DesktopChat,
+        &archive_path,
+        &key,
+        &recovery,
+    )
+    .unwrap();
+
+    let opened_archive = open_archive(&archive_path, &recovery).unwrap();
+    restore_archive(&target_paths, opened_archive, |_, _| Ok(())).unwrap();
+
+    let restored_db = target_paths
+        .account_state_database(account, FrontendKind::DesktopChat)
+        .unwrap();
+    let restored = SessionStore::open_protected_with_key(&restored_db, key).unwrap();
+    let expected_default = target_paths
+        .account_desktop_thread_cwd(account, &default_thread)
+        .unwrap();
+    let default_summary = restored.thread_summary(&default_thread).unwrap();
+    assert_eq!(default_summary.cwd, expected_default);
+    let custom_summary = restored.thread_summary(&custom_thread).unwrap();
+    assert_eq!(custom_summary.cwd, custom_canonical);
+}

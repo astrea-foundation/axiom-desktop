@@ -98,14 +98,26 @@ runtime changes still invalidate account and session state. Restored message
 preparations require review and a fresh send; an old setup callback cannot
 reactivate them after an account or connection changes and returns.
 
-`account`, `timeline`, `attachments`, `imageResources` and `activity` are
-version **2**; `billing` is version **4** and `securityEvidence` is version **4**.
-Other advertised features are version **1**:
-`desktopChat`, `desktopAgent`, `threadCatalog`, `modelCatalog`,
-`profilePreferences`, `collections`, `usage`,
-`webConsent`, `steering`, `messageRevision`, `compaction`, and
-`commandInvocation`, and `sessionContinuation`.
-The source `FeatureVersions` and generated schema are authoritative.
+### Current feature versions
+
+The [schema](../protocol/axiom-acp-extension/v0.2/schema.json) supplies the
+feature names. The [native contract](../crates/axiom-acp-extension/src/lib.rs)
+sets these versions for extension 0.2. A zero disables that feature. Versioned
+examples below describe the minimum capability for each operation.
+
+| Version | Features |
+|---|---|
+| 0 | `videoGeneration` |
+| 1 | `desktopChat`, `desktopAgent`, `threadCatalog`, `modelCatalog`, `profilePreferences`, `collections`, `usage`, `webConsent`, `videoResources`, `steering`, `excludePreviousAttachments`, `compaction`, `commandInvocation`, `sessionContinuation`, `composer`, `feedback` |
+| 2 | `localPayload`, `timeline`, `account`, `imageResources`, `messageRevision`, `attachments`, `activity` |
+| 3 | `desktopMcp` |
+| 4 | `securityEvidence`, `imageGeneration` |
+| 9 | `billing` |
+
+Desktop validates activity events against the negotiated schema before passing
+them to listeners. Invalid frames end the connection with a protocol error.
+A failed subscriber reports a content-free listener error and other subscribers
+continue to receive events.
 
 `sessionContinuation@1` adds `_axiom/session/continue` for the explicit Retry and
 Continue controls. It accepts `sessionId`, current per-action `webEnabled`,
@@ -148,7 +160,7 @@ are never an instruction to send conversation plaintext through a hosted endpoin
 | Desktop | `desktop/bootstrap`, `desktop/agent/configure`, `desktop/mcp` |
 | Explicit commands | `session/command` (requires `commandInvocation@1`) |
 | Threads | `thread/list`, `thread/timeline`, `thread/attachments`, `thread/rename`, `thread/delete_preview`, `thread/delete_confirm` |
-| Models/preferences | `models/list`, `profile/preferences`, `profile/preferences/set` |
+| Models/preferences | `models/list`, `profile/preferences`, `profile/preferences/set` (optional `customInstructions`, up to 8,000 Unicode characters / 32 KiB UTF-8, savable before model selection; empty clears; frozen onto newly created threads) |
 | Collections | `collection/list`, `collection/create`, `collection/rename`, `collection/set_collapsed`, `collection/move`, `collection/delete`, `collection/assign` |
 | Native account | `account/status`, `account/native_login_start`, `account/native_login_complete`, `account/native_login_cancel`, `account/logout` |
 | Automation-key management | `account/api_keys`, `account/api_key_create`, `account/api_key_revoke` |
@@ -233,15 +245,6 @@ Request usage can include an optional `billingModel` with `providerId`,
 and `modelId` identify the worker model for matching during recovery. Records
 from older clients and servers can omit the billing model.
 
-`imageResources@1` replaces generated image bytes in live updates and saved
-Desktop timeline pages with conversation-owned descriptors. `_axiom/image/read`
-returns one completed image for the active account's exact thread, tool-call ID
-and SHA-256. Main validates its PNG bytes, geometry and hash, then gives the
-renderer an opaque document-scoped handle. Reads near the viewport are limited
-to two at a time, with a bounded cache for inactive image URLs. Account/runtime
-changes revoke handles and reject late replies; loading errors keep the rest
-of the conversation usable and offer an explicit retry.
-
 `imageResources@2` adds `_axiom/image/resolve` for one exact conversation-local
 `img_…` ID. Native code rebuilds the image catalog from that thread's saved
 history alone, exactly as on restore, and returns the uploaded, generated or
@@ -279,23 +282,44 @@ keeps its embedded system prompt and does not start servers from CLI configurati
 Optional `desktopMcp@1` adds `_axiom/desktop/mcp` for account-scoped local stdio
 connections: `list`, `save`, `delete`, `test`, `import` and per-thread `select`.
 `desktopMcp@2` adds remote Streamable HTTP, `connect`, `cancel_connect` and
-`disconnect`. `remoteSupported` reports whether both peers support remote
-connections; older peers receive only local connections and cannot execute saved
-remote selections. Missing `remote` fields preserve existing local configuration.
+`disconnect`. `desktopMcp@3` adds compact per-server thread selection
+(`select_servers` with `all`/`include`/`exclude`), paginated catalog search
+(`list_tools`), explicit MCP prompt fetching (`get_prompt`), remote static and
+write-only `secretHeaders`, hardened same-origin legacy HTTP+SSE (`legacySse`
+plus automatic fallback), local `cwd`, per-server timeouts (`toolTimeoutSecs`,
+`startupTimeoutSecs`), `required` fault-isolation flags, explicit
+`readOnlyTools`, `prompts`, `supportsResources`, `transportUsed`, `catalogStale`,
+and redacted local stderr `diagnostics`. `remoteSupported` and `v3Supported`
+report negotiated capabilities; older peers receive only compatible subsets and
+cannot invoke v3-only actions or execute saved remote selections without
+negotiating them. Missing `remote` fields preserve existing local configuration.
 Mutations carry `expectedRevision` and require idle work. Secrets are write-only
-OS-credential-store variables, bearer tokens and OAuth grants; only variable names and opaque references are
-returned. Thread selections expose only the chosen MCP tools, without granting
-builtin Agent or Web authority. Prompts with `_meta.axiom.mcpRevision` bind to the
-current account-wide configuration/selection revision; mismatches fail before
-acceptance. Missing metadata exposes no Desktop MCP tools, preserving safe older
-client behavior. Connection authority changes invalidate affected selections/grants, while each
-turn uses live tool discovery from the thread's enabled connections (and
-re-testing an unchanged connection updates cached tools in place without
-clearing existing thread selections). This optional feature is
-advertised only by the Desktop frontend. Native tool-call notifications carry
-`_meta.axiomMcpSource` and durable timeline metadata preserves `mcp_source` and
-`started`, identifying the call-time connection/destination and whether execution
-started. These describe tool activity, not inference attestation. See [MCP connections](mcp.md).
+OS-credential-store variables, bearer tokens, secret HTTP headers and OAuth
+grants; only key names and opaque references are returned. Thread selections
+expose only the chosen MCP tools (plus `list_mcp_resources`,
+`list_mcp_resource_templates`, and `read_mcp_resource` when selected servers
+advertise resources), without granting builtin Agent or Web authority. Prompts
+with `_meta.axiom.mcpRevision` bind to the current account-wide
+configuration/selection revision; mismatches fail before acceptance. Missing
+metadata exposes no Desktop MCP tools, preserving safe older client behavior.
+Connection authority changes invalidate affected selections/grants and evict
+warm pooled connections, while re-testing an unchanged enabled connection
+updates cached tools in place without clearing existing thread selections.
+Canonical MCP schema hashes are rechecked fail-closed before each lazy connect
+and call. This optional feature is advertised only by the Desktop frontend.
+Native tool-call notifications carry `_meta.axiomMcpSource` and durable
+timeline metadata preserves `mcp_source` and `started`, identifying the
+call-time connection/destination and whether execution started. These describe
+tool activity, not inference attestation. See [MCP connections](mcp.md).
+
+With `excludePreviousAttachments@1` a client can set `_meta.axiom.excludePreviousAttachments` to `true` on a
+user prompt to omit earlier file uploads for that turn, including automatic
+compaction. The default is false. Current uploads, images, earlier text, replies
+and summaries remain available. This is a request filter and cannot redact
+information already quoted in the conversation. Unsupported historical files
+are also omitted from requests to an incompatible model. The saved checkpoint
+retains file references until normal compaction or history changes supersede it.
+The native request marks omitted files so the model can explain what it can read.
 
 Every Desktop prompt supplies `_meta.axiom.webEnabled`; only explicit boolean
 `true` permits built-in Web tools. Missing consent is false, and malformed
@@ -307,10 +331,18 @@ local history starting at the selected turn, retains accounting and executes a
 normal E2EE run. It rejects active/stale/cross-account edits. This is the edit
 and regenerate flow; it does not undo prior tool side effects.
 
+`messageRevision@2` adds optional `replaceAttachments: true` on
+`PromptMetadata.revision`. When `replaceAttachments` is `true`, the native
+sidecar validates and persists `_meta.axiom.attachments` (including an empty
+array to remove all attachments) instead of copying the revised turn's previous
+attachments. When omitted or `false`, the sidecar preserves the original stored
+attachments as in version 1. Clients fail closed if attachment replacement is
+requested against an older sidecar with `messageRevision < 2`.
+
 `steering@1` takes `{ threadId, expectedTurnId, clientItemId, text, webEnabled }`
 plus the applicable Agent revision. Text is limited to 64 KiB. It waits for a safe
 boundary, skips unstarted tools and cannot change active-turn model/Web authority.
-Identical IDs/text join an existing submission; conflicting ID reuse fails.
+While a turn is open, identical IDs/text join an existing submission; conflicting ID reuse fails.
 The response acknowledges application to the local transcript, not completion of
 the whole turn. Uncertain delivery requires timeline reconciliation before retry.
 
@@ -325,11 +357,16 @@ resources are not advertised or converted to text.
 Desktop requires attachment version 2 from its sidecar. This prevents a new
 renderer from sending a file shape to an older process. Timeline metadata contains
 only summaries; `thread/attachments` reads original inputs under the active account
-guard. Revisions preserve attachments and recheck model support. Model discovery
+guard. Revisions preserve attachments by default (`replaceAttachments` omitted or
+`false`) or replace them when `messageRevision@2` is negotiated with
+`replaceAttachments: true`, rechecking count, size, format and model support in
+both cases. Model discovery
 adds `fileMimeTypes`; `supportsImages` remains separate. See [direct uploads](desktop.md#images-and-files).
 Model discovery also adds optional catalog `tags` (`id`, `label`,
 `tone`, `position`); see [model tags](provider-catalogs.md#model-tags-and-picker-filters).
 
+See [current feature versions](#current-feature-versions). Without negotiated
+`imageGeneration@3` or higher, neither image tool is exposed.
 `imageGeneration@3` exposes `generate` automatically when the native image
 service is installed and passes its verified capability preflight. `view_image`
 also requires a vision-capable selected chat model; generation does not. A
@@ -356,7 +393,7 @@ serialized per thread, supports standard cancellation, and retains normal
 authenticated progress, accounting, and durable recovery. Earlier sidecars
 reject the action before sending any generation request. The model-facing tool
 uses an enumerated `aspect_ratio`; client-side sizing fills the largest exact
-32-pixel-grid output within the existing area cap. New images default to 2:3.
+32-pixel-grid output within the existing area cap. New images default to 1:1 (1536×1536).
 
 `generate` automatically supplies a bounded preview to vision-capable models.
 No separate viewing call is needed to inspect the new result. `view_image`
@@ -376,48 +413,34 @@ are bounded to 0–99 and monotonic; successful tool completion supplies the UI'
 100% state. Stages are `queued`, `generating` and `finishing`. Progress is tool
 state rather than assistant text, model output or additional image content.
 
-`imageGeneration@3` exposes `generate` and `view_image` automatically for a
-vision-capable selected model when the native image service is installed. A
-prompt creates an image; an optional `reference_image_ids` array selects up to
-five distinct conversation-local images for editing or composition. The array
-defines `<image1>`, `<image2>`, etc. for that call. Prompt metadata has no Images toggle or
-per-message image permission. Native code checks model capability on every
-turn and rejects unadvertised image calls and nonvision image uploads. The earlier
-version-1 toggle and version-2 singular-reference contracts are not negotiated
-for new calls; their saved tool records remain renderable. Instructions
-require an explicit user request for image creation or editing; image analysis
-alone is not such a request. Web consent and Agent/MCP authority remain separate.
-
-`imageGeneration@4` adds `_axiom/image/regenerate` with only `threadId` and
-`callId`. Native code resolves a completed image tool record under the active
-account, verifies its reference order, and runs that stored request in a fresh
-image-only turn. It adds the result without replacing the user prompt, prior
-images, or later messages, and never calls the chat model. Running work is
-serialized per thread, supports standard cancellation, and retains normal
-authenticated progress, accounting, and durable recovery. Earlier sidecars
-reject the action before sending any generation request. The model-facing tool
-uses an enumerated `aspect_ratio`; client-side sizing fills the largest exact
-32-pixel-grid output within the existing area cap. New images default to 2:3.
-
-`generate` automatically supplies a bounded preview to vision-capable models.
-No separate viewing call is needed to inspect the new result. `view_image`
-selects one conversation-local `image_id` absent from current visual context,
-including after compaction. Native code supplies a
-bounded visual observation after all replies in the tool-call batch, preserving
-provider tool-history ordering. The observation is application context, not a
-new user request. ACP receives a normal text tool result; image bytes go only to
-the selected model's encrypted vision input. Successful views reconstruct from
-the saved tool arguments and completion status, using the existing local image
-catalog. No additional ACP extension or image-generation request is needed.
-
-Image progress uses standard tool-call updates with
-`rawOutput.imageProgress = {stage, percent}`. Native tool metadata retains the
-latest value as `image_progress` for durable snapshots. Intermediate percentages
-are bounded to 0–99 and monotonic; successful tool completion supplies the UI's
-100% state. Stages are `queued`, `generating` and `finishing`. Progress is tool
-state rather than assistant text, model output or additional image content.
+Request accounting uses stable finish reasons `stop`, `length`, `tool_calls`,
+`content_filter`, `cancelled` and `other`. Provider diagnostics stay outside
+the finish reason.
 
 ## Accounts, billing and public evidence
+
+Desktop routes recovery actions by the ACP error code. The renderer translates
+these reasons independently of the action. Unknown billing failures show a
+generic message and preserve any uncertain payment intent.
+
+| Code | Reason |
+|---|---|
+| `-32001` | Sign-in required |
+| `-32010` | Outdated TEE requiring a separate consent decision |
+| `-32011` | Card processor unavailable |
+| `-32012` | Balance plan changed |
+| `-32013` | Fresh authentication required for API key creation |
+| `-32014` | Unknown session |
+| `-32015` | Active invoice limit reached |
+| `-32016` | Amount or currency unavailable |
+| `-32017` | Invoice stale or unavailable |
+
+Balance plan options can include `suspended_renewal` after payment review.
+Display the suspension even if paid coverage has lapsed. Direct users to the
+account website to resume when `can_resume` is true. Resume requires explicit
+confirmation there. The native terminal keeps a successful gift receipt visible
+if a later balance read fails. Press R to refresh the balance without resubmitting
+the gift code.
 
 Login-start accepts a method hint and returns a hosted URL and opaque handle.
 Completion/cancellation use that handle. Native access/refresh tokens and browser

@@ -23,7 +23,8 @@ pub(in crate::tui) struct StreamingMarkdownRenderer {
     key: Option<RenderKey>,
     seen_source: String,
     frozen_source_bytes: usize,
-    frozen: RenderedDocument,
+    // The stable prefix stays in current. Only truncate the previous preview.
+    frozen_lengths: [usize; 4],
     current: RenderedDocument,
 }
 
@@ -46,55 +47,57 @@ impl StreamingMarkdownRenderer {
         } else if source == self.seen_source {
             return &self.current;
         }
-        self.seen_source.clear();
-        self.seen_source.push_str(source);
-
-        self.advance_checkpoint(source, key);
-        self.current = self.frozen.clone();
-        let tail = &source[self.frozen_source_bytes..];
-        if !tail.is_empty() {
-            let mut rendered_tail = render_source(tail, key);
-            shift_source_offsets(&mut rendered_tail, self.frozen_source_bytes);
-            let needs_gap = !self.current.lines.is_empty();
-            append_document(&mut self.current, rendered_tail, needs_gap);
+        self.seen_source.push_str(&source[self.seen_source.len()..]);
+        let [rows, links, code, blocks] = self.frozen_lengths;
+        self.current.lines.truncate(rows);
+        self.current.line_sources.truncate(rows);
+        self.current.hyperlinks.truncate(links);
+        self.current.code_blocks.truncate(code);
+        self.current.blocks.truncate(blocks);
+        while self.frozen_source_bytes < source.len() {
+            let tail = &source[self.frozen_source_bytes..];
+            let preview = render_source(tail, key);
+            let checkpoint = preview.stable_source_prefix.min(tail.len());
+            let stable = checkpoint > 0 && tail.is_char_boundary(checkpoint);
+            let mut rendered = if stable && checkpoint < tail.len() {
+                render_source(&tail[..checkpoint], key)
+            } else {
+                preview
+            };
+            shift_source_offsets(&mut rendered, self.frozen_source_bytes);
+            let gap = !self.current.lines.is_empty();
+            append_document(&mut self.current, rendered, gap);
+            if !stable {
+                break;
+            }
+            self.frozen_source_bytes += checkpoint;
+            self.frozen_lengths = [
+                self.current.lines.len(),
+                self.current.hyperlinks.len(),
+                self.current.code_blocks.len(),
+                self.current.blocks.len(),
+            ];
         }
         self.current.stable_source_prefix = self.frozen_source_bytes;
         &self.current
     }
 
     fn reset(&mut self, key: RenderKey) {
-        self.key = Some(key);
-        self.seen_source.clear();
-        self.frozen_source_bytes = 0;
-        self.frozen = RenderedDocument::default();
-        self.current = RenderedDocument::default();
-    }
-
-    fn advance_checkpoint(&mut self, source: &str, key: RenderKey) {
-        loop {
-            let tail = &source[self.frozen_source_bytes..];
-            if tail.is_empty() {
-                return;
-            }
-            let preview = render_source(tail, key);
-            let checkpoint = preview.stable_source_prefix.min(tail.len());
-            if checkpoint == 0 || !tail.is_char_boundary(checkpoint) {
-                return;
-            }
-            let mut stable = if checkpoint == tail.len() {
-                preview
-            } else {
-                render_source(&tail[..checkpoint], key)
-            };
-            shift_source_offsets(&mut stable, self.frozen_source_bytes);
-            let needs_gap = !self.frozen.lines.is_empty();
-            append_document(&mut self.frozen, stable, needs_gap);
-            self.frozen_source_bytes += checkpoint;
-        }
+        *self = Self {
+            key: Some(key),
+            ..Self::default()
+        };
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn render_source(source: &str, key: RenderKey) -> RenderedDocument {
+    #[cfg(test)]
+    PARSES.with(|n| n.set(n.get() + 1));
     let document = parse::parse(source);
     render::render(source, &document, key.width, key.styles, key.ascii)
 }
@@ -175,6 +178,35 @@ mod tests {
             },
         );
         assert_eq!(plain(&streaming.current), plain(&expected));
+    }
+
+    #[test]
+    fn stable_prefix_is_reused_and_unchanged_renders_do_not_parse() {
+        let mut renderer = StreamingMarkdownRenderer::default();
+        let mut source = "completed paragraph\n\n".repeat(200);
+        source.push_str("tail");
+        renderer.render(&source, 80, styles(), false);
+        let frozen = renderer.frozen_source_bytes;
+        assert!(frozen > 0);
+        let first = renderer.current.lines[0].spans.as_ptr();
+        PARSES.with(|n| n.set(0));
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            source.push('x');
+            renderer.render(&source, 80, styles(), false);
+            renderer.render(&source, 80, styles(), false);
+        }
+        eprintln!(
+            "100 appends and 100 unchanged renders: {:?}, {} parses",
+            start.elapsed(),
+            PARSES.with(std::cell::Cell::get)
+        );
+        assert_eq!(PARSES.with(std::cell::Cell::get), 100);
+        assert_eq!(renderer.current.lines[0].spans.as_ptr(), first);
+        let start = std::time::Instant::now();
+        renderer.render(&source, 50, styles(), false);
+        eprintln!("resize: {:?}", start.elapsed());
+        assert!(PARSES.with(std::cell::Cell::get) > 100);
     }
 
     #[test]

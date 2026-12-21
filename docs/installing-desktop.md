@@ -40,7 +40,8 @@ chmod +x Astrea-VERSION-linux-x86_64.AppImage
 ```
 
 The installer keeps a copy at `~/.local/share/axiom-desktop/Astrea.AppImage`
-and puts launchers in `~/.local/bin`. Open a new terminal and run
+and puts launchers in `~/.local/bin`. The 512×512 application icon goes in the
+matching hicolor directory. Open a new terminal and run
 `astrea --version`. Running the image without `--install` keeps it portable.
 Use `--astrea-cli --help` to run the portable CLI. The old `--axiom-cli`
 switch still works. See [FUSE setup](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
@@ -52,7 +53,8 @@ Use the `AstreaCLI-VERSION` package for Windows (EXE), macOS (PKG) or Linux
 (SH) when you only need `astrea` and `astrea-proxy`. The standalone installer
 also supplies `axiomcli` and `axiom-proxy` for older scripts. Desktop and
 standalone packages share command names. Resolve conflicts before changing
-the installation owner. Uninstalling leaves account data in place.
+the installation owner. Uninstalling removes the bundled `direct` runtime and
+the retired `chutes` runtime. It leaves account data in place.
 
 On Linux, run `sh AstreaCLI-VERSION-linux-x64.sh`. New installations use
 `${XDG_DATA_HOME:-~/.local/share}/astrea-cli` with links in

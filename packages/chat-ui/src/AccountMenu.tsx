@@ -126,8 +126,8 @@ export function AccountMenu({ account, accountId, billing, connected, onRefreshB
           <Shield size={15} className="shrink-0" aria-hidden="true" /><span>{t("sidebar.proxy")}</span>
         </button>
       ) : null}
-      {account.kind === "valid" ? <>
-        {onOpenFeedback ? (
+      {account.kind === "valid" || account.kind === "unavailable" ? <>
+        {account.kind === "valid" && onOpenFeedback ? (
           <button type="button" role="menuitem" className={itemClass} onClick={() => { restore(); onOpenFeedback(trigger.current!); }}>
             <Flag size={15} className="shrink-0" aria-hidden="true" /><span>{t("feedback.menuItem")}</span>
           </button>

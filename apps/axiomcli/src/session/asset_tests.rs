@@ -113,7 +113,9 @@ async fn continuation_and_compaction(
                 permission_profile: PermissionProfile::Web,
                 web_enabled: false,
                 image_tools_available: false,
+                free_tier: false,
                 attachments: vec![],
+                exclude_previous_attachments: false,
                 mcp: None,
                 steering: None,
                 approval: None,
@@ -616,7 +618,7 @@ fn legacy(path: &Path, version: i64) -> Legacy {
             connection.execute("INSERT INTO model_history(thread_id,version,turn_id,occurred_at,origin,payload) VALUES(?1,1,?2,?3,'test',?4)",params![id.to_string(),turn.to_string(),time,event.to_string()]).unwrap();
         }
     }
-    connection.execute_batch("DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; PRAGMA user_version=6;").unwrap();
+    connection.execute_batch("ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE desktop_mcp_catalog; DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; PRAGMA user_version=6;").unwrap();
     if version == 2 {
         connection.execute_batch("DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;").unwrap();
     }
@@ -2067,4 +2069,53 @@ fn legacy_payload_recovery_groups_changed_multichunk_sources_by_full_source_hash
         assert_eq!(hash, hex::encode(Sha256::digest(&reconstructed)));
         assert_eq!(reconstructed, originals[&hash]);
     }
+}
+
+#[test]
+fn repeated_checkpoint_only_encodes_new_media() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("checkpoint.db");
+    let store = SessionStore::open_protected_with_key(&path, key()).unwrap();
+    let id = SessionId::new();
+    append(
+        &store,
+        &id,
+        AppEvent::SessionCreated {
+            cwd: "/tmp".into(),
+            origin: crate::app::Origin::Test,
+            profile: PermissionProfile::Confirm,
+        },
+    );
+    let counter = store.lock().unwrap().assets().checkpoint_encodes.clone();
+    let mut messages = vec![json!({"role":"system","content":"fixture"})];
+    messages.extend((0..100).map(|n| json!({"role":"assistant","content":n.to_string()})));
+    messages.push(json!({"role":"user","content":"first","images":[image(ORIGINAL)]}));
+    for expected in [1, 1, 2] {
+        if expected == 2 {
+            messages.push(json!({"role":"user","content":"second","images":[image(PREVIEW)]}));
+        }
+        append(
+            &store,
+            &id,
+            AppEvent::ModelHistoryCheckpoint {
+                version: 1,
+                messages: Value::Array(messages.clone()),
+            },
+        );
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), expected);
+    }
+    drop(store);
+    let reopened = SessionStore::open_protected_with_key(&path, key()).unwrap();
+    assert!(
+        reopened
+            .load_recovering(&id)
+            .unwrap()
+            .events
+            .iter()
+            .any(|envelope| matches!(
+                &envelope.event,
+                AppEvent::ModelHistoryCheckpoint { messages: saved, .. }
+                    if saved.as_array() == Some(&messages)
+            ))
+    );
 }

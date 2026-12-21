@@ -32,6 +32,7 @@ export function queueItems(value: unknown, legacy = false): QueuedMessage[] {
   for (const item of value as QueuedMessage[]) {
     if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id || item.id.length > 128
       || ids.has(item.id) || typeof item.threadId !== "string" || !item.threadId || item.threadId.length > 128
+      || (item.excludePreviousAttachments !== undefined && typeof item.excludePreviousAttachments !== "boolean")
       || typeof item.webEnabled !== "boolean" || !["queued", "sending", "stopping"].includes(item.status)
       || !Number.isSafeInteger(item.agentRevision ?? 0) || (item.agentRevision ?? 0) < 0
       || (item.mcpRevision !== undefined && (!Number.isSafeInteger(item.mcpRevision) || item.mcpRevision < 0))
