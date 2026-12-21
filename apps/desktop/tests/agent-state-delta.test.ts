@@ -1,3 +1,4 @@
+import { snapshotReader } from "../src/preload/snapshot-reader";
 import { agentFailureReason } from "../src/shared/agent-failure";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -53,6 +54,7 @@ function pipeline() {
     runInNewContext(outputText, {
       exports, window: { addEventListener: () => {} },
       require: (name: string) => {
+        if (name === "./snapshot-reader") return { snapshotReader };
         if (name === "../shared/agent-failure") return { agentFailureReason };
         if (name === "./agent-state-images") return { AgentStateImages: class extends AgentStateImages { constructor() { super(resources()); } } };
         assert.equal(name, "electron");

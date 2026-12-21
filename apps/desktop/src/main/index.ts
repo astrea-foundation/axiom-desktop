@@ -1,3 +1,4 @@
+import { DraftJournal } from "./draft-recovery";
 import { agentFailure } from "./agent-errors";
 import { strictImageRouting, setStrictImageRouting } from "./image-routing";
 import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload";
@@ -10,7 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
+import { app, safeStorage, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { createChildEnvironment, DESKTOP_SIDECAR_INHERITED_ENV } from "@axiom/axiom-acp-client";
 import type { ElicitationOutcome, FeedbackCategory, FeedbackDiagnostics, FeedbackSubmitRequest, ListThreadsRequest, LoginMethod, PermissionOutcome, ThreadSettingsRequest } from "@axiom/axiom-acp-client";
 import { AgentSidecar, resolveSidecar } from "./agent-sidecar";
@@ -58,7 +59,9 @@ const proxy = new ProxySupervisor(async (port, accountId, token) => {
 }, (state) => {
   for (const window of BrowserWindow.getAllWindows()) sendToWindow(window, "proxy:state-changed", state);
 });
+const knownDraftOwners = new Set<string>();
 const sidecar = new AgentSidecar((state) => {
+  if (state.connected && state.account?.state === "valid" && state.account.account?.id) knownDraftOwners.add(state.account.account.id);
   proxy.setAccount(state.connected && state.account?.state === "valid" ? state.account.account?.id ?? null : null, state.runtimeInstanceId);
 });
 let shutdownStarted = false;
@@ -258,6 +261,25 @@ function agentHandle(channel: string, handler: AgentHandler): void {
 }
 
 function installAgentIpc(): void {
+  const drafts = new DraftJournal(join(app.getPath("userData"), "pending-drafts"), safeStorage);
+  agentHandle("agent:draft-preserve", (_event, owner, key, draft) => {
+    const account = boundedString(owner, "account", 512);
+    if (!localLifecycle.busy && updates?.snapshot().status !== "installing") {
+      requireLocalPayloadAccount(account, sidecar.state());
+    } else if (!knownDraftOwners.has(account)) {
+      throw new Error("Inactive drafts can only be preserved during shutdown.");
+    }
+    return drafts.preserve(account, boundedString(key, "draft", 2048), draft);
+  });
+  agentHandle("agent:draft-recovery", async (_event, owner, key, remove) => {
+    const account = boundedString(owner, "account", 512);
+    const id = boundedString(key, "draft", 2048);
+    requireLocalPayloadAccount(account, sidecar.state());
+    if (remove === true) { await drafts.remove(account, id); return null; }
+    const draft = await drafts.read(account, id);
+    requireLocalPayloadAccount(account, sidecar.state());
+    return draft;
+  });
   agentHandle("astrea-banner:claim", () => claimAstreaBanner(app.getPath("userData")));
   agentHandle("app:factory-reset", (_event, confirmation: unknown) => factoryReset.reset(confirmation));
   agentHandle("proxy:state", () => proxy.snapshot());
@@ -645,9 +667,16 @@ function installAgentIpc(): void {
     ),
   );
   agentHandle("agent:delete-preview", (_event, ids: unknown) => sidecar.deletePreview(threadIds(ids)));
-  agentHandle("agent:delete-confirm", (_event, token: unknown, ids: unknown) =>
-    sidecar.deleteConfirm(boundedString(token, "confirmation token", 128), threadIds(ids)),
-  );
+  agentHandle("agent:delete-confirm", async (_event, token: unknown, ids: unknown) => {
+    const account = sidecar.state().account?.account?.id;
+    const threads = threadIds(ids);
+    const result = await sidecar.deleteConfirm(boundedString(token, "confirmation token", 128), threads);
+    if (account && result.deleted === threads.length) await Promise.all(threads.flatMap(id => [
+      drafts.remove(account, "axiom.draft.v1:" + encodeURIComponent(account) + ":" + encodeURIComponent(id)),
+      drafts.remove(account, "draft-attachments:" + id),
+    ]));
+    return result;
+  });
   agentHandle("agent:permission-resolve", (_event, interactionId: unknown, outcome: unknown) => {
     if (!outcome || typeof outcome !== "object") throw new Error("permission outcome is invalid");
     const permission = outcome as PermissionOutcome;

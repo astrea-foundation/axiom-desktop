@@ -69,6 +69,7 @@ export function useDesktopState(setUiError: (error: string | null) => void) {
         errorRevision: previous.errorRevision + (state.error && state.error !== previous.agentState.error ? 1 : 0),
       }));
     };
+    const unsubscribeErrors = api.onSnapshotError?.(() => setUiError("Could not reload the conversation state. Reconnect to refresh it."));
     const unsubscribe = subscribeAgentState(api, (state) => {
       if (disposed) return;
       receivedLiveState = true;
@@ -83,6 +84,7 @@ export function useDesktopState(setUiError: (error: string | null) => void) {
     });
     return () => {
       disposed = true;
+      unsubscribeErrors?.();
       unsubscribe();
     };
   }, []);

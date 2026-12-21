@@ -33,7 +33,13 @@ const probe = {
 };
 export type DraftProbe = typeof probe;
 const gate = new Promise<void>(resolve => { probe.release = resolve; });
+const journal = new Map<string, import("../../src/shared/draft-recovery").DraftRecovery>();
 const agent: NativeLocalApi = {
+  async preserveDraft(owner, id, draft) { journal.set(owner + "/" + id, structuredClone(draft)); },
+  async recoverDraft(owner, id, remove) {
+    if (remove) journal.delete(owner + "/" + id);
+    return journal.get(owner + "/" + id) ?? null;
+  },
   async localPayload({ accountId, id, action }) {
     const key = accountId + "/" + id;
     if (action.kind === "get") {

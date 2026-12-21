@@ -1,3 +1,4 @@
+import type { DraftRecovery } from "../../shared/draft-recovery";
 import type { PayloadStore } from "@axiom/chat-core/localPayloads";
 import { validatePrompt, type PromptAttachment } from "@axiom/axiom-acp-client/attachments";
 
@@ -19,7 +20,7 @@ function sameFile(a: PromptAttachment, b: PromptAttachment) {
 // Only additions and removals relative to the last known draft belong to
 // this window. Count equal copies so a lost acknowledgement cannot duplicate
 // a paste, and preserve the order of the current native files.
-function reconcile(previous: PromptAttachment[], edited: PromptAttachment[], saved: PromptAttachment[]) {
+export function reconcile(previous: PromptAttachment[], edited: PromptAttachment[], saved: PromptAttachment[]) {
   const count = (items: PromptAttachment[], file: PromptAttachment) =>
     items.filter(item => sameFile(item, file)).length;
   const result = saved.filter((file, index) => {
@@ -82,6 +83,12 @@ export class AttachmentDraftWrites {
     value.retry = retry();
     try { await value.retry; }
     finally { value.retry = undefined; }
+  }
+  async preserveInactive(account: string, preserve: (account: string, id: string, draft: DraftRecovery) => Promise<void>) {
+    for (const value of this.pending.values()) {
+      if (value.account === account || value.account === "anonymous") continue;
+      await preserve(value.account, value.id, { kind: "files", attachments: value.attachments, previous: value.previous });
+    }
   }
   async flush(account?: string): Promise<void> {
     const drafts = [...this.pending.values()].filter(value => account === undefined || value.account === account);

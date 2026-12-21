@@ -266,3 +266,28 @@ test("conflicting drafts above the limit stay editable until the user chooses wh
   await ready(page);
   assert.deepEqual(await page.evaluate(() => window.draftProbe.files), expected);
 });
+
+test("close journals inactive-owner early text and failed attachments for the next launch", async t => {
+  const page = await open(t, "text");
+  await field(page).fill("SECOND");
+  await page.evaluate(() => window.draftProbe.change("bob", null));
+  await ready(page);
+  await page.evaluate(() => window.draftProbe.release());
+  await field(page).fill("BOB");
+  await page.evaluate(() => window.draftProbe.flush());
+  await page.evaluate(() => { window.draftProbe.remount(); window.draftProbe.change("alice", null); });
+  await ready(page);
+  assert.equal(await field(page).inputValue(), "EARLIERSECOND");
+  await page.evaluate(() => { window.draftProbe.failWrite = true; });
+  await paste(page, "alice.txt");
+  await page.waitForFunction(() => window.draftProbe.errors.some(message => message.startsWith("Attachments")));
+  await page.evaluate(() => window.draftProbe.change("bob", null));
+  await ready(page);
+  assert.equal(await field(page).inputValue(), "BOB");
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.files), []);
+  await page.evaluate(() => { window.draftProbe.failWrite = false; return window.draftProbe.flush(); });
+  await page.evaluate(() => { window.draftProbe.remount(); window.draftProbe.change("alice", null); });
+  await ready(page);
+  assert.deepEqual(await page.evaluate(() => window.draftProbe.files), ["saved.txt", "alice.txt"]);
+  assert.equal(await field(page).inputValue(), "EARLIERSECOND");
+});

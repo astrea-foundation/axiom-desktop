@@ -5,7 +5,8 @@ import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { clearImageBlobCache } from "@axiom/chat-ui/imageBlobCache";
 import { isChatPreparation } from "@axiom/chat-core/account";
 import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { clearConversationImages } from "@axiom/chat-ui/ImageToolDetails";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnnouncementBanner, type Announcement } from "./components/AnnouncementBanner";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import { BalanceScreen } from "./components/BalanceScreen";
@@ -162,6 +163,13 @@ export function App() {
     ? { ...agentControl, onManageMcp: openMcpSettings }
     : agentControl;
   const selectedModel = modelId || models[0]?.id;
+  useLayoutEffect(() => {
+    window.addEventListener("pagehide", clearConversationImages);
+    return () => {
+      window.removeEventListener("pagehide", clearConversationImages);
+      clearConversationImages();
+    };
+  }, [billingAccountId, agentState.account?.state, agentState.connected, agentState.runtimeInstanceId, connectionContext.revision]);
   const preparation = threadPreparation?.accountId === billingAccountId
     && threadPreparation?.runtimeId === agentState.runtimeInstanceId
     && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
