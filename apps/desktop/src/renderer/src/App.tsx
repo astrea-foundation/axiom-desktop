@@ -690,7 +690,7 @@ export function App() {
 
           {signInState.kind !== "closed" && !agentState.account?.preparationPhase ? (
             <div className={`mx-5 mb-2 shrink-0 ${announcement ? "mt-2" : "mt-12"}`}>
-              <SignInStatus state={signInState} onCancel={cancelNativeSignIn} onRetry={openSignIn} />
+              <SignInStatus state={signInState} onCancel={cancelNativeSignIn} onRetry={openSignIn} onLogout={logout} />
             </div>
           ) : null}
 
@@ -849,6 +849,7 @@ export function App() {
                   : accountView}
                 signInActive={signInState.kind !== "closed" && !agentState.account?.preparationPhase}
                 onSignIn={openSignIn}
+                onLogout={logout}
                 onRefreshAccount={refreshAccount}
                 onOpenSettings={trigger => {
                   accountScreenReturnFocus.current = trigger;
@@ -951,6 +952,7 @@ export function App() {
           billing={agentState.billing}
           onRefreshBilling={refreshBilling}
           onLogin={openSignIn}
+          onLogout={logout}
         />
       ) : null}
       {accountScreen === "proxy" ? (

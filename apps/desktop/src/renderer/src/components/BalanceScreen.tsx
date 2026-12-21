@@ -1,4 +1,4 @@
-import { LogIn, RefreshCw } from "lucide-react";
+import { LogIn, LogOut, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AccountStatus, BillingStatus } from "@axiom/axiom-acp-client";
 import { desktopErrorMessage } from "../signInFlow";
@@ -17,9 +17,10 @@ interface BalanceScreenProps {
   billing: BillingStatus | null;
   onRefreshBilling: () => Promise<void>;
   onLogin: () => void;
+  onLogout?: () => void;
 }
 
-export function BalanceScreen({ topUpFirst, onClose, connected, account, billing, onRefreshBilling, onLogin }: BalanceScreenProps) {
+export function BalanceScreen({ topUpFirst, onClose, connected, account, billing, onRefreshBilling, onLogin, onLogout }: BalanceScreenProps) {
   const [billingBusy, setBillingBusy] = useState(false);
   const [billingError, setBillingError] = useState<string | null>(null);
   const [creditsActive, setCreditsActive] = useState(false);
@@ -148,8 +149,14 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
             </div>
           ) : (
             <div className="rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-5">
-              <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">Sign in to view your balance and payment options.</p>
-              <button type="button" disabled={!connected} onClick={onLogin} className="ax-pill ax-pill-button mt-4 disabled:opacity-40"><LogIn size={13} />Sign in</button>
+              <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">
+                {account?.state === "unavailable" && onLogout
+                  ? "Your saved sign-in couldn’t be verified. Sign out to sign in again and view your balance."
+                  : "Sign in to view your balance and payment options."}
+              </p>
+              {account?.state === "unavailable" && onLogout
+                ? <button type="button" disabled={!connected} onClick={onLogout} className="ax-pill ax-pill-button mt-4 disabled:opacity-40"><LogOut size={13} />Sign out</button>
+                : <button type="button" disabled={!connected} onClick={onLogin} className="ax-pill ax-pill-button mt-4 disabled:opacity-40"><LogIn size={13} />Sign in</button>}
             </div>
           )}
 

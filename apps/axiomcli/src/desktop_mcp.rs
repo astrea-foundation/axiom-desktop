@@ -207,6 +207,23 @@ pub(crate) fn credential_entry(store: &SessionStore, name: &str) -> Result<keyri
         .map_err(|_| AxiomError::Storage("MCP system credential store is unavailable".into()))
 }
 
+pub(crate) fn delete_credential_entry(entry: &keyring::Entry) -> keyring::Result<()> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(keyring::Error::NoStorageAccess(_)) => {
+            let Some((service, account)) = entry.inner.get_specifiers() else {
+                return Err(keyring::Error::NoStorageAccess(
+                    "Missing credential specifiers".into(),
+                ));
+            };
+            crate::native_secrets::delete_user_keychain_item(&service, &account)
+                .map_err(|detail| keyring::Error::NoStorageAccess(detail.into()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn write_environment(
     store: &SessionStore,
     name: &str,
@@ -214,8 +231,8 @@ pub(crate) fn write_environment(
 ) -> Result<()> {
     let entry = credential_entry(store, name)?;
     if env.is_empty() {
-        return match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        return match delete_credential_entry(&entry) {
+            Ok(()) => Ok(()),
             Err(_) => Err(AxiomError::Storage(
                 "could not clear MCP credentials in the system credential store".into(),
             )),

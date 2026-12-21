@@ -183,6 +183,16 @@ export function SettingsSheet({
                         {t("action.signOut")}
                       </button>
                     </>
+                  ) : accountView.kind === "unavailable" ? (
+                    <button
+                      type="button"
+                      disabled={!connected || preparingAccount}
+                      onClick={onLogout}
+                      className="flex items-center gap-1.5 rounded-md bg-[var(--color-cherry)] px-3 py-1.5 text-[12.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-cherry-bright)] enabled:active:scale-[0.97] disabled:opacity-50"
+                    >
+                      <LogOut size={13} />
+                      {t("action.signOut")}
+                    </button>
                   ) : (
                     <button
                       type="button"
@@ -213,6 +223,8 @@ export function SettingsSheet({
               accountId={signedIn ? account?.account?.id ?? null : null}
               connected={connected}
               onLogin={onLogin}
+              accountUnavailable={accountView.kind === "unavailable"}
+              onLogout={onLogout}
             /> : null}
           </SettingsPanel>
           <SettingsPanel category="mcp" active={category} idPrefix={id}>
@@ -221,16 +233,30 @@ export function SettingsSheet({
                 <McpConnectionsPanel key={`${runtimeInstanceId}:${account.account?.id}`} />
               ) : (
                 <div className="rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-5 text-[13px] text-[var(--color-text-secondary)]">
-                  <p>Sign in and connect to manage MCP connections.</p>
-                  <button
-                    type="button"
-                    disabled={!connected || preparingAccount}
-                    onClick={onLogin}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--color-cherry)] px-3 py-1.5 text-[12.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-cherry-bright)] enabled:active:scale-[0.97] disabled:opacity-50"
-                  >
-                    <LogIn size={13} />
-                    {preparingAccount ? t("account.readying") : account?.state === "expired" ? t("action.signInAgain") : t("action.signIn")}
-                  </button>
+                  <p>{accountView.kind === "unavailable"
+                    ? "Your saved sign-in couldn’t be verified. Sign out to sign in again and manage MCP connections."
+                    : "Sign in and connect to manage MCP connections."}</p>
+                  {accountView.kind === "unavailable" ? (
+                    <button
+                      type="button"
+                      disabled={!connected || preparingAccount}
+                      onClick={onLogout}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--color-cherry)] px-3 py-1.5 text-[12.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-cherry-bright)] enabled:active:scale-[0.97] disabled:opacity-50"
+                    >
+                      <LogOut size={13} />
+                      {t("action.signOut")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!connected || preparingAccount}
+                      onClick={onLogin}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--color-cherry)] px-3 py-1.5 text-[12.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-cherry-bright)] enabled:active:scale-[0.97] disabled:opacity-50"
+                    >
+                      <LogIn size={13} />
+                      {preparingAccount ? t("account.readying") : account?.state === "expired" ? t("action.signInAgain") : t("action.signIn")}
+                    </button>
+                  )}
                 </div>
               )
             ) : null}
@@ -238,7 +264,14 @@ export function SettingsSheet({
           <SettingsPanel category="api-keys" active={category} idPrefix={id}>
             {category === "api-keys" && (connected && signedIn && account.account ? <ApiKeysPanel
               key={`${runtimeInstanceId}:${account.account.id}`} accountId={account.account.id} onLogin={onLogin}
-            /> : <div className="text-[13px] text-[var(--color-text-secondary)]"><p>Sign in to manage API keys.</p><button type="button" disabled={!connected} onClick={onLogin} className="mt-4 rounded-lg border border-[var(--color-border)] px-3 py-2 disabled:opacity-50">{t("action.signIn")}</button></div>)}
+            /> : <div className="text-[13px] text-[var(--color-text-secondary)]">
+              <p>{accountView.kind === "unavailable"
+                ? "Your saved sign-in couldn’t be verified. Sign out to sign in again and manage API keys."
+                : "Sign in to manage API keys."}</p>
+              {accountView.kind === "unavailable"
+                ? <button type="button" disabled={!connected} onClick={onLogout} className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2 disabled:opacity-50"><LogOut size={13} />{t("action.signOut")}</button>
+                : <button type="button" disabled={!connected} onClick={onLogin} className="mt-4 rounded-lg border border-[var(--color-border)] px-3 py-2 disabled:opacity-50">{t("action.signIn")}</button>}
+            </div>)}
           </SettingsPanel>
           <SettingsPanel category="updates" active={category} idPrefix={id}>
             <UpdatesPanel updates={updates} />

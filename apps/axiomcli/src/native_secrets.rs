@@ -484,3 +484,7 @@ pub(crate) fn restore_storage_key(root: &Path, account: &str, key: &[u8]) -> Res
         store.restore_storage_key(backend, account, key)
     })
 }
+
+pub(crate) fn delete_user_keychain_item(service: &str, account: &str) -> Result<()> {
+    macos::delete_user_keychain_item(service, account)
+}

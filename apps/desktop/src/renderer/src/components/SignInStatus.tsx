@@ -1,13 +1,14 @@
-import { Check, ExternalLink, LoaderCircle, X } from "lucide-react";
+import { Check, ExternalLink, LoaderCircle, LogOut, X } from "lucide-react";
 import { signInErrorPresentation, type SignInState } from "../signInFlow";
 
 interface SignInStatusProps {
   state: Exclude<SignInState, { kind: "closed" }>;
   onCancel: () => void;
   onRetry: () => void;
+  onLogout?: () => void;
 }
 
-export function SignInStatus({ state, onCancel, onRetry }: SignInStatusProps) {
+export function SignInStatus({ state, onCancel, onRetry, onLogout }: SignInStatusProps) {
   const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface-button-secondary)] px-3 py-1.5 text-[11.5px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--surface-button-secondary-hover)]";
   const error = state.kind === "error" ? signInErrorPresentation(state.message) : null;
 
@@ -52,7 +53,9 @@ export function SignInStatus({ state, onCancel, onRetry }: SignInStatusProps) {
           <ExternalLink size={12} aria-hidden="true" />
         </a>
       ) : state.kind === "error" ? (
-        <button type="button" onClick={onRetry} className={actionClass}>Try again</button>
+        error?.requiresSignOut && onLogout
+          ? <button type="button" onClick={onLogout} className={actionClass}><LogOut size={12} aria-hidden="true" />Sign out</button>
+          : <button type="button" onClick={onRetry} className={actionClass}>Try again</button>
       ) : null}
       <button
         type="button"

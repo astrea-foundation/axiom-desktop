@@ -33,6 +33,7 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     void (async () => {
       try {
         await window.axiomDesktop?.agent.logout();
+        if (!signInPending.current) setSignInState({ kind: "closed" });
         clearModels();
         setUiError(null);
       } catch (error) {

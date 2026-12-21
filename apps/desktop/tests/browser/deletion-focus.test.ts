@@ -3073,6 +3073,7 @@ test("a real chat-storage failure stays in the preparation screen with retry and
     assert.equal(await page.locator("textarea[data-chat-input]").count(), 0);
     assert.equal(await screen.getByText("In progress", { exact: true }).count(), 0);
     await screen.getByRole("button", { name: "Try again", exact: true }).waitFor();
+    await screen.getByRole("button", { name: "Sign out", exact: true }).waitFor();
     await screen.getByText("Details", { exact: true }).click();
     await screen.getByText(/Synthetic key access was denied/).waitFor();
     if (process.env.AXIOM_STARTUP_CAPTURE_DIR) await page.screenshot({ path: `${process.env.AXIOM_STARTUP_CAPTURE_DIR}/startup-failure.png`, animations: "disabled" });
@@ -3091,6 +3092,67 @@ test("a real chat-storage failure stays in the preparation screen with retry and
     await screen.getByRole("button", { name: "Try again", exact: true }).click();
     await screen.getByRole("heading", { name: "Checking your sign-in", exact: true }).waitFor();
     assert.equal(await screen.getByText("Done", { exact: true }).count(), 0, "a failed stage never becomes a completed stage on retry");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("broken sign-in exposes Sign out across Welcome, Account menu, Settings, Billing, and recovers to signed-out", async () => {
+  const { page, errors } = await openApp();
+  try {
+    await page.evaluate(() => {
+      (window as any).__logoutCalls = 0;
+      (window as any).axiomDesktop.agent.logout = async () => {
+        (window as any).__logoutCalls += 1;
+        (window as any).__deletionTest.setAccountState({ revision: 9, state: "signed_out" });
+        return { status: { revision: 9, state: "signed_out" } };
+      };
+      (window as any).__deletionTest.setAccountState({
+        revision: 2,
+        state: "unavailable",
+        detail: "AstreaAI session refresh returned HTTP 503; your saved session was kept for retry",
+      });
+    });
+
+    // Welcome notice shows Sign out prominently alongside Try again.
+    const notice = page.getByRole("alert").filter({ hasText: "Couldn’t check your sign-in" });
+    await notice.waitFor();
+    await notice.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+    await notice.getByRole("button", { name: "Try again", exact: true }).waitFor();
+
+    // Sidebar account menu exposes Log out while sign-in is unavailable.
+    const accountTrigger = page.getByRole("button", { name: "Account menu", exact: true });
+    await accountTrigger.getByText("Couldn’t check your sign-in", { exact: true }).waitFor();
+    await accountTrigger.click();
+    const menu = page.getByRole("menu", { name: "Account actions", exact: true });
+    await menu.getByRole("menuitem", { name: "Log out", exact: true }).waitFor();
+    await menu.getByRole("menuitem", { name: "Settings", exact: true }).click();
+
+    // Settings -> Account, MCP, Usage, and API keys show Sign out instead of a broken Sign in button.
+    const settings = page.getByRole("region", { name: "Settings", exact: true });
+    await settings.waitFor();
+    for (const category of ["account", "mcp", "usage", "api-keys"]) {
+      await settings.locator(`[role="tab"][data-category="${category}"]`).click();
+      const panel = settings.locator('[role="tabpanel"]:not([hidden])');
+      await panel.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "Sign in", exact: true }).count(), 0);
+    }
+    await settings.getByRole("button", { name: "Back", exact: true }).click();
+    await settings.waitFor({ state: "detached" });
+
+    // Billing screen also offers Sign out instead of Sign in when unavailable.
+    await accountTrigger.click();
+    await page.getByRole("menuitem", { name: /^Billing/ }).click();
+    const billing = page.getByRole("region", { name: "Billing", exact: true });
+    await billing.waitFor();
+    await billing.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+    assert.equal(await billing.getByRole("button", { name: "Sign in", exact: true }).count(), 0);
+    await billing.getByRole("button", { name: "Back", exact: true }).click();
+    await billing.waitFor({ state: "detached" });
+
+    // Clicking Sign out on the Welcome card signs out cleanly and restores Sign in.
+    await notice.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("button", { name: "Sign in", exact: true }).first().waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__logoutCalls), 1);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { useChatLocale } from "./ChatLocale";
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { LogIn, MessageSquare, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { LogIn, LogOut, MessageSquare, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { imageAttachmentAccept } from "@axiom/chat-core/attachments";
 import { AxiomMark } from "./AxiomLogo";
 import { GreetingHeadline } from "./GreetingHeadline";
@@ -53,6 +53,7 @@ interface WelcomeViewProps {
   account: AccountPresentation;
   signInActive?: boolean;
   onSignIn: () => void;
+  onLogout?: () => void;
   onRefreshAccount: () => void | Promise<unknown>;
   onOpenSettings?: (trigger: HTMLElement) => void;
   reasoningEffort: ReasoningEffort;
@@ -82,6 +83,7 @@ export function WelcomeView({
   account,
   signInActive = false,
   onSignIn,
+  onLogout,
   onRefreshAccount,
   onOpenSettings,
   reasoningEffort,
@@ -124,7 +126,7 @@ export function WelcomeView({
       <div className="welcome-backdrop pointer-events-none absolute inset-0" aria-hidden="true" />
 
       <div className="welcome-content relative z-10 my-auto flex w-full max-w-[760px] flex-col items-center animate-fade-in">
-        {isChatPreparation(account) ? <ChatPreparationScreen key={agentControl?.scope} account={account} onRetry={onRefreshAccount} onOpenSettings={onOpenSettings} /> : <>
+        {isChatPreparation(account) ? <ChatPreparationScreen key={agentControl?.scope} account={account} onRetry={onRefreshAccount} onLogout={onLogout} onOpenSettings={onOpenSettings} /> : <>
         {/* Short touch screens drop the intro while a draft is open. */}
         <div className="welcome-scroll contents">
         <div className="welcome-intro contents">
@@ -153,14 +155,35 @@ export function WelcomeView({
                 <p className="mt-1 whitespace-pre-wrap break-words">{account.technicalDetails}</p>
               </details> : null}
             </div>
-            <button
-              type="button"
-              onClick={account.kind === "unavailable" ? onRefreshAccount : onSignIn}
-              className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-cherry)] px-3.5 py-1.5 text-[11.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] hover:bg-[var(--color-cherry-bright)] active:scale-[0.97]"
-            >
-              {account.kind === "unavailable" ? <RefreshCw size={12} /> : <LogIn size={12} />}
-              {account.kind === "unavailable" ? t("action.retry") : account.kind === "expired" ? t("action.signInAgain") : t("action.signIn")}
-            </button>
+            {account.kind === "unavailable" && onLogout ? (
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onRefreshAccount}
+                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--color-border-strong)] bg-[var(--surface-button-secondary)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--color-text-secondary)] transition-[background-color,color,transform] hover:bg-[var(--surface-button-secondary-hover)] hover:text-[var(--color-text-primary)] active:scale-[0.97]"
+                >
+                  <RefreshCw size={12} />
+                  {t("action.retry")}
+                </button>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-cherry)] px-3.5 py-1.5 text-[11.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] hover:bg-[var(--color-cherry-bright)] active:scale-[0.97]"
+                >
+                  <LogOut size={12} />
+                  {t("action.signOut")}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={account.kind === "unavailable" ? onRefreshAccount : onSignIn}
+                className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-cherry)] px-3.5 py-1.5 text-[11.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] hover:bg-[var(--color-cherry-bright)] active:scale-[0.97]"
+              >
+                {account.kind === "unavailable" ? <RefreshCw size={12} /> : <LogIn size={12} />}
+                {account.kind === "unavailable" ? t("action.retry") : account.kind === "expired" ? t("action.signInAgain") : t("action.signIn")}
+              </button>
+            )}
           </div>
         ) : null}
         <div className="welcome-starters" role="group" aria-label={t("welcome.starters")}>

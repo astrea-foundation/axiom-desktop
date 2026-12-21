@@ -3,7 +3,7 @@ use core_foundation::data::CFData;
 use security_framework::{
     item::{
         ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, ItemUpdateOptions,
-        ItemUpdateValue, Location, SearchResult, update_item,
+        ItemUpdateValue, Limit, Location, Reference, SearchResult, update_item,
     },
     os::macos::{
         keychain::{SecKeychain, SecPreferencesDomain},
@@ -15,6 +15,83 @@ use super::{Backend, KEYRING_SERVICE, Result, invalid};
 use zeroize::Zeroizing;
 
 const ITEM_NOT_FOUND: i32 = -25300;
+const INVALID_OWNER_EDIT: i32 = -25244;
+
+fn generic_password_query(
+    keychain: &SecKeychain,
+    service: &str,
+    account: &str,
+) -> ItemSearchOptions {
+    let mut query = ItemSearchOptions::new();
+    query
+        .keychains(std::slice::from_ref(keychain))
+        .class(ItemClass::generic_password())
+        .service(service)
+        .account(account);
+    query
+}
+
+pub(super) fn delete_generic_password_in_keychain(
+    keychain: &SecKeychain,
+    service: &str,
+    account: &str,
+) -> Result<()> {
+    match generic_password_query(keychain, service, account).delete() {
+        Ok(()) => return Ok(()),
+        Err(error) if error.code() == ITEM_NOT_FOUND => return Ok(()),
+        Err(error) if error.code() == INVALID_OWNER_EDIT => {}
+        Err(error) => {
+            return Err(format!(
+                "Keychain deletion failed (OSStatus {})",
+                error.code()
+            ));
+        }
+    }
+    // SecItemDelete returns errSecInvalidOwnerEdit (-25244) when an item's
+    // macOS partition or ACL belongs to a different signing identity (for
+    // example, an item written by a dev build or older bundle). Removing the
+    // matched item ref via SecKeychainItem::delete avoids decrypting secrets;
+    // re-check absence afterward so deletion still fails closed.
+    let items = match generic_password_query(keychain, service, account)
+        .limit(Limit::All)
+        .load_refs(true)
+        .load_data(false)
+        .search()
+    {
+        Ok(items) => items,
+        Err(error) if error.code() == ITEM_NOT_FOUND => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "Keychain lookup failed (OSStatus {})",
+                error.code()
+            ));
+        }
+    };
+    for item in items {
+        if let SearchResult::Ref(Reference::KeychainItem(keychain_item)) = item {
+            keychain_item.delete();
+        }
+    }
+    match generic_password_query(keychain, service, account)
+        .load_refs(true)
+        .load_data(false)
+        .search()
+    {
+        Ok(remaining) if remaining.is_empty() => Ok(()),
+        Ok(_) => Err("Keychain item remained after deletion".into()),
+        Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
+        Err(error) => Err(format!(
+            "Could not verify Keychain deletion (OSStatus {})",
+            error.code()
+        )),
+    }
+}
+
+pub(super) fn delete_user_keychain_item(service: &str, account: &str) -> Result<()> {
+    let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
+        .map_err(|_| "The system credential store is unavailable")?;
+    delete_generic_password_in_keychain(&keychain, service, account)
+}
 
 pub(super) struct Keychain {
     keychain: SecKeychain,
@@ -32,13 +109,7 @@ impl Keychain {
     }
 
     fn query(&self, service: &str, account: &str) -> ItemSearchOptions {
-        let mut query = ItemSearchOptions::new();
-        query
-            .keychains(std::slice::from_ref(&self.keychain))
-            .class(ItemClass::generic_password())
-            .service(service)
-            .account(account);
-        query
+        generic_password_query(&self.keychain, service, account)
     }
 }
 
@@ -123,11 +194,8 @@ impl Backend for Keychain {
     }
 
     fn legacy_delete(&self, service: &str, account: &str) -> Result<()> {
-        match self.query(service, account).delete() {
-            Ok(()) => Ok(()),
-            Err(error) if error.code() == ITEM_NOT_FOUND => Ok(()),
-            Err(_) => Err("Could not clear the old sign-in credential from Keychain".into()),
-        }
+        delete_generic_password_in_keychain(&self.keychain, service, account)
+            .map_err(|_| "Could not clear the old sign-in credential from Keychain".into())
     }
 }
 
@@ -247,5 +315,85 @@ mod tests {
                 .as_slice(),
             b"keep-other-application"
         );
+    }
+
+    #[test]
+    fn deletes_cross_owner_keychain_item_when_sec_item_delete_returns_invalid_owner_edit() {
+        let _no_ui = SecKeychain::disable_user_interaction().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let fixture = TestKeychain(root.path().join("cross-owner-delete-test.keychain"));
+        let keychain = CreateOptions::new()
+            .password("synthetic-keychain-password")
+            .create(&fixture.0)
+            .unwrap();
+        let add = Command::new("/usr/bin/security")
+            .args([
+                "add-generic-password",
+                "-s",
+                crate::desktop_mcp::KEYRING_SERVICE,
+                "-a",
+                "scope:server:id",
+                "-w",
+                "synthetic-foreign-secret",
+            ])
+            .arg(&fixture.0)
+            .status()
+            .unwrap();
+        assert!(add.success(), "security add-generic-password must succeed");
+        let partition = Command::new("/usr/bin/security")
+            .args([
+                "set-generic-password-partition-list",
+                "-S",
+                "cdhash:0000000000000000000000000000000000000000",
+                "-s",
+                crate::desktop_mcp::KEYRING_SERVICE,
+                "-a",
+                "scope:server:id",
+                "-k",
+                "synthetic-keychain-password",
+            ])
+            .arg(&fixture.0)
+            .status()
+            .unwrap();
+        assert!(
+            partition.success(),
+            "security set-generic-password-partition-list must succeed"
+        );
+        keychain
+            .add_generic_password("unrelated-service", "keep", b"keep-other-application")
+            .unwrap();
+
+        let direct_error = generic_password_query(
+            &keychain,
+            crate::desktop_mcp::KEYRING_SERVICE,
+            "scope:server:id",
+        )
+        .delete()
+        .expect_err("SecItemDelete rejects foreign-partition items with errSecInvalidOwnerEdit");
+        assert_eq!(direct_error.code(), INVALID_OWNER_EDIT);
+
+        delete_generic_password_in_keychain(
+            &keychain,
+            crate::desktop_mcp::KEYRING_SERVICE,
+            "scope:server:id",
+        )
+        .expect("ref-based deletion removes cross-owner Keychain items");
+
+        let remaining = generic_password_query(
+            &keychain,
+            crate::desktop_mcp::KEYRING_SERVICE,
+            "scope:server:id",
+        )
+        .load_refs(true)
+        .load_data(false)
+        .search();
+        assert!(matches!(remaining, Err(error) if error.code() == ITEM_NOT_FOUND));
+        let (other, _) = find_generic_password(
+            Some(std::slice::from_ref(&keychain)),
+            "unrelated-service",
+            "keep",
+        )
+        .unwrap();
+        assert_eq!(other.as_ref(), b"keep-other-application");
     }
 }

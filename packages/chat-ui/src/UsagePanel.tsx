@@ -2,7 +2,7 @@
 import { useChatHost } from "./ChatHost";
 import { useChatLocale } from "./ChatLocale";
 import type { ChatMessageKey } from "./messages";
-import { ChartPie, LogIn, RefreshCw } from "lucide-react";
+import { ChartPie, LogIn, LogOut, RefreshCw } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type { UsageSummary } from "@axiom/chat-core/viewTypes";
 import { creditBalanceParts, purchasedCreditAmount } from "@axiom/chat-core/creditBalances";
@@ -20,10 +20,12 @@ const PERIODS: { id: UsagePeriod; labelKey: ChatMessageKey; totalLabelKey: ChatM
 type UsageData = {denomination: "usd"; summary: UsageSummary} | {denomination: "credits"; summary: CreditUsageSummary};
 type UsageState = { requestKey: string } & ({ kind: "loading" } | { kind: "error" } | { kind: "ready"; data: UsageData; fetchedAt: number });
 
-export function UsagePanel({ accountId, connected, onLogin }: {
+export function UsagePanel({ accountId, connected, onLogin, accountUnavailable = false, onLogout }: {
   accountId: string | null;
   connected: boolean;
   onLogin: () => void;
+  accountUnavailable?: boolean;
+  onLogout?: () => void;
 }) {
   const api = useChatHost();
   const { t } = useChatLocale();
@@ -61,7 +63,9 @@ export function UsagePanel({ accountId, connected, onLogin }: {
 
   if (!accountId) return <div className="rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-5">
     <p className="mb-4 text-[13px] text-[var(--color-text-secondary)]">{t("usage.signInPrompt")}</p>
-    <button type="button" onClick={onLogin} disabled={!connected} className={buttonClass}><LogIn size={14} />{t("action.signIn")}</button>
+    {accountUnavailable && onLogout
+      ? <button type="button" onClick={onLogout} disabled={!connected} className={buttonClass}><LogOut size={14} />{t("action.signOut")}</button>
+      : <button type="button" onClick={onLogin} disabled={!connected} className={buttonClass}><LogIn size={14} />{t("action.signIn")}</button>}
   </div>;
   if (!connected) return <p role="status" className="text-[13px] text-[var(--color-text-secondary)]">{t("usage.reconnect")}</p>;
   const current = state.requestKey === requestKey ? state : { kind: "loading" as const };

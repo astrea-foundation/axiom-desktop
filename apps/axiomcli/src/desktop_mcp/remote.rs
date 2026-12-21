@@ -588,8 +588,8 @@ impl CredentialStore for KeychainOAuthStore {
         let bound = self.clone();
         credential_task(move || {
             bound.ensure_current()?;
-            match bound.entry()?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            match super::delete_credential_entry(&bound.entry()?) {
+                Ok(()) => Ok(()),
                 Err(_) => Err(AxiomError::Storage(
                     "could not remove MCP credentials".into(),
                 )),

@@ -1693,10 +1693,14 @@ impl AuthManager {
                     .into(),
             ));
         }
-        let bearer = match self.access_token(Duration::ZERO, cancellation).await {
-            Ok(lease) => Some(lease),
-            Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
-            Err(_) => None,
+        let bearer = if self.unavailable_detail().is_some() {
+            None
+        } else {
+            match self.access_token(Duration::ZERO, cancellation).await {
+                Ok(lease) => Some(lease),
+                Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
+                Err(_) => None,
+            }
         };
         let operation_future = Arc::clone(&self.shared.operations).lock_owned();
         let _operation = tokio::select! {
@@ -1712,7 +1716,7 @@ impl AuthManager {
                 .send()
                 .await;
         }
-        self.delete_persisted_and_clear().await
+        self.force_delete_persisted_and_clear().await
     }
 
     fn endpoint(&self, path: &str) -> Url {
@@ -2162,6 +2166,24 @@ impl AuthManager {
             &credential_lock,
         )
         .await
+    }
+
+    /// Unconditionally remove the saved credential for this deployment scope on
+    /// explicit user sign-out, even when the local state was still pending,
+    /// rotated by a peer, or unavailable after an earlier validation or storage
+    /// error.
+    async fn force_delete_persisted_and_clear(&self) -> Result<u64> {
+        if self.credential_source() == CredentialSource::Environment {
+            return Err(AxiomError::InvalidTransition(
+                "AXIOM_API_KEY is controlled by the process environment; unset it to sign out"
+                    .into(),
+            ));
+        }
+        let credential_lock = self.acquire_credential_lock().await?;
+        let deletion = self.delete_persisted_credential(&credential_lock).await;
+        let revision = self.clear_local_authorization(deletion.as_ref().err().cloned());
+        deletion.map_err(AxiomError::Storage)?;
+        Ok(revision)
     }
 
     async fn delete_if_matches_and_clear_under_credential_lock(
@@ -5285,6 +5307,107 @@ mod tests {
         assert!(auth.active_account_id().is_none());
         assert!(auth.unavailable_detail().is_some());
         assert!(!format!("{auth:?}").contains("refresh-token-with-enough-entropy"));
+    }
+
+    #[tokio::test]
+    async fn logout_clears_unavailable_broken_refresh_session_and_allows_fresh_login() {
+        let (auth, state, store) = manager().await;
+        let refresh = "broken-session-refresh-token-with-enough-entropy";
+        *store.credential.lock().expect("credential lock") = Some(refresh.into());
+        auth.shared
+            .state
+            .write()
+            .expect("state lock")
+            .refresh_token_pending = true;
+        state.refresh_failure.store(2, Ordering::Release);
+
+        assert!(matches!(
+            auth.validate().await,
+            ValidationStatus::Unavailable(_)
+        ));
+        assert!(auth.has_credential());
+        let login_error = auth
+            .start_native_login(None)
+            .await
+            .expect_err("cannot start login while broken credential remains");
+        assert!(
+            login_error
+                .to_string()
+                .contains("sign out of the current AstreaAI account")
+        );
+
+        auth.logout_async()
+            .await
+            .expect("explicit logout clears broken session");
+        assert!(!auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert!(store.load().expect("load").is_none());
+        assert!(matches!(auth.validate().await, ValidationStatus::Missing));
+
+        let login = auth
+            .start_native_login(None)
+            .await
+            .expect("fresh login starts cleanly after logout");
+        login.cancel().await.expect("cancel login");
+    }
+
+    #[tokio::test]
+    async fn logout_clears_peer_rotated_and_pending_credential_so_native_login_can_start() {
+        let (auth, state, store) = manager().await;
+        let local_refresh = "stale-local-refresh-token-with-enough-entropy";
+        let peer_rotated = "peer-rotated-refresh-token-with-enough-entropy";
+        *store.credential.lock().expect("credential lock") = Some(peer_rotated.into());
+        auth.shared.state.write().expect("state lock").refresh_token =
+            Some(SecretString::from(local_refresh.to_owned()));
+        state.refresh_failure.store(2, Ordering::Release);
+
+        auth.logout_async()
+            .await
+            .expect("explicit logout removes peer-rotated persisted token");
+        assert!(!auth.has_credential());
+        assert!(store.load().expect("load").is_none());
+        let login = auth
+            .start_native_login(None)
+            .await
+            .expect("native login succeeds after explicit logout");
+        login.cancel().await.expect("cancel login");
+    }
+
+    #[tokio::test]
+    async fn logout_clears_unreadable_credential_and_unavailable_detail_once_deletable() {
+        let (auth, _state, store) = manager().await;
+        *store.credential.lock().expect("credential lock") =
+            Some("corrupt-unreadable-refresh-token-with-enough-entropy".into());
+        auth.shared
+            .state
+            .write()
+            .expect("state lock")
+            .refresh_token_pending = true;
+        store.fail_load.store(true, Ordering::Release);
+
+        assert!(matches!(
+            auth.validate().await,
+            ValidationStatus::Unavailable(_)
+        ));
+        assert!(auth.unavailable_detail().is_some());
+
+        // Even while load() fails (e.g. corrupt stored value), explicit logout
+        // deletes the persisted credential and clears unavailable_detail.
+        auth.logout_async()
+            .await
+            .expect("explicit logout deletes unreadable credential");
+        assert!(!auth.has_credential());
+        assert!(auth.unavailable_detail().is_none());
+        assert_eq!(store.deletes.load(Ordering::Acquire), 1);
+
+        store.fail_load.store(false, Ordering::Release);
+        assert!(store.load().expect("load").is_none());
+        assert!(matches!(auth.validate().await, ValidationStatus::Missing));
+        let login = auth
+            .start_native_login(None)
+            .await
+            .expect("fresh login works after clearing unreadable credential");
+        login.cancel().await.expect("cancel login");
     }
 
     #[tokio::test]
