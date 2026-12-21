@@ -5,7 +5,7 @@ payload=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 [ -f "$payload/axiom-install.json" ] || { echo 'Missing installation identity' >&2; exit 1; }
 case "$payload" in
   /usr/local/lib/astrea-cli|/usr/local/lib/axiom-cli)
-    for name in astrea axiomcli astrea-proxy axiom-proxy; do
+    for name in astreaai astrea axiomcli astrea-proxy axiom-proxy; do
       link="/usr/local/bin/$name"
       if [ -L "$link" ]; then
         case "$(readlink "$link" 2>/dev/null || true)" in
@@ -23,7 +23,7 @@ case "$payload" in
     prefix=$(dirname -- "$(dirname -- "$payload")")
     [ "$(readlink -f "$prefix/current")" = "$payload" ] || { echo 'Run the current installation uninstaller' >&2; exit 1; }
     bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
-    for name in astrea axiomcli astrea-proxy axiom-proxy; do
+    for name in astreaai astrea axiomcli astrea-proxy axiom-proxy; do
       link="$bin_dir/$name"
       if [ -L "$link" ]; then
         target=$(readlink "$link")
@@ -40,9 +40,9 @@ case "$payload" in
       rm -f -- "$version/axiom-install.json" "$version/uninstall.sh"
       rmdir -- "$version"
     done
-    rm -f -- "$prefix/bin/astrea" "$prefix/bin/axiomcli" "$prefix/bin/astrea-proxy" "$prefix/bin/axiom-proxy" "$prefix/current"
+    rm -f -- "$prefix/bin/astreaai" "$prefix/bin/astrea" "$prefix/bin/axiomcli" "$prefix/bin/astrea-proxy" "$prefix/bin/axiom-proxy" "$prefix/current"
     rmdir -- "$prefix/bin" "$prefix/versions" "$prefix"
     ;;
   *) echo 'Unknown installation root' >&2; exit 1;;
 esac
-printf 'Removed Astrea CLI and its proxy. Account data was kept.\n'
+printf 'Removed AstreaAI CLI and its proxy. Account data was kept.\n'

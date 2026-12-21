@@ -546,7 +546,7 @@ impl Config {
                     axiom_acp_extension::McpAuthentication::Oauth => {
                         if server.oauth_credentials.is_none() {
                             return Err(AxiomError::Config(format!(
-                                "remote MCP server `{}` uses browser OAuth sign-in, which is managed in Astrea Desktop Settings; CLI config.toml supports auth = \"none\" or auth = \"bearer\" with bearer_token_env",
+                                "remote MCP server `{}` uses browser OAuth sign-in, which is managed in AstreaAI Desktop Settings; CLI config.toml supports auth = \"none\" or auth = \"bearer\" with bearer_token_env",
                                 server.name
                             )));
                         }

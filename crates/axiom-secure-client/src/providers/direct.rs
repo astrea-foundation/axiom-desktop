@@ -56,7 +56,7 @@ fn exchange_error(
         return SecureClientError::with_code(
             axiom_inference::ProviderFailureKind::Authentication,
             crate::error::SecureErrorCode::Authentication,
-            "Your Astrea session is no longer valid. Sign in again.",
+            "Your AstreaAI session is no longer valid. Sign in again.",
             false,
         );
     }
@@ -436,7 +436,7 @@ fn macos_dev_image_config(app: &std::path::Path, relay: &url::Url) -> Result<Opt
         .is_ok_and(|output| output.status.success());
     if !signed {
         return Err(SecureClientError::configuration(
-            "the installed Astrea Desktop signature did not verify",
+            "the installed AstreaAI Desktop signature did not verify",
         ));
     }
     let config = load_bundled_config(&path, relay)?;

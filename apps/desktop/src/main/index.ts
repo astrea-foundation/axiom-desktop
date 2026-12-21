@@ -68,11 +68,11 @@ const localLifecycle = new LocalStateLifecycle<BrowserWindow>({
   stop: async () => { await Promise.allSettled([proxy.dispose(), sidecar.stop(), updates?.dispose()]); },
   quit: () => { shutdownStarted = true; app.quit(); },
   failed: error => {
-    const message = error instanceof Error ? error.message : "Local data could not be saved. Keep Astrea open and retry.";
+    const message = error instanceof Error ? error.message : "Local data could not be saved. Keep AstreaAI open and retry.";
     const window = BrowserWindow.getAllWindows().find(window => !window.isDestroyed());
     if (window) {
       window.show(); window.focus();
-      void dialog.showMessageBox(window, { type: "error", title: "Astrea stayed open", message: "Your drafts could not be saved.", detail: message, buttons: ["Keep Astrea open"] });
+      void dialog.showMessageBox(window, { type: "error", title: "AstreaAI stayed open", message: "Your drafts could not be saved.", detail: message, buttons: ["Keep AstreaAI open"] });
     }
   },
 });
@@ -238,12 +238,12 @@ function agentHandle(channel: string, handler: AgentHandler): void {
     if (!trusted || !BrowserWindow.fromWebContents(event.sender)) {
       throw new Error("agent IPC rejected an untrusted renderer");
     }
-    if (factoryReset.isPending()) throw new Error("Astrea is resetting. Wait for it to reopen.");
+    if (factoryReset.isPending()) throw new Error("AstreaAI is resetting. Wait for it to reopen.");
     if (localLifecycle.busy && (channel.startsWith("agent:prompt") || channel === "proxy:start")) {
-      throw new Error("Astrea is saving local data before closing or changing accounts. Retry when it finishes.");
+      throw new Error("AstreaAI is saving local data before closing or changing accounts. Retry when it finishes.");
     }
     if (updates?.snapshot().status === 'installing' && (channel.startsWith('agent:prompt') || channel === 'proxy:start')) {
-      throw new Error('Astrea is installing an update. Wait for it to restart.');
+      throw new Error('AstreaAI is installing an update. Wait for it to restart.');
     }
     return handler(event, ...args);
   });
@@ -591,7 +591,7 @@ function installAgentIpc(): void {
     let cancelled = false;
     return localLifecycle.trackCancellable(async () => {
       await proxy.stop();
-      if (cancelled) throw new Error("Account change cancelled while closing Astrea.");
+      if (cancelled) throw new Error("Account change cancelled while closing AstreaAI.");
       return sidecar.nativeLoginComplete(id);
     }, () => { cancelled = true; return sidecar.nativeLoginCancel(id); });
   });
@@ -684,7 +684,7 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * macOS gets a minimal application menu: it is where "About Astrea" lives, and
+ * macOS gets a minimal application menu: it is where "About AstreaAI" lives, and
  * without an Edit menu the system text-editing shortcuts don't reach the
  * renderer. Windows/Linux keep no menu — the window hides its menu bar anyway.
  */
@@ -963,7 +963,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
   const window = createWindow();
   updates.start();
   void sidecar.start().catch((error: unknown) => {
-    console.error("Could not start Astrea CLI sidecar", error);
+    console.error("Could not start AstreaAI CLI sidecar", error);
   });
   const captureDir = captureDirFromArgv(process.argv);
 

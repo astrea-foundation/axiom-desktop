@@ -72,18 +72,18 @@ impl Ui {
                 Event::Progress(percent) => self.progress.set_pos(percent),
                 Event::Applying => {
                     self.detail
-                        .set_text("Installing Astrea… Please wait until installation finishes.");
+                        .set_text("Installing AstreaAI… Please wait until installation finishes.");
                     self.cancel.set_enabled(false);
                 }
                 Event::Complete(path) => {
                     self.busy.set(false);
-                    self.title.set_text("Astrea is ready");
+                    self.title.set_text("AstreaAI is ready");
                     self.detail.set_text(
-                        "The latest Astrea is installed. Your conversations stay on this device.",
+                        "The latest AstreaAI is installed. Your conversations stay on this device.",
                     );
                     self.progress.set_pos(100);
                     *self.installed.borrow_mut() = Some(path);
-                    self.action.set_text("Open Astrea");
+                    self.action.set_text("Open AstreaAI");
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
                     self.cancel.set_enabled(true);
@@ -99,7 +99,7 @@ impl Ui {
                 Event::Cancelled => {
                     self.busy.set(false);
                     self.detail.set_text("Setup cancelled.");
-                    self.action.set_text("Install Astrea");
+                    self.action.set_text("Install AstreaAI");
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
                 }
@@ -110,7 +110,7 @@ impl Ui {
         if self.applying.load(Ordering::Acquire) {
             nwg::modal_info_message(
                 &self.window.handle,
-                "Installing Astrea",
+                "Installing AstreaAI",
                 "Wait for installation to finish before closing setup.",
             );
         } else if self.busy.get() {
@@ -129,7 +129,7 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
     nwg::Window::builder()
         .size((520, 290))
         .center(true)
-        .title("Astrea Setup")
+        .title("AstreaAI Setup")
         .flags(
             nwg::WindowFlags::WINDOW
                 | if smoke {
@@ -143,10 +143,10 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
         .parent(&ui.window)
         .position((28, 28))
         .size((460, 35))
-        .text("Install the latest Astrea")
+        .text("Install the latest AstreaAI")
         .build(&mut ui.title)?;
     nwg::Label::builder().parent(&ui.window).position((28,78)).size((460,104))
-        .text("Setup downloads the latest version, verifies it and installs Astrea for your Windows PC. An internet connection is required.").build(&mut ui.detail)?;
+        .text("Setup downloads the latest version, verifies it and installs AstreaAI for your Windows PC. An internet connection is required.").build(&mut ui.detail)?;
     nwg::ProgressBar::builder()
         .parent(&ui.window)
         .position((28, 193))
@@ -163,7 +163,7 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
         .parent(&ui.window)
         .position((274, 228))
         .size((136, 32))
-        .text("Install Astrea")
+        .text("Install AstreaAI")
         .focus(!smoke)
         .build(&mut ui.action)?;
     nwg::Button::builder()
@@ -204,7 +204,7 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
                         Err(error) => {
                             nwg::modal_error_message(
                                 &ui.window.handle,
-                                "Couldn’t open Astrea",
+                                "Couldn’t open AstreaAI",
                                 &format!("{error}"),
                             );
                         }

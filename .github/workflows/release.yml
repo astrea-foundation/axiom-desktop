@@ -302,14 +302,22 @@ jobs:
           desktop="apps/desktop/dist/Astrea-$version-mac-universal.pkg"
           standalone="apps/desktop/dist/AstreaCLI-$version-mac-universal.pkg"
           sudo installer -pkg "$desktop" -target /
+          display_name="$(osascript -l JavaScript -e 'ObjC.import("Foundation"); ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath("/Applications/Astrea.app"));')"
+          test "$display_name" = "AstreaAI"
+          bundle_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' /Applications/Astrea.app/Contents/Info.plist)"
+          test "$bundle_name" = "AstreaAI"
           node scripts/verify-installed-image.mjs /Applications/Astrea.app/Contents/Resources/bin/astrea "$desktop" "$RUNNER_TEMP/installed-image-desktop" "$version"
           # Switch CLI registration only on this disposable acceptance runner.
-          for link in /usr/local/bin/astrea /usr/local/bin/axiomcli; do
+          for link in /usr/local/bin/astreaai /usr/local/bin/astrea /usr/local/bin/axiomcli; do
             test -L "$link"
             test "$(readlink "$link")" = /Applications/Astrea.app/Contents/Resources/bin/astrea
           done
-          sudo rm /usr/local/bin/astrea /usr/local/bin/axiomcli
+          sudo rm /usr/local/bin/astreaai /usr/local/bin/astrea /usr/local/bin/axiomcli
           sudo installer -pkg "$standalone" -target /
+          for link in /usr/local/bin/astreaai /usr/local/bin/astrea /usr/local/bin/axiomcli; do
+            test -L "$link"
+            test "$(readlink "$link")" = /usr/local/lib/astrea-cli/bin/astrea
+          done
           node scripts/verify-installed-image.mjs /usr/local/lib/astrea-cli/bin/astrea "$standalone" "$RUNNER_TEMP/installed-image-cli" "$version"
       - uses: actions/upload-artifact@v4
         if: always()

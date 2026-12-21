@@ -77,7 +77,7 @@ export async function resolveSidecar(): Promise<string> {
     if (await executable(preferred)) return preferred;
     const legacy = resolve(binDir, process.platform === "win32" ? "axiomcli.exe" : "axiomcli");
     if (await executable(legacy)) return legacy;
-    throw new Error(`Packaged Astrea CLI sidecar is missing: ${preferred}`);
+    throw new Error(`Packaged AstreaAI CLI sidecar is missing: ${preferred}`);
   }
   const override = process.env.AXIOMCLI_SIDECAR;
   const debugDir = resolve(app.getAppPath(), "../../target/debug");
@@ -87,7 +87,7 @@ export async function resolveSidecar(): Promise<string> {
     ? resolve(override)
     : (await executable(preferredDev)) ? preferredDev : legacyDev;
   if (!(await executable(development))) {
-    throw new Error(`Build Astrea CLI before starting desktop: cargo build -p axiomcli (${development})`);
+    throw new Error(`Build AstreaAI CLI before starting desktop: cargo build -p axiomcli (${development})`);
   }
   return development;
 }
@@ -132,7 +132,7 @@ export class AgentSidecar {
   });
 
   start(): Promise<void> {
-    if (this.shuttingDown) return Promise.reject(new Error("Astrea Desktop sidecar is shutting down"));
+    if (this.shuttingDown) return Promise.reject(new Error("AstreaAI Desktop sidecar is shutting down"));
     if (this.starting) return this.starting;
     if (this.client && this.bootstrap) return Promise.resolve();
 
@@ -187,7 +187,7 @@ export class AgentSidecar {
       const bootstrap = await client.bootstrapDesktop();
       await client.initializeDesktopState();
       if (this.shuttingDown || this.initializingClient !== client) {
-        throw new Error("Astrea CLI exited before Desktop initialization completed");
+        throw new Error("AstreaAI CLI exited before Desktop initialization completed");
       }
       this.initializingClient = null;
       this.client = client;
@@ -230,7 +230,7 @@ export class AgentSidecar {
     void client.accountStatus().catch((error: unknown) => {
       if (this.shuttingDown || this.client !== client) return;
       const detail = error instanceof Error ? error.message : String(error);
-      client.state.setAccountUnavailable(`Could not refresh the Astrea account: ${detail}`);
+      client.state.setAccountUnavailable(`Could not refresh the AstreaAI account: ${detail}`);
     });
   }
 
@@ -255,7 +255,7 @@ export class AgentSidecar {
 
   async desktopBootstrap(): Promise<DesktopBootstrapResponse> {
     await this.start();
-    if (!this.client || !this.bootstrap) throw new Error("Astrea Desktop sidecar did not finish bootstrapping");
+    if (!this.client || !this.bootstrap) throw new Error("AstreaAI Desktop sidecar did not finish bootstrapping");
     return structuredClone(this.bootstrap);
   }
 
@@ -595,7 +595,7 @@ export class AgentSidecar {
   }
 
   private requireClient(): AxiomAcpClient {
-    if (!this.client || !this.bootstrap) throw new Error("Astrea CLI sidecar is not ready");
+    if (!this.client || !this.bootstrap) throw new Error("AstreaAI CLI sidecar is not ready");
     return this.client;
   }
 }

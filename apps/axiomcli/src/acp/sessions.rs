@@ -43,7 +43,7 @@ pub(super) fn initialize(
             .agent_capabilities(capabilities)
             .agent_info(
                 protocol::Implementation::new("axiomcli", env!("CARGO_PKG_VERSION"))
-                    .title("Astrea CLI"),
+                    .title("AstreaAI CLI"),
             ),
     )
 }
@@ -64,7 +64,7 @@ pub(super) fn desktop_bootstrap(
     }
     if ctx_frontend != FrontendKind::DesktopChat {
         return responder.respond_with_internal_error(
-            "Astrea CLI was not launched with the desktop-chat frontend",
+            "AstreaAI CLI was not launched with the desktop-chat frontend",
         );
     }
     let cwd = ctx_store
@@ -755,7 +755,7 @@ async fn ensure_cli_account_store_active(
     if !auth.has_credential() {
         return Err(agent_client_protocol::Error::new(
             -32001,
-            "Authentication required. Sign in to your Astrea account before starting a session.",
+            "Authentication required. Sign in to your AstreaAI account before starting a session.",
         ));
     }
     let validation = validation_status_if_current(
@@ -767,7 +767,7 @@ async fn ensure_cli_account_store_active(
         ValidationStatus::Missing | ValidationStatus::Expired => {
             return Err(agent_client_protocol::Error::new(
                 -32001,
-                "Authentication required. Sign in to your Astrea account before starting a session.",
+                "Authentication required. Sign in to your AstreaAI account before starting a session.",
             ));
         }
         ValidationStatus::Unavailable(message) => {

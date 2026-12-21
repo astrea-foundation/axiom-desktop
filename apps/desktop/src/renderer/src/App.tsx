@@ -350,7 +350,7 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (!alive) return;
-        if (error instanceof Error && /Restart (?:Astrea|Axiom) with the updated native app/.test(error.message)) {
+        if (error instanceof Error && /Restart (?:AstreaAI|Astrea|Axiom) with the updated native app/.test(error.message)) {
           setCreditSummaryState({ key: creditCheckKey, summary: null });
         }
       });

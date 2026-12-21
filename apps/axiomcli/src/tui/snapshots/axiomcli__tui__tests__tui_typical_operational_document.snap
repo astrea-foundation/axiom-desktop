@@ -2,13 +2,13 @@
 source: apps/axiomcli/src/tui/tests.rs
 expression: "render_symbols(80, 20, &state)"
 ---
-  Astrea / /work/axiomcli                                       ○ NOT VERIFIED
+  AstreaAI / /work/axiomcli                                     ○ NOT VERIFIED
 ────────────────────────────────────────────────────────────────────────────────
 
   › You
     Inspect the repository
 
-  ✓ Astrea  Complete
+  ✓ AstreaAI  Complete
       I’ll inspect the relevant files.
     │
     │ ✓ Read `src`

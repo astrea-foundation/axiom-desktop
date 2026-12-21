@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Check','Stop','Upgrade','Shortcut','AxiomShortcut','AstreaShortcut')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Check','Stop','Upgrade','Shortcut','AxiomShortcut','AstreaShortcut','AstreaAIShortcut')][string]$Action,
     [Parameter(Mandatory)][string]$Root,
     [string]$Payload,
     [string]$Inventory,
@@ -116,7 +116,7 @@ if ($Action -like '*Shortcut') {
     if (-not (Test-Path -LiteralPath $Link -PathType Leaf)) { exit 0 }
     if ((Get-Item -LiteralPath $Link -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 0 }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($Link)
-    if ($Action -eq 'AstreaShortcut') {
+    if ($Action -eq 'AstreaShortcut' -or $Action -eq 'AstreaAIShortcut') {
         if ([string]::Equals($shortcut.TargetPath, $desktop, [StringComparison]::OrdinalIgnoreCase)) { exit 10 }
         exit 0
     }

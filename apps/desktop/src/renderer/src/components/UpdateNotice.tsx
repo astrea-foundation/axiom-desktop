@@ -22,8 +22,8 @@ export function UpdateNotice({
     : waiting ? 'Waiting to restart…'
     : installing ? 'Installing update…'
     : downloading ? 'Downloading update…'
-    : `Astrea ${state.release.version} is available`;
-  const title = ready ? `Astrea ${state.release.version} is ready. Restart to update.` : label;
+    : `AstreaAI ${state.release.version} is available`;
+  const title = ready ? `AstreaAI ${state.release.version} is ready. Restart to update.` : label;
   const ariaLabel = ready ? label : `${label}. View updates`;
   return <button type="button" onClick={event => (ready && onReadyClick ? onReadyClick : onOpen)(event.currentTarget)} title={title} aria-label={ariaLabel}
     className={[

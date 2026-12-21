@@ -89,19 +89,19 @@ pub const COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "login",
         usage: "/login",
-        description: "Sign in to an Astrea account in your browser",
+        description: "Sign in to an AstreaAI account in your browser",
         aliases: &["signin"],
     },
     SlashCommandSpec {
         name: "logout",
         usage: "/logout",
-        description: "Sign out and remove the saved Astrea session from this computer",
+        description: "Sign out and remove the saved AstreaAI session from this computer",
         aliases: &["signout"],
     },
     SlashCommandSpec {
         name: "account",
         usage: "/account",
-        description: "Check the current Astrea authorization",
+        description: "Check the current AstreaAI authorization",
         aliases: &["whoami"],
     },
     SlashCommandSpec {
@@ -161,7 +161,7 @@ pub const COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "update",
         usage: "/update",
-        description: "Install the latest Astrea release and restart this session",
+        description: "Install the latest AstreaAI release and restart this session",
         aliases: &[],
     },
 ];

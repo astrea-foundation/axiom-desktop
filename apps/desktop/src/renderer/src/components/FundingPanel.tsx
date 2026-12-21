@@ -343,7 +343,7 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
                 {minimum > maximum
                   ? `The current network minimum exceeds ${usdFromMicrousd(maximum, 2)}. Choose another currency.`
                   : networkMinimum === undefined
-                    ? `Astrea minimum ${usdFromMicrousd(minimum, 2)}. The network minimum is checked when you request payment details.`
+                    ? `AstreaAI minimum ${usdFromMicrousd(minimum, 2)}. The network minimum is checked when you request payment details.`
                     : `Current minimum ${usdFromMicrousd(networkMinimum, 2)}. Maximum ${usdFromMicrousd(maximum, 2)}.`}
               </p>}
             </div>

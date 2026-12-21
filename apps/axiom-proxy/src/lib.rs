@@ -29,7 +29,11 @@ const STREAM_CHANNEL_CAPACITY: usize = 32;
 const IGNORED_PARAMETERS_HEADER: &str = "x-axiom-ignored-parameters";
 
 #[derive(Debug, Parser)]
-#[command(name = "astrea-proxy", version, about = "Astrea secure loopback proxy")]
+#[command(
+    name = "astrea-proxy",
+    version,
+    about = "AstreaAI secure loopback proxy"
+)]
 pub struct Arguments {
     #[arg(long, env = "AXIOM_PROXY_BIND", default_value = "127.0.0.1:8484")]
     pub bind: SocketAddr,
@@ -43,8 +47,12 @@ pub struct Arguments {
     pub max_concurrency: usize,
     #[arg(long, env = "AXIOM_PROXY_REQUEST_TIMEOUT_SECS", default_value_t = 120)]
     pub request_timeout_secs: u64,
-    /// How to treat request parameters the Astrea relay cannot honor.
-    #[arg(long, env = "AXIOM_PROXY_COMPAT", default_value = "lenient")]
+    #[arg(
+        long,
+        env = "AXIOM_PROXY_COMPAT",
+        default_value = "lenient",
+        help = "How to treat request parameters the AstreaAI relay cannot honor."
+    )]
     pub compat: CompatArgument,
 }
 
@@ -659,7 +667,7 @@ fn map_secure_error(error: axiom_secure_client::SecureClientError) -> ApiError {
         ProviderFailureKind::Authentication | ProviderFailureKind::LocalAuthentication => {
             ApiError {
                 status: StatusCode::BAD_GATEWAY,
-                message: "Astrea authentication failed",
+                message: "AstreaAI authentication failed",
                 kind: "authentication_error",
                 code: "upstream_authentication_failed",
             }
@@ -672,7 +680,7 @@ fn map_secure_error(error: axiom_secure_client::SecureClientError) -> ApiError {
         },
         ProviderFailureKind::RateLimited => ApiError {
             status: StatusCode::TOO_MANY_REQUESTS,
-            message: "Astrea request was rate limited",
+            message: "AstreaAI request was rate limited",
             kind: "rate_limit_error",
             code: "rate_limited",
         },

@@ -69,23 +69,26 @@ test('macOS package preserves unrelated commands and accepts its own link on upg
   try {
     const bin = path.join(volume, 'usr/local/bin');
     mkdirSync(bin, { recursive: true });
-    const link = path.join(bin, 'axiomcli');
     const preinstall = path.join(desktop, 'build/pkg-scripts/preinstall');
     const invoke = () => spawnSync('/bin/sh', [preinstall, 'package', '/Applications', volume], { encoding: 'utf8' });
     assert.equal(invoke().status, 0);
-    writeFileSync(link, 'another installation');
-    assert.notEqual(invoke().status, 0);
-    assert.equal(readFileSync(link, 'utf8'), 'another installation');
-    rmSync(link);
-    symlinkSync('/different/axiomcli', link);
-    assert.notEqual(invoke().status, 0);
-    rmSync(link);
-    symlinkSync('/Applications/Axiom.app/Contents/Resources/bin/axiomcli', link);
-    assert.equal(invoke().status, 0);
-    assert.equal(readlinkSync(link), '/Applications/Axiom.app/Contents/Resources/bin/axiomcli');
-    rmSync(link);
-    symlinkSync('/Applications/Astrea.app/Contents/Resources/bin/astrea', link);
-    assert.equal(invoke().status, 0);
+    for (const command of ['astreaai', 'astrea', 'axiomcli']) {
+      const link = path.join(bin, command);
+      writeFileSync(link, 'another installation');
+      assert.notEqual(invoke().status, 0);
+      assert.equal(readFileSync(link, 'utf8'), 'another installation');
+      rmSync(link);
+      symlinkSync('/different/' + command, link);
+      assert.notEqual(invoke().status, 0);
+      rmSync(link);
+      symlinkSync('/Applications/Axiom.app/Contents/Resources/bin/axiomcli', link);
+      assert.equal(invoke().status, 0);
+      assert.equal(readlinkSync(link), '/Applications/Axiom.app/Contents/Resources/bin/axiomcli');
+      rmSync(link);
+      symlinkSync('/Applications/Astrea.app/Contents/Resources/bin/astrea', link);
+      assert.equal(invoke().status, 0);
+      rmSync(link);
+    }
   } finally { rmSync(volume, { recursive: true, force: true }); }
 });
 
@@ -100,12 +103,18 @@ test('AppImage install updates in place, registers CLI, and keeps account data',
     const env = { ...process.env, HOME: home, APPIMAGE: source, APPDIR: '' };
     const run = () => spawnSync('/bin/sh', [path.join(desktop, 'scripts/install-appimage.sh')], { env, encoding: 'utf8' });
     assert.equal(run().status, 0);
+    const astreaAiCli = path.join(home, '.local/bin/astreaai');
     const astreaCli = path.join(home, '.local/bin/astrea');
     const cli = path.join(home, '.local/bin/axiomcli');
+    assert.equal(spawnSync(astreaAiCli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v1 --astrea-cli --version\n');
     assert.equal(spawnSync(astreaCli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v1 --astrea-cli --version\n');
     assert.equal(spawnSync(cli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v1 --astrea-cli --version\n');
+    const desktopEntry = readFileSync(path.join(home, '.local/share/applications/stream.axiom.desktop.desktop'), 'utf8');
+    assert.match(desktopEntry, /^Name=AstreaAI$/m);
+    assert.match(desktopEntry, /^StartupWMClass=AstreaAI$/m);
     writeFileSync(source, '#!/bin/sh\nprintf "v2 %s\\n" "$*"\n');
     assert.equal(run().status, 0);
+    assert.equal(spawnSync(astreaAiCli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v2 --astrea-cli --version\n');
     assert.equal(spawnSync(astreaCli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v2 --astrea-cli --version\n');
     assert.equal(spawnSync(cli, ['--version'], { env, encoding: 'utf8' }).stdout, 'v2 --astrea-cli --version\n');
     assert.equal(readFileSync(path.join(data, 'state.sqlite3'), 'utf8'), 'preserved');

@@ -72,7 +72,7 @@ try {
       const require = createRequire(import.meta.url);
       await require('../apps/desktop/scripts/bundle-windows-runtime.cjs')(payload, process.env.AXIOM_NATIVE_INPUT);
       await mkdir(path.join(payload,'launchers'),{recursive:true});
-      for (const name of ['astrea.cmd','astrea.ps1','axiomcli.cmd','axiomcli.ps1','astrea-proxy.cmd','axiom-proxy.cmd']) await copyFile(path.join(root,'apps/desktop/build/cli',name),path.join(payload,'launchers',name));
+      for (const name of ['astreaai.cmd','astreaai.ps1','astrea.cmd','astrea.ps1','axiomcli.cmd','axiomcli.ps1','astrea-proxy.cmd','axiom-proxy.cmd']) await copyFile(path.join(root,'apps/desktop/build/cli',name),path.join(payload,'launchers',name));
       await copyFile(path.join(root,'apps/desktop/build/windows-cli-path.ps1'),path.join(payload,'windows-cli-path.ps1'));
       if (!unsigned) {
         for (const folder of ['bin','launchers']) for (const name of await readdir(path.join(payload,folder))) {
@@ -129,7 +129,7 @@ try {
     await writeFile(path.join(scripts,'preinstall'), [
       '#!/bin/sh',
       'set -eu',
-      'for n in astrea axiomcli astrea-proxy axiom-proxy; do',
+      'for n in astreaai astrea axiomcli astrea-proxy axiom-proxy; do',
       '  p=/usr/local/bin/$n',
       '  if [ -e "$p" ] || [ -L "$p" ]; then',
       '    [ -L "$p" ] || { echo "$p belongs to another installation" >&2; exit 1; }',

@@ -1402,7 +1402,7 @@ mod test_http_provider {
             events
                 .send(ProviderEvent::Status {
                     connected: true,
-                    detail: "Astrea development inference connected (UNATTESTED)".into(),
+                    detail: "AstreaAI development inference connected (UNATTESTED)".into(),
                 })
                 .await
                 .map_err(|_| AxiomError::Cancelled)?;
@@ -2166,7 +2166,7 @@ mod tests {
 
         let error = map_secure_error(axiom_secure_client::SecureClientError::new(
             ProviderFailureKind::InsufficientCredit,
-            "Astrea credit is exhausted",
+            "AstreaAI credit is exhausted",
         ));
         assert_eq!(
             error.to_string(),

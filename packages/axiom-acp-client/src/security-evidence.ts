@@ -73,7 +73,7 @@ export function publicSecurityEvidence(result: VerifySecurityResponse, modelId: 
     || evidence.providerClaims.some((claim) => !text(claim.name) || typeof claim.value !== "string" || claim.value.length > 8192)
     || (evidence.workloadManifest != null && (typeof evidence.workloadManifest !== "string"
       || new TextEncoder().encode(evidence.workloadManifest).byteLength > MAX_WORKLOAD_MANIFEST_BYTES))) {
-    throw new ProtocolError("Astrea CLI returned an incomplete or mismatched verification report");
+    throw new ProtocolError("AstreaAI CLI returned an incomplete or mismatched verification report");
   }
   return {
     status: { state: evidence.status.state },

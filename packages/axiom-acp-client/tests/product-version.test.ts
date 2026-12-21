@@ -15,7 +15,7 @@ for (const version of ['0.1.2', '0.1.1', '0.1.3', 'missing', '0.1.2-beta']) {
         await client.initialize('0.1.2');
         assert.equal(client.getState().connected, true);
       } else {
-        await assert.rejects(client.initialize('0.1.2'), /requires Astrea CLI 0.1.2/);
+        await assert.rejects(client.initialize('0.1.2'), /requires AstreaAI CLI 0.1.2/);
         assert.equal(client.getState().connected, false);
         assert.ok(connected.every(value => !value));
         await assert.rejects(client.bootstrapDesktop(), /not initialized/);

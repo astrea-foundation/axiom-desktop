@@ -30,7 +30,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
   const warn = useCallback((message: string) => {
     if (current.current.context === context) current.current.report(message);
   }, [context]);
-  const saveError = "Attachments are kept in this window, but could not be saved. Keep Astrea open.";
+  const saveError = "Attachments are kept in this window, but could not be saved. Keep AstreaAI open.";
 
   useEffect(() => registerUpdateFlush(async reason => {
     // New inputs are locked by the flusher. Finish files already accepted,

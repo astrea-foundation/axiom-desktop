@@ -294,10 +294,32 @@ fn try_user_space_swap(
     })?;
     drop(stage_dir);
 
-    if outcome == SwapOutcome::Swapped && job.installation.product == "desktop" {
-        refresh_launch_services(target);
+    if outcome == SwapOutcome::Swapped {
+        if job.installation.product == "desktop" {
+            refresh_launch_services(target);
+        }
+        ensure_astreaai_symlink(&job.installation);
     }
     Ok(outcome)
+}
+
+fn ensure_astreaai_symlink(installation: &installation::Installation) {
+    let expected_target = match installation.product.as_str() {
+        "desktop" => Path::new("/Applications/Astrea.app/Contents/Resources/bin/astrea"),
+        "cli" => Path::new("/usr/local/lib/astrea-cli/bin/astrea"),
+        _ => return,
+    };
+    if installation.cli != expected_target {
+        return;
+    }
+    let astrea_link = Path::new("/usr/local/bin/astrea");
+    let astreaai_link = Path::new("/usr/local/bin/astreaai");
+    if fs::read_link(astrea_link).ok().as_deref() == Some(expected_target)
+        && fs::symlink_metadata(astreaai_link)
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    {
+        let _ = std::os::unix::fs::symlink(expected_target, astreaai_link);
+    }
 }
 
 fn expand_pkg(pkg: &Path, work_dir: &Path) -> anyhow::Result<PathBuf> {
@@ -387,15 +409,15 @@ fn verify_cli_version(cli: &Path, expected_version: &str) -> anyhow::Result<()> 
         .arg("--version")
         .stdin(Stdio::null())
         .output()
-        .context("Could not execute extracted Astrea CLI")?;
+        .context("Could not execute extracted AstreaAI CLI")?;
     ensure!(
         output.status.success(),
-        "Extracted Astrea CLI failed its version check"
+        "Extracted AstreaAI CLI failed its version check"
     );
     let reported = String::from_utf8_lossy(&output.stdout);
     ensure!(
         apply::version_matches(&reported, expected_version),
-        "Extracted Astrea CLI version ({}) does not match release {}",
+        "Extracted AstreaAI CLI version ({}) does not match release {}",
         reported.trim(),
         expected_version
     );

@@ -65,7 +65,7 @@ impl SessionStore {
                 .map_err(storage_error)?;
             if user_tables != 0 {
                 return Err(AxiomError::Storage(
-                    "unversioned or pre-release local state is not compatible with Astrea schema v1; reset the development database".into(),
+                    "unversioned or pre-release local state is not compatible with AstreaAI schema v1; reset the development database".into(),
                 ));
             }
         }
@@ -75,7 +75,7 @@ impl SessionStore {
                 .map_err(storage_error)?;
             if application_id != APPLICATION_ID {
                 return Err(AxiomError::Storage(
-                    "local state does not belong to this Astrea storage contract".into(),
+                    "local state does not belong to this AstreaAI storage contract".into(),
                 ));
             }
         }
@@ -85,7 +85,7 @@ impl SessionStore {
             .map_err(storage_error)?;
         if application_id != APPLICATION_ID {
             return Err(AxiomError::Storage(
-                "local state schema v1 does not belong to this Astrea storage contract; reset the development database".into(),
+                "local state schema v1 does not belong to this AstreaAI storage contract; reset the development database".into(),
             ));
         }
         validate_schema(&transaction)?;
@@ -129,7 +129,7 @@ impl SessionStore {
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
                 .map_err(storage_error)?;
             if busy != 0 {
-                return Err(AxiomError::Storage("Close other Astrea processes to finish the image storage migration; saved data was retained".into()));
+                return Err(AxiomError::Storage("Close other AstreaAI processes to finish the image storage migration; saved data was retained".into()));
             }
             connection
                 .execute(

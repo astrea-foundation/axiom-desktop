@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +40,7 @@ test("Linux packaged metadata matches the runtime and development launcher", () 
   assert.match(packaging, new RegExp(`^      StartupWMClass: ${APP_NAME}$`, "m"));
 });
 
-test("installer writes Astrea's launcher and its own icon; staging remains opt-in", { skip: process.platform !== "linux" }, (t) => {
+test("installer writes AstreaAI's launcher and its own icon; staging remains opt-in", { skip: process.platform !== "linux" }, (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), "axiom-identity-test-"));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const installer = fileURLToPath(new URL("../scripts/install-linux-desktop-entry.mjs", import.meta.url));
@@ -50,8 +51,8 @@ test("installer writes Astrea's launcher and its own icon; staging remains opt-i
     assert.equal(result.status, 0, result.stderr);
     const filename = staging ? `${APP_ID}.staging.desktop` : LINUX_DESKTOP_FILE;
     const entry = readFileSync(join(dataDir, "applications", filename), "utf8");
-    assert.match(entry, staging ? /^Name=Astrea Staging$/m : /^Name=Astrea$/m);
-    assert.match(entry, /^StartupWMClass=Astrea$/m);
+    assert.match(entry, staging ? /^Name=AstreaAI Staging$/m : /^Name=AstreaAI$/m);
+    assert.match(entry, /^StartupWMClass=AstreaAI$/m);
     assert.match(entry, new RegExp(`^Icon=${APP_ID.replaceAll(".", "\\.")}$`, "m"));
     assert.match(entry, staging ? / desktop:staging\n/ : / desktop\n/);
     assert.doesNotMatch(entry, /cafecode|cafe-code|Icon=electron/i);
@@ -61,7 +62,91 @@ test("installer writes Astrea's launcher and its own icon; staging remains opt-i
     );
   }
   const production = readFileSync(join(dataDir, "applications", LINUX_DESKTOP_FILE), "utf8");
-  assert.match(production, /^Name=Astrea$/m);
+  assert.match(production, /^Name=AstreaAI$/m);
   assert.match(production, / desktop\n/);
   assert.doesNotMatch(production, /desktop:staging/);
+});
+
+test("packaged OS identity presents AstreaAI while keeping updater-compatible on-disk filenames", async (t) => {
+  const require = createRequire(import.meta.url);
+  const builder = createRequire(createRequire(require.resolve("electron-builder")).resolve("app-builder-lib"));
+  const config = builder("js-yaml").load(readFileSync(fileURLToPath(new URL("../electron-builder.yml", import.meta.url)), "utf8"));
+  assert.equal(config.productName, "AstreaAI");
+  assert.equal(config.executableName, "Astrea");
+  assert.equal(config.artifactName, "Astrea-${version}-${os}-${arch}.${ext}");
+  assert.equal(config.nsis.shortcutName, "AstreaAI");
+  assert.equal(config.linux.desktop.entry.Name, "AstreaAI");
+  assert.equal(config.linux.desktop.entry.StartupWMClass, "AstreaAI");
+  assert.equal(config.mac.extendInfo.CFBundleName, "AstreaAI");
+  assert.equal(config.mac.extendInfo.CFBundleDisplayName, "Astrea");
+  assert.equal(config.mac.extendInfo.CFBundleDevelopmentRegion, "en");
+  assert.equal(config.mac.extendInfo.LSHasLocalizedDisplayName, true);
+
+  const root = mkdtempSync(join(tmpdir(), "axiom-mac-display-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = join(root, "Astrea.app");
+  const resources = join(app, "Contents", "Resources");
+  mkdirSync(join(resources, "ja.lproj"), { recursive: true });
+  mkdirSync(join(resources, "en_GB.lproj"), { recursive: true });
+  writeFileSync(
+    join(app, "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>${APP_ID}</string>
+  <key>CFBundleExecutable</key><string>Astrea</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleName</key><string>${config.mac.extendInfo.CFBundleName}</string>
+  <key>CFBundleDisplayName</key><string>${config.mac.extendInfo.CFBundleDisplayName}</string>
+  <key>CFBundleDevelopmentRegion</key><string>${config.mac.extendInfo.CFBundleDevelopmentRegion}</string>
+  <key>LSHasLocalizedDisplayName</key><true/>
+</dict></plist>\n`,
+  );
+  const licensesId = require.resolve("../../../scripts/package-licenses.cjs");
+  require(licensesId);
+  const savedLicenses = require.cache[licensesId]!.exports;
+  const previousDirect = process.env.AXIOM_DIRECT_BUNDLE;
+  try {
+    require.cache[licensesId]!.exports = async () => {};
+    delete process.env.AXIOM_DIRECT_BUNDLE;
+    const afterPack = require("../scripts/after-pack.cjs");
+    await afterPack({
+      electronPlatformName: "darwin",
+      arch: 3,
+      appOutDir: root,
+      packager: {
+        projectDir: fileURLToPath(new URL("..", import.meta.url)),
+        getResourcesDir: () => resources,
+        config: { productName: "AstreaAI", forceCodeSigning: false, extraMetadata: { axiomUpdateFormat: "pkg" } },
+      },
+    });
+  } finally {
+    require.cache[licensesId]!.exports = savedLicenses;
+    if (previousDirect === undefined) delete process.env.AXIOM_DIRECT_BUNDLE;
+    else process.env.AXIOM_DIRECT_BUNDLE = previousDirect;
+  }
+  for (const locale of ["Base.lproj", "en.lproj", "en_GB.lproj", "ja.lproj"]) {
+    const strings = readFileSync(join(resources, locale, "InfoPlist.strings"), "utf8");
+    assert.match(strings, /^"CFBundleDisplayName" = "AstreaAI";$/m);
+    assert.match(strings, /^"CFBundleName" = "AstreaAI";$/m);
+  }
+  if (process.platform === "darwin") {
+    const check = spawnSync("osascript", ["-l", "JavaScript", "-e", `
+      ObjC.import("Foundation");
+      const appPath = ${JSON.stringify(app)};
+      const fm = $.NSFileManager.defaultManager;
+      const bundle = $.NSBundle.bundleWithPath(appPath);
+      JSON.stringify({
+        displayName: ObjC.unwrap(fm.displayNameAtPath(appPath)),
+        bundleDisplayName: ObjC.unwrap(bundle.objectForInfoDictionaryKey("CFBundleDisplayName")),
+        bundleName: ObjC.unwrap(bundle.objectForInfoDictionaryKey("CFBundleName")),
+      });
+    `], { encoding: "utf8" });
+    assert.equal(check.status, 0, check.stderr);
+    assert.deepEqual(JSON.parse(check.stdout.trim()), {
+      displayName: "AstreaAI",
+      bundleDisplayName: "AstreaAI",
+      bundleName: "AstreaAI",
+    });
+  }
 });

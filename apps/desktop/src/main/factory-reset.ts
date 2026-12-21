@@ -14,7 +14,7 @@ export async function checkFactoryResetSupport(executable: string): Promise<void
       env: createChildEnvironment(process.env, {}, ["AXIOM_API_KEY", "AXIOM_PROXY_TOKEN"], DESKTOP_SIDECAR_INHERITED_ENV),
     });
   } catch {
-    throw new Error("The native reset helper is unavailable. Update or rebuild Astrea and try again.");
+    throw new Error("The native reset helper is unavailable. Update or rebuild AstreaAI and try again.");
   }
 }
 
@@ -51,7 +51,7 @@ export function factoryResetRelaunch(options: {
       executable = launcher.executable;
       restartArgs = launcher.args;
     } catch {
-      throw new Error("The development restart command is unavailable. Restart Astrea with pnpm desktop before resetting it.");
+      throw new Error("The development restart command is unavailable. Restart AstreaAI with pnpm desktop before resetting it.");
     }
   }
   // Electron starts this native helper only after the current process exits.
@@ -81,8 +81,8 @@ export class FactoryResetController {
   async reset(confirmation: unknown): Promise<void> {
     if (confirmation !== FACTORY_RESET_CONFIRMATION) throw new Error("Type RESET to confirm permanent deletion.");
     if (this.pending) throw new Error("Factory reset is already in progress.");
-    if (this.actions.isInstalling()) throw new Error("Wait for the update to finish before resetting Astrea.");
-    if (this.actions.isSavingLocalState?.()) throw new Error("Wait for Astrea to finish saving local data before resetting.");
+    if (this.actions.isInstalling()) throw new Error("Wait for the update to finish before resetting AstreaAI.");
+    if (this.actions.isSavingLocalState?.()) throw new Error("Wait for AstreaAI to finish saving local data before resetting.");
     this.pending = true;
     try {
       const relaunch = await this.actions.prepare();

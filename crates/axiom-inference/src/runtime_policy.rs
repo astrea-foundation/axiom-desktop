@@ -105,7 +105,7 @@ impl Default for ImageRuntimePolicy {
 
 impl ImageRuntimePolicy {
     pub fn validate(&self) -> Result<(), &'static str> {
-        let bad = "Unsupported image runtime policy. Update Astrea before generating.";
+        let bad = "Unsupported image runtime policy. Update AstreaAI before generating.";
         let p = &self.image;
         if self.protocol != 1
             || self.minimum_client != 1
@@ -504,7 +504,7 @@ impl VideoRuntimePolicy {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        let bad = "Unsupported video runtime policy. Update Astrea before generating.";
+        let bad = "Unsupported video runtime policy. Update AstreaAI before generating.";
         if !matches!(
             (self.preset.as_str(), self.width, self.height, self.frames),
             ("h3-ref2va-768-v1", 768, 768, 124)

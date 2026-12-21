@@ -129,7 +129,7 @@ test("trackCancellable leaves busy false without flushing and cancels on close, 
   const closing = closingLifecycle.close("window");
   await assert.rejects(
     closingLifecycle.trackCancellable(async () => "nope", async () => {}),
-    /closing Astrea/,
+    /closing AstreaAI/,
   );
   closeGate.resolve();
   await closing;

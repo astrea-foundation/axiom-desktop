@@ -85,7 +85,7 @@ export function ApiKeysPanel({accountId, onLogin}: {accountId: string; onLogin: 
         <div className="key-actions"><button type="button" className="action-button" onClick={() => void copy()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Copied" : "Copy key"}</button><button type="button" className="text-button" onClick={closeCreation}>Done</button></div>
       </div>}
       {!keys && !error && <div className="center-loading"><Spinner />Loading keys</div>}
-      {visible?.length === 0 && <div className="key-empty"><KeyRound size={22} /><h3>{keys?.length ? "No active API keys" : "No API keys yet"}</h3><p>Create a key to connect your tools to Astrea.</p></div>}
+      {visible?.length === 0 && <div className="key-empty"><KeyRound size={22} /><h3>{keys?.length ? "No active API keys" : "No API keys yet"}</h3><p>Create a key to connect your tools to AstreaAI.</p></div>}
       <div className="key-list">{visible?.map(key => <article className="key-row" key={key.id} aria-label={`API key ${key.name}`}>
         <div className="key-summary"><div className="key-name"><strong>{key.name}</strong><span>{key.revokedAt ? "Revoked" : inactive(key) ? "Expired" : key.lastUsedAt ? `Last used ${date(key.lastUsedAt)}` : "Not used yet"}</span></div>
           <div className="key-stat"><strong title={exactCost(key.usage.costMicrousd)}>{cost(key.usage.costMicrousd)}</strong><span>API cost</span></div>

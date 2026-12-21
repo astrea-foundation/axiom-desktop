@@ -24,7 +24,7 @@ async function commit(draft: Draft) {
   clearTimeout(draft.timer);
   const pending = draft.pending;
   if (!pending) return;
-  if (!draft.loaded) throw new Error("Saved text has not loaded. Keep Astrea open and retry.");
+  if (!draft.loaded) throw new Error("Saved text has not loaded. Keep AstreaAI open and retry.");
   await localPayloads.put(draft.account, draft.id, { text: pending.text, attachments: [] });
   if (draft.pending === pending) draft.pending = undefined;
 }

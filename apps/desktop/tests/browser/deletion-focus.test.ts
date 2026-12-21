@@ -1820,7 +1820,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       assert.equal(await page.getByRole("button", { name: "Web", exact: true }).getAttribute("aria-pressed"), "false");
       await page.locator("textarea").fill("Search the web for the latest news");
       await page.locator("textarea").press("Enter");
-      await page.getByText("Restart Astrea to apply the Web privacy controls. No message was sent.", { exact: true }).waitFor();
+      await page.getByText("Restart AstreaAI to apply the Web privacy controls. No message was sent.", { exact: true }).waitFor();
       assert.equal(await page.locator("textarea").inputValue(), "Search the web for the latest news");
       assert.deepEqual((await calls(page)).filter((call) => call.method === "prompt" || call.method === "new"), []);
       assert.deepEqual(errors, []);
@@ -1836,7 +1836,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await web.click();
       const warning = page.getByRole("alertdialog", { name: "Turn on Web?" });
       await warning.waitFor();
-      assert.match(await warning.innerText(), /Web searches run outside Astrea’s verified private environment/);
+      assert.match(await warning.innerText(), /Web searches run outside AstreaAI’s verified private environment/);
       assert.doesNotMatch(await warning.innerText(), /Decodo/i);
       if (platform === "linux") {
         await page.emulateMedia({ colorScheme: "dark" });
@@ -2673,7 +2673,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       await account.press("ArrowDown");
       const chats = settings.getByRole("tab", { name: "Chats", exact: true });
       assert.equal(await chats.getAttribute("aria-selected"), "true");
-      await settings.getByRole("tabpanel", { name: "Chats", exact: true }).getByRole("button", { name: "Factory reset Astrea…", exact: true }).waitFor();
+      await settings.getByRole("tabpanel", { name: "Chats", exact: true }).getByRole("button", { name: "Factory reset AstreaAI…", exact: true }).waitFor();
       await chats.press("ArrowDown");
       assert.equal(await usage.getAttribute("aria-selected"), "true");
       await usage.press("ArrowDown");

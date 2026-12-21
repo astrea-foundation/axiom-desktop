@@ -105,7 +105,7 @@ export function signInErrorPresentation(message: string): {
     && message.includes("received corrupt message of type InvalidContentType")) {
     return {
       title: "Couldn’t connect securely",
-      message: "Astrea received an invalid response while establishing a secure connection, so browser sign-in could not start. Check any VPN, proxy, or network filter, or try another network such as a phone hotspot.",
+      message: "AstreaAI received an invalid response while establishing a secure connection, so browser sign-in could not start. Check any VPN, proxy, or network filter, or try another network such as a phone hotspot.",
       technicalDetails: message,
     };
   }

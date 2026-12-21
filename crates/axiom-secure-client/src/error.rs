@@ -3,7 +3,7 @@ use axiom_inference::ProviderFailureKind;
 pub type Result<T> = std::result::Result<T, SecureClientError>;
 
 pub const INSUFFICIENT_CREDIT_MESSAGE: &str =
-    "Insufficient balance. Top up your Astrea balance to continue.";
+    "Insufficient balance. Top up your AstreaAI balance to continue.";
 
 const fn balance_detail(kind: ProviderFailureKind, detail: &'static str) -> &'static str {
     match kind {

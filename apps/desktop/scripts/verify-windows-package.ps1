@@ -48,6 +48,12 @@ foreach ($file in $versioned) {
         $info.ProductBuildPart -ne [int]$parts[2] -or $info.ProductPrivatePart -ne 0) {
         throw "Incorrect product version: $file"
     }
+    if ($info.ProductName -cne 'AstreaAI') {
+        throw "Incorrect product name ($($info.ProductName)): $file"
+    }
+    if ($file -ceq $app -and $info.FileDescription -cne 'AstreaAI') {
+        throw "Incorrect desktop file description ($($info.FileDescription)): $file"
+    }
 }
 if ($Publisher) {
     $native = @(Get-ChildItem -LiteralPath $Unpacked -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll', '.node', '.ps1' })

@@ -99,7 +99,7 @@ for (const theme of ["light", "dark"]) test(`outdated TEE requires a click and k
     const notice = page.locator("[data-outdated-tee-warning]");
     await notice.getByRole("button", { name: "Continue generation" }).waitFor();
     assert.equal(await page.evaluate(() => (window as any).__privacyTest.acceptances()), 0);
-    assert.match(await notice.innerText(), /until Astrea restarts/);
+    assert.match(await notice.innerText(), /until AstreaAI restarts/);
     await capture(page, `${theme}-outdated-consent`);
     await notice.getByRole("button", { name: "Continue generation" }).click();
     await page.getByRole("button", { name: "Privacy updates needed. View privacy proof", exact: true }).waitFor();
@@ -164,7 +164,7 @@ test("TEE help supports hover, keyboard, clicks and narrow dialogs without refre
     const tooltip = page.getByRole("tooltip");
     await help.hover();
     await tooltip.waitFor();
-    assert.equal(await tooltip.innerText(), "What does Privacy verified mean?\n\nAstrea verified security evidence from the provider’s hardware-protected private server environment before sending your encrypted messages there. This helps keep your messages private while the AI processes them.");
+    assert.equal(await tooltip.innerText(), "What does Privacy verified mean?\n\nAstreaAI verified security evidence from the provider’s hardware-protected private server environment before sending your encrypted messages there. This helps keep your messages private while the AI processes them.");
     await tooltip.hover();
     assert.equal(await tooltip.isVisible(), true, "help stays open while reading it");
     await page.getByRole("heading", { name: "Privacy proof", exact: true }).hover();

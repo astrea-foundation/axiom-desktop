@@ -178,14 +178,14 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     mcpServers: agentState.mcp?.servers,
     mcpError,
     disabledReason: !billingAccountId || !agentState.connected ? "Sign in and connect to configure tools and Agent mode."
-      : typeof window.axiomDesktop?.agent.configureDesktopAgent !== "function" ? "Restart Astrea to enable the Agent controls."
-        : surface === "thread" && !currentAgent ? "Agent settings are unavailable. Restart Astrea to load the updated native app."
+      : typeof window.axiomDesktop?.agent.configureDesktopAgent !== "function" ? "Restart AstreaAI to enable the Agent controls."
+        : surface === "thread" && !currentAgent ? "Agent settings are unavailable. Restart AstreaAI to load the updated native app."
           : agentSettingsBusy ? "Saving Agent settings…"
             : activeSession?.running || messageQueue.current!.list(activeThreadId, billingAccountId).length > 0 ? "Finish the current reply and send or remove queued messages before changing tools or Agent settings."
               : undefined,
     onChooseDirectory: async (current) => {
       const api = window.axiomDesktop?.agent;
-      if (!api?.chooseWorkingDirectory) throw new Error("Restart Astrea to enable the directory picker.");
+      if (!api?.chooseWorkingDirectory) throw new Error("Restart AstreaAI to enable the directory picker.");
       return api.chooseWorkingDirectory(current);
     },
     onApply: async (selection) => {
@@ -295,7 +295,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
   const reviseMessage = async (userItemId: string, text: string) => {
     const api = window.axiomDesktop?.agent;
     if (!api?.revisePrompt || !activeThreadId || !activeSession || activeSession.running) {
-      const error = new Error("Restart Astrea and wait for the current reply before editing.");
+      const error = new Error("Restart AstreaAI and wait for the current reply before editing.");
       setUiError(error.message); throw error;
     }
     if (messageQueue.current!.list(activeThreadId, billingAccountId).length) {
@@ -319,7 +319,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     const threadId = activeThreadId;
     const contextRevision = connection.revision;
     if (!api?.continueSession || !threadId || !activeSession || activeSession.running) {
-      const error = new Error("Restart Astrea and wait for the current reply before continuing.");
+      const error = new Error("Restart AstreaAI and wait for the current reply before continuing.");
       setUiError(error.message); throw error;
     }
     setUiError(null);
@@ -373,7 +373,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       return;
     }
     if (typeof api.promptWithWebConsent !== "function") {
-      setUiError("Restart Astrea to apply the Web privacy controls. No message was sent.");
+      setUiError("Restart AstreaAI to apply the Web privacy controls. No message was sent.");
       return;
     }
     if (!currentModel) {
@@ -391,7 +391,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     if (files.some((file) => !acceptsAttachment(selectedModel, file))) {
       setUiError("Choose a model that supports these image or file uploads."); return;
     }
-    if (files.length && !api.promptWithAttachments) { setUiError("Restart Astrea to enable attachments. Your draft was kept."); return; }
+    if (files.length && !api.promptWithAttachments) { setUiError("Restart AstreaAI to enable attachments. Your draft was kept."); return; }
     const webEnabled = webAccess.enabled;
     let submissionId: string;
     try {
@@ -441,7 +441,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
         await api.setSettings({ threadId: sessionId, model: selectedModel.id, thinkingLevel: effectiveReasoningEffort });
         if (!await currentSubmissionState()) return;
         if (newAgentSelection.enabled || newAgentSelection.permission !== "approve_commands" || newAgentSelection.workingDirectory) {
-          if (typeof api.configureDesktopAgent !== "function") throw new Error("Restart Astrea to enable Agent mode. Your draft was kept.");
+          if (typeof api.configureDesktopAgent !== "function") throw new Error("Restart AstreaAI to enable Agent mode. Your draft was kept.");
           const { mcpTools: _mcpTools, ...agentSelection } = newAgentSelection;
           await api.configureDesktopAgent({ threadId: sessionId, expectedRevision: 0, ...agentSelection });
           if (!submissionCurrent()) return;

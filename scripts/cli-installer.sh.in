@@ -33,8 +33,10 @@ for program in astrea astrea-proxy; do
   fi
 done
 if [ -e "$prefix/bin/astrea" ]; then
+  ln -sfn "../current/bin/astrea" "$prefix/bin/astreaai"
   ln -sfn "../current/bin/astrea" "$prefix/bin/axiomcli"
 elif [ -e "$prefix/current/bin/axiomcli" ]; then
+  ln -sfn "../current/bin/axiomcli" "$prefix/bin/astreaai"
   ln -sfn "../current/bin/axiomcli" "$prefix/bin/axiomcli"
 fi
 if [ -e "$prefix/bin/astrea-proxy" ]; then
@@ -44,7 +46,7 @@ elif [ -e "$prefix/current/bin/axiom-proxy" ]; then
 fi
 bin_dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
 mkdir -p "$bin_dir"
-for program in astrea axiomcli astrea-proxy axiom-proxy; do
+for program in astreaai astrea axiomcli astrea-proxy axiom-proxy; do
   [ -e "$prefix/bin/$program" ] || continue
   target="$bin_dir/$program"
   if [ -e "$target" ] || [ -L "$target" ]; then
@@ -62,6 +64,6 @@ for program in astrea axiomcli astrea-proxy axiom-proxy; do
   fi
   ln -sfn "$prefix/bin/$program" "$target"
 done
-printf 'Installed Astrea CLI %s. Run %s/astrea (add that directory to PATH if necessary).\n' "$version" "$bin_dir"
+printf 'Installed AstreaAI CLI %s. Run %s/astreaai (add that directory to PATH if necessary).\n' "$version" "$bin_dir"
 exit 0
 __AXIOM_PAYLOAD__

@@ -482,7 +482,7 @@ async fn axiom_extension_negotiates_and_exposes_typed_settings_security_and_comp
     let models = acp.response(3).await;
     assert_eq!(models["result"]["models"][0]["id"], "alternate-model");
     assert_eq!(models["result"]["models"][0]["providerId"], "axiom");
-    assert_eq!(models["result"]["models"][0]["providerLabel"], "Astrea");
+    assert_eq!(models["result"]["models"][0]["providerLabel"], "AstreaAI");
     assert_eq!(
         models["result"]["models"][0]["shortLabel"],
         "alternate-model"

@@ -210,7 +210,7 @@ async fn prompt_with_invocation(
     if command.is_none() && !ctx_auth.has_credential() && !deterministic_test_runner {
         return responder.respond_with_error(agent_client_protocol::Error::new(
             -32001,
-            "Authentication required. Sign in to your Astrea account before sending a prompt.",
+            "Authentication required. Sign in to your AstreaAI account before sending a prompt.",
         ));
     }
     let turn_id = command.is_none().then(TurnId::new);
@@ -560,7 +560,7 @@ async fn prompt_with_invocation(
                     &connection,
                     &session_id,
                     format!(
-                        "Authorize Astrea CLI in your browser. Confirm code {}.\n{}",
+                        "Authorize AstreaAI CLI in your browser. Confirm code {}.\n{}",
                         login.user_code(),
                         login.authorization_url()
                     ),
@@ -710,15 +710,15 @@ async fn prompt_with_invocation(
                 .await?;
                 let text = match validation {
                     ValidationStatus::Missing => {
-                        "Not signed in. Run /login to connect Astrea.".to_owned()
+                        "Not signed in. Run /login to connect AstreaAI.".to_owned()
                     }
                     ValidationStatus::Valid(account) => format!(
-                        "Astrea account session is valid: {} (stored in {}).",
+                        "AstreaAI account session is valid: {} (stored in {}).",
                         account.account.display_name.as_deref().unwrap_or(&account.account.id),
                         account.source.label()
                     ),
                     ValidationStatus::Expired => {
-                        "The saved Astrea account session expired or was revoked."
+                        "The saved AstreaAI account session expired or was revoked."
                             .to_owned()
                     }
                     ValidationStatus::Unavailable(message) => message,

@@ -30,14 +30,14 @@ fn main() {
         }
     } else if let Err(error) = gui::run(false) {
         native_windows_gui::simple_message(
-            "Astrea Setup",
+            "AstreaAI Setup",
             &format!("Couldn’t start setup: {error}"),
         );
         std::process::exit(1);
     }
     #[cfg(not(windows))]
     {
-        eprintln!("Astrea Setup is available for Windows only.");
+        eprintln!("AstreaAI Setup is available for Windows only.");
         std::process::exit(1);
     }
 }

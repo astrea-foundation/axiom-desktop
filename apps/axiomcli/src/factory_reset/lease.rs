@@ -12,7 +12,7 @@ use anyhow::{Context as _, ensure};
 
 use crate::paths::AxiomPaths;
 
-const CLOSE_PROCESSES: &str = "Close all other Astrea Desktop, CLI and proxy processes, then retry local storage migration or maintenance. Existing data was preserved.";
+const CLOSE_PROCESSES: &str = "Close all other AstreaAI Desktop, CLI and proxy processes, then retry local storage migration or maintenance. Existing data was preserved.";
 
 type Shared = Arc<Mutex<State>>;
 type Registry = Mutex<HashMap<PathBuf, Weak<Mutex<State>>>>;
@@ -65,16 +65,16 @@ pub(super) fn runtime(paths: &AxiomPaths) -> anyhow::Result<RuntimeLease> {
     let path = super::lease_path(paths)?;
     let mut registry = registry()
         .lock()
-        .map_err(|_| anyhow::anyhow!("Astrea storage lease is unavailable"))?;
+        .map_err(|_| anyhow::anyhow!("AstreaAI storage lease is unavailable"))?;
     registry.retain(|_, value| value.strong_count() != 0);
     if let Some(state) = registry.get(&path).and_then(Weak::upgrade) {
         {
             let mut inner = state
                 .lock()
-                .map_err(|_| anyhow::anyhow!("Astrea storage lease is unavailable"))?;
+                .map_err(|_| anyhow::anyhow!("AstreaAI storage lease is unavailable"))?;
             ensure!(
                 !inner.failed && inner.maintenance_holders == 0,
-                "Astrea local storage maintenance is in progress"
+                "AstreaAI local storage maintenance is in progress"
             );
             if !inner.restore_shared {
                 downgrade(&inner.file).context(CLOSE_PROCESSES)?;
@@ -84,8 +84,9 @@ pub(super) fn runtime(paths: &AxiomPaths) -> anyhow::Result<RuntimeLease> {
         return Ok(RuntimeLease { _state: state });
     }
     let file = super::open_lease(paths)?;
-    fs2::FileExt::try_lock_shared(&file)
-        .context("Astrea local storage maintenance is in progress. Try again after it finishes.")?;
+    fs2::FileExt::try_lock_shared(&file).context(
+        "AstreaAI local storage maintenance is in progress. Try again after it finishes.",
+    )?;
     let state = Arc::new(Mutex::new(State {
         file,
         restore_shared: true,
@@ -105,7 +106,7 @@ fn upgrade_gate(path: &Path) -> anyhow::Result<UpgradeGate> {
     if let Ok(metadata) = fs::symlink_metadata(&path) {
         ensure!(
             metadata.is_file() && !metadata.is_symlink(),
-            "Invalid Astrea maintenance lock"
+            "Invalid AstreaAI maintenance lock"
         );
     }
     let mut options = OpenOptions::new();
@@ -141,14 +142,14 @@ fn maintenance(
     let path = super::lease_path(paths)?;
     let mut registry = registry()
         .lock()
-        .map_err(|_| anyhow::anyhow!("Astrea storage lease is unavailable"))?;
+        .map_err(|_| anyhow::anyhow!("AstreaAI storage lease is unavailable"))?;
     registry.retain(|_, value| value.strong_count() != 0);
     if let Some(state) = registry.get(&path).and_then(Weak::upgrade) {
         {
             let mut inner = state
                 .lock()
-                .map_err(|_| anyhow::anyhow!("Astrea storage lease is unavailable"))?;
-            ensure!(!inner.failed, "Astrea storage lease is unavailable");
+                .map_err(|_| anyhow::anyhow!("AstreaAI storage lease is unavailable"))?;
+            ensure!(!inner.failed, "AstreaAI storage lease is unavailable");
             ensure!(
                 permit_runtime_upgrade || (!inner.restore_shared && inner.maintenance_holders == 0),
                 "{CLOSE_PROCESSES}"
@@ -166,7 +167,7 @@ fn maintenance(
                     // current process cannot migrate through this interval.
                     if inner.restore_shared {
                         fs2::FileExt::lock_shared(&inner.file)
-                            .context("Could not restore the Astrea runtime lease")?;
+                            .context("Could not restore the AstreaAI runtime lease")?;
                     }
                     return Err(error).context(CLOSE_PROCESSES);
                 }

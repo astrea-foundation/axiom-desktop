@@ -363,7 +363,7 @@ pub fn lease() -> anyhow::Result<Option<File>> {
     let installation = discover()?;
     let file = lock(&installation)?;
     fs2::FileExt::try_lock_shared(&file)
-        .context("An Astrea update is installing; retry when it finishes")?;
+        .context("An AstreaAI update is installing; retry when it finishes")?;
     Ok(Some(file))
 }
 

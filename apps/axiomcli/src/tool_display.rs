@@ -542,7 +542,9 @@ fn generic_target(arguments: &Value, cwd: Option<&Path>) -> Option<String> {
 }
 
 fn argument_path(arguments: &Value, key: &str, cwd: Option<&Path>) -> Option<String> {
-    argument_text(arguments, key).map(|path| pretty_path(&path, cwd))
+    let value = arguments.as_object()?.get(key)?.as_str()?;
+    let value = compact_text(value);
+    (!value.is_empty()).then(|| pretty_path(&value, cwd))
 }
 
 fn argument_text(arguments: &Value, key: &str) -> Option<String> {
