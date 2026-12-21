@@ -63,8 +63,9 @@ request and attempt IDs, limits and response keys. It accepts provisional deltas
 only through its AEAD and frame verifier, then requires the signed terminal and
 actual EOF before `ResponseVerified`. Cancellation is owner scoped and ambiguous
 inference is never replayed. Only zero-price preview grants are currently
-supported. Native chat supports text and low/medium/high reasoning; tools,
-attachments, arbitrary sampling and structured output are not advertised.
+supported. Native chat supports text with medium reasoning. A saved preference
+for another effort uses medium. Tools, attachments, arbitrary sampling and
+structured output are not advertised.
 
 Image and video requests recheck the signed configuration journal on every
 queue attempt, before contacting the worker and again before execution. If the

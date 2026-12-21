@@ -13,7 +13,7 @@ use axiom_pool_client::{
     attestation::VerifiedWorker,
     direct::{
         CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions,
-        QueueStatus, UploadExpired,
+        QueueRecheck, QueueStatus, UploadExpired,
     },
 };
 use axiom_pool_protocol::{
@@ -190,6 +190,8 @@ pub const VIDEO_MODEL: &str = "direct:video-generation";
 const PROFILE: &str = "axiom-snp-nvidia-v1";
 const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
 const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(4200);
+/// The controller paces these polls by holding each one open.
+const QUEUE_RECHECK_DELAY: Duration = Duration::from_millis(100);
 
 fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     if cancelled {
@@ -272,11 +274,11 @@ impl MediaAdmission<'_> {
         };
         wait_for_media_capacity(self.kind, until, cancel, || async {
             self.check()?;
-            match queue().await? {
-                QueueStatus::Waiting { .. } => Err(self.kind.queued().into()),
-                QueueStatus::Ready => dispatch(Some(until)).await.map(Ok),
+            if queue().await?.turn(self.kind.queued())? {
+                dispatch(Some(until)).await.map(Ok)
+            } else {
                 // No long-queue offer. Preserve the worker's single short wait.
-                QueueStatus::Disabled => Ok(dispatch(None).await),
+                Ok(dispatch(None).await)
             }
         })
         .await?
@@ -306,6 +308,9 @@ where
         // Preparation backpressure precedes dispatch. The typed worker refusal
         // also proves the request never reached the engine. Exchange errors do not.
         let delay = match error.downcast_ref::<CapacityUnavailable>() {
+            // The controller already held this poll at the head of the queue.
+            // Only a new poll can accept the turn, so repeat it promptly.
+            Some(_) if error.is::<QueueRecheck>() => QUEUE_RECHECK_DELAY,
             Some(CapacityUnavailable::QueuedImage | CapacityUnavailable::QueuedVideo) => {
                 Duration::from_secs(5)
             }
@@ -1247,6 +1252,7 @@ impl DirectProvider {
                     Ok(QueueStatus::Waiting {
                         position: Some(position),
                         estimated_wait_seconds,
+                        ..
                     }) => Some(axiom_inference::VideoQueueEstimate {
                         position: *position,
                         estimated_wait_seconds: *estimated_wait_seconds,
@@ -1502,6 +1508,7 @@ impl DirectProvider {
                     Ok(QueueStatus::Waiting {
                         position: Some(position),
                         estimated_wait_seconds,
+                        ..
                     }) => Some(axiom_inference::VideoQueueEstimate {
                         position: *position,
                         estimated_wait_seconds: *estimated_wait_seconds,
@@ -2232,16 +2239,7 @@ impl Session {
         let effort = if request.thinking_mode == ThinkingMode::Disabled {
             "none"
         } else {
-            match request.reasoning_effort {
-                ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-                _ => {
-                    return Err(SecureClientError::capability(
-                        "unsupported direct reasoning effort",
-                    ));
-                }
-            }
+            "medium"
         };
         let max_tokens = u64::from(request.max_output_tokens.unwrap_or(4096));
         if max_tokens > 4096 {
@@ -3404,6 +3402,7 @@ mod tests {
                         attempts.set(attempts.get() + 1);
                         if attempts.get() == 1 {
                             return Ok(QueueStatus::Waiting {
+                                recheck: false,
                                 position: None,
                                 estimated_wait_seconds: None,
                             });
@@ -3434,6 +3433,71 @@ mod tests {
                 shared.current().unwrap().verifier.minimum_policy_sequence,
                 30
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn head_of_line_recheck_polls_again_promptly_within_the_deadline() {
+        for kind in [MediaKind::Image, MediaKind::Video] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("direct.json");
+            let shared = crate::providers::direct_config::tests::media_fixture(&path, now() + 600);
+            let cfg = shared.current().unwrap();
+            let policy = TrustPolicy::default();
+            let admission = MediaAdmission {
+                kind,
+                shared: &shared,
+                cfg: &cfg,
+                policy: &policy,
+            };
+            let waiting = |recheck| QueueStatus::Waiting {
+                recheck,
+                position: Some(1),
+                estimated_wait_seconds: None,
+            };
+
+            let started = Instant::now();
+            let polls = std::cell::RefCell::new(Vec::new());
+            admission
+                .run(
+                    Some(started + IMAGE_ADMISSION_WAIT),
+                    &CancellationToken::new(),
+                    || async {
+                        let mut polls = polls.borrow_mut();
+                        polls.push(started.elapsed());
+                        Ok(match polls.len() {
+                            1 | 2 => waiting(true),
+                            3 => waiting(false),
+                            _ => QueueStatus::Ready,
+                        })
+                    },
+                    || async { Ok(()) },
+                    |_| async { Ok(()) },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                *polls.borrow(),
+                [0, 100, 200, 5200].map(Duration::from_millis)
+            );
+
+            let started = Instant::now();
+            let error = admission
+                .run::<(), (), _, _, _>(
+                    Some(started + Duration::from_secs(1)),
+                    &CancellationToken::new(),
+                    || async { Ok(waiting(true)) },
+                    || async { panic!("prepared without a turn") },
+                    |_| async { panic!("dispatched without a turn") },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(started.elapsed(), Duration::from_secs(1));
+            assert!(matches!(
+                (kind, error.downcast_ref()),
+                (MediaKind::Image, Some(CapacityUnavailable::QueuedImage))
+                    | (MediaKind::Video, Some(CapacityUnavailable::QueuedVideo))
+            ));
         }
     }
 

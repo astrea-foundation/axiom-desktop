@@ -7375,21 +7375,37 @@ mod engine_tests {
         let pool_model = ModelInfo {
             id: "pool:test".into(),
             supported_thinking_modes: vec![ThinkingMode::ProviderDefault, ThinkingMode::Enabled],
-            supported_reasoning_efforts: vec![
-                ReasoningEffort::Low,
-                ReasoningEffort::Medium,
-                ReasoningEffort::High,
-            ],
+            supported_reasoning_efforts: vec![ReasoningEffort::Medium],
             ..ModelInfo::default()
         };
         assert_eq!(
             supported_thinking_levels(&pool_model),
-            vec![
-                ThinkingLevel::Low,
-                ThinkingLevel::Medium,
-                ThinkingLevel::High
-            ]
+            vec![ThinkingLevel::Enabled]
         );
+        // Earlier releases offered these efforts, so saved chats can hold them.
+        for saved in [
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+        ] {
+            let settings = reconcile_new_session_settings(
+                vec![pool_model.clone()],
+                Some(&pool_model.id),
+                &pool_model.id,
+                saved,
+            )
+            .unwrap();
+            assert_eq!(settings.thinking, ThinkingLevel::Enabled);
+            let request = inference_request_for_model(
+                &pool_model,
+                pool_model.id.clone(),
+                vec![],
+                vec![],
+                saved,
+            );
+            assert_eq!(request.thinking_mode, ThinkingMode::Enabled);
+            assert_eq!(request.reasoning_effort, ReasoningEffort::Medium);
+        }
     }
 
     #[test]
