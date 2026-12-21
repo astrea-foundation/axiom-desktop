@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { NotificationEmitter, validEvent } from "./notifications.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { AcpError, ProtocolError, SidecarExitedError } from "./errors.js";
@@ -117,7 +117,7 @@ export function createChildEnvironment(
   return environment;
 }
 
-export class AcpProcess extends EventEmitter {
+export class AcpProcess extends NotificationEmitter {
   readonly child: ChildProcessWithoutNullStreams;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
@@ -162,7 +162,7 @@ export class AcpProcess extends EventEmitter {
       this.diagnostics = `${this.diagnostics}${chunk.toString("utf8")}`.slice(
         -MAX_DIAGNOSTIC_BYTES,
       );
-      this.emit("diagnostic", this.diagnostics);
+      this.publish("diagnostic", this.diagnostics);
     });
     // A child can close its read end while remaining alive. Without an error
     // listener, the resulting EPIPE is emitted by stdin as an uncaught
@@ -304,27 +304,49 @@ export class AcpProcess extends EventEmitter {
   }
 
   private acceptLine(line: string): void {
-    let value: Record<string, unknown>;
+    let value: unknown;
     try {
-      value = JSON.parse(line) as Record<string, unknown>;
+      value = JSON.parse(line);
     } catch {
       this.finish(new ProtocolError("AstreaAI CLI emitted malformed JSON on stdout"), true);
       return;
     }
-    if (value.id !== undefined && ("result" in value || "error" in value)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || !("jsonrpc" in value) || value.jsonrpc !== "2.0") {
+      this.finish(new ProtocolError("AstreaAI CLI emitted an invalid ACP envelope"), true);
+      return;
+    }
+    if ("id" in value && ("result" in value || "error" in value)) {
+      if (!Number.isSafeInteger(value.id) || ("error" in value && ("result" in value
+        || !value.error || typeof value.error !== "object"
+        || !("code" in value.error) || !Number.isSafeInteger(value.error.code)
+        || !("message" in value.error) || typeof value.error.message !== "string"))) {
+        this.finish(new ProtocolError("AstreaAI CLI emitted an invalid ACP response"), true);
+        return;
+      }
       const numericId = typeof value.id === "number" ? value.id : Number.NaN;
       const pending = this.pending.get(numericId);
       if (!pending) return;
       this.pending.delete(numericId);
       if (pending.timer) clearTimeout(pending.timer);
       if (pending.abort) pending.abort.signal.removeEventListener("abort", pending.abort.listener);
-      const error = value.error as { code?: number; message?: string; data?: unknown } | undefined;
+      const error = ("error" in value ? value.error : undefined) as { code: number; message: string; data?: unknown } | undefined;
       if (error) pending.reject(new AcpError(error.code ?? -32603, error.message ?? "ACP error", error.data));
-      else pending.resolve(value.result);
+      else pending.resolve("result" in value ? value.result : undefined);
       return;
     }
-    if (value.id !== undefined && typeof value.method === "string") {
-      const request = value as unknown as RpcRequest;
+    if (!("method" in value) || typeof value.method !== "string" || !value.method
+      || ("id" in value && typeof value.id !== "string" && typeof value.id !== "number")) {
+      this.finish(new ProtocolError("AstreaAI CLI emitted an invalid ACP method"), true);
+      return;
+    }
+    const params = "params" in value ? value.params : undefined;
+    if (value.method === "_axiom/event" && !validEvent(params)) {
+      this.finish(new ProtocolError("AstreaAI CLI emitted an invalid activity event"), true);
+      return;
+    }
+    if ("id" in value && (typeof value.id === "string" || typeof value.id === "number")) {
+      const request: RpcRequest = { jsonrpc: "2.0", id: value.id, method: value.method, params };
       let answered = false;
       this.emit("request", {
         request,
@@ -343,7 +365,7 @@ export class AcpProcess extends EventEmitter {
       } satisfies IncomingRequest);
       return;
     }
-    if (typeof value.method === "string") this.emit("notification", value as unknown as RpcNotification);
+    this.publish("notification", { jsonrpc: "2.0", method: value.method, params } satisfies RpcNotification);
   }
 
   private acceptChunk(chunk: Buffer): void {
@@ -408,7 +430,7 @@ export class AcpProcess extends EventEmitter {
     if (this.terminationPublished) return;
     this.terminationPublished = true;
     this.resolveTerminated();
-    this.emit("exit", error);
+    this.publish("exit", error);
   }
 
   private writeError(error: unknown): ProtocolError {

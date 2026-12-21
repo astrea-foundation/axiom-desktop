@@ -174,6 +174,9 @@ export class AgentSidecar {
         this.stateChanged(visibleState);
         broadcast(AGENT_STATE_CHANNEL, visibleState, change);
       });
+      client.on("listenerFailure", () => {
+        console.warn("A Desktop notification listener failed. No event data was logged.");
+      });
       client.on("interaction", (interaction: PendingInteraction) => {
         broadcast(AGENT_INTERACTION_CHANNEL, interaction);
       });

@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { NotificationEmitter } from "./notifications.js";
 import { validateCreditBalances } from "@axiom/chat-core/creditBalances";
 import type {
   AccountStatusResponse,
@@ -173,7 +173,7 @@ type InteractionResolver = {
   reject: (code: number, message: string) => void;
 };
 
-export class AxiomAcpClient extends EventEmitter {
+export class AxiomAcpClient extends NotificationEmitter {
   readonly process: AcpProcess;
   readonly state = new AxiomStateStore();
   private readonly interactions = new Map<string, InteractionResolver>();
@@ -218,13 +218,14 @@ export class AxiomAcpClient extends EventEmitter {
   constructor(options: SidecarProcessOptions) {
     super();
     this.process = new AcpProcess(options);
+    this.process.on("listenerFailure", (failure: ProtocolError) => this.publish("listenerFailure", failure));
     this.process.on("notification", (notification: RpcNotification) => this.onNotification(notification));
     this.process.on("request", (request: IncomingRequest) => this.onRequest(request));
     this.process.on("diagnostic", (diagnostic: string) => this.state.setDiagnostic(diagnostic));
     this.process.on("exit", (error: Error) => this.state.setConnected(false, error.message));
     // `state` is a shared immutable view; `change` names the sessions that may
     // differ from the previous emission so transports can skip the rest.
-    this.state.on("change", (state: ClientState, change: StateChange) => { if (!state.connected) this.securityWarmups.clear(); this.emit("state", state, change); this.scheduleAccountingRecovery(state); });
+    this.state.on("change", (state: ClientState, change: StateChange) => { if (!state.connected) this.securityWarmups.clear(); this.publish("state", state, change); this.scheduleAccountingRecovery(state); });
   }
 
   private scheduleAccountingRecovery(state: ClientState): void {
@@ -1427,7 +1428,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.state.addInteraction(interaction);
     // The interaction event must follow the state that lists it.
     this.state.flush();
-    this.emit("interaction", interaction);
+    this.publish("interaction", interaction);
   }
 
   private resolveInteraction(interactionId: string, result: unknown): void {

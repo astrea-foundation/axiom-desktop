@@ -314,3 +314,27 @@ test("unexpected POSIX leader exit still cleans its detached grandchild group", 
     }
   }
 });
+
+test("invalid activity frames stop with a typed, content-free protocol error", async () => {
+  const child = framedSidecar();
+  try {
+    await assert.rejects(child.request("fixture/bad-event", {}), error =>
+      error instanceof ProtocolError && error.message === "AstreaAI CLI emitted an invalid activity event");
+  } finally { await child.close(); }
+});
+
+test("throwing listeners cannot swallow notifications or expose event contents", async () => {
+  const child = framedSidecar();
+  const delivered: string[] = [];
+  const failures: ProtocolError[] = [];
+  child.on("listenerFailure", failure => failures.push(failure));
+  child.once("notification", () => { throw new Error("private fixture content"); });
+  child.on("notification", (event: RpcNotification) => delivered.push(event.method));
+  try {
+    await child.request("fixture/events", {});
+    assert.deepEqual(delivered, ["fixture/one", "fixture/two"]);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0] instanceof ProtocolError);
+    assert.doesNotMatch(failures[0].message, /private/);
+  } finally { await child.close(); }
+});
