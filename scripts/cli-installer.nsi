@@ -2,10 +2,10 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
-Name "AstreaCLI"
+Name "AstreaAI CLI"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "AstreaCLI"
-VIAddVersionKey "FileDescription" "AstreaCLI installer"
+VIAddVersionKey "ProductName" "AstreaAI CLI"
+VIAddVersionKey "FileDescription" "AstreaAI CLI installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "Astrea Labs, Inc."
 VIAddVersionKey "LegalCopyright" "Copyright Astrea Foundation"
@@ -57,7 +57,7 @@ SetCompressor /SOLID lzma
 !macroend
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "AstreaCLI requires 64-bit Windows (x64 or ARM64)."
+    MessageBox MB_OK|MB_ICONSTOP "AstreaAI CLI requires 64-bit Windows (x64 or ARM64)."
     Abort
   ${EndIf}
 FunctionEnd
@@ -77,7 +77,7 @@ Section
 !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\AxiomCLI" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomCLI" "DisplayName" "AstreaCLI"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomCLI" "DisplayName" "AstreaAI CLI"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomCLI" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxiomCLI" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   !insertmacro NativePowerShell
@@ -86,7 +86,7 @@ Section
   Pop $1
   ${If} $0 != 0
     SetErrorLevel 1
-    Abort "Could not add AstreaCLI to PATH."
+    Abort "Could not add AstreaAI CLI to PATH."
   ${EndIf}
   SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000
 SectionEnd

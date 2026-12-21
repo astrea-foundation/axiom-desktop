@@ -204,7 +204,7 @@ impl ImageCatalog {
         }
         self.insert(LocalImage {
             id: format!("img_{}", image.request_id),
-            name: "Astrea image".into(),
+            name: "AstreaAI image".into(),
             origin: if image.source_image_ids.is_empty() {
                 "generated"
             } else {
@@ -435,7 +435,7 @@ impl Tool for SaveImageTool {
         "save_image"
     }
     fn description(&self) -> &'static str {
-        "Save the original image bytes from this conversation as a regular file and return its resolved path. Astrea keeps conversation images in encrypted local storage by default. Save a separate copy only when the user asks for a file or a local processing step needs one. The exported file is outside Astrea's encrypted storage. Choose a new filename in an existing directory. Destinations outside the working directory require user approval."
+        "Save the original image bytes from this conversation as a regular file and return its resolved path. AstreaAI keeps conversation images in encrypted local storage by default. Save a separate copy only when the user asks for a file or a local processing step needs one. The exported file is outside AstreaAI's encrypted storage. Choose a new filename in an existing directory. Destinations outside the working directory require user approval."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object", "properties":{
@@ -625,7 +625,7 @@ impl Tool for ImageGenerationTool {
         "generate"
     }
     fn description(&self) -> &'static str {
-        "Create one image with Astrea's encrypted image service only when the user requests image creation or changes. Provide a self-contained prompt and optional aspect_ratio such as 1:1, 16:9, 9:16, 3:2 or 4:3. The native client fits the exact aspect ratio on a 32-pixel grid within 2,359,296 pixels. New images default to 1:1 square at 1536×1536. Available aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 1:2, 2:1, 9:21 and 21:9. To edit or use references, supply up to five exact conversation-local image IDs in reference_image_ids. In the prompt refer to them as <image1>, <image2>, etc. in that array's order; describe each reference's role and what to preserve. Without an aspect_ratio, reference-based calls use the installed default size or retain the first reference's shape within the pixel budget. The result is displayed automatically. Vision-capable chat models receive a visual preview after the tool responses; inspect it directly without calling view_image again for the new result."
+        "Create one image with AstreaAI's encrypted image service only when the user requests image creation or changes. Provide a self-contained prompt and optional aspect_ratio such as 1:1, 16:9, 9:16, 3:2 or 4:3. The native client fits the exact aspect ratio on a 32-pixel grid within 2,359,296 pixels. New images default to 1:1 square at 1536×1536. Available aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 1:2, 2:1, 9:21 and 21:9. To edit or use references, supply up to five exact conversation-local image IDs in reference_image_ids. In the prompt refer to them as <image1>, <image2>, etc. in that array's order; describe each reference's role and what to preserve. Without an aspect_ratio, reference-based calls use the installed default size or retain the first reference's shape within the pixel budget. The result is displayed automatically. Vision-capable chat models receive a visual preview after the tool responses; inspect it directly without calling view_image again for the new result."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object", "properties":{

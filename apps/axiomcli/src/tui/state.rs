@@ -377,7 +377,7 @@ impl TuiState {
     pub(super) fn open_login(&mut self, message: Option<String>) {
         self.overlay = Some(Overlay::Auth(AuthOverlay::Menu { message }));
         self.overlay_scroll = 0;
-        self.status = "Sign in to Astrea".into();
+        self.status = "Sign in to AstreaAI".into();
         self.status_tone = StatusTone::Waiting;
     }
 

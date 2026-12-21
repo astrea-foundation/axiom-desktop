@@ -148,9 +148,11 @@ Server annotations do not establish read-only authority.
 Changes require idle native work; conversation settings also require an empty
 message queue. Queued messages capture an account-wide MCP revision. Changed
 settings require review and resend. Executable, endpoint, authentication,
-credential, enablement or discovered-tool changes clear affected selections.
-Unrelated connections retain theirs. Each turn rechecks discovered schemas and
-fails closed on drift. Test and select again after a service changes its tools.
+credential, enablement or failed-discovery changes clear affected selections.
+Unrelated connections retain theirs. Each turn discovers the current live tools
+and schemas advertised by the conversation's enabled connections (and re-testing
+an unchanged connection refreshes its cached tool list in place without clearing
+existing conversation selections).
 Older Desktop clients cannot select or execute remote connections without the
 remote-aware capability negotiation.
 

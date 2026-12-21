@@ -183,7 +183,7 @@ export function McpConnectionsPanel() {
 
   async function request(action: DesktopMcpAction): Promise<DesktopMcpResponse> {
     const api = window.axiomDesktop?.agent;
-    if (!api?.desktopMcp) throw new Error("Restart Astrea to load MCP support.");
+    if (!api?.desktopMcp) throw new Error("Restart AstreaAI to load MCP support.");
     const response = await api.desktopMcp({ expectedRevision: stateRef.current?.revision, action });
     if (mounted.current) {
       stateRef.current = response;
@@ -512,7 +512,7 @@ export function McpConnectionsPanel() {
 
           {!state?.remoteSupported ? (
             <p className="text-[12px] text-[var(--color-text-tertiary)]">
-              Restart Astrea with the updated native app to add remote services.
+              Restart AstreaAI with the updated native app to add remote services.
             </p>
           ) : null}
 
@@ -809,7 +809,7 @@ export function McpConnectionsPanel() {
             try {
               const imported = parseMcpConfig(importText);
               if (!state?.remoteSupported && imported.some(server => !!server.remote)) {
-                throw new Error("Restart Astrea with the updated native app to import remote services.");
+                throw new Error("Restart AstreaAI with the updated native app to import remote services.");
               }
               void perform({ kind: "import" }, { kind: "import", servers: imported }, {
                 target: "form",
@@ -990,7 +990,7 @@ export function McpConnectionsPanel() {
 
                 <p className="text-[12px] leading-5 text-[var(--color-text-tertiary)]">
                   {server.remote
-                    ? "Tool inputs are shared with this service outside Astrea’s attested environment."
+                    ? "Tool inputs are shared with this service outside AstreaAI’s attested environment."
                     : "Runs with your computer’s permissions, outside the attested model environment."}
                 </p>
 

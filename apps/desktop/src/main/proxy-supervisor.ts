@@ -90,7 +90,7 @@ export class ProxySupervisor {
           }
           reject(new Error(message));
         };
-        child.once("error", () => fail("Could not launch the native proxy. Rebuild or reinstall Astrea."));
+        child.once("error", () => fail("Could not launch the native proxy. Rebuild or reinstall AstreaAI."));
         child.once("close", () => {
           clearTimeout(timer);
           if (owned()) {
@@ -118,7 +118,7 @@ export class ProxySupervisor {
             clearTimeout(timer);
             this.publish({ status: "running", baseUrl: data.openai_base_url, error: null });
             resolve();
-          } catch { fail("The native proxy returned invalid startup data. Update Astrea and try again."); }
+          } catch { fail("The native proxy returned invalid startup data. Update AstreaAI and try again."); }
         });
         child.stderr.on("data", (chunk: string) => {
           if (!owned()) return;

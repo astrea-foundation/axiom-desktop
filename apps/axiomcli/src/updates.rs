@@ -396,7 +396,7 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
         return apply::spawn(&path, arguments.parent);
     }
     let installation = discover()
-        .context("Use an installed Astrea package to update; source builds must be rebuilt")?;
+        .context("Use an installed AstreaAI package to update; source builds must be rebuilt")?;
     prune_caches(&installation)?;
     let release = latest_release().await?;
     accept_sequence(&installation, &release)?;
@@ -409,7 +409,7 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
     }
     emit(
         &json!({"event":"checked", "release":release, "installation":installation, "available":newer, "lastError":previous_error,
-        "message":if newer { format!("Astrea {} is available.", release.version) } else { "Astrea is up to date.".into() }}),
+        "message":if newer { format!("AstreaAI {} is available.", release.version) } else { "AstreaAI is up to date.".into() }}),
         arguments.json,
     );
     if arguments.check || !newer {
@@ -435,7 +435,7 @@ pub async fn run_with_resume(cwd: PathBuf, resume: String) -> anyhow::Result<()>
     let release = latest_release().await?;
     accept_sequence(&installation, &release)?;
     if version_parts(&release.version)? <= version_parts(env!("CARGO_PKG_VERSION"))? {
-        eprintln!("Astrea is up to date.");
+        eprintln!("AstreaAI is up to date.");
         return Ok(());
     }
     let path = prepare(
@@ -466,7 +466,7 @@ pub async fn startup_notice() -> anyhow::Result<Option<String>> {
     Ok(
         (version_parts(&release.version)? > version_parts(env!("CARGO_PKG_VERSION"))?).then(|| {
             format!(
-                "Astrea {} is available. Use /update to install and restart.",
+                "AstreaAI {} is available. Use /update to install and restart.",
                 release.version
             )
         }),

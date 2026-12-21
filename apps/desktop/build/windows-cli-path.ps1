@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $BinPath = [IO.Path]::GetFullPath($BinPath).TrimEnd('\')
 if ($Action -eq 'Install' -and -not (
+  (Test-Path -LiteralPath (Join-Path $BinPath 'astreaai.cmd') -PathType Leaf) -or
   (Test-Path -LiteralPath (Join-Path $BinPath 'astrea.cmd') -PathType Leaf) -or
   (Test-Path -LiteralPath (Join-Path $BinPath 'axiomcli.cmd') -PathType Leaf)
 )) {

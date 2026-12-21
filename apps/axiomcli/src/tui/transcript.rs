@@ -56,7 +56,7 @@ impl TuiState {
             let (marker, color, label) = match entry.kind {
                 EntryKind::User => (self.glyph("›", ">"), theme.muted, "You"),
                 EntryKind::Assistant | EntryKind::Task => {
-                    (self.glyph("·", "*"), theme.muted, "Astrea")
+                    (self.glyph("·", "*"), theme.muted, "AstreaAI")
                 }
                 EntryKind::Reasoning => (self.glyph("◇", "~"), theme.muted, "Thinking"),
                 EntryKind::Tool => (self.glyph("▸", "-"), theme.muted, "Tool"),
@@ -163,7 +163,7 @@ impl TuiState {
         let mut header = vec![
             Span::styled(marker, Style::default().fg(marker_color)),
             Span::raw(" "),
-            Span::styled("Astrea", label_style),
+            Span::styled("AstreaAI", label_style),
             Span::styled(format!("  {state_label}"), Style::default().fg(theme.muted)),
         ];
         if task.phase.is_terminal() && task.elapsed() >= Duration::from_secs(1) {

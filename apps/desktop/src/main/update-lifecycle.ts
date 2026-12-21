@@ -31,10 +31,10 @@ async function prepare(requestChannel: string, responseChannel: string, reason?:
     const acknowledge = (event: Electron.IpcMainEvent, id: unknown, error: unknown) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || id !== token) return;
       cleanup();
-      if (error) reject(new Error('Your drafts or queued messages could not be saved. Keep Astrea open, unlock local storage if needed, and retry.'));
+      if (error) reject(new Error('Your drafts or queued messages could not be saved. Keep AstreaAI open, unlock local storage if needed, and retry.'));
       else resolve();
     };
-    const timer = setTimeout(() => { cleanup(); reject(new Error('Saving local data did not finish within 10 seconds. Astrea stayed open. Unlock local storage if needed, then retry.')); },10000);
+    const timer = setTimeout(() => { cleanup(); reject(new Error('Saving local data did not finish within 10 seconds. AstreaAI stayed open. Unlock local storage if needed, then retry.')); },10000);
     ipcMain.on(responseChannel,acknowledge);
     window.webContents.send(requestChannel,token,reason);
   })));

@@ -104,9 +104,9 @@ test("credit results negotiated with billing v7 cannot cross an account switch",
     {result: {kind: "balance_plan_options", value: null}});
   await assert.rejects(client.creditBilling({kind: "purchase_balance_plan", id: crypto.randomUUID(),
     plan_key: "standard", catalog_version: "plans-v1", coverage_end_on: "2027-02-28",
-    renewal_consent_version: "balance-renew-v1", renewal_consent_accepted: true}), /Update Astrea/);
+    renewal_consent_version: "balance-renew-v1", renewal_consent_accepted: true}), /Update AstreaAI/);
   await assert.rejects(client.creditBilling({kind: "set_balance_plan_renewal", id: crypto.randomUUID(),
-    enabled: false}), /Update Astrea/);
+    enabled: false}), /Update AstreaAI/);
   const pending = client.creditBilling({kind: "summary"});
   await new Promise(r => setImmediate(r));
   const rejection = assert.rejects(pending, /account|context/i);

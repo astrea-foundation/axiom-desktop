@@ -357,7 +357,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(AxiomError::Storage(format!(
-            "Astrea directory must be a real directory and cannot be a symlink: {}",
+            "AstreaAI directory must be a real directory and cannot be a symlink: {}",
             path.display()
         )));
     }
@@ -368,7 +368,7 @@ fn ensure_regular_file_if_present(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             Err(AxiomError::Storage(format!(
-                "Astrea data file must be a regular non-symlink file: {}",
+                "AstreaAI data file must be a regular non-symlink file: {}",
                 path.display()
             )))
         }

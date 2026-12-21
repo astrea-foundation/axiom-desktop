@@ -1,4 +1,4 @@
-const { copyFile, chmod, lstat, mkdir, writeFile } = require('node:fs/promises');
+const { copyFile, chmod, lstat, mkdir, readdir, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 
 module.exports = async function afterPack(context) {
@@ -33,9 +33,24 @@ module.exports = async function afterPack(context) {
   } else if (context.packager.config.forceCodeSigning === true) {
     throw new Error('A production AstreaAI verifier bundle is required for signed installers');
   }
+  if (context.electronPlatformName === 'darwin') {
+    // Populate localized display names across all bundle locales so macOS Dock,
+    // Finder, Spotlight, and Menu Bar display AstreaAI while Astrea.app stays on disk.
+    const displayName = context.packager.config?.productName || require('../package.json').productName;
+    const escaped = String(displayName).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const strings = `"CFBundleDisplayName" = "${escaped}";\n"CFBundleName" = "${escaped}";\n`;
+    const locales = new Set(['Base.lproj', 'en.lproj']);
+    for (const entry of await readdir(resources, {withFileTypes: true})) {
+      if (entry.isDirectory() && entry.name.endsWith('.lproj')) locales.add(entry.name);
+    }
+    for (const locale of locales) {
+      await mkdir(path.join(resources, locale), {recursive: true});
+      await writeFile(path.join(resources, locale, 'InfoPlist.strings'), strings, 'utf8');
+    }
+  }
   if (context.electronPlatformName === 'win32') {
     await mkdir(path.join(resources, 'launchers'), {recursive: true});
-    for (const file of ['astrea.cmd', 'astrea.ps1', 'axiomcli.cmd', 'axiomcli.ps1']) await copyFile(path.join(root, 'build/cli', file), path.join(resources, 'launchers', file));
+    for (const file of ['astreaai.cmd', 'astreaai.ps1', 'astrea.cmd', 'astrea.ps1', 'axiomcli.cmd', 'axiomcli.ps1']) await copyFile(path.join(root, 'build/cli', file), path.join(resources, 'launchers', file));
     // The NSIS decoder bundled with electron-builder 26.15 cannot read modern
     // 7-Zip's automatic BCJ2/ARM64 filters and silently skips executable files.
     // https://github.com/electron-userland/electron-builder/issues/9983
@@ -48,7 +63,6 @@ module.exports = async function afterPack(context) {
       // Leave Astrea.exe to electron-builder (which edits its resources after
       // afterPack) and leave resources/direct untouched (already signed and
       // digest-pinned by bundle.json).
-      const {readdir} = require('node:fs/promises');
       const files = new Set();
       async function collectDir(directory, pattern, recursive = false) {
         let entries;

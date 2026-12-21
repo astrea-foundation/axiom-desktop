@@ -128,7 +128,7 @@ impl VersionedValidationStatus {
             {
                 Self {
                     status: ValidationStatus::Unavailable(
-                        "Astrea authorization changed while local chat storage was being prepared; refresh account status"
+                        "AstreaAI authorization changed while local chat storage was being prepared; refresh account status"
                             .into(),
                     ),
                     revision: self.revision,
@@ -1311,7 +1311,7 @@ impl AuthManager {
     ) -> Result<AccountAccessTokenLease> {
         if self.credential_source() == CredentialSource::Environment {
             return Err(AxiomError::InvalidTransition(
-                "this operation requires a native Astrea account session; AXIOM_API_KEY is automation-only"
+                "this operation requires a native AstreaAI account session; AXIOM_API_KEY is automation-only"
                     .into(),
             ));
         }
@@ -1422,7 +1422,7 @@ impl AuthManager {
                 Err(error) => {
                     return VersionedValidationStatus {
                         status: ValidationStatus::Unavailable(format!(
-                            "could not reach Astrea to validate this session: {error}"
+                            "could not reach AstreaAI to validate this session: {error}"
                         )),
                         revision,
                     };
@@ -1475,7 +1475,7 @@ impl AuthManager {
         if !response.status().is_success() {
             return VersionedValidationStatus {
                 status: ValidationStatus::Unavailable(format!(
-                    "Astrea session validation returned HTTP {}",
+                    "AstreaAI session validation returned HTTP {}",
                     response.status()
                 )),
                 revision,
@@ -1486,7 +1486,7 @@ impl AuthManager {
             _ => {
                 return VersionedValidationStatus {
                     status: ValidationStatus::Unavailable(
-                        "Astrea returned an invalid session-validation response".into(),
+                        "AstreaAI returned an invalid session-validation response".into(),
                     ),
                     revision,
                 };
@@ -1495,7 +1495,7 @@ impl AuthManager {
         let Some(account) = value.account else {
             return VersionedValidationStatus {
                 status: ValidationStatus::Unavailable(
-                    "Astrea omitted the account from an authenticated session".into(),
+                    "AstreaAI omitted the account from an authenticated session".into(),
                 ),
                 revision,
             };
@@ -1530,7 +1530,7 @@ impl AuthManager {
             if state.generation != generation {
                 return VersionedValidationStatus {
                     status: ValidationStatus::Unavailable(
-                        "Astrea account changed while validation was in progress; retry validation"
+                        "AstreaAI account changed while validation was in progress; retry validation"
                             .into(),
                     ),
                     revision,
@@ -1603,7 +1603,7 @@ impl AuthManager {
         }
         if self.has_credential() {
             return Err(AxiomError::InvalidTransition(
-                "sign out of the current Astrea account before starting another native login"
+                "sign out of the current AstreaAI account before starting another native login"
                     .into(),
             ));
         }
@@ -1639,16 +1639,16 @@ impl AuthManager {
         })?;
         if !response.status().is_success() {
             return Err(AxiomError::Provider(format!(
-                "Astrea rejected the login request with HTTP {}",
+                "AstreaAI rejected the login request with HTTP {}",
                 response.status()
             )));
         }
         let created = response.json::<CreatedAuthorization>().await.map_err(|_| {
-            AxiomError::Protocol("invalid native login response from Astrea".into())
+            AxiomError::Protocol("invalid native login response from AstreaAI".into())
         })?;
         validate_created_authorization(&created, &self.auth_base_url, &callback_uri)?;
         let authorization_url = Url::parse(&created.authorization_url)
-            .map_err(|_| AxiomError::Protocol("invalid authorization URL from Astrea".into()))?;
+            .map_err(|_| AxiomError::Protocol("invalid authorization URL from AstreaAI".into()))?;
         let browser_opened =
             self.launch_browser && open::that_detached(authorization_url.as_str()).is_ok();
         Ok(NativeLogin {
@@ -1918,7 +1918,7 @@ impl AuthManager {
                 )));
             }
             let error = AxiomError::Provider(format!(
-                "Astrea rejected the one-time login with HTTP {status}"
+                "AstreaAI rejected the one-time login with HTTP {status}"
             ));
             return Err(
                 if status == StatusCode::REQUEST_TIMEOUT
@@ -1968,7 +1968,7 @@ impl AuthManager {
                 .send()
                 .await;
             return Err(AxiomError::InvalidTransition(
-                "Astrea authorization changed while browser sign-in was pending; start sign-in again"
+                "AstreaAI authorization changed while browser sign-in was pending; start sign-in again"
                     .into(),
             ));
         }
@@ -2044,7 +2044,7 @@ impl AuthManager {
                 )
                 .await;
             return Err(AxiomError::Protocol(
-                "Astrea changed accounts during native-session rotation".into(),
+                "AstreaAI changed accounts during native-session rotation".into(),
             ));
         }
         // This exact value was read with the same lock held continuously
@@ -2273,7 +2273,7 @@ impl AuthManager {
         if !response.status().is_success() {
             let status = response.status();
             return Err(AccessTokenFailure::other(AxiomError::Provider(format!(
-                "Astrea session refresh returned HTTP {status}; your saved session was kept for retry"
+                "AstreaAI session refresh returned HTTP {status}; your saved session was kept for retry"
             ))));
         }
         let response = response.json::<RefreshResponse>().await.map_err(|_| {
@@ -2659,7 +2659,7 @@ impl NativeLogin {
             Ok(())
         } else {
             Err(AxiomError::Provider(format!(
-                "Astrea rejected login cancellation with HTTP {}",
+                "AstreaAI rejected login cancellation with HTTP {}",
                 response.status()
             )))
         }
@@ -2787,14 +2787,14 @@ async fn write_loopback_response(
     let (title, message, instruction) = if status.is_success() {
         (
             "Back to your space.",
-            "Astrea received your approval. Return to the application to finish connecting.",
+            "AstreaAI received your approval. Return to the application to finish connecting.",
             "You can close this browser tab.",
         )
     } else {
         (
             "That didn’t connect.",
-            "This Astrea callback was rejected.",
-            "Return to Astrea and start a new sign-in.",
+            "This AstreaAI callback was rejected.",
+            "Return to AstreaAI and start a new sign-in.",
         )
     };
     // Static brand template; no credential, callback query, or user input is rendered.
@@ -3065,7 +3065,7 @@ fn load_or_create_client_id(path: &Path) -> Result<String> {
         Err(error) => return Err(error),
     }
     let directory = path.parent().ok_or_else(|| {
-        AxiomError::Storage("local Astrea installation identity path is invalid".into())
+        AxiomError::Storage("local AstreaAI installation identity path is invalid".into())
     })?;
     fs::create_dir_all(directory)?;
     set_directory_permissions(directory)?;
@@ -3125,7 +3125,7 @@ fn read_client_id(path: &Path) -> Result<String> {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     {
         return Err(AxiomError::Storage(format!(
-            "local Astrea installation identity at {} is invalid",
+            "local AstreaAI installation identity at {} is invalid",
             path.display()
         )));
     }
@@ -3213,7 +3213,7 @@ fn validate_token_shape(value: &str, label: &str) -> Result<()> {
         || !value.bytes().all(|byte| byte.is_ascii_graphic())
     {
         return Err(AxiomError::Protocol(format!(
-            "Astrea returned an invalid {label}"
+            "AstreaAI returned an invalid {label}"
         )));
     }
     Ok(())
@@ -3229,7 +3229,7 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
         || account.linked_methods.len() > 16
     {
         return Err(AxiomError::Protocol(
-            "Astrea returned an invalid account profile".into(),
+            "AstreaAI returned an invalid account profile".into(),
         ));
     }
     for value in [
@@ -3241,13 +3241,13 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
     {
         if value.len() > 320 || value.chars().any(char::is_control) {
             return Err(AxiomError::Protocol(
-                "Astrea returned invalid account metadata".into(),
+                "AstreaAI returned invalid account metadata".into(),
             ));
         }
     }
     if let Some(avatar_url) = &account.avatar_url {
         let url = Url::parse(avatar_url)
-            .map_err(|_| AxiomError::Protocol("Astrea returned an invalid avatar URL".into()))?;
+            .map_err(|_| AxiomError::Protocol("AstreaAI returned an invalid avatar URL".into()))?;
         let loopback_http = url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
         if avatar_url.len() > 2_048
@@ -3257,7 +3257,7 @@ fn validate_account(account: &AccountProfile) -> Result<()> {
             || url.password().is_some()
         {
             return Err(AxiomError::Protocol(
-                "Astrea returned an untrusted avatar URL".into(),
+                "AstreaAI returned an untrusted avatar URL".into(),
             ));
         }
     }
@@ -3273,17 +3273,17 @@ fn validate_native_session(session: &NativeSessionStatus) -> Result<()> {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     }) {
         return Err(AxiomError::Protocol(
-            "Astrea returned an invalid session identifier".into(),
+            "AstreaAI returned an invalid session identifier".into(),
         ));
     }
     let expires_at = DateTime::parse_from_rfc3339(&session.expires_at)
         .map_err(|_| {
-            AxiomError::Protocol("Astrea returned invalid session expiry metadata".into())
+            AxiomError::Protocol("AstreaAI returned invalid session expiry metadata".into())
         })?
         .with_timezone(&Utc);
     if expires_at <= Utc::now() {
         return Err(AxiomError::Protocol(
-            "Astrea returned an expired native session".into(),
+            "AstreaAI returned an expired native session".into(),
         ));
     }
     Ok(())
@@ -3296,7 +3296,7 @@ fn validate_bundle(bundle: &SessionBundle) -> Result<()> {
     validate_native_session(&bundle.session)?;
     if bundle.access_expires_at <= Utc::now() {
         return Err(AxiomError::Protocol(
-            "Astrea returned invalid session expiry metadata".into(),
+            "AstreaAI returned invalid session expiry metadata".into(),
         ));
     }
     Ok(())
@@ -3326,11 +3326,12 @@ fn validate_created_authorization(
             .is_ok_and(|expires_at| expires_at.with_timezone(&Utc) > Utc::now())
     {
         return Err(AxiomError::Protocol(
-            "Astrea returned invalid authorization metadata".into(),
+            "AstreaAI returned invalid authorization metadata".into(),
         ));
     }
-    let url = Url::parse(&created.authorization_url)
-        .map_err(|_| AxiomError::Protocol("Astrea returned an invalid authorization URL".into()))?;
+    let url = Url::parse(&created.authorization_url).map_err(|_| {
+        AxiomError::Protocol("AstreaAI returned an invalid authorization URL".into())
+    })?;
     if created.authorization_url.len() > 4_096
         || url.origin() != auth_base_url.origin()
         || !url.username().is_empty()
@@ -3342,7 +3343,7 @@ fn validate_created_authorization(
         || !query_value_occurs_once(&url, "state", &created.state)
     {
         return Err(AxiomError::Protocol(
-            "Astrea returned an untrusted authorization URL".into(),
+            "AstreaAI returned an untrusted authorization URL".into(),
         ));
     }
     Ok(())
@@ -3372,7 +3373,7 @@ fn account_changed() -> AxiomError {
     AxiomError::SecureProvider {
         kind: axiom_inference::ProviderFailureKind::LocalAuthentication,
         code: "ACCOUNT_CHANGED",
-        message: "the native account changed in another Astrea process; refresh account status",
+        message: "the native account changed in another AstreaAI process; refresh account status",
     }
 }
 
@@ -3380,7 +3381,7 @@ fn authentication_required() -> AxiomError {
     AxiomError::SecureProvider {
         kind: axiom_inference::ProviderFailureKind::LocalAuthentication,
         code: "AUTHENTICATION_REQUIRED",
-        message: "authentication required; sign in to your Astrea account",
+        message: "authentication required; sign in to your AstreaAI account",
     }
 }
 
@@ -4756,7 +4757,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("sign out of the current Astrea account")
+                .contains("sign out of the current AstreaAI account")
         );
         assert_eq!(store.loads.load(Ordering::Acquire), 1);
         assert_eq!(store.saves.load(Ordering::Acquire), 0);
@@ -5632,10 +5633,10 @@ mod tests {
         assert!(!response.contains("expected-state-with-enough-entropy"));
         if accepted {
             assert!(response.contains("Back to your space."));
-            assert!(response.contains("Astrea received your approval."));
+            assert!(response.contains("AstreaAI received your approval."));
         } else {
-            assert!(response.contains("This Astrea callback was rejected."));
-            assert!(response.contains("Return to Astrea and start a new sign-in."));
+            assert!(response.contains("This AstreaAI callback was rejected."));
+            assert!(response.contains("Return to AstreaAI and start a new sign-in."));
         }
         accepted
     }

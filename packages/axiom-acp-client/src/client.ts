@@ -137,12 +137,12 @@ export function validateDesktopExtension(meta: {
   features?: Record<string, number>;
 } | undefined): void {
   if (!compatibleExtensionFamily(meta?.protocolVersion)) {
-    throw new ProtocolError("Astrea CLI does not support the required Astrea Desktop extension");
+    throw new ProtocolError("AstreaAI CLI does not support the required AstreaAI Desktop extension");
   }
   for (const feature of REQUIRED_DESKTOP_FEATURES) {
     const requiredVersion = feature === "billing" ? 4 : EXTENSION_CAPABILITIES.features[feature];
     if ((meta?.features?.[feature] ?? 0) < requiredVersion) {
-      throw new ProtocolError(`Astrea CLI does not support required desktop feature ${feature}@${requiredVersion}`);
+      throw new ProtocolError(`AstreaAI CLI does not support required desktop feature ${feature}@${requiredVersion}`);
     }
   }
 }
@@ -269,13 +269,13 @@ export class AxiomAcpClient extends EventEmitter {
       clientInfo: {
         name: "axiom-desktop",
         version: AXIOM_ACP_CLIENT_VERSION,
-        title: "Astrea Desktop",
+        title: "AstreaAI Desktop",
       },
     }, 0);
     if (expectedProductVersion !== undefined && result.agentInfo?.version !== expectedProductVersion) {
-      throw new ProtocolError(`Astrea Desktop ${expectedProductVersion} requires Astrea CLI ${expectedProductVersion}; received ${result.agentInfo?.version ?? 'no version'}. Quit Astrea and all Astrea CLI sessions, then reinstall the matching release (or rebuild the development sidecar).`);
+      throw new ProtocolError(`AstreaAI Desktop ${expectedProductVersion} requires AstreaAI CLI ${expectedProductVersion}; received ${result.agentInfo?.version ?? 'no version'}. Quit AstreaAI and all AstreaAI CLI sessions, then reinstall the matching release (or rebuild the development sidecar).`);
     }
-    if (result.protocolVersion !== 1) throw new ProtocolError("Astrea CLI selected an unsupported ACP version");
+    if (result.protocolVersion !== 1) throw new ProtocolError("AstreaAI CLI selected an unsupported ACP version");
     const meta = result.agentCapabilities._meta?.axiom as {
       protocolVersion?: string;
       features?: Record<string, number>;
@@ -326,7 +326,7 @@ export class AxiomAcpClient extends EventEmitter {
       || !result.newThreadSettings
       || !["provider_default", "enabled", "disabled", "minimal", "low", "medium", "high", "xhigh"].includes(result.newThreadSettings.thinkingLevel)
     ) {
-      throw new ProtocolError("Astrea CLI returned an invalid desktop chat bootstrap contract");
+      throw new ProtocolError("AstreaAI CLI returned an invalid desktop chat bootstrap contract");
     }
     this.desktopBootstrap = result;
     this.state.setPreferences(result.newThreadSettings);
@@ -384,8 +384,8 @@ export class AxiomAcpClient extends EventEmitter {
 
   async localPayload(request: LocalPayloadRequest): Promise<LocalPayloadResponse> {
     this.assertInitialized();
-    if (!this.supportsLocalPayload) throw new ProtocolError("Restart Astrea with the updated native app to save encrypted drafts.");
-    if (request.action.kind === "import_legacy" && !this.supportsLegacyPayloadImport) throw new ProtocolError("Restart Astrea with the updated native app to import legacy drafts safely. Your original local data was kept.");
+    if (!this.supportsLocalPayload) throw new ProtocolError("Restart AstreaAI with the updated native app to save encrypted drafts.");
+    if (request.action.kind === "import_legacy" && !this.supportsLegacyPayloadImport) throw new ProtocolError("Restart AstreaAI with the updated native app to import legacy drafts safely. Your original local data was kept.");
     const state = this.state.snapshot();
     if (!state.connected || state.account?.state !== "valid" || state.account.account?.id !== request.accountId) {
       throw new ProtocolError("The account changed. Local data was not accessed.");
@@ -398,7 +398,7 @@ export class AxiomAcpClient extends EventEmitter {
 
   async desktopMcp(request: DesktopMcpRequest): Promise<DesktopMcpResponse> {
     this.assertInitialized();
-    if (!this.supportsMcp) throw new ProtocolError("Restart Astrea with the updated native app to use MCP connections.");
+    if (!this.supportsMcp) throw new ProtocolError("Restart AstreaAI with the updated native app to use MCP connections.");
     const accountContext = this.state.accountContextToken();
     const timeoutMs = request.action.kind === "connect" ? 0 : undefined;
     const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request, timeoutMs);
@@ -465,7 +465,7 @@ export class AxiomAcpClient extends EventEmitter {
 
   /** Invoke a deliberately selected application control. Never route pasted prompt text here. */
   async invokeCommand(threadId: string, command: string): Promise<PromptResult> {
-    if (!this.supportsCommandInvocation) throw new ProtocolError("Restart Astrea to enable explicit commands.");
+    if (!this.supportsCommandInvocation) throw new ProtocolError("Restart AstreaAI to enable explicit commands.");
     if (!command.trimStart().startsWith("/") || Buffer.byteLength(command, "utf8") > 4 * 1024 * 1024) {
       throw new ProtocolError("Expected an explicit slash command");
     }
@@ -477,11 +477,11 @@ export class AxiomAcpClient extends EventEmitter {
 
   async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number }, attachments: PromptAttachment[] = [], mcpRevision?: number): Promise<PromptResult> {
     if (!this.supportsCommandInvocation && text.trimStart().startsWith("/")) {
-      throw new ProtocolError("Restart Astrea before sending literal text beginning with a slash.");
+      throw new ProtocolError("Restart AstreaAI before sending literal text beginning with a slash.");
     }
     if (revision && (!this.supportsMessageRevision || !revision.userItemId || revision.userItemId.length > 512
       || !Number.isSafeInteger(revision.expectedRevision) || revision.expectedRevision < 0)) {
-      throw new ProtocolError("Restart Astrea before editing or regenerating messages.");
+      throw new ProtocolError("Restart AstreaAI before editing or regenerating messages.");
     }
     if (this.state.snapshot().sessions[threadId]?.running || [...this.pendingPrompts].some(item => item.threadId === threadId)) {
       throw new ProtocolError(revision ? "Stop the current reply first." : "Wait for the current response or stop it first.");
@@ -490,7 +490,7 @@ export class AxiomAcpClient extends EventEmitter {
     if (!Number.isSafeInteger(agentRevision) || agentRevision < 0) throw new ProtocolError("invalid Agent settings revision");
     if (mcpRevision !== undefined && (!this.supportsMcp || !Number.isSafeInteger(mcpRevision) || mcpRevision < 0)) throw new ProtocolError("invalid or unsupported MCP settings revision");
     validatePrompt(text, attachments, Boolean(revision));
-    if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart Astrea to enable attachments. No message was sent.");
+    if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart AstreaAI to enable attachments. No message was sent.");
     if (!clientItemId || clientItemId.length > 512) throw new ProtocolError("invalid client item ID");
     const accountContext = this.state.accountContextToken();
     let cancelWait!: () => void;
@@ -531,7 +531,7 @@ export class AxiomAcpClient extends EventEmitter {
   async continueSession(threadId: string, webEnabled = false,
     agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0,
     mcpRevision?: number): Promise<PromptResult> {
-    if (!this.supportsSessionContinuation) throw new ProtocolError("Restart Astrea to continue replies without adding a message.");
+    if (!this.supportsSessionContinuation) throw new ProtocolError("Restart AstreaAI to continue replies without adding a message.");
     if (!threadId || threadId.length > 128 || !this.state.snapshot().sessions[threadId]) throw new ProtocolError("Invalid conversation");
     if (typeof webEnabled !== "boolean" || !Number.isSafeInteger(agentRevision) || agentRevision < 0
       || (mcpRevision !== undefined && (!this.supportsMcp || !Number.isSafeInteger(mcpRevision) || mcpRevision < 0))) {
@@ -567,7 +567,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async regenerateImage(threadId: string, callId: string): Promise<{ callId: string }> {
-    if (!this.supportsImageRegeneration) throw new ProtocolError("Restart Astrea to regenerate individual images.");
+    if (!this.supportsImageRegeneration) throw new ProtocolError("Restart AstreaAI to regenerate individual images.");
     if (!callId || callId.length > 512 || !threadId || threadId.length > 128) throw new ProtocolError("Invalid image identity");
     if (this.state.snapshot().sessions[threadId]?.running) throw new ProtocolError("Wait for the current response or stop it first.");
     const context = this.state.accountContextToken();
@@ -588,7 +588,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async getAttachments(threadId: string, userItemId: string): Promise<GetAttachmentsResponse> {
-    if (!this.supportsAttachments) throw new ProtocolError("Restart Astrea to view attachments.");
+    if (!this.supportsAttachments) throw new ProtocolError("Restart AstreaAI to view attachments.");
     const context = this.state.accountContextToken();
     const result = await this.process.request<GetAttachmentsResponse>("_axiom/thread/attachments", { threadId, userItemId });
     this.assertAccountContext(context);
@@ -596,7 +596,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async readImage(threadId: string, callId: string, sha256: string): Promise<ReadImageResponse> {
-    if (!this.supportsImageResources) throw new ProtocolError("Restart Astrea to load saved images.");
+    if (!this.supportsImageResources) throw new ProtocolError("Restart AstreaAI to load saved images.");
     const context = this.state.accountContextToken();
     const result = await this.process.request<ReadImageResponse>("_axiom/image/read", { threadId, callId, sha256 });
     this.assertAccountContext(context);
@@ -608,7 +608,7 @@ export class AxiomAcpClient extends EventEmitter {
 
   /** Resolve a conversation-local `img_…` ID to the exact image image tools see. */
   async resolveImage(threadId: string, imageId: string): Promise<ResolveImageResponse> {
-    if (!this.supportsImageResolution) throw new ProtocolError("Restart Astrea to show conversation images.");
+    if (!this.supportsImageResolution) throw new ProtocolError("Restart AstreaAI to show conversation images.");
     if (!threadId || threadId.length > 128 || !/^img_[0-9a-f]{32}$/.test(imageId)) throw new ProtocolError("Invalid image identity");
     const context = this.state.accountContextToken();
     const result = await this.process.request<ResolveImageResponse>("_axiom/image/resolve", { threadId, imageId });
@@ -622,7 +622,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async readVideo(threadId: string, callId: string, sha256: string): Promise<ReadVideoResponse> {
-    if (!this.supportsVideoResources) throw new ProtocolError("Restart Astrea to load saved videos.");
+    if (!this.supportsVideoResources) throw new ProtocolError("Restart AstreaAI to load saved videos.");
     const context = this.state.accountContextToken();
     const result = await this.process.request<ReadVideoResponse>("_axiom/video/read", { threadId, callId, sha256 });
     this.assertAccountContext(context);
@@ -654,7 +654,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async readComposerAsset(itemId: string, sha256: string, variant?: ComposerAssetVariant): Promise<ReadComposerAssetResponse> {
-    if (!this.supportsComposer) throw new ProtocolError("Restart Astrea to load saved composer media.");
+    if (!this.supportsComposer) throw new ProtocolError("Restart AstreaAI to load saved composer media.");
     const context = this.state.accountContextToken();
     const params: { itemId: string; sha256: string; variant?: ComposerAssetVariant } = { itemId, sha256 };
     if (variant) params.variant = variant;
@@ -678,7 +678,7 @@ export class AxiomAcpClient extends EventEmitter {
     request: ComposerRewriteRequest,
     onDelta?: (text: string) => void,
   ): Promise<ComposerRewriteResponse> {
-    if (!this.supportsComposer) throw new ProtocolError("Restart Astrea to rewrite prompts in composer mode.");
+    if (!this.supportsComposer) throw new ProtocolError("Restart AstreaAI to rewrite prompts in composer mode.");
     const context = this.state.accountContextToken();
     if (onDelta) this.composerRewriteListeners.set(request.requestId, onDelta);
     try {
@@ -694,7 +694,7 @@ export class AxiomAcpClient extends EventEmitter {
     request: ComposerGenerateRequest,
     onProgress?: (progress: ComposerGenerateProgressNotification) => void,
   ): Promise<ComposerGenerateResponse> {
-    if (!this.supportsComposer) throw new ProtocolError("Restart Astrea to generate media in composer mode.");
+    if (!this.supportsComposer) throw new ProtocolError("Restart AstreaAI to generate media in composer mode.");
     const context = this.state.accountContextToken();
     if (onProgress) this.composerProgressListeners.set(request.requestId, onProgress);
     try {
@@ -779,7 +779,7 @@ export class AxiomAcpClient extends EventEmitter {
     const preferences = await this.getProfilePreferences();
     const session = this.state.snapshot().sessions[request.threadId];
     if (!session?.settings?.model) {
-      throw new ProtocolError("Astrea CLI returned no authoritative active-thread settings");
+      throw new ProtocolError("AstreaAI CLI returned no authoritative active-thread settings");
     }
     return {
       ...preferences,
@@ -978,12 +978,12 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async creditBilling(action: import("./generated/protocol.js").CreditBillingAction): Promise<import("./generated/protocol.js").CreditBillingResponse> {
-    if (!this.supportsCreditBilling) throw new ProtocolError("Restart Astrea with the updated native app to manage subscriptions and credits.");
+    if (!this.supportsCreditBilling) throw new ProtocolError("Restart AstreaAI with the updated native app to manage subscriptions and credits.");
     const { validateCreditAction } = await import("./credit-billing.js");
     validateCreditAction(action);
     if (!this.supportsBalancePlans) {
       if (action.kind === "balance_plan_options") return {result: {kind: "balance_plan_options", value: null}};
-      if (action.kind === "purchase_balance_plan" || action.kind === "set_balance_plan_renewal") throw new ProtocolError("Update Astrea to manage plans paid from balance.");
+      if (action.kind === "purchase_balance_plan" || action.kind === "set_balance_plan_renewal") throw new ProtocolError("Update AstreaAI to manage plans paid from balance.");
     }
     const context = this.state.accountContextToken();
     const compatibleAction = action.kind === "usage" && !this.supportsBillingReportOptions
@@ -1029,7 +1029,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async cryptoInvoiceAction(request: CryptoInvoiceActionRequest): Promise<CryptoPaymentResponse> {
-    if (!this.supportsCryptoInvoices) throw new ProtocolError("Restart Astrea with the updated native app to manage invoices.");
+    if (!this.supportsCryptoInvoices) throw new ProtocolError("Restart AstreaAI with the updated native app to manage invoices.");
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
     if (!uuid.test(request.invoiceId) || !["cancel","check","refresh"].includes(request.action)
       || (request.action === "refresh" ? !uuid.test(request.id ?? "") || !uuid.test(request.previousQuoteId ?? "")
@@ -1042,7 +1042,7 @@ export class AxiomAcpClient extends EventEmitter {
 
   async redeemGiftCode(code: string): Promise<GiftCodeRedeemResponse> {
     if (typeof code !== "string" || !code.trim() || code.length > 64 || /[^\x20-\x7e]/.test(code)) {
-      throw new ProtocolError("Enter a valid Astrea gift code.");
+      throw new ProtocolError("Enter a valid AstreaAI gift code.");
     }
     const accountContext = this.state.accountContextToken();
     const result = await this.process.request<GiftCodeRedeemResponse>("_axiom/billing/redeem_gift_code", {code});
@@ -1052,7 +1052,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async submitFeedback(request: FeedbackSubmitRequest): Promise<FeedbackSubmitResponse> {
-    if (!this.supportsFeedback) throw new ProtocolError("Restart Astrea with the updated native app to send feedback.");
+    if (!this.supportsFeedback) throw new ProtocolError("Restart AstreaAI with the updated native app to send feedback.");
     const description = typeof request.description === "string" ? request.description.trim() : "";
     if (Array.from(description).length < 10 || description.length > 4000) {
       throw new ProtocolError("Please enter between 10 and 4000 characters.");
@@ -1191,7 +1191,7 @@ export class AxiomAcpClient extends EventEmitter {
       } catch (error) {
         if (current()) this.state.setSecurityVerification(threadId, {
           pending: false, error: error instanceof AcpError && error.code === -32001
-            ? "Refresh your Astrea account or sign in again before verifying this connection."
+            ? "Refresh your AstreaAI account or sign in again before verifying this connection."
             : "Couldn’t refresh the verification report. Try again.",
         });
         throw error;
@@ -1264,7 +1264,7 @@ export class AxiomAcpClient extends EventEmitter {
     if (outcome.outcome === "selected") {
       const payload = pending.interaction.payload as { options?: Array<{ optionId?: string }> };
       if (!payload.options?.some((option) => option.optionId === outcome.optionId)) {
-        throw new ProtocolError("permission option was not offered by Astrea CLI");
+        throw new ProtocolError("permission option was not offered by AstreaAI CLI");
       }
     }
     this.resolveInteraction(interactionId, { outcome });
@@ -1289,7 +1289,7 @@ export class AxiomAcpClient extends EventEmitter {
     try {
       await this.process.close();
     } catch (error) {
-      throw new ProtocolError(`could not close Astrea CLI: ${error instanceof Error ? error.message : String(error)}`);
+      throw new ProtocolError(`could not close AstreaAI CLI: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.background.clear();
   }
@@ -1326,7 +1326,7 @@ export class AxiomAcpClient extends EventEmitter {
             || page.nextCursor !== page.items.at(-1)?.sequence))
           || (page.nextRequestUsageCursor != null && (page.nextRequestUsageCursor <= (usageCursor ?? "")
             || page.nextRequestUsageCursor !== page.requestUsage?.at(-1)?.requestId))) {
-          throw new ProtocolError("Astrea CLI returned a non-progressing timeline cursor");
+          throw new ProtocolError("AstreaAI CLI returned a non-progressing timeline cursor");
         }
         pages.push(page);
         hasMore = page.nextCursor != null || page.nextRequestUsageCursor != null;
@@ -1335,7 +1335,7 @@ export class AxiomAcpClient extends EventEmitter {
       } while (hasMore);
       if (restart) continue;
       if (!this.state.replaceTimeline(pages)) continue;
-      return pages.at(-1) ?? (() => { throw new ProtocolError("Astrea CLI returned no timeline page"); })();
+      return pages.at(-1) ?? (() => { throw new ProtocolError("AstreaAI CLI returned no timeline page"); })();
     }
     throw new ProtocolError("thread changed repeatedly while its timeline was being synchronized");
   }
@@ -1436,14 +1436,14 @@ export class AxiomAcpClient extends EventEmitter {
   private requireDesktopChatCwd(): string {
     const cwd = this.requireDesktopBootstrap().chatCwd;
     if (!cwd) {
-      throw new ProtocolError("Sign in to an Astrea account before opening local threads");
+      throw new ProtocolError("Sign in to an AstreaAI account before opening local threads");
     }
     return cwd;
   }
 
   private assertAccountContext(expected: number): void {
     if (this.state.accountContextToken() !== expected) {
-      throw new ProtocolError("Astrea account changed while the request was in progress");
+      throw new ProtocolError("AstreaAI account changed while the request was in progress");
     }
   }
 

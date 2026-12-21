@@ -733,7 +733,7 @@ where
         let callback_path = "/mcp/oauth/callback".to_owned();
         let redirect = format!("http://{address}{callback_path}");
         let mut request = AuthorizationRequest::new(&redirect)
-            .with_client_name("Astrea")
+            .with_client_name("AstreaAI")
             .with_application_type("native")
             .with_initial_scope_selection();
         if let Some(challenge) = challenge {
@@ -823,9 +823,9 @@ where
                 Err(classify_oauth_redirect_error_code(code))
             };
             let body = if result.is_ok() {
-                "Connection authorized. You can return to Astrea."
+                "Connection authorized. You can return to AstreaAI."
             } else {
-                "Connection was not authorized. Return to Astrea and try again."
+                "Connection was not authorized. Return to AstreaAI and try again."
             };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

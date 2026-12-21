@@ -174,7 +174,7 @@ fn model_config_option(current: &str, models: &[String]) -> protocol::SessionCon
             .map(|model| protocol::SessionConfigSelectOption::new(model.clone(), model))
             .collect::<Vec<_>>(),
     )
-    .description("Model used for subsequent Astrea requests")
+    .description("Model used for subsequent AstreaAI requests")
     .category(protocol::SessionConfigOptionCategory::Model)
 }
 
@@ -201,7 +201,7 @@ fn thinking_config_option_for(
             })
             .collect::<Vec<_>>(),
     )
-    .description("Reasoning effort used for subsequent Astrea requests")
+    .description("Reasoning effort used for subsequent AstreaAI requests")
 }
 
 fn thinking_config_option(current: crate::app::ThinkingLevel) -> protocol::SessionConfigOption {
@@ -301,7 +301,7 @@ fn slash_help_text() -> String {
         .map(|spec| format!("{}: {}", spec.usage, spec.description))
         .collect::<Vec<_>>()
         .join("\n");
-    format!("Astrea CLI commands:\n{lines}\nCommands run locally and are not model prompts.")
+    format!("AstreaAI CLI commands:\n{lines}\nCommands run locally and are not model prompts.")
 }
 
 fn security_summary(verification: &SecurityVerification) -> String {
@@ -355,13 +355,13 @@ fn prompt_metadata(
         .map(|value| {
             let metadata = serde_json::from_value::<extension::PromptMetadata>(value.clone())
                 .map_err(|_| {
-                    crate::AxiomError::Protocol("invalid Astrea prompt metadata".into())
+                    crate::AxiomError::Protocol("invalid AstreaAI prompt metadata".into())
                 })?;
             if metadata.client_item_id.is_empty()
                 || metadata.client_item_id.len() > extension::MAX_IDENTIFIER_BYTES
             {
                 return Err(crate::AxiomError::Protocol(
-                    "invalid Astrea client item ID".into(),
+                    "invalid AstreaAI client item ID".into(),
                 ));
             }
             Ok(metadata)
@@ -872,7 +872,7 @@ fn validation_status_if_current(
         ValidationStatus::Valid(account) if !auth.account_status_is_current(&account) => {
             let status = if auth.has_credential() {
                 ValidationStatus::Unavailable(
-                    "Astrea authorization changed while account status was being published; refresh account status"
+                    "AstreaAI authorization changed while account status was being published; refresh account status"
                         .into(),
                 )
             } else {
@@ -936,14 +936,14 @@ fn extension_rpc_error(
         correlation_id: None,
     };
     agent_client_protocol::Error::new(json_rpc_code, message)
-        .data(serde_json::to_value(data).expect("Astrea extension error must serialize"))
+        .data(serde_json::to_value(data).expect("AstreaAI extension error must serialize"))
 }
 
 fn extension_not_negotiated() -> agent_client_protocol::Error {
     extension_rpc_error(
         -32601,
         ExtensionErrorCode::UnsupportedFeature,
-        "Astrea ACP extension feature was not negotiated during initialize",
+        "AstreaAI ACP extension feature was not negotiated during initialize",
         false,
     )
 }
@@ -1235,7 +1235,7 @@ impl AccountWorkTracker {
             .map_err(|_| crate::AxiomError::Storage("account work lock was poisoned".into()))?;
         if state.switching {
             return Err(crate::AxiomError::InvalidTransition(
-                "the Astrea account is changing; retry after account status settles".into(),
+                "the AstreaAI account is changing; retry after account status settles".into(),
             ));
         }
         let id = uuid::Uuid::new_v4();
@@ -1275,7 +1275,7 @@ impl AccountWorkTracker {
                 .map_err(|_| crate::AxiomError::Storage("account work lock was poisoned".into()))?;
             if state.switching {
                 return Err(crate::AxiomError::InvalidTransition(
-                    "an Astrea account transition is already in progress".into(),
+                    "an AstreaAI account transition is already in progress".into(),
                 ));
             }
             state.switching = true;
@@ -1430,7 +1430,7 @@ async fn begin_account_switch(
         let mut registry = sessions.lock().await;
         if registry.account_switching {
             return Err(crate::AxiomError::InvalidTransition(
-                "an Astrea account transition is already in progress".into(),
+                "an AstreaAI account transition is already in progress".into(),
             ));
         }
         registry.account_switching = true;
@@ -1976,14 +1976,14 @@ impl ApprovalHandler for AcpApproval {
         if request.allow_session_grants {
             options.push(protocol::PermissionOption::new(
                 "allow_exact_session",
-                "Allow this exact operation for this Astrea session",
+                "Allow this exact operation for this AstreaAI session",
                 protocol::PermissionOptionKind::AllowAlways,
             ));
         }
         if let Some(scope) = &request.suggested_prefix_scope {
             options.push(protocol::PermissionOption::new(
                 "allow_prefix_session",
-                format!("Allow {scope} for this Astrea session"),
+                format!("Allow {scope} for this AstreaAI session"),
                 protocol::PermissionOptionKind::AllowAlways,
             ));
         }
@@ -2043,7 +2043,7 @@ impl QuestionHandler for AcpQuestions {
                 "ACP client did not advertise structured elicitation support".into(),
             ));
         }
-        let mut schema = protocol::ElicitationSchema::new().title("Astrea questions");
+        let mut schema = protocol::ElicitationSchema::new().title("AstreaAI questions");
         for question in &request.questions {
             if question.multiple {
                 schema = schema.property(
@@ -2072,7 +2072,7 @@ impl QuestionHandler for AcpQuestions {
             () = cancellation.cancelled() => return Err(crate::AxiomError::Cancelled),
             response = self.connection.send_request(protocol::CreateElicitationRequest::new(
                 mode,
-                format!("Astrea needs {} answer(s) to continue", request.questions.len()),
+                format!("AstreaAI needs {} answer(s) to continue", request.questions.len()),
             )).block_task() => response.map_err(|error| crate::AxiomError::Protocol(error.to_string()))?,
         };
         let protocol::ElicitationAction::Accept(accepted) = response.action else {
@@ -2102,7 +2102,7 @@ impl QuestionHandler for AcpQuestions {
 fn prompt_text(blocks: &[protocol::ContentBlock]) -> std::result::Result<String, &'static str> {
     let (text, attachments) = prompt_input(blocks)?;
     if text.trim().is_empty() && attachments.is_empty() {
-        Err("Astrea currently requires a non-empty text prompt")
+        Err("AstreaAI currently requires a non-empty text prompt")
     } else {
         Ok(text)
     }
@@ -2136,7 +2136,7 @@ fn prompt_input(
                     "Use direct file attachments; embedded resource extraction is unsupported",
                 );
             }
-            _ => return Err("ACP prompt contains a content type Astrea did not advertise"),
+            _ => return Err("ACP prompt contains a content type AstreaAI did not advertise"),
         };
         if !text.is_empty() {
             text.push('\n');
@@ -2685,7 +2685,7 @@ fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
         {
             agent_client_protocol::Error::new(
                 -32001,
-                "Sign in to your Astrea account or refresh your credentials before continuing.",
+                "Sign in to your AstreaAI account or refresh your credentials before continuing.",
             )
         }
         crate::AxiomError::SecureProvider {
@@ -2695,7 +2695,7 @@ fn agent_error(error: crate::AxiomError) -> agent_client_protocol::Error {
             ..
         } => agent_client_protocol::Error::new(
             -32001,
-            "Refresh your Astrea account or sign in again before continuing.",
+            "Refresh your AstreaAI account or sign in again before continuing.",
         ),
         error => agent_client_protocol::util::internal_error(error),
     }

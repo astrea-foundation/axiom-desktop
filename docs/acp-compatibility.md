@@ -288,8 +288,10 @@ returned. Thread selections expose only the chosen MCP tools, without granting
 builtin Agent or Web authority. Prompts with `_meta.axiom.mcpRevision` bind to the
 current account-wide configuration/selection revision; mismatches fail before
 acceptance. Missing metadata exposes no Desktop MCP tools, preserving safe older
-client behavior. Connection changes invalidate affected selections/grants;
-MCP schema hashes are rechecked before each turn. This optional feature is
+client behavior. Connection authority changes invalidate affected selections/grants, while each
+turn uses live tool discovery from the thread's enabled connections (and
+re-testing an unchanged connection updates cached tools in place without
+clearing existing thread selections). This optional feature is
 advertised only by the Desktop frontend. Native tool-call notifications carry
 `_meta.axiomMcpSource` and durable timeline metadata preserves `mcp_source` and
 `started`, identifying the call-time connection/destination and whether execution

@@ -39,6 +39,16 @@ foreach ($brand in @('Axiom','Astrea')) {
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Shortcut -Root $root -Link $link
             if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw 'Legacy shortcut ownership mismatch' }
         }
+        $astreaLink = Join-Path $root 'AstreaAI.lnk'
+        $astreaShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($astreaLink)
+        foreach ($target in @($cli, (Join-Path $root 'Astrea.exe'))) {
+            $astreaShortcut.TargetPath = $target
+            $astreaShortcut.Save()
+            foreach ($action in @('AstreaShortcut', 'AstreaAIShortcut')) {
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action $action -Root $root -Link $astreaLink
+                if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw "$action ownership mismatch" }
+            }
+        }
     } finally {
         foreach ($item in @($owned,$sibling)) { if (-not $item.HasExited) { $item.Kill() } }
     }
@@ -57,6 +67,14 @@ function Assert-Cli([string] $file) {
     $keys = & $file update --trust-keys
     if ($LASTEXITCODE -ne 0 -or -not $env:AXIOM_UPDATE_PUBLIC_KEYS -or $keys -cne $env:AXIOM_UPDATE_PUBLIC_KEYS) { throw 'Installed update trust mismatch' }
 }
+function Assert-CliLauncher([string] $launchersDir, [string] $name) {
+    $cmd = Join-Path $launchersDir "$name.cmd"
+    $ps1 = Join-Path $launchersDir "$name.ps1"
+    if (-not (Test-Path -LiteralPath $cmd -PathType Leaf)) { throw "Missing CLI cmd launcher: $cmd" }
+    if (-not (Test-Path -LiteralPath $ps1 -PathType Leaf)) { throw "Missing CLI ps1 launcher: $ps1" }
+    $reported = & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ps1 --version
+    if ($LASTEXITCODE -ne 0 -or $reported -cne "astrea $Version") { throw "CLI launcher version mismatch: $ps1" }
+}
 
 # Run on a disposable VM, once per scope. Use the actual 0.1.38 installer,
 # whose old uninstaller kills sibling CLI processes by path prefix.
@@ -73,6 +91,7 @@ if ($HistoricalInstaller) {
     Invoke-Installer $HistoricalInstaller @('/S',$scope,"/D=$root")
     if ((Get-ItemProperty $key).InstallLocation -ine $root) { throw 'Wrong historical install scope' }
     $product = 'Astrea'
+    $shortcutName = 'AstreaAI'
     $next = Join-Path $Installers "$product-$Version-win-universal.exe"
     if ($Publisher) { Assert-AxiomSignature -FilePath $next -Publisher $Publisher }
     $cli = Join-Path $temporary 'Programs\AxiomCLI\bin\axiomcli.exe'
@@ -83,6 +102,10 @@ if ($HistoricalInstaller) {
     $shortcut = $shell.CreateShortcut($legacyLink)
     $shortcut.TargetPath = $cli
     $shortcut.Save()
+    $legacyAstreaLink = Join-Path $menu 'Astrea.lnk'
+    $astreaShortcut = $shell.CreateShortcut($legacyAstreaLink)
+    $astreaShortcut.TargetPath = $cli
+    $astreaShortcut.Save()
     try {
         if ($product -eq 'Axiom') {
             $attempt = Start-Process $next -ArgumentList @('/S',$scope) -PassThru -Wait
@@ -97,7 +120,8 @@ if ($HistoricalInstaller) {
         }
         if ($sibling.HasExited) { throw 'Upgrade killed the sibling CLI' }
         if ($product -eq 'Astrea' -and $shell.CreateShortcut($legacyLink).TargetPath -ine $cli) { throw 'Lost foreign link' }
-        if ($shell.CreateShortcut((Join-Path $menu "$product.lnk")).TargetPath -ine "$root\$product.exe") { throw 'Wrong shortcut scope' }
+        if ($shell.CreateShortcut($legacyAstreaLink).TargetPath -ine $cli) { throw 'Lost foreign Astrea link' }
+        if ($shell.CreateShortcut((Join-Path $menu "$shortcutName.lnk")).TargetPath -ine "$root\$product.exe") { throw 'Wrong shortcut scope' }
         $uninstaller = "$root\Uninstall $product.exe"
         if ((Get-ItemProperty $key).OwnershipUninstallerSHA256 -ine (Get-FileHash $uninstaller).Hash) { throw 'Upgrade did not record the patched uninstaller' }
         # A second upgrade uses the hash-matched branch. Hold the live
@@ -112,7 +136,7 @@ if ($HistoricalInstaller) {
             (Get-ItemProperty $key).InstallLocation -ine $root -or
             (Get-ItemProperty $key).OwnershipUninstallerSHA256 -ine $before -or
             -not (Test-Path "$root\$product.exe") -or
-            $shell.CreateShortcut((Join-Path $menu "$product.lnk")).TargetPath -ine "$root\$product.exe") {
+            $shell.CreateShortcut((Join-Path $menu "$shortcutName.lnk")).TargetPath -ine "$root\$product.exe") {
             throw 'Busy upgrade damaged the installed copy'
         }
         Invoke-Installer $next @('/S',$scope,"/D=$root")
@@ -122,13 +146,13 @@ if ($HistoricalInstaller) {
             $userKey = 'HKCU:\Software\2fdd6a83-7dae-5442-aa32-e7c956c0a096'
             if (Test-Path $userKey) { throw 'Expected a clean current-user scope' }
             Invoke-Installer $next @('/S','/currentuser',"/D=$userRoot")
-            $userLink = Join-Path ([Environment]::GetFolderPath('Programs')) "$product.lnk"
+            $userLink = Join-Path ([Environment]::GetFolderPath('Programs')) "$shortcutName.lnk"
             foreach ($destination in @($userRoot,$root)) {
                 Invoke-Installer $next @('/S',"/D=$destination")
                 if ((Get-ItemProperty $userKey).InstallLocation -ine $userRoot -or
                     (Get-ItemProperty $key).InstallLocation -ine $root -or
                     $shell.CreateShortcut($userLink).TargetPath -ine "$userRoot\$product.exe" -or
-                    $shell.CreateShortcut((Join-Path $menu "$product.lnk")).TargetPath -ine "$root\$product.exe") {
+                    $shell.CreateShortcut((Join-Path $menu "$shortcutName.lnk")).TargetPath -ine "$root\$product.exe") {
                     throw 'In-app update crossed installation scopes'
                 }
             }
@@ -139,7 +163,8 @@ if ($HistoricalInstaller) {
         if ($sibling.HasExited) { throw 'Uninstall killed the sibling CLI' }
     } finally {
         if (-not $sibling.HasExited) { $sibling.Kill() }
-        if ($shell.CreateShortcut($legacyLink).TargetPath -ieq $cli) { Remove-Item -LiteralPath $legacyLink }
+        if ((Test-Path -LiteralPath $legacyLink) -and $shell.CreateShortcut($legacyLink).TargetPath -ieq $cli) { Remove-Item -LiteralPath $legacyLink }
+        if ((Test-Path -LiteralPath $legacyAstreaLink) -and $shell.CreateShortcut($legacyAstreaLink).TargetPath -ieq $cli) { Remove-Item -LiteralPath $legacyAstreaLink }
     }
 }
 
@@ -152,16 +177,24 @@ foreach ($product in @('Astrea','AstreaCLI')) {
     if ($product -eq 'Astrea') {
         & "$PSScriptRoot/verify-windows-package.ps1" -Unpacked $destination -Arch $Arch -Version $Version -Publisher $Publisher
         Assert-Cli (Join-Path $destination 'resources/bin/astrea.exe')
+        Assert-CliLauncher (Join-Path $destination 'resources/launchers') 'astreaai'
+        Assert-CliLauncher (Join-Path $destination 'resources/launchers') 'astrea'
         $marker = Join-Path $destination 'resources/axiom-first-launch.json'
         if ((Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).schemaVersion -ne 1) { throw 'Fresh install did not mark the first launch' }
-        if (@(Get-Process -Name Astrea -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq (Join-Path $destination 'Astrea.exe') }).Count -ne 0) { throw 'Silent installation launched Astrea' }
+        if (@(Get-Process -Name Astrea -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq (Join-Path $destination 'Astrea.exe') }).Count -ne 0) { throw 'Silent installation launched AstreaAI' }
         # Upgrading an existing install must not opt an existing user into startup installation.
         Remove-Item -LiteralPath $marker
+        # Verify an owned 0.2.0 Astrea.lnk Start menu shortcut is retired on upgrade to AstreaAI.lnk.
+        $legacyStartShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Astrea.lnk'
+        $legacyLinkObj = (New-Object -ComObject WScript.Shell).CreateShortcut($legacyStartShortcut)
+        $legacyLinkObj.TargetPath = Join-Path $destination 'Astrea.exe'
+        $legacyLinkObj.Save()
         # Reproduce older clients' canonical path and automatic argument quotes.
         Invoke-Installer $installer @('/S',"`"/D=\\?\$destination`"")
         if (Test-Path -LiteralPath $marker) { throw 'Upgrade incorrectly marked an existing installation as fresh' }
+        if (Test-Path -LiteralPath $legacyStartShortcut) { throw 'Upgrade left owned Astrea.lnk behind' }
         Assert-Cli (Join-Path $destination 'resources/bin/astrea.exe')
-        $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Astrea.lnk'
+        $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\AstreaAI.lnk'
         if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Upgrade removed the Start menu shortcut' }
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
         if ($link.TargetPath -ine (Join-Path $destination 'Astrea.exe')) { throw 'Upgrade created a broken Start menu target' }
@@ -191,10 +224,14 @@ foreach ($product in @('Astrea','AstreaCLI')) {
             if ($Publisher) { Assert-AxiomSignature -FilePath $binary -Publisher $Publisher }
         }
         Assert-Cli (Join-Path $destination 'bin/astrea.exe')
+        Assert-CliLauncher (Join-Path $destination 'launchers') 'astreaai'
+        Assert-CliLauncher (Join-Path $destination 'launchers') 'astrea'
         Copy-Item (Join-Path $destination 'bin/astrea.exe') (Join-Path $destination 'bin/axiomcli.exe')
         Copy-Item (Join-Path $destination 'bin/astrea-proxy.exe') (Join-Path $destination 'bin/axiom-proxy.exe')
         Invoke-Installer $installer @('/S',"/D=$destination")
         Assert-Cli (Join-Path $destination 'bin/astrea.exe')
+        Assert-CliLauncher (Join-Path $destination 'launchers') 'astreaai'
+        Assert-CliLauncher (Join-Path $destination 'launchers') 'astrea'
         foreach ($old in @('axiomcli.exe','axiom-proxy.exe')) {
             if (Test-Path (Join-Path $destination "bin/$old")) { throw "Stale executable left behind: $old" }
         }

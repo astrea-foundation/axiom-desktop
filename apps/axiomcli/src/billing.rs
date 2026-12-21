@@ -75,7 +75,7 @@ fn validated_usage_spend(
     spend: UsageSpend,
     period: axiom_acp_extension::UsagePeriod,
 ) -> Result<axiom_acp_extension::UsageSummary> {
-    let invalid = || AxiomError::Protocol("Astrea returned invalid usage spending".into());
+    let invalid = || AxiomError::Protocol("AstreaAI returned invalid usage spending".into());
     let amount = |value: &str| -> Result<u128> {
         if value.is_empty()
             || value.len() > 39
@@ -459,7 +459,9 @@ impl BillingClient {
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
         {
-            return Err(AxiomError::Config("Enter a valid Astrea gift code.".into()));
+            return Err(AxiomError::Config(
+                "Enter a valid AstreaAI gift code.".into(),
+            ));
         }
         let lease = self
             .auth
@@ -498,7 +500,7 @@ impl BillingClient {
             || !result.credited_microusd.is_multiple_of(10_000)
         {
             return Err(AxiomError::Protocol(
-                "Astrea returned an invalid gift-credit receipt".into(),
+                "AstreaAI returned an invalid gift-credit receipt".into(),
             ));
         }
         validate_billing_status(&result.status)?;
@@ -656,7 +658,7 @@ impl BillingClient {
             Ok(())
         } else {
             Err(AxiomError::InvalidTransition(
-                "the Astrea account changed while billing was in progress; discard the stale result"
+                "the AstreaAI account changed while billing was in progress; discard the stale result"
                     .into(),
             ))
         }
@@ -737,7 +739,7 @@ pub(crate) async fn read_bounded_bytes(
         .is_some_and(|length| length > max_bytes as u64)
     {
         return Err(AxiomError::Protocol(format!(
-            "Astrea {shape} response exceeded the size limit"
+            "AstreaAI {shape} response exceeded the size limit"
         )));
     }
     let mut bytes = Vec::new();
@@ -749,11 +751,12 @@ pub(crate) async fn read_bounded_bytes(
             () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
         };
         let Some(chunk) = chunk else { break };
-        let chunk = chunk
-            .map_err(|_| AxiomError::Protocol(format!("could not read Astrea {shape} response")))?;
+        let chunk = chunk.map_err(|_| {
+            AxiomError::Protocol(format!("could not read AstreaAI {shape} response"))
+        })?;
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AxiomError::Protocol(format!(
-                "Astrea {shape} response exceeded the size limit"
+                "AstreaAI {shape} response exceeded the size limit"
             )));
         }
         bytes.extend_from_slice(&chunk);
@@ -769,7 +772,7 @@ async fn decode_bounded_json<T: DeserializeOwned>(
     let bytes =
         read_bounded_bytes(response, cancellation, MAX_BILLING_RESPONSE_BYTES, shape).await?;
     serde_json::from_slice(&bytes)
-        .map_err(|_| AxiomError::Protocol(format!("invalid Astrea {shape} response")))
+        .map_err(|_| AxiomError::Protocol(format!("invalid AstreaAI {shape} response")))
 }
 
 pub(crate) async fn send_with_cancellation(
@@ -782,7 +785,7 @@ pub(crate) async fn send_with_cancellation(
     tokio::select! {
         biased;
         response = &mut send => response.map_err(|error| {
-            AxiomError::Provider(format!("could not reach Astrea {operation}: {error}"))
+            AxiomError::Provider(format!("could not reach AstreaAI {operation}: {error}"))
         }),
         () = cancellation.cancelled() => Err(AxiomError::Cancelled),
     }
@@ -794,11 +797,11 @@ fn ensure_success(status: StatusCode, operation: &str) -> Result<()> {
     }
     if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
         return Err(AxiomError::Provider(
-            "native Astrea account authentication is required for billing".into(),
+            "native AstreaAI account authentication is required for billing".into(),
         ));
     }
     Err(AxiomError::Provider(format!(
-        "Astrea {operation} returned HTTP {status}"
+        "AstreaAI {operation} returned HTTP {status}"
     )))
 }
 
@@ -976,7 +979,7 @@ fn validate_billing_status(status: &BillingStatus) -> Result<()> {
             != i128::from(status.posted_microusd)
     {
         return Err(AxiomError::Protocol(
-            "Astrea returned inconsistent credit buckets".into(),
+            "AstreaAI returned inconsistent credit buckets".into(),
         ));
     }
     if let Some(payment) = &status.payment_account {
@@ -995,7 +998,7 @@ fn validate_billing_status(status: &BillingStatus) -> Result<()> {
         }
     {
         return Err(AxiomError::Protocol(
-            "Astrea returned inconsistent billing status".into(),
+            "AstreaAI returned inconsistent billing status".into(),
         ));
     }
     Ok(())
@@ -1419,7 +1422,7 @@ mod tests {
                     json!({"detail": "Card payments are temporarily unavailable."}),
                     true,
                 ),
-                (json!({"detail": "Astrea service unavailable"}), false),
+                (json!({"detail": "AstreaAI service unavailable"}), false),
             ] {
                 *fixture
                     .state
@@ -1440,7 +1443,7 @@ mod tests {
                     if expected {
                         "The credit card processor is temporarily unavailable."
                     } else {
-                        "provider error: Astrea credit billing returned HTTP 503 Service Unavailable"
+                        "provider error: AstreaAI credit billing returned HTTP 503 Service Unavailable"
                     }
                 );
             }

@@ -101,7 +101,7 @@ fn live_tui_account_change_closes_old_store_and_requires_restart() {
 
     let error = activate_tui_account_store(&store, "account-b")
         .expect_err("live runtime cannot be relabeled to B");
-    assert!(error.to_string().contains("restart Astrea CLI"));
+    assert!(error.to_string().contains("restart AstreaAI CLI"));
     assert!(!store.is_active());
     assert_eq!(store.active_account_id(), None);
 }
@@ -828,7 +828,7 @@ fn startup_has_desktop_eagle_and_wordmark_at_responsive_sizes() {
     assert!(output.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
     assert!(output.contains("Think freely."));
     assert!(output.contains(brand::EAGLE[8]));
-    assert!(!output.contains("Astrea CLI is ready"));
+    assert!(!output.contains("AstreaAI CLI is ready"));
 
     let compact = render_symbols(64, 30, &state);
     assert!(compact.contains(brand::COMPACT_EAGLE[5]));
@@ -1015,7 +1015,7 @@ fn renders_at_minimum_and_typical_sizes() {
                 .iter()
                 .map(ratatui::buffer::Cell::symbol)
                 .collect::<String>();
-            assert!(contents.contains("Astrea"));
+            assert!(contents.contains("AstreaAI"));
             assert!(contents.contains("NOT VERIFIED"));
             if mode == ColorMode::NoColor {
                 assert!(
@@ -1046,7 +1046,7 @@ fn undersized_terminal_has_a_plain_actionable_fallback() {
     );
     let output = render_symbols(24, 5, &state);
     let normalized = output.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(normalized.contains("Astrea CLI needs at least 42x10 terminal cells."));
+    assert!(normalized.contains("AstreaAI CLI needs at least 42x10 terminal cells."));
 }
 
 #[test]
@@ -1316,7 +1316,7 @@ fn ascii_mode_and_every_semantic_category_render_without_controls() {
         state.apply(&event);
     }
     let output = render_symbols(100, 30, &state);
-    assert!(output.contains("Astrea"));
+    assert!(output.contains("AstreaAI"));
     assert!(state.entries.iter().any(|entry| {
         entry
             .task

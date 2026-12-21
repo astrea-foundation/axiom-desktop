@@ -281,7 +281,7 @@ pub(super) fn native_login_complete(
                 if validated.account.id != committed_account_id
         ) {
             validation.status = ValidationStatus::Unavailable(
-                "Astrea returned a different account while validating the completed native session"
+                "AstreaAI returned a different account while validating the completed native session"
                     .into(),
             );
         }
@@ -900,7 +900,7 @@ fn feedback_rpc_error(error: FeedbackError) -> agent_client_protocol::Error {
         })),
         FeedbackError::Unauthenticated => agent_client_protocol::Error::new(
             -32001,
-            "Sign in to your Astrea account before sending a problem report.",
+            "Sign in to your AstreaAI account before sending a problem report.",
         )
         .data(serde_json::json!({
             "code": "unauthenticated",

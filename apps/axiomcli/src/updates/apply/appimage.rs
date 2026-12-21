@@ -47,6 +47,9 @@ pub(super) fn update(
     staged.as_file().sync_all()?;
     if !astrea || image != home.join(".local/share/axiom-desktop/Axiom.AppImage") {
         staged.persist(image)?;
+        if astrea && image == home.join(".local/share/axiom-desktop/Astrea.AppImage") {
+            let _ = refresh_managed_astrea_entry(home, dir, image);
+        }
         return Ok(image.to_owned());
     }
     let bin = home.join(".local/bin");
@@ -104,8 +107,8 @@ pub(super) fn update(
     );
     let updated = original
         .replace("Axiom.AppImage", "Astrea.AppImage")
-        .replace("Name=Axiom\n", "Name=Astrea\n")
-        .replace("StartupWMClass=Axiom", "StartupWMClass=Astrea");
+        .replace("Name=Axiom\n", "Name=AstreaAI\n")
+        .replace("StartupWMClass=Axiom", "StartupWMClass=AstreaAI");
     staged.persist_noclobber(&target)?;
     let mut created = Vec::new();
     let result = (|| -> anyhow::Result<()> {
@@ -120,6 +123,17 @@ pub(super) fn update(
             symlink(&path, bin.join(new))?;
             created.push(bin.join(new));
             replace(&dir.join(old), command.as_bytes(), 0o755)?;
+        }
+        if vacant(&dir.join("astreaai")) && vacant(&bin.join("astreaai")) {
+            let path = dir.join("astreaai");
+            let mut file = fs::File::create_new(&path)?;
+            created.push(path.clone());
+            let command = launcher("Astrea.AppImage", true);
+            file.write_all(command.as_bytes())?;
+            file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            file.sync_all()?;
+            symlink(&path, bin.join("astreaai"))?;
+            created.push(bin.join("astreaai"));
         }
         replace(&desktop, updated.as_bytes(), 0o644)?;
         fs::remove_file(image)?;
@@ -141,6 +155,50 @@ pub(super) fn update(
         return Err(error);
     }
     Ok(target)
+}
+
+fn refresh_managed_astrea_entry(home: &Path, dir: &Path, image: &Path) -> anyhow::Result<()> {
+    let bin = home.join(".local/bin");
+    let desktop = home.join(".local/share/applications/stream.axiom.desktop.desktop");
+    if let Ok(original) = fs::read_to_string(&desktop) {
+        let escaped = image
+            .to_str()
+            .context("Invalid AppImage path")?
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('`', "\\`")
+            .replace('$', "\\$")
+            .replace('%', "%%");
+        if fs::symlink_metadata(&desktop)?.is_file()
+            && original
+                .lines()
+                .any(|line| line == format!("Exec=\"{escaped}\" %U"))
+            && original
+                .lines()
+                .any(|line| line == "Icon=stream.axiom.desktop")
+        {
+            let updated = original
+                .replace("Name=Astrea\n", "Name=AstreaAI\n")
+                .replace("StartupWMClass=Astrea\n", "StartupWMClass=AstreaAI\n");
+            if updated != original {
+                replace(&desktop, updated.as_bytes(), 0o644)?;
+            }
+        }
+    }
+    if dir.canonicalize()? == dir
+        && bin.canonicalize()? == bin
+        && vacant(&dir.join("astreaai"))
+        && vacant(&bin.join("astreaai"))
+    {
+        let path = dir.join("astreaai");
+        let mut file = fs::File::create_new(&path)?;
+        let command = launcher("Astrea.AppImage", true);
+        file.write_all(command.as_bytes())?;
+        file.set_permissions(fs::Permissions::from_mode(0o755))?;
+        file.sync_all()?;
+        symlink(&path, bin.join("astreaai"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -180,10 +238,17 @@ mod tests {
         let new = update(&home, &legacy, &artifact, true)?;
         assert_eq!(new, dir.join("Astrea.AppImage"));
         assert!(!legacy.exists());
-        for name in ["astrea", "axiomcli", "astrea-desktop", "axiom-desktop"] {
+        for name in [
+            "astreaai",
+            "astrea",
+            "axiomcli",
+            "astrea-desktop",
+            "axiom-desktop",
+        ] {
             assert!(fs::read_to_string(bin.join(name))?.contains("Astrea.AppImage"));
         }
-        assert!(fs::read_to_string(desktop)?.contains("Name=Astrea"));
+        assert!(fs::read_to_string(&desktop)?.contains("Name=AstreaAI\n"));
+        assert!(fs::read_to_string(&desktop)?.contains("StartupWMClass=AstreaAI"));
         let portable = home.join("Axiom.AppImage");
         fs::write(&portable, b"old")?;
         fs::write(home.join("Astrea.AppImage"), b"other")?;

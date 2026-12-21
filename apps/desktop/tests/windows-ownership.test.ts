@@ -17,10 +17,13 @@ test("NSIS replaces the prefix and image-name process killer with exact Desktop 
 
 test("NSIS removes only verified links and prevents stock uninstaller deletion by name", () => {
   assert.match(tool, /ReparsePoint[\s\S]*Equals\(\$shortcut.TargetPath, \$legacy, \[StringComparison\]::OrdinalIgnoreCase\)\) \{ exit 10 \}/);
+  assert.match(tool, /AstreaShortcut.*AstreaAIShortcut/);
   assert.match(include, /axiomOwnership Shortcut[\s\S]*\$R1 == "10"[\s\S]*WinShell::UninstShortcut[\s\S]*Delete/);
+  assert.match(include, /axiomOwnership AstreaShortcut[\s\S]*\$R1 == "10"[\s\S]*WinShell::UninstShortcut[\s\S]*Delete/);
   assert.doesNotMatch(include, /(?:Delete|UninstShortcut).*Axiom\.lnk/);
   assert.equal(include.match(/!insertmacro axiomRemoveLegacyLink/g)?.length, 4);
-  assert.match(include, /!macro customUnInstall[\s\S]*\$oldShortcutName == "Axiom"[\s\S]*StrCpy \$oldDesktopLink ""[\s\S]*StrCpy \$oldStartMenuLink ""/);
+  assert.equal(include.match(/!insertmacro axiomRemoveLegacyAstreaLink/g)?.length, 4);
+  assert.match(include, /!macro customUnInstall[\s\S]*\$oldShortcutName == "AstreaAI"[\s\S]*axiomOwnership AstreaAIShortcut[\s\S]*\$oldShortcutName == "Axiom"[\s\S]*\$oldShortcutName == "Astrea"[\s\S]*StrCpy \$oldDesktopLink ""[\s\S]*StrCpy \$oldStartMenuLink ""/);
 });
 
 test("both registered upgrade paths stage files before replacing the installation", async () => {

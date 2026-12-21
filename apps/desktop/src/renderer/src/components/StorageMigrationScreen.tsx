@@ -35,15 +35,15 @@ export function StorageMigrationScreen({ progress, detail, disconnected, onRetry
           {failed ? "Your storage update needs attention" : "Updating your local chat storage"}
         </h1>
         <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-text-secondary)]">
-          {failed ? "Astrea couldn’t finish the update. Your saved data has been kept so you can try again."
-            : "Astrea is protecting your saved chats, images and files. Keep Astrea open while the update finishes. Your data stays on this device."}
+          {failed ? "AstreaAI couldn’t finish the update. Your saved data has been kept so you can try again."
+            : "AstreaAI is protecting your saved chats, images and files. Keep AstreaAI open while the update finishes. Your data stays on this device."}
         </p>
         {failed ? <>
           {detail ? <details className="mt-5 text-[12px] text-[var(--color-text-secondary)]">
             <summary className="cursor-pointer">Details</summary>
             <p className="mt-2 whitespace-pre-wrap break-words">{detail}</p>
           </details> : null}
-          {disconnected ? <p role="status" className="mt-6 text-[13px] text-[var(--color-text-secondary)]">Waiting for Astrea to reconnect. The update will resume when it’s ready.</p> : <button type="button" disabled={retrying}
+          {disconnected ? <p role="status" className="mt-6 text-[13px] text-[var(--color-text-secondary)]">Waiting for AstreaAI to reconnect. The update will resume when it’s ready.</p> : <button type="button" disabled={retrying}
             onClick={() => { setRetrying(true); void onRetry().finally(() => setRetrying(false)); }}
             className="mt-6 rounded-full bg-[var(--surface-button-secondary)] px-4 py-2 text-[13px] text-[var(--color-text-primary)] disabled:opacity-50">
             {retrying ? "Trying again…" : "Try again"}

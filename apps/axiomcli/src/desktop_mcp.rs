@@ -32,8 +32,6 @@ pub(crate) async fn credential_task<T: Send + 'static>(
 #[derive(Clone, Default)]
 pub struct DesktopMcpTurn {
     pub servers: Vec<McpServerConfig>,
-    pub tools: BTreeSet<String>,
-    pub schemas: BTreeMap<String, String>,
 }
 
 pub(crate) fn validate_input(input: &DesktopMcpServerInput) -> Result<()> {
@@ -205,27 +203,56 @@ pub fn turn_config(
     }
     let tools: BTreeSet<_> = response.selected_tools.into_iter().collect();
     let mut servers = Vec::new();
-    let mut schemas = BTreeMap::new();
     for server in response.servers {
         if server.enabled && server.tools.iter().any(|tool| tools.contains(&tool.name)) {
-            for tool in &server.tools {
-                if tools.contains(&tool.name) {
-                    schemas.insert(tool.name.clone(), tool.schema_hash.clone());
-                }
-            }
             servers.push(launch_config(store, &server)?);
         }
     }
-    Ok(Some(DesktopMcpTurn {
-        servers,
-        tools,
-        schemas,
-    }))
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(DesktopMcpTurn { servers }))
 }
 
+fn write_canonical_json(value: &serde_json::Value, out: &mut Vec<u8>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            out.push(b'{');
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(left, _)| *left);
+            for (index, (key, entry)) in entries.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                let _ = serde_json::to_writer(&mut *out, key);
+                out.push(b':');
+                write_canonical_json(entry, out);
+            }
+            out.push(b'}');
+        }
+        serde_json::Value::Array(items) => {
+            out.push(b'[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(b']');
+        }
+        primitive => {
+            let _ = serde_json::to_writer(out, primitive);
+        }
+    }
+}
+
+/// Hash a JSON schema canonically so object key order does not affect equality
+/// even when workspace feature unification enables `serde_json/preserve_order`.
 #[must_use]
 pub fn schema_hash(value: &serde_json::Value) -> String {
-    format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
+    let mut canonical = Vec::new();
+    write_canonical_json(value, &mut canonical);
+    format!("{:x}", Sha256::digest(&canonical))
 }
 
 pub(crate) fn response(state: DesktopMcpState, selected_tools: Vec<String>) -> DesktopMcpResponse {
@@ -291,5 +318,28 @@ mod tests {
         .unwrap();
         assert!(old.remote.is_none());
         assert!(old.display_name.is_none());
+    }
+
+    #[test]
+    fn schema_hash_is_canonical_regardless_of_object_key_order() {
+        let first: serde_json::Value = serde_json::from_str(
+            r#"{"type":"object","properties":{"b":{"type":"string","enum":["x","y"]},"a":{"anyOf":[{"type":"number","minimum":1},{"maximum":2,"type":"integer"}]}},"required":["a"]}"#,
+        )
+        .unwrap();
+        let reordered: serde_json::Value = serde_json::from_str(
+            r#"{"required":["a"],"properties":{"a":{"anyOf":[{"minimum":1,"type":"number"},{"type":"integer","maximum":2}]},"b":{"enum":["x","y"],"type":"string"}},"type":"object"}"#,
+        )
+        .unwrap();
+        // Workspace feature unification enables serde_json/preserve_order, so
+        // plain Value::to_string() preserves insertion order and would drift.
+        assert_ne!(first.to_string(), reordered.to_string());
+        assert_eq!(schema_hash(&first), schema_hash(&reordered));
+
+        // Array order and values remain semantically significant.
+        let different_array_order: serde_json::Value = serde_json::from_str(
+            r#"{"type":"object","properties":{"b":{"type":"string","enum":["y","x"]},"a":{"anyOf":[{"type":"number","minimum":1},{"maximum":2,"type":"integer"}]}},"required":["a"]}"#,
+        )
+        .unwrap();
+        assert_ne!(schema_hash(&first), schema_hash(&different_array_order));
     }
 }

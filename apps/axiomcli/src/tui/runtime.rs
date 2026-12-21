@@ -714,7 +714,7 @@ pub(super) fn activate_tui_account_store(store: &SessionStore, account_id: &str)
         // account after this one restores the terminal.
         store.deactivate_account()?;
         return Err(AxiomError::InvalidTransition(
-            "the Astrea account changed in another process; restart Astrea CLI to open the new account"
+            "the AstreaAI account changed in another process; restart AstreaAI CLI to open the new account"
                 .into(),
         ));
     }
@@ -971,7 +971,7 @@ pub async fn run(
         }
     } else if auth.has_credential() {
         startup_auth_pending = true;
-        state.status = "Checking Astrea account…".into();
+        state.status = "Checking AstreaAI account…".into();
         let validation_auth = auth.clone();
         let validation_tx = ui_tx.clone();
         tokio::spawn(async move {
@@ -1935,10 +1935,10 @@ pub async fn run(
                                                     security_generation.wrapping_add(1);
                                                 state.overlay = Some(Overlay::Auth(
                                                     AuthOverlay::Checking {
-                                                        label: "Signing out of Astrea…",
+                                                        label: "Signing out of AstreaAI…",
                                                     },
                                                 ));
-                                                state.status = "Removing saved Astrea authorization…".into();
+                                                state.status = "Removing saved AstreaAI authorization…".into();
                                                 state.status_tone = StatusTone::Waiting;
                                                 let logout_auth = auth.clone();
                                                 let logout_tx = ui_tx.clone();
@@ -1952,7 +1952,7 @@ pub async fn run(
                                             Ok(SlashCommand::Account) => {
                                                 state.overlay = Some(Overlay::Auth(
                                                     AuthOverlay::Checking {
-                                                        label: "Checking Astrea authorization…",
+                                                        label: "Checking AstreaAI authorization…",
                                                     },
                                                 ));
                                                 let validation_auth = auth.clone();
@@ -2053,7 +2053,7 @@ pub async fn run(
                                     }
                                     if startup_auth_pending {
                                         state.input.set_text(prompt);
-                                        state.status = "Checking Astrea authorization…".into();
+                                        state.status = "Checking AstreaAI authorization…".into();
                                         state.status_tone = StatusTone::Waiting;
                                         continue;
                                     }
@@ -2608,7 +2608,7 @@ pub async fn run(
                                 state.status_tone = StatusTone::Success;
                                 state.push_entry(
                                     EntryKind::System,
-                                    "ASTREA ACCOUNT\nSigned in to Astrea.".into(),
+                                    "ASTREAAI ACCOUNT\nSigned in to AstreaAI.".into(),
                                     false,
                                 );
                                 // Composing starts verification; opening a thread/account does not.
@@ -2624,7 +2624,7 @@ pub async fn run(
                             }
                             state.overlay = None;
                             state.reset_security();
-                            state.status = "Signed out of Astrea".into();
+                            state.status = "Signed out of AstreaAI".into();
                             state.status_tone = StatusTone::Neutral;
                             state.push_entry(
                                 EntryKind::System,
@@ -2687,9 +2687,9 @@ pub async fn run(
                                     }
                                     state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                         status: if purpose == ValidationPurpose::Login {
-                                            format!("Astrea account connected.\n\n{detail}")
+                                            format!("AstreaAI account connected.\n\n{detail}")
                                         } else {
-                                            format!("Connected to Astrea.\n\n{detail}")
+                                            format!("Connected to AstreaAI.\n\n{detail}")
                                         },
                                     }));
                                     state.status = "Ready".into();
@@ -2699,7 +2699,7 @@ pub async fn run(
                             (ValidationPurpose::Account, ValidationStatus::Missing) => {
                                 state.reset_security();
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
-                                    status: "Not signed in. Use /login to connect an Astrea account."
+                                    status: "Not signed in. Use /login to connect an AstreaAI account."
                                         .into(),
                                 }));
                                 state.status = "Not signed in".into();
@@ -2707,7 +2707,7 @@ pub async fn run(
                             (_, ValidationStatus::Missing) => {
                                 state.reset_security();
                                 state.open_login(Some(
-                                    "Connect an Astrea account before starting a task.".into(),
+                                    "Connect an AstreaAI account before starting a task.".into(),
                                 ));
                             }
                             (ValidationPurpose::Account, ValidationStatus::Expired) => {
@@ -2720,10 +2720,10 @@ pub async fn run(
                                 state.reset_security();
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                     status:
-                                        "The saved Astrea account session expired or was revoked. Use /login to reconnect."
+                                        "The saved AstreaAI account session expired or was revoked. Use /login to reconnect."
                                             .into(),
                                 }));
-                                state.status = "Astrea account session expired".into();
+                                state.status = "AstreaAI account session expired".into();
                                 state.status_tone = StatusTone::Error;
                                 if had_account {
                                     break 'ui;
@@ -2738,7 +2738,7 @@ pub async fn run(
                                 }
                                 state.reset_security();
                                 state.open_login(Some(
-                                    "The saved Astrea account session expired or was revoked. Sign in again."
+                                    "The saved AstreaAI account session expired or was revoked. Sign in again."
                                         .into(),
                                 ));
                                 if had_account {
@@ -2749,13 +2749,13 @@ pub async fn run(
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                     status: message,
                                 }));
-                                state.status = "Could not validate Astrea authorization".into();
+                                state.status = "Could not validate AstreaAI authorization".into();
                                 state.status_tone = StatusTone::Waiting;
                             }
                             (ValidationPurpose::Login, ValidationStatus::Unavailable(message)) => {
                                 state.overlay = Some(Overlay::Auth(AuthOverlay::Account {
                                     status: format!(
-                                        "The account session was saved, but Astrea could not be reached to validate it.\n\n{message}"
+                                        "The account session was saved, but AstreaAI could not be reached to validate it.\n\n{message}"
                                     ),
                                 }));
                                 state.status = "Account session saved · validation unavailable".into();

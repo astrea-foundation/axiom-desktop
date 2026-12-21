@@ -102,7 +102,7 @@ test('afterPack batch-signs root DLLs, added Windows runtime and launcher files 
     const afterPack = require('../scripts/after-pack.cjs');
     await afterPack(context);
     assert.equal(batches.length, 1);
-    assert.deepEqual(batches[0]!.map(file=>path.basename(file)).sort(), ['astrea.exe','astrea.ps1','axiomcli.ps1','ffmpeg.dll','vcruntime140.dll','windows-cli-path.ps1']);
+    assert.deepEqual(batches[0]!.map(file=>path.basename(file)).sort(), ['astrea.exe','astrea.ps1','astreaai.ps1','axiomcli.ps1','ffmpeg.dll','vcruntime140.dll','windows-cli-path.ps1']);
     signer.signFiles = () => { throw new Error('signing service rejected'); };
     await assert.rejects(afterPack(context), /signing service rejected/);
     context.packager.config.forceCodeSigning=false;

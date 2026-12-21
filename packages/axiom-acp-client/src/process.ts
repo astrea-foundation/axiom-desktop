@@ -33,7 +33,7 @@ export interface SidecarProcessOptions {
 /**
  * Variables the native Desktop sidecar may inherit from Electron. This is an
  * allowlist, so provider keys, database URLs, wallet secrets, API keys, and
- * unrelated application credentials never enter Astrea CLI or its tool
+ * unrelated application credentials never enter AstreaAI CLI or its tool
  * descendants. The retained values are limited to process execution,
  * platform data directories, locale, system-browser launch, TLS roots, and
  * Linux Secret Service access.
@@ -186,7 +186,7 @@ export class AcpProcess extends EventEmitter {
     timeoutMs = 120_000,
     signal?: AbortSignal,
   ): Promise<T> {
-    if (this.closed) throw new ProtocolError("Astrea CLI is not running");
+    if (this.closed) throw new ProtocolError("AstreaAI CLI is not running");
     if (signal?.aborted) throw new ProtocolError(`${method} was cancelled`);
     const id = this.nextId++;
     const response = new Promise<T>((resolve, reject) => {
@@ -263,7 +263,7 @@ export class AcpProcess extends EventEmitter {
     clearTimeout(forceTimer);
     clearTimeout(deadlineTimer!);
     if (!this.closed) {
-      this.finish(new ProtocolError("Astrea CLI did not exit after shutdown"), true);
+      this.finish(new ProtocolError("AstreaAI CLI did not exit after shutdown"), true);
     }
     await this.terminated;
   }
@@ -274,10 +274,10 @@ export class AcpProcess extends EventEmitter {
 
   private async write(message: JsonObject): Promise<void> {
     if (this.closed) {
-      throw this.terminalError ?? new ProtocolError("Astrea CLI is not running");
+      throw this.terminalError ?? new ProtocolError("AstreaAI CLI is not running");
     }
     if (this.child.stdin.destroyed || !this.child.stdin.writable) {
-      const error = new ProtocolError("Astrea CLI input stream is not writable");
+      const error = new ProtocolError("AstreaAI CLI input stream is not writable");
       throw this.finish(error, true);
     }
     const frame = `${JSON.stringify(message)}\n`;
@@ -308,7 +308,7 @@ export class AcpProcess extends EventEmitter {
     try {
       value = JSON.parse(line) as Record<string, unknown>;
     } catch {
-      this.finish(new ProtocolError("Astrea CLI emitted malformed JSON on stdout"), true);
+      this.finish(new ProtocolError("AstreaAI CLI emitted malformed JSON on stdout"), true);
       return;
     }
     if (value.id !== undefined && ("result" in value || "error" in value)) {
@@ -413,7 +413,7 @@ export class AcpProcess extends EventEmitter {
 
   private writeError(error: unknown): ProtocolError {
     const detail = error instanceof Error ? error.message : String(error);
-    return new ProtocolError(`could not write to Astrea CLI: ${detail}`);
+    return new ProtocolError(`could not write to AstreaAI CLI: ${detail}`);
   }
 
   private terminateChild(force: boolean): void {

@@ -141,12 +141,27 @@
       StrCpy $oldDesktopLink ""
       StrCpy $oldStartMenuLink ""
     ${endif}
+    ${if} $oldShortcutName == "Astrea"
+    ${andIf} "${SHORTCUT_NAME}" != "Astrea"
+      StrCpy $oldDesktopLink ""
+      StrCpy $oldStartMenuLink ""
+    ${endif}
   !endif
 !macroend
 
 !macro axiomRemoveLegacyLink link
   ${if} ${FileExists} "${link}"
     !insertmacro axiomOwnership Shortcut "${link}"
+    ${if} $R1 == "10"
+      WinShell::UninstShortcut "${link}"
+      Delete "${link}"
+    ${endif}
+  ${endif}
+!macroend
+
+!macro axiomRemoveLegacyAstreaLink link
+  ${if} ${FileExists} "${link}"
+    !insertmacro axiomOwnership AstreaShortcut "${link}"
     ${if} $R1 == "10"
       WinShell::UninstShortcut "${link}"
       Delete "${link}"
@@ -272,12 +287,17 @@
   Pop $R2
   SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000
   ${if} $R1 != "0"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Astrea was installed, but the CLI could not be added to PATH. Run astrea.cmd from $INSTDIR\resources\launchers, or add that directory to PATH." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "AstreaAI was installed, but the CLI could not be added to PATH. Run astreaai.cmd (or astrea.cmd) from $INSTDIR\resources\launchers, or add that directory to PATH." /SD IDOK
   ${endIf}
   ${if} "${SHORTCUT_NAME}" != "Axiom"
     !insertmacro axiomOwnershipTool
     !insertmacro axiomRemoveLegacyLink "$SMPROGRAMS\Axiom.lnk"
     !insertmacro axiomRemoveLegacyLink "$DESKTOP\Axiom.lnk"
+  ${endif}
+  ${if} "${SHORTCUT_NAME}" != "Astrea"
+    !insertmacro axiomOwnershipTool
+    !insertmacro axiomRemoveLegacyAstreaLink "$SMPROGRAMS\Astrea.lnk"
+    !insertmacro axiomRemoveLegacyAstreaLink "$DESKTOP\Astrea.lnk"
   ${endif}
 !macroend
 
@@ -292,18 +312,21 @@
   !insertmacro axiomOwnershipTool
   !insertmacro axiomRemoveLegacyLink "$SMPROGRAMS\Axiom.lnk"
   !insertmacro axiomRemoveLegacyLink "$DESKTOP\Axiom.lnk"
+  !insertmacro axiomRemoveLegacyAstreaLink "$SMPROGRAMS\Astrea.lnk"
+  !insertmacro axiomRemoveLegacyAstreaLink "$DESKTOP\Astrea.lnk"
   ; The stock uninstaller deletes these variables unconditionally after this hook.
-  ${if} $oldShortcutName == "Astrea"
-    !insertmacro axiomOwnership AstreaShortcut "$oldStartMenuLink"
+  ${if} $oldShortcutName == "AstreaAI"
+    !insertmacro axiomOwnership AstreaAIShortcut "$oldStartMenuLink"
     ${if} $R1 != "10"
       StrCpy $oldStartMenuLink ""
     ${endif}
-    !insertmacro axiomOwnership AstreaShortcut "$oldDesktopLink"
+    !insertmacro axiomOwnership AstreaAIShortcut "$oldDesktopLink"
     ${if} $R1 != "10"
       StrCpy $oldDesktopLink ""
     ${endif}
   ${endif}
   ${if} $oldShortcutName == "Axiom"
+  ${orIf} $oldShortcutName == "Astrea"
     StrCpy $oldDesktopLink ""
     StrCpy $oldStartMenuLink ""
   ${endif}

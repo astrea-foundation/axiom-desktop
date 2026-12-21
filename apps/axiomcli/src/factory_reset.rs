@@ -29,8 +29,10 @@ pub enum Profile {
 
 #[derive(Debug, clap::Args)]
 pub struct Arguments {
-    /// Permanently erase all local Astrea accounts, settings and saved credentials.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Permanently erase all local AstreaAI accounts, settings and saved credentials."
+    )]
     pub confirm: bool,
     #[arg(long, value_enum, default_value_t = Profile::System, hide = true)]
     pub profile: Profile,
@@ -58,7 +60,7 @@ fn open_lease(paths: &AxiomPaths) -> anyhow::Result<File> {
     if let Ok(metadata) = fs::symlink_metadata(&path) {
         ensure!(
             metadata.is_file() && !metadata.is_symlink(),
-            "Invalid Astrea reset lock"
+            "Invalid AstreaAI reset lock"
         );
     }
     Ok(OpenOptions::new()
@@ -162,7 +164,7 @@ impl ResetPlan {
             directories.insert(base.home_dir().join("Library/Logs").join(name));
         }
         if profile == Profile::System {
-            for name in ["Astrea", "astrea-desktop"] {
+            for name in ["Astrea", "AstreaAI", "astrea-desktop"] {
                 valid_user_data.insert(desktop_root.join(name));
                 for root in [desktop_root, base.cache_dir()] {
                     include_marked_desktop(&mut marked, root.join(name))?;
@@ -178,7 +180,7 @@ impl ResetPlan {
             ensure!(
                 valid_user_data.contains(path)
                     && (directories.contains(path) || marked.contains_key(path)),
-                "The Desktop data path is not a standard Astrea profile; no data was deleted."
+                "The Desktop data path is not a standard AstreaAI profile; no data was deleted."
             );
         }
         if profile == Profile::System {
@@ -317,13 +319,13 @@ fn erase_matching_credentials(
             .map(|(key, value)| (*key, value.as_str()))
             .collect();
         for entry in search(&spec).context(
-            "Could not find Astrea credentials. Unlock your system credential store and retry.",
+            "Could not find AstreaAI credentials. Unlock your system credential store and retry.",
         )? {
             if include(service, &entry)? {
                 match entry.delete_credential() {
                     Ok(()) | Err(keyring_core::Error::NoEntry) => {}
                     Err(_) => anyhow::bail!(
-                        "Could not remove all Astrea credentials. Unlock your system credential store and retry."
+                        "Could not remove all AstreaAI credentials. Unlock your system credential store and retry."
                     ),
                 }
             }
@@ -460,7 +462,7 @@ fn credential_scopes(plan: &ResetPlan) -> anyhow::Result<(BTreeSet<String>, BTre
 pub fn command(arguments: &Arguments) -> anyhow::Result<()> {
     ensure!(
         arguments.confirm,
-        "Refusing factory reset without --confirm. This permanently deletes all local Astrea chats, credentials and settings."
+        "Refusing factory reset without --confirm. This permanently deletes all local AstreaAI chats, credentials and settings."
     );
     // Validate relaunch before changing anything. Only Desktop's trusted main
     // process supplies these arguments; renderer input never selects a path.
@@ -495,10 +497,10 @@ pub fn command(arguments: &Arguments) -> anyhow::Result<()> {
         }
         restart
             .spawn()
-            .context("Could not reopen Astrea. Start it manually.")?;
+            .context("Could not reopen AstreaAI. Start it manually.")?;
     }
     result?;
-    println!("Factory reset complete. All local Astrea data and saved credentials were deleted.");
+    println!("Factory reset complete. All local AstreaAI data and saved credentials were deleted.");
     Ok(())
 }
 

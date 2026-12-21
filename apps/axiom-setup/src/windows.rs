@@ -146,6 +146,7 @@ fn strip_cli_version_prefix(reported: &str) -> Option<&str> {
     let trimmed = reported.trim();
     trimmed
         .strip_prefix("astrea ")
+        .or_else(|| trimmed.strip_prefix("astreaai "))
         .or_else(|| trimmed.strip_prefix("axiomcli "))
 }
 
@@ -155,7 +156,7 @@ fn installed(windows: &Windows, registered: &Registered) -> anyhow::Result<(Inst
         installation.product == "desktop"
             && installation.format == "exe"
             && installation.root == registered.root.canonicalize()?,
-        "Astrea installation ownership changed"
+        "AstreaAI installation ownership changed"
     );
     windows.verify(&installation.cli)?;
     let output = Command::new(&installation.cli)
@@ -164,11 +165,11 @@ fn installed(windows: &Windows, registered: &Registered) -> anyhow::Result<(Inst
         .output()?;
     ensure!(
         output.status.success(),
-        "Couldn’t read the installed Astrea version"
+        "Couldn’t read the installed AstreaAI version"
     );
     let reported = String::from_utf8(output.stdout)?;
     let version =
-        strip_cli_version_prefix(&reported).context("Unknown installed Astrea version")?;
+        strip_cli_version_prefix(&reported).context("Unknown installed AstreaAI version")?;
     axiom_update_client::manifest::version_parts(version)?;
     Ok((installation, version.to_owned()))
 }
@@ -197,7 +198,7 @@ pub async fn install_latest(
         .open(cache.join("setup.lock"))?;
     session
         .try_lock_exclusive()
-        .context("Another Astrea setup is already running")?;
+        .context("Another AstreaAI setup is already running")?;
     notify(Event::Status("Checking the latest signed release…".into()));
     let release = tokio::select! {
         result = latest_release(TRUSTED_KEYS) => result?,
@@ -243,7 +244,7 @@ pub async fn install_latest(
         .tempdir_in(&cache)?;
     let destination = directory.path().join(&file.name);
     notify(Event::Status(format!(
-        "Downloading Astrea {}…",
+        "Downloading AstreaAI {}…",
         release.version
     )));
     tokio::select! {
@@ -257,7 +258,7 @@ pub async fn install_latest(
         .map(|(installation, _)| lock(installation))
         .transpose()?;
     if let Some(lease) = &lease {
-        notify(Event::Status("Close Astrea and its CLI/proxy sessions to continue. Setup will wait without stopping your work.".into()));
+        notify(Event::Status("Close AstreaAI and its CLI/proxy sessions to continue. Setup will wait without stopping your work.".into()));
         loop {
             if cancel.load(Ordering::Acquire) {
                 notify(Event::Cancelled);
@@ -298,7 +299,7 @@ pub async fn install_latest(
     )?;
     let registered = windows
         .registered()?
-        .context("Installer did not register Astrea")?;
+        .context("Installer did not register AstreaAI")?;
     ensure!(
         registered.root.canonicalize()? == root.canonicalize()?,
         "Installer changed destination"

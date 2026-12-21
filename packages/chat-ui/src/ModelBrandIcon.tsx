@@ -113,7 +113,7 @@ export function ProviderBrandIcon({ providerId, providerLabel, className = "h-3.
     return <AssetIcon asset={{ name: "AstreaAI", src: astreaIcon }} className={className} />;
   }
   if (providerId === "axiom") {
-    return <AssetIcon asset={{ name: "Astrea", src: axiomIcon }} className={className} />;
+    return <AssetIcon asset={{ name: "AstreaAI", src: axiomIcon }} className={className} />;
   }
   if (hasAlias(normalized, "tinfoil")) {
     return <AssetIcon asset={{ name: "Tinfoil", src: tinfoilIcon, monochrome: true }} className={className} />;

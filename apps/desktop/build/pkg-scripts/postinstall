@@ -16,6 +16,7 @@ if [ -d "$legacy" ] && [ ! -L "$legacy" ] && [ ! -L "$legacy/Contents" ] &&
   /bin/rm -rf -- "$legacy"
 fi
 mkdir -p "$volume/usr/local/bin"
+ln -sfn "$target" "$volume/usr/local/bin/astreaai"
 ln -sfn "$target" "$volume/usr/local/bin/astrea"
 ln -sfn "$target" "$volume/usr/local/bin/axiomcli"
 # Allow local administrators to swap Astrea.app in user space on subsequent
@@ -30,4 +31,4 @@ if [ -d "$app" ] && [ ! -L "$app" ]; then
   fi
   find "$app" -type d -exec chmod g+rwx {} +
 fi
-echo "Astrea and astrea (with axiomcli compatibility alias) are installed. Open a terminal and run astrea."
+echo "AstreaAI and astreaai (with astrea and axiomcli compatibility aliases) are installed. Open a terminal and run astreaai."

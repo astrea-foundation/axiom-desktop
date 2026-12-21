@@ -293,6 +293,155 @@ fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() 
 }
 
 #[test]
+fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_clear_it() {
+    use axiom_acp_extension::{
+        DesktopMcpServer, DesktopMcpTool, McpAuthentication, McpRemoteConnection,
+    };
+    let (_root, store) = routed_store();
+    store.activate_account("account-a").unwrap();
+    let enabled_thread = SessionId::new();
+    let unselected_thread = SessionId::new();
+    create(&store, &enabled_thread);
+    create(&store, &unselected_thread);
+
+    let mut sume = DesktopMcpServer {
+        display_name: Some("Sume".into()),
+        remote: Some(McpRemoteConnection {
+            url: "https://mcp.sume.com/mcp".into(),
+            auth: McpAuthentication::None,
+            client_id: None,
+            client_metadata_url: None,
+        }),
+        name: "sume".into(),
+        command: String::new(),
+        args: vec![],
+        enabled: true,
+        environment_keys: vec![],
+        credential_id: None,
+        tools: vec![
+            DesktopMcpTool {
+                name: "mcp__sume__kept".into(),
+                description: "Kept".into(),
+                schema_hash: "hash-v1".into(),
+            },
+            DesktopMcpTool {
+                name: "mcp__sume__removed".into(),
+                description: "Removed".into(),
+                schema_hash: "hash-old".into(),
+            },
+        ],
+        status: "tested".into(),
+        error: None,
+    };
+    let mut other = DesktopMcpServer {
+        display_name: Some("Other".into()),
+        remote: None,
+        name: "other".into(),
+        command: "other-server".into(),
+        args: vec![],
+        enabled: true,
+        environment_keys: vec![],
+        credential_id: None,
+        tools: vec![DesktopMcpTool {
+            name: "mcp__other__ping".into(),
+            description: "Ping".into(),
+            schema_hash: "other-hash".into(),
+        }],
+        status: "tested".into(),
+        error: None,
+    };
+    store
+        .save_desktop_mcp(0, vec![sume.clone(), other.clone()], None)
+        .unwrap();
+    store
+        .save_desktop_mcp(
+            1,
+            vec![sume.clone(), other.clone()],
+            Some((
+                &enabled_thread,
+                vec![
+                    "mcp__other__ping".into(),
+                    "mcp__sume__kept".into(),
+                    "mcp__sume__removed".into(),
+                ],
+            )),
+        )
+        .unwrap();
+
+    // Re-testing Sume with changed schemas, removed tools, and added tools keeps
+    // Sume enabled in threads that already opted in, without leaking into others.
+    sume.tools = vec![
+        DesktopMcpTool {
+            name: "mcp__sume__kept".into(),
+            description: "Kept updated".into(),
+            schema_hash: "hash-v2".into(),
+        },
+        DesktopMcpTool {
+            name: "mcp__sume__added".into(),
+            description: "Added".into(),
+            schema_hash: "hash-new".into(),
+        },
+    ];
+    store
+        .save_desktop_mcp(2, vec![sume.clone(), other.clone()], None)
+        .unwrap();
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&enabled_thread))
+            .unwrap()
+            .selected_tools,
+        vec!["mcp__other__ping", "mcp__sume__kept", "mcp__sume__added",]
+    );
+    assert!(
+        store
+            .desktop_mcp_snapshot(Some(&unselected_thread))
+            .unwrap()
+            .selected_tools
+            .is_empty()
+    );
+    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 3)
+        .unwrap()
+        .expect("enabled thread has MCP servers");
+    assert_eq!(
+        turn.servers
+            .iter()
+            .map(|server| server.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["other", "sume"]
+    );
+    assert!(
+        crate::desktop_mcp::turn_config(&store, &unselected_thread, 3)
+            .unwrap()
+            .is_none()
+    );
+
+    // Clearing Sume's discovered tools (e.g. failed test) clears only Sume.
+    sume.tools.clear();
+    sume.status = "error".into();
+    store
+        .save_desktop_mcp(3, vec![sume.clone(), other.clone()], None)
+        .unwrap();
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&enabled_thread))
+            .unwrap()
+            .selected_tools,
+        vec!["mcp__other__ping"]
+    );
+
+    // Authority changes (e.g. command change) still clear the affected server.
+    other.command = "other-server-v2".into();
+    store.save_desktop_mcp(4, vec![sume, other], None).unwrap();
+    assert!(
+        store
+            .desktop_mcp_snapshot(Some(&enabled_thread))
+            .unwrap()
+            .selected_tools
+            .is_empty()
+    );
+}
+
+#[test]
 fn request_accounting_recovery_is_idempotent_account_scoped_and_never_verifies() {
     use axiom_inference::{InvocationState, RequestUsage, UsageCompleteness};
     let (_root, store) = routed_store();

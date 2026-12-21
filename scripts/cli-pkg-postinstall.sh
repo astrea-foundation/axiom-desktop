@@ -9,6 +9,7 @@ for program in astrea astrea-proxy; do
   test -f "$root/bin/$program" && test ! -L "$root/bin/$program" && test -x "$root/bin/$program" || exit 1
 done
 mkdir -p "$volume/usr/local/bin"
+ln -sfn "/usr/local/lib/astrea-cli/bin/astrea" "$volume/usr/local/bin/astreaai"
 ln -sfn "/usr/local/lib/astrea-cli/bin/astrea" "$volume/usr/local/bin/astrea"
 ln -sfn "/usr/local/lib/astrea-cli/bin/astrea" "$volume/usr/local/bin/axiomcli"
 ln -sfn "/usr/local/lib/astrea-cli/bin/astrea-proxy" "$volume/usr/local/bin/astrea-proxy"

@@ -62,7 +62,7 @@ app.whenReady().then(() => {
       assert.equal(result.nodeLauncher, true, "development must restart Node and its UI server rather than bare Electron");
       assert.deepEqual(result.argv.slice(2, 4), ["vite", "dev"]);
     }
-    assert.equal(factoryResetError(result.argv), "The Desktop data path is not a standard Astrea profile; no data was deleted.");
+    assert.equal(factoryResetError(result.argv), "The Desktop data path is not a standard AstreaAI profile; no data was deleted.");
     assert.equal(existsSync(userData), true, "validation failure must not delete the temporary profile");
   } finally {
     child.kill();

@@ -27,7 +27,7 @@ export class LocalPayloadStore implements PayloadStore {
         resolve(db);
       };
       request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error("Close other Astrea windows to update local storage."));
+      request.onblocked = () => reject(new Error("Close other AstreaAI windows to update local storage."));
     });
     this.database = opening;
     void opening.catch(() => { if (this.database === opening) this.database = undefined; });
