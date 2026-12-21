@@ -619,28 +619,32 @@ pub(crate) async fn acquire_oauth_refresh_lock(identity: &str) -> Result<OAuthRe
         |_| std::env::temp_dir().join("axiom-mcp-oauth-locks"),
         |paths| paths.data_root().join("shared").join("mcp-oauth-locks"),
     );
-    let lock_path = lock_dir.join(format!("{digest}.lock"));
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::task::spawn_blocking(move || -> Result<OAuthRefreshLock> {
-            std::fs::create_dir_all(&lock_dir)?;
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(false)
-                .open(&lock_path)?;
-            loop {
-                match fs2::FileExt::try_lock_exclusive(&file) {
-                    Ok(()) => return Ok(OAuthRefreshLock { file }),
-                    Err(_) => std::thread::sleep(Duration::from_millis(25)),
-                }
+    std::fs::create_dir_all(&lock_dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_dir.join(format!("{digest}.lock")))?;
+    // Poll here instead of on a blocking thread: an abandoned wait then stops
+    // with its caller and cannot hold up shutdown.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(OAuthRefreshLock { file }),
+            Err(error) if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() => {
+                return Err(AxiomError::Storage(
+                    "MCP OAuth refresh lock is unavailable".into(),
+                ));
             }
-        }),
-    )
-    .await
-    .map_err(|_| AxiomError::Storage("timed out waiting for MCP OAuth refresh lock".into()))?
-    .map_err(|_| AxiomError::Storage("MCP OAuth refresh lock task failed".into()))?
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                return Err(AxiomError::Storage(
+                    "timed out waiting for MCP OAuth refresh lock".into(),
+                ));
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -705,11 +709,9 @@ impl CredentialStore for CliKeychainOAuthStore {
 
     async fn clear(&self) -> std::result::Result<(), AuthError> {
         let bound = self.clone();
-        credential_task(move || match bound.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(AxiomError::Storage(
-                "could not remove MCP credentials".into(),
-            )),
+        credential_task(move || {
+            super::delete_credential_entry(&bound.entry()?)
+                .map_err(|_| AxiomError::Storage("could not remove MCP credentials".into()))
         })
         .await
         .map_err(|error| credential_error(&error))
@@ -1177,6 +1179,32 @@ mod tests {
         let loopback_base = Url::parse("http://127.0.0.1:9000/mcp").unwrap();
         assert!(validate_oauth_endpoint(&loopback_base, "http://127.0.0.1:9000/authorize").is_ok());
         assert!(validate_oauth_endpoint(&loopback_base, "https://169.254.169.254/latest").is_err());
+    }
+
+    #[test]
+    fn abandoned_oauth_refresh_lock_wait_does_not_block_shutdown() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let identity = format!("test-oauth-lock-{}", uuid::Uuid::new_v4());
+        let held = runtime
+            .block_on(acquire_oauth_refresh_lock(&identity))
+            .expect("lock acquired");
+        let abandoned = runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_millis(80),
+                acquire_oauth_refresh_lock(&identity),
+            )
+            .await
+        });
+        assert!(abandoned.is_err(), "a held lock must not be acquired");
+        // Dropping a runtime waits for its blocking tasks.
+        let (done, stopped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            let _ = done.send(());
+        });
+        let stopped = stopped.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        stopped.expect("runtime stops while another process holds the lock");
     }
 
     #[tokio::test]
