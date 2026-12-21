@@ -81,6 +81,7 @@ impl InferenceProvider for RecoveryProvider {
 
 fn context() -> TurnContext {
     TurnContext {
+        exclude_previous_attachments: false,
         mcp: None,
         session_id: SessionId::new(),
         turn_id: TurnId::new(),

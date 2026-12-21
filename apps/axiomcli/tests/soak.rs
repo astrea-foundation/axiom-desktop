@@ -115,6 +115,7 @@ async fn check_stream_and_transcript(chunks: usize, checkpoints: usize, benchmar
     engine
         .run(
             TurnContext {
+                exclude_previous_attachments: false,
                 mcp: None,
                 attachments: Vec::new(),
                 session_id: SessionId::new(),

@@ -101,6 +101,7 @@ pub struct FeatureVersions {
     /// Version 2 adds `replaceAttachments` to revise prompts with updated files/images.
     pub message_revision: u16,
     pub attachments: u16,
+    pub exclude_previous_attachments: u16,
     pub compaction: u16,
     /// Version 2 adds display-only tool-call drafting activity.
     pub activity: u16,
@@ -140,6 +141,7 @@ impl FeatureVersions {
             steering: 1,
             message_revision: 2,
             attachments: 2,
+            exclude_previous_attachments: 1,
             compaction: 1,
             activity: 2,
             command_invocation: 1,
@@ -257,6 +259,10 @@ pub struct PromptMetadata {
     /// inherited from an earlier turn, saved thread, or permission profile.
     #[serde(default)]
     pub web_enabled: bool,
+    /// Omit prior file uploads from this turn. Current uploads, images,
+    /// text and previous answers remain. Does not delete saved history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_previous_attachments: Option<bool>,
     /// Bind queued input to the exact locally approved Agent configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_revision: Option<u64>,

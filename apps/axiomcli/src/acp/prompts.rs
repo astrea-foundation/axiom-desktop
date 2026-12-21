@@ -145,10 +145,14 @@ async fn prompt_with_invocation(
     let ctx_sessions = context.sessions.clone();
     let ctx_store = context.store.clone();
     let ctx_supports_elicitation = context.supports_elicitation.clone();
-    let prompt_metadata = respond_or_return!(
+    let mut prompt_metadata = respond_or_return!(
         responder,
         prompt_metadata(request.meta.as_ref()).map_err(agent_error)
     );
+    let exclude_previous_attachments = prompt_metadata
+        .as_ref()
+        .and_then(|meta| meta.exclude_previous_attachments)
+        .unwrap_or(false);
     let web_enabled = prompt_web_enabled(ctx_frontend, prompt_metadata.as_ref());
     let image_tools_available =
         extension_enabled(&ctx_extension_state, ExtensionFeature::ImageGeneration);
@@ -159,12 +163,19 @@ async fn prompt_with_invocation(
     let mcp_revision = prompt_metadata
         .as_ref()
         .and_then(|metadata| metadata.mcp_revision);
+    if mcp_revision.is_some() && (ctx_frontend != FrontendKind::DesktopChat || ctx_store.is_none())
+    {
+        return responder.respond_with_error(
+            agent_client_protocol::Error::invalid_params()
+                .data("Desktop MCP requires an active Desktop account store"),
+        );
+    }
     let message_revision = prompt_metadata
         .as_ref()
         .and_then(|metadata| metadata.revision.clone());
     let mut attachments = prompt_metadata
-        .as_ref()
-        .map(|metadata| metadata.attachments.clone())
+        .as_mut()
+        .map(|metadata| std::mem::take(&mut metadata.attachments))
         .unwrap_or_default();
     if !attachments.is_empty()
         && !extension_enabled(&ctx_extension_state, ExtensionFeature::Attachments)
@@ -244,15 +255,17 @@ async fn prompt_with_invocation(
         // default revision zero to commands would reject /help or /compact as
         // soon as an embedding client configured its Agent once.
         if ctx_frontend == FrontendKind::DesktopChat && command.is_none() {
+            let Some(desktop_store) = ctx_store.as_ref() else {
+                return responder
+                    .respond_with_internal_error("Desktop prompts require an account store");
+            };
             if let Some(expected) = mcp_revision {
                 if !extension_enabled(&ctx_extension_state, ExtensionFeature::DesktopMcp) {
                     return responder.respond_with_error(extension_not_negotiated());
                 }
                 let snapshot = respond_or_return!(
                     responder,
-                    ctx_store
-                        .as_ref()
-                        .expect("desktop store")
+                    desktop_store
                         .desktop_mcp_snapshot(Some(&internal_id))
                         .map_err(agent_error)
                 );
@@ -264,9 +277,7 @@ async fn prompt_with_invocation(
             }
             let agent = respond_or_return!(
                 responder,
-                ctx_store
-                    .as_ref()
-                    .expect("desktop store")
+                desktop_store
                     .desktop_agent_settings(&internal_id)
                     .map_err(agent_error)
             );
@@ -1356,7 +1367,7 @@ async fn prompt_with_invocation(
         let mut restore_after_turn = false;
         let mut task_result: agent_client_protocol::Result<_> = async {
             let mcp = if let Some(expected) = mcp_revision {
-                let store = task_store.as_ref().expect("desktop store").bind_active_account().map_err(agent_error)?;
+                let store = task_store.as_ref().ok_or_else(|| agent_client_protocol::util::internal_error("Desktop account store required"))?.bind_active_account().map_err(agent_error)?;
                 let thread = internal_id.clone();
                 crate::desktop_mcp::credential_task(move || crate::desktop_mcp::turn_config(&store, &thread, expected)).await.map_err(agent_error)?
             } else { None };
@@ -1383,6 +1394,7 @@ async fn prompt_with_invocation(
                 let run = task_runner.run(
                     crate::agent::TurnContext {
                         mcp,
+                        exclude_previous_attachments,
                         session_id: internal_id.clone(),
                         turn_id: turn_id.clone(),
                         cwd,

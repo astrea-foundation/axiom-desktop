@@ -124,3 +124,15 @@ test("revisePrompt forwards replacement attachments only when explicitly provide
     ["agent:prompt-revise", "thread", "removed files", "user-1", 2, false, 1, 4, []],
   ]);
 });
+
+test("exclude previous uploads cannot fall through to a legacy IPC prompt", async () => {
+  const calls: unknown[][] = [];
+  const api = preload(async (...args) => { calls.push(args); return {}; });
+  await api.promptExcludingPreviousAttachments("thread", "next", "message", false, 2, [], 7);
+  assert.deepEqual(calls, [["agent:prompt-excluding-previous-attachments", "thread", "next", "message", false, 2, [], 7]]);
+});
+
+test("preload carries billing reasons as data without serializing display strings", async () => {
+  const api = preload(async () => ({ agentFailure: "unsupported" }));
+  await assert.rejects(api.creditBilling({kind: "summary"}, "account"), error => agentFailureReason(error) === "unsupported");
+});

@@ -2135,7 +2135,9 @@ pub async fn run(
                                     let task_runner = runner.clone();
                                     let task_tx = ui_tx.clone();
                                     let context = TurnContext {
-                    mcp: None,attachments: Vec::new(),
+                                        exclude_previous_attachments: false,
+                                        mcp: None,
+                                        attachments: Vec::new(),
                                         session_id: session_id.clone(),
                                         turn_id: turn_id.clone(),
                                         cwd: cwd.clone(),

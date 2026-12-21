@@ -119,6 +119,7 @@ impl InferenceProvider for ContextProvider {
 
 fn context() -> TurnContext {
     TurnContext {
+        exclude_previous_attachments: false,
         mcp: None,
         attachments: vec![],
         session_id: SessionId::new(),

@@ -158,6 +158,7 @@ async fn run_agent(
     engine
         .run(
             TurnContext {
+                exclude_previous_attachments: false,
                 mcp: None,
                 attachments: Vec::new(),
                 session_id: SessionId::new(),
@@ -488,7 +489,7 @@ async fn live_model_investigation_baseline_is_budgeted_and_non_mutating() {
         engine
             .run(
                 TurnContext {
-                    mcp: None,attachments: Vec::new(),
+                    exclude_previous_attachments: false, mcp: None, attachments: Vec::new(),
                     session_id: SessionId::new(),
                     turn_id: TurnId::new(),
                     cwd: root.path().to_path_buf(),

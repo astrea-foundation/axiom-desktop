@@ -1123,6 +1123,7 @@ async fn run_headless(
 
     let (events_tx, mut events_rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
     let context = TurnContext {
+        exclude_previous_attachments: false,
         mcp: None,
         attachments: Vec::new(),
         session_id: session_id.clone(),

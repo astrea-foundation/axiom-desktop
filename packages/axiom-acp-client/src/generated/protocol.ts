@@ -761,6 +761,7 @@ export interface FeatureVersions {
    */
   messageRevision?: number;
   attachments?: number;
+  excludePreviousAttachments?: number;
   compaction?: number;
   /**
    * Version 2 adds display-only tool-call drafting activity.
@@ -825,6 +826,11 @@ export interface PromptMetadata {
    * inherited from an earlier turn, saved thread, or permission profile.
    */
   webEnabled?: boolean;
+  /**
+   * Omit prior file uploads from this turn. Current uploads, images,
+   * text and previous answers remain. Does not delete saved history.
+   */
+  excludePreviousAttachments?: boolean | null;
   /**
    * Bind queued input to the exact locally approved Agent configuration.
    */

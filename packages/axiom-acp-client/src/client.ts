@@ -98,6 +98,7 @@ const EXTENSION_CAPABILITIES = {
     steering: 1,
     messageRevision: 2,
     attachments: 2,
+    excludePreviousAttachments: 1,
     compaction: 1,
     activity: 2,
     commandInvocation: 1,
@@ -210,6 +211,7 @@ export class AxiomAcpClient extends NotificationEmitter {
   private supportsBillingReportOptions = false;
   private supportsBalancePlans = false;
   private supportsAttachments = false;
+  private supportsExclusion = false;
   private desktopBootstrap: DesktopBootstrapResponse | null = null;
   private closing = false;
   private accountingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -307,6 +309,7 @@ export class AxiomAcpClient extends NotificationEmitter {
     this.supportsCreditBilling = (meta?.features?.billing ?? 0) >= 7;
     this.supportsBillingReportOptions = (meta?.features?.billing ?? 0) >= 8;
     this.supportsBalancePlans = (meta?.features?.billing ?? 0) >= 9;
+    this.supportsExclusion = (meta?.features?.excludePreviousAttachments ?? 0) >= 1;
     this.supportsAttachments = (meta?.features?.attachments ?? 0) >= 2;
     this.initialized = true;
     this.state.setConnected(true);
@@ -481,7 +484,7 @@ export class AxiomAcpClient extends NotificationEmitter {
     return result;
   }
 
-  async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number; replaceAttachments?: boolean }, attachments: PromptAttachment[] = [], mcpRevision?: number): Promise<PromptResult> {
+  async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number; replaceAttachments?: boolean }, attachments: PromptAttachment[] = [], mcpRevision?: number, excludePreviousAttachments = false): Promise<PromptResult> {
     if (!this.supportsCommandInvocation && text.trimStart().startsWith("/")) {
       throw new ProtocolError("Restart AstreaAI before sending literal text beginning with a slash.");
     }
@@ -499,6 +502,7 @@ export class AxiomAcpClient extends NotificationEmitter {
     if (!Number.isSafeInteger(agentRevision) || agentRevision < 0) throw new ProtocolError("invalid Agent settings revision");
     if (mcpRevision !== undefined && (!this.supportsMcp || !Number.isSafeInteger(mcpRevision) || mcpRevision < 0)) throw new ProtocolError("invalid or unsupported MCP settings revision");
     validatePrompt(text, attachments, Boolean(revision && !revision.replaceAttachments));
+    if (excludePreviousAttachments && !this.supportsExclusion) throw new ProtocolError("Restart AstreaAI to skip earlier files. Nothing was sent.");
     if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart AstreaAI to enable attachments. No message was sent.");
     if (!clientItemId || clientItemId.length > 512) throw new ProtocolError("invalid client item ID");
     const accountContext = this.state.accountContextToken();
@@ -525,7 +529,7 @@ export class AxiomAcpClient extends NotificationEmitter {
         {
           sessionId: threadId,
           prompt: [{ type: "text", text }],
-          _meta: { axiom: { clientItemId, webEnabled, agentRevision, ...(mcpRevision !== undefined ? { mcpRevision } : {}), ...(revisionMeta ? { revision: revisionMeta } : {}), ...(attachments.length ? { attachments } : {}) } },
+          _meta: { axiom: { clientItemId, webEnabled, agentRevision, ...(excludePreviousAttachments ? { excludePreviousAttachments: true } : {}), ...(mcpRevision !== undefined ? { mcpRevision } : {}), ...(revisionMeta ? { revision: revisionMeta } : {}), ...(attachments.length ? { attachments } : {}) } },
         },
         0,
       );

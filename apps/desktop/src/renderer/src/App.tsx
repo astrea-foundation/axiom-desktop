@@ -1,4 +1,5 @@
 import { agentFailureReason } from "../../shared/agent-failure";
+import { attachmentSummaries } from "@axiom/chat-ui/Attachments";
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { clearImageBlobCache } from "@axiom/chat-ui/imageBlobCache";
@@ -769,11 +770,20 @@ export function App() {
                 activeLimitId={activeLimitId}
                 onUpgrade={openPlansFromLimit}
                 agentControl={agentControlWithMcp}
-                queue={<MessageQueue coveredLimitKind={coveredLimitKind} messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
+                queue={<>
+                  {activeThreadId && activeSession?.timeline.some(item => item.kind === "user" && attachmentSummaries(item.raw).some(file => file.kind !== "image")) && <label className="mx-3 mb-2 flex items-start gap-2 text-[12px]">
+                    <input type="checkbox" className="mt-1" checked={conversations.skipFiles}
+                      onChange={event => conversations.setSkipFiles(event.target.checked)} />
+                    <span>{locale === "ja" ? "このメッセージでは以前のファイルを除外" : "Skip earlier files for this message"}
+                      <span className="block text-[var(--color-text-secondary)]">{locale === "ja"
+                        ? "以前のテキスト、画像、回答と今回の添付ファイルは含まれます。"
+                        : "Earlier text, images and answers stay in context. New uploads are included."}</span></span>
+                  </label>}
+                  <MessageQueue coveredLimitKind={coveredLimitKind} messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
                   onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)}
-                  onResume={() => activeThreadId && messageQueue.resume(activeThreadId)} />}
+                  onResume={() => activeThreadId && messageQueue.resume(activeThreadId)} /></>}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
                 onWebToggle={webAccess.toggle}

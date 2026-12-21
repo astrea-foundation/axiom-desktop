@@ -394,11 +394,13 @@ function installAgentIpc(): void {
       agentRevision(revision), undefined, [], mcpRevision === undefined ? undefined : agentRevision(mcpRevision),
     );
   });
-  agentHandle("agent:prompt-with-attachments", (_event, sessionId: unknown, text: unknown, clientItemId: unknown, webEnabled: unknown, revision: unknown, attachments: unknown, mcpRevision: unknown) => {
-    if (typeof webEnabled !== "boolean" || typeof text !== "string") throw new Error("Invalid prompt input");
-    validatePrompt(text, attachments);
-    return sidecar.prompt(boundedString(sessionId, "thread ID", 128), text, boundedString(clientItemId, "client item ID", 512), webEnabled, agentRevision(revision), undefined, attachments, mcpRevision === undefined ? undefined : agentRevision(mcpRevision));
-  });
+  for (const channel of ["agent:prompt-with-attachments", "agent:prompt-excluding-previous-attachments"]) {
+    agentHandle(channel, (_event, sessionId: unknown, text: unknown, clientItemId: unknown, webEnabled: unknown, revision: unknown, attachments: unknown, mcpRevision: unknown) => {
+      if (typeof webEnabled !== "boolean" || typeof text !== "string") throw new Error("Invalid prompt input");
+      validatePrompt(text, attachments);
+      return sidecar.prompt(boundedString(sessionId, "thread ID", 128), text, boundedString(clientItemId, "client item ID", 512), webEnabled, agentRevision(revision), undefined, attachments, mcpRevision === undefined ? undefined : agentRevision(mcpRevision), channel === "agent:prompt-excluding-previous-attachments");
+    });
+  }
   agentHandle("agent:session-continue", (_event, sessionId: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown) => {
     if (typeof webEnabled !== "boolean") throw new Error("webEnabled must be a boolean");
     return sidecar.continueSession(boundedString(sessionId, "thread ID", 128), webEnabled,

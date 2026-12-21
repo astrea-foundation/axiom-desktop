@@ -248,6 +248,12 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         emit();
         return { stopReason: "end_turn" };
       },
+      promptExcludingPreviousAttachments: async (id: string, text: string, clientItemId: string, webEnabled: boolean) => {
+        calls.push({ method: "skipFiles", id, text, webEnabled });
+        state.sessions[id]!.timeline.push({ id: clientItemId, clientItemId, kind: "user", text, status: "completed" });
+        emit();
+        return { stopReason: "end_turn" };
+      },
       promptWithAttachments: async (id: string, text: string, clientItemId: string, webEnabled: boolean, _revision: number, attachments: any[]) => {
         calls.push({ method: "attachments", id, text: JSON.stringify({ text, attachments }), webEnabled });
         await waitForSetup("prompt");
@@ -4024,6 +4030,12 @@ test("direct file bytes are sent intact through the attachment-aware bridge and 
     assert.deepEqual(JSON.parse(call.text!), { text: "", attachments: [{ kind: "file", name: "notes.txt", file: { name: "notes.txt", mimeType: "text/plain", data: Buffer.from(content).toString("base64") } }] });
     await page.getByRole("region", { name: "Chat messages", exact: true }).getByText("notes.txt", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Remove notes.txt" }).count(), 0);
+    const skip = page.getByRole("checkbox", {name:/Skip earlier files for this message/});
+    await skip.check();
+    await page.locator("textarea[data-chat-input]").fill("skip once");
+    await page.getByRole("button", {name:"Send", exact:true}).click();
+    await page.waitForFunction(() => (window as any).__deletionTest.calls.some((call: any) => call.method === "skipFiles"));
+    assert.equal(await skip.isChecked(), false);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

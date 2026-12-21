@@ -386,6 +386,10 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   };
 
+  const [skipOwner, setSkipOwner] = useState<string | null>(null);
+  const submissionOwner = JSON.stringify([billingAccountId, connection.revision, activeThreadId]);
+  const skipFiles = skipOwner === submissionOwner;
+  useEffect(() => { setSkipOwner(null); }, [submissionOwner]);
   const submitDraft = async () => {
     const text = draft.trim();
     const api = window.axiomDesktop?.agent;
@@ -419,12 +423,16 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       setUiError("Choose a model that supports these image or file uploads."); return;
     }
     if (files.length && !api.promptWithAttachments) { setUiError("Restart AstreaAI to enable attachments. Your draft was kept."); return; }
+    if (skipFiles && !api.promptExcludingPreviousAttachments) {
+      setUiError("Restart AstreaAI to skip earlier files. Your draft was kept."); return;
+    }
     const webEnabled = webAccess.enabled;
     let submissionId: string;
     try {
       messageQueue.current!.sync(agentState, api);
       savingDraft.current = true;
-      submissionId = await messageQueue.current!.reserveDurable(creatingThread ? null : activeThreadId, text, webEnabled, files);
+      submissionId = await messageQueue.current!.reserveDurable(creatingThread ? null : activeThreadId, text, webEnabled, files, skipFiles && !creatingThread);
+      setSkipOwner(owner => owner === submissionOwner ? null : owner);
     } catch (error) {
       setUiError(desktopErrorMessage(error, "Your message could not be saved. Your draft was kept."));
       return;
@@ -594,5 +602,5 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   };
 
-  return { acceptOutdatedTee, continueReply, reviewPreparation, attachmentDraft, attachmentPreviews, draft, setDraft, writeDraft, threadPreparation, pendingUserMessage, threadLoadError, deleteTarget, setDeleteTarget, renameTarget, setRenameTarget, billingAccountId, webAccess, threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming, ensureThreadLoaded, loadThread, showWelcome, reviseMessage, submitDraft, stopStream, deleteThread, deleteAllThreads, messageQueue: messageQueue.current, threadLoads: threadLoads.current };
+  return { skipFiles, setSkipFiles: (skip: boolean) => setSkipOwner(skip ? submissionOwner : null), acceptOutdatedTee, continueReply, reviewPreparation, attachmentDraft, attachmentPreviews, draft, setDraft, writeDraft, threadPreparation, pendingUserMessage, threadLoadError, deleteTarget, setDeleteTarget, renameTarget, setRenameTarget, billingAccountId, webAccess, threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming, ensureThreadLoaded, loadThread, showWelcome, reviseMessage, submitDraft, stopStream, deleteThread, deleteAllThreads, messageQueue: messageQueue.current, threadLoads: threadLoads.current };
 }

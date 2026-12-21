@@ -1804,3 +1804,30 @@ test("profile custom instructions save before model selection, reject invalid va
     await client.close();
   }
 });
+
+test("prior upload exclusion requires a negotiated capability and applies to one prompt", async t => {
+  for (const supported of [false, true]) {
+    const client = new AxiomAcpClient({command:process.execPath, args:["-e", "process.stdin.resume()"]});
+    t.after(() => client.close());
+    const sent: unknown[] = [];
+    t.mock.method(client.process, "request", async (method: string, params: unknown) => {
+      if (method === "initialize") return { protocolVersion: 1, agentCapabilities: { _meta: { axiom: {
+        protocolVersion: "0.2", runtimeInstanceId: "fixture",
+        features: {desktopChat:1, threadCatalog:1, timeline:2, modelCatalog:1, profilePreferences:1, collections:1,
+          account:2, billing:9, securityEvidence:4, webConsent:1, excludePreviousAttachments:supported ? 1 : 0},
+      } } } };
+      if (method === "session/prompt") {
+        sent.push((params as {_meta:{axiom:{excludePreviousAttachments?:boolean}}})._meta.axiom.excludePreviousAttachments);
+        return {stopReason:"end_turn"};
+      }
+      throw new Error("No fixture timeline");
+    });
+    await client.initialize();
+    client.state.addSession("thread", "");
+    const first = client.prompt("thread", "skip", "skip", false, 0, undefined, [], undefined, true);
+    if (supported) await first;
+    else await assert.rejects(first, /skip earlier files/);
+    await client.prompt("thread", "ordinary", "ordinary");
+    assert.deepEqual(sent, supported ? [true, undefined] : [undefined]);
+  }
+});

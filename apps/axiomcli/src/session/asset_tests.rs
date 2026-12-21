@@ -115,6 +115,7 @@ async fn continuation_and_compaction(
                 image_tools_available: false,
                 free_tier: false,
                 attachments: vec![],
+                exclude_previous_attachments: false,
                 mcp: None,
                 steering: None,
                 approval: None,

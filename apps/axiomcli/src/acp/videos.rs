@@ -254,6 +254,7 @@ where
                     steering: None,
                     approval: None,
                     questions: None,
+                    exclude_previous_attachments: false,
                     mcp: None,
                 },
                 call_id.clone(),

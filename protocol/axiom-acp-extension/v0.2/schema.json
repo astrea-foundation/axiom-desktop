@@ -1721,6 +1721,13 @@
           "maximum": 65535,
           "default": 0
         },
+        "excludePreviousAttachments": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0
+        },
         "compaction": {
           "type": "integer",
           "format": "uint16",
@@ -1840,6 +1847,13 @@
           "description": "Explicit per-message desktop consent to external web tools. Never\ninherited from an earlier turn, saved thread, or permission profile.",
           "type": "boolean",
           "default": false
+        },
+        "excludePreviousAttachments": {
+          "description": "Omit prior file uploads from this turn. Current uploads, images,\ntext and previous answers remain. Does not delete saved history.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "agentRevision": {
           "description": "Bind queued input to the exact locally approved Agent configuration.",
