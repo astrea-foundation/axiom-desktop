@@ -357,7 +357,9 @@ fn malformed_or_unsafe_archive_entries_are_rejected() {
 
 #[test]
 fn desktop_restore_rebinds_default_workspaces_onto_new_profile_root_while_preserving_custom_dirs() {
-    use crate::app::{AppEvent, CorrelationId, EventEnvelope, Origin, PermissionProfile, SessionId};
+    use crate::app::{
+        AppEvent, CorrelationId, EventEnvelope, Origin, PermissionProfile, SessionId,
+    };
     use chrono::Utc;
 
     let source_root = tempfile::tempdir().unwrap();

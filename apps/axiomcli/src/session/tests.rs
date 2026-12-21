@@ -308,11 +308,11 @@ fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() 
 
 #[test]
 fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_clear_it() {
+    use crate::session::mcp::DesktopMcpSelectionWrite;
     use axiom_acp_extension::{
         DesktopMcpServer, DesktopMcpServerSelection, DesktopMcpTool, McpAuthentication,
         McpRemoteConnection,
     };
-    use crate::session::mcp::DesktopMcpSelectionWrite;
 
     let (_root, store) = routed_store();
     store.activate_account("account-a").unwrap();

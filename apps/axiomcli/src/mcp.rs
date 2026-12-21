@@ -6,9 +6,11 @@ pub(crate) mod search;
 mod sse;
 
 pub(crate) use http::validate_custom_headers;
-pub use pool::{McpConnectionPool, ServerTestSummary};
 pub(crate) use pool::LazyMcpTool;
-pub(crate) use search::{DeferredMcpEntry, SEARCH_MCP_TOOLS_NAME, SearchMcpTools, extract_param_names};
+pub use pool::{McpConnectionPool, ServerTestSummary};
+pub(crate) use search::{
+    DeferredMcpEntry, SEARCH_MCP_TOOLS_NAME, SearchMcpTools, extract_param_names,
+};
 
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
@@ -224,9 +226,7 @@ fn should_fallback_to_legacy_sse(error: &ClientInitializeError) -> bool {
             {
                 return false;
             }
-            if let Some(http_err) =
-                find_error_source::<StreamableHttpError<reqwest::Error>>(root)
-            {
+            if let Some(http_err) = find_error_source::<StreamableHttpError<reqwest::Error>>(root) {
                 return match http_err {
                     StreamableHttpError::UnexpectedContentType(_)
                     | StreamableHttpError::SessionExpired
@@ -254,7 +254,10 @@ async fn connect_legacy_sse(
     config: &McpServerConfig,
     remote: &axiom_acp_extension::McpRemoteConnection,
     handler: handler::AxiomMcpClientHandler,
-    custom_headers: std::collections::HashMap<reqwest::header::HeaderName, reqwest::header::HeaderValue>,
+    custom_headers: std::collections::HashMap<
+        reqwest::header::HeaderName,
+        reqwest::header::HeaderValue,
+    >,
     startup_timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<ConnectedMcp> {
@@ -312,9 +315,7 @@ fn redact_axiom_error(mapped: AxiomError, config: &McpServerConfig) -> AxiomErro
         secrets.insert(format!("sh_{k}"), v.clone());
     }
     match mapped {
-        AxiomError::Protocol(msg) => {
-            AxiomError::Protocol(redact_environment_text(&msg, &secrets))
-        }
+        AxiomError::Protocol(msg) => AxiomError::Protocol(redact_environment_text(&msg, &secrets)),
         AxiomError::Config(msg) => AxiomError::Config(redact_environment_text(&msg, &secrets)),
         AxiomError::Tool(msg) => AxiomError::Tool(redact_environment_text(&msg, &secrets)),
         other => other,
@@ -1027,7 +1028,11 @@ impl McpConnection {
 
     async fn current(&self) -> (Peer<RoleClient>, CancellationToken, u64) {
         let state = self.state.read().await;
-        (state.peer.clone(), state.cancel_token.clone(), state.generation)
+        (
+            state.peer.clone(),
+            state.cancel_token.clone(),
+            state.generation,
+        )
     }
 
     async fn verified_current(
@@ -1042,7 +1047,11 @@ impl McpConnection {
             expected_name,
             expected_schema,
         )?;
-        Ok((state.peer.clone(), state.cancel_token.clone(), state.generation))
+        Ok((
+            state.peer.clone(),
+            state.cancel_token.clone(),
+            state.generation,
+        ))
     }
 
     async fn invalidate_if_current(&self, failed_generation: u64) {
@@ -1101,14 +1110,9 @@ impl McpConnection {
             self.elicitation_router.clone(),
             self.advertise_elicitation,
         );
-        let (connected, _) = connect(
-            &self.config,
-            &self.process_groups,
-            handler,
-            cancellation,
-        )
-        .await
-        .map_err(|(err, _)| err)?;
+        let (connected, _) = connect(&self.config, &self.process_groups, handler, cancellation)
+            .await
+            .map_err(|(err, _)| err)?;
         let peer = connected.service.peer().clone();
         let cancel_token = CancellationToken::new();
         let timeout = Duration::from_secs(self.config.startup_timeout_secs.max(30));
@@ -1230,8 +1234,10 @@ async fn connect_and_discover_with_diagnostics(
     elicitation_router: handler::McpElicitationRouter,
     advertise_elicitation: bool,
     cancellation: &CancellationToken,
-) -> std::result::Result<(Arc<McpConnection>, BTreeMap<String, ToolDescriptor>), (AxiomError, Option<String>)>
-{
+) -> std::result::Result<
+    (Arc<McpConnection>, BTreeMap<String, ToolDescriptor>),
+    (AxiomError, Option<String>),
+> {
     if cancellation.is_cancelled() {
         return Err((AxiomError::Cancelled, None));
     }
@@ -1404,9 +1410,15 @@ pub async fn fetch_cli_prompt(
 ) -> Result<String> {
     let pool = McpConnectionPool::new();
     let session_id = crate::app::SessionId::new();
-    let result =
-        resources::get_mcp_prompt_text(&pool, &session_id, config, prompt_name, arguments, cancellation)
-            .await;
+    let result = resources::get_mcp_prompt_text(
+        &pool,
+        &session_id,
+        config,
+        prompt_name,
+        arguments,
+        cancellation,
+    )
+    .await;
     pool.shutdown_all().await;
     result
 }
@@ -1522,11 +1534,12 @@ async fn connect(
     if cancellation.is_cancelled() {
         return Err((AxiomError::Cancelled, None));
     }
-    let startup_timeout = Duration::from_secs(if (1..=120).contains(&config.startup_timeout_secs) {
-        config.startup_timeout_secs
-    } else {
-        MCP_REQUEST_TIMEOUT.as_secs()
-    });
+    let startup_timeout =
+        Duration::from_secs(if (1..=120).contains(&config.startup_timeout_secs) {
+            config.startup_timeout_secs
+        } else {
+            MCP_REQUEST_TIMEOUT.as_secs()
+        });
     if config.remote.is_some() {
         let connected = tokio::select! {
             biased;

@@ -195,9 +195,8 @@ impl ClientHandler for AxiomMcpClientHandler {
     fn get_info(&self) -> ClientConfig {
         let mut capabilities = ClientCapabilities::default();
         if self.advertise_elicitation {
-            capabilities.elicitation = Some(
-                ElicitationCapability::new().with_form(FormElicitationCapability::default()),
-            );
+            capabilities.elicitation =
+                Some(ElicitationCapability::new().with_form(FormElicitationCapability::default()));
         }
         ClientConfig::new(
             capabilities,
@@ -487,7 +486,10 @@ mod tests {
         let info = mcp_handler.get_info();
         assert!(info.capabilities.elicitation.is_some());
         assert!(!mcp_handler.stale_flags().is_tools_stale());
-        assert_eq!(mcp_handler.remote_host.as_deref(), Some("billing.example.com"));
+        assert_eq!(
+            mcp_handler.remote_host.as_deref(),
+            Some("billing.example.com")
+        );
 
         // Verify schema translation handles primitive string fields cleanly.
         let mut props = std::collections::BTreeMap::new();

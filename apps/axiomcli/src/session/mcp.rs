@@ -656,7 +656,9 @@ impl SessionStore {
                 || servers
                     .iter()
                     .find(|s| &s.name == old_name)
-                    .is_some_and(|s| s.status != "tested" && s.tools.is_empty() && s.tool_count == 0);
+                    .is_some_and(|s| {
+                        s.status != "tested" && s.tools.is_empty() && s.tool_count == 0
+                    });
             if removed_or_cleared {
                 transaction
                     .execute(
@@ -832,7 +834,11 @@ impl SessionStore {
                                     .cloned()
                                     .unwrap_or_default();
                                 if !old_names.is_empty() {
-                                    refreshed_servers.push((old.name.clone(), old_names, new_tools));
+                                    refreshed_servers.push((
+                                        old.name.clone(),
+                                        old_names,
+                                        new_tools,
+                                    ));
                                 }
                             }
                         }
@@ -840,8 +846,10 @@ impl SessionStore {
                     _ => invalidated_servers.push(old),
                 }
             }
-            let invalidated_names: BTreeSet<&str> =
-                invalidated_servers.iter().map(|s| s.name.as_str()).collect();
+            let invalidated_names: BTreeSet<&str> = invalidated_servers
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect();
             let invalidated_prefixes: Vec<String> = invalidated_servers
                 .iter()
                 .map(|s| format!("mcp__{}__", crate::mcp::sanitize_name(&s.name)))
@@ -877,10 +885,8 @@ impl SessionStore {
                                     .any(|prefix| tool.starts_with(prefix))
                         });
                         for (server_name, old_names, new_names) in &refreshed_servers {
-                            let prefix = format!(
-                                "mcp__{}__",
-                                crate::mcp::sanitize_name(server_name)
-                            );
+                            let prefix =
+                                format!("mcp__{}__", crate::mcp::sanitize_name(server_name));
                             if selected
                                 .iter()
                                 .any(|tool| old_names.contains(tool) || tool.starts_with(&prefix))

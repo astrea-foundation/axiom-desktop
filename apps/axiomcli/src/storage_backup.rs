@@ -600,10 +600,7 @@ fn rebind_desktop_restore(
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
-    ensure!(
-        busy == 0,
-        "Could not checkpoint rebound desktop workspaces"
-    );
+    ensure!(busy == 0, "Could not checkpoint rebound desktop workspaces");
     Ok(())
 }
 
@@ -664,7 +661,12 @@ fn restore_archive(
     if pending && database.try_exists()? {
         verify_restore_identity(&database, archive.key.clone(), &intent)?;
         if archive.manifest.frontend == FrontendKind::DesktopChat {
-            rebind_desktop_restore(&database, archive.key.clone(), paths, &archive.manifest.account)?;
+            rebind_desktop_restore(
+                &database,
+                archive.key.clone(),
+                paths,
+                &archive.manifest.account,
+            )?;
         }
         verify_store(&database, archive.key.clone())?;
         save_key(&database, &archive.key)?;
@@ -707,7 +709,12 @@ fn restore_archive(
     fs::rename(staging.path(), directory)?;
     sync_directory(account_directory)?;
     if archive.manifest.frontend == FrontendKind::DesktopChat {
-        rebind_desktop_restore(&database, archive.key.clone(), paths, &archive.manifest.account)?;
+        rebind_desktop_restore(
+            &database,
+            archive.key.clone(),
+            paths,
+            &archive.manifest.account,
+        )?;
     }
     // Validate again at the final path; asset authentication must be portable.
     verify_store(&database, archive.key)?;

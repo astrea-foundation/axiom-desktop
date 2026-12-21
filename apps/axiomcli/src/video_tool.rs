@@ -475,7 +475,10 @@ pub(crate) fn configure_runtime_definition(
     let raw_durations = runtime.available_durations();
     let paid_longer_clips = free_tier && raw_durations.iter().any(|&secs| secs > 5);
     let durations: Vec<u32> = if free_tier {
-        raw_durations.into_iter().filter(|&secs| secs <= 5).collect()
+        raw_durations
+            .into_iter()
+            .filter(|&secs| secs <= 5)
+            .collect()
     } else {
         raw_durations
     };

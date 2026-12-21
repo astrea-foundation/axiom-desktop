@@ -15,7 +15,10 @@ use rmcp::{
     },
 };
 use sse_stream::{Sse, SseStream};
-use std::{collections::{BTreeMap, HashMap}, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use tokio::sync::Mutex;
 
 pub(super) const MAX_BODY: usize = 1024 * 1024;

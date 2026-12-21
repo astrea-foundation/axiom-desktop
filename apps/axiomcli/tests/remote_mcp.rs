@@ -1407,7 +1407,11 @@ async fn legacy_sse_auto_fallback_and_direct_preference_work_end_to_end() {
         .await
         .unwrap();
     assert!(out.success);
-    assert!(out.content.contains("legacy-pong:hello-legacy"), "{}", out.content);
+    assert!(
+        out.content.contains("legacy-pong:hello-legacy"),
+        "{}",
+        out.content
+    );
     tools[0].shutdown().await;
 
     // 2. Direct `legacy_sse: true` skips Streamable HTTP POST probe altogether.
@@ -1458,7 +1462,9 @@ async fn legacy_sse_rejects_cross_origin_endpoint_uri() {
         .expect("cross-origin SSE endpoint must fail closed")
         .to_string();
     assert!(
-        err.to_lowercase().contains("same-origin") || err.to_lowercase().contains("origin") || err.to_lowercase().contains("sse"),
+        err.to_lowercase().contains("same-origin")
+            || err.to_lowercase().contains("origin")
+            || err.to_lowercase().contains("sse"),
         "{err}"
     );
     handle.abort();
@@ -1489,30 +1495,33 @@ async fn custom_static_and_secret_headers_forward_and_redact_and_shutdown_sends_
 
     let app = axum::Router::new()
         .nest_service("/mcp", service)
-        .layer(axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
-            let static_flag = static_flag.clone();
-            let secret_flag = secret_flag.clone();
-            let delete_flag = delete_flag.clone();
-            async move {
-                if req.headers().get("x-static").and_then(|v| v.to_str().ok()) == Some("alpha") {
-                    static_flag.store(true, Ordering::SeqCst);
+        .layer(axum::middleware::from_fn(
+            move |req: Request<Body>, next: Next| {
+                let static_flag = static_flag.clone();
+                let secret_flag = secret_flag.clone();
+                let delete_flag = delete_flag.clone();
+                async move {
+                    if req.headers().get("x-static").and_then(|v| v.to_str().ok()) == Some("alpha")
+                    {
+                        static_flag.store(true, Ordering::SeqCst);
+                    }
+                    if req
+                        .headers()
+                        .get("x-secret-key")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("top-secret-header-value-777")
+                    {
+                        secret_flag.store(true, Ordering::SeqCst);
+                    }
+                    if req.method() == axum::http::Method::DELETE
+                        && req.headers().contains_key("mcp-session-id")
+                    {
+                        delete_flag.store(true, Ordering::SeqCst);
+                    }
+                    next.run(req).await
                 }
-                if req
-                    .headers()
-                    .get("x-secret-key")
-                    .and_then(|v| v.to_str().ok())
-                    == Some("top-secret-header-value-777")
-                {
-                    secret_flag.store(true, Ordering::SeqCst);
-                }
-                if req.method() == axum::http::Method::DELETE
-                    && req.headers().contains_key("mcp-session-id")
-                {
-                    delete_flag.store(true, Ordering::SeqCst);
-                }
-                next.run(req).await
-            }
-        }));
+            },
+        ));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1538,8 +1547,14 @@ async fn custom_static_and_secret_headers_forward_and_redact_and_shutdown_sends_
         .await
         .unwrap();
     assert!(res.success);
-    assert!(saw_static.load(Ordering::SeqCst), "static header must be forwarded");
-    assert!(saw_secret.load(Ordering::SeqCst), "secret header must be forwarded");
+    assert!(
+        saw_static.load(Ordering::SeqCst),
+        "static header must be forwarded"
+    );
+    assert!(
+        saw_secret.load(Ordering::SeqCst),
+        "secret header must be forwarded"
+    );
     assert!(
         !res.content.contains("top-secret-header-value-777"),
         "secret header value must be redacted from tool output: {}",

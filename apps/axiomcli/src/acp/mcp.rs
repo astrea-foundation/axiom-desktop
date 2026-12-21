@@ -719,7 +719,8 @@ async fn save_input(
             secret_header_keys = previous
                 .map(|s| s.secret_header_keys.clone())
                 .unwrap_or_default();
-            secret_headers_credential_id = previous.and_then(|s| s.secret_headers_credential_id.clone());
+            secret_headers_credential_id =
+                previous.and_then(|s| s.secret_headers_credential_id.clone());
         }
         match remote.auth {
             McpAuthentication::None => None,
@@ -798,7 +799,11 @@ async fn save_input(
     };
     let read_only_tools = input
         .read_only_tools
-        .or_else(|| same_transport.then(|| previous.map(|s| s.read_only_tools.clone())).flatten())
+        .or_else(|| {
+            same_transport
+                .then(|| previous.map(|s| s.read_only_tools.clone()))
+                .flatten()
+        })
         .unwrap_or_default();
     let tool_timeout_secs = input
         .tool_timeout_secs

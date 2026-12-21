@@ -7,7 +7,9 @@ use std::{
 use axiomcli::{
     app::PermissionProfile,
     config::McpServerConfig,
-    mcp::{McpConnectionPool, connect_cli_servers, connect_tools, fetch_cli_prompt, inspect_cli_server},
+    mcp::{
+        McpConnectionPool, connect_cli_servers, connect_tools, fetch_cli_prompt, inspect_cli_server,
+    },
     policy::Effect,
     tools::ToolContext,
 };
@@ -129,8 +131,11 @@ impl ServerHandler for FixtureServer {
             .into());
         }
         Ok(ReadResourceResult::new(vec![
-            ResourceContents::text("hello from memo resource; leak=resource-secret-xyz", request.uri)
-                .with_mime_type("text/plain"),
+            ResourceContents::text(
+                "hello from memo resource; leak=resource-secret-xyz",
+                request.uri,
+            )
+            .with_mime_type("text/plain"),
         ])
         .into())
     }
@@ -721,10 +726,9 @@ async fn parallel_startup_is_concurrent_and_isolates_optional_server_failures() 
     }
     let pool = Arc::new(McpConnectionPool::new());
     let start = std::time::Instant::now();
-    let (tools, warnings) =
-        connect_cli_servers(&pool, &configs, 4096, &CancellationToken::new())
-            .await
-            .expect("parallel slow servers connect");
+    let (tools, warnings) = connect_cli_servers(&pool, &configs, 4096, &CancellationToken::new())
+        .await
+        .expect("parallel slow servers connect");
     let elapsed = start.elapsed();
     assert_eq!(tools.len(), 3);
     assert!(warnings.is_empty());
@@ -793,10 +797,7 @@ async fn local_cwd_warm_pool_reuse_and_redacted_stderr_diagnostics_work() {
         .unwrap();
     let envelope: Value = serde_json::from_str(&out.content).unwrap();
     let reported = envelope["result"]["content"][0]["text"].as_str().unwrap();
-    assert_eq!(
-        std::fs::canonicalize(reported).unwrap(),
-        canonical_sub
-    );
+    assert_eq!(std::fs::canonicalize(reported).unwrap(), canonical_sub);
     for t in tools {
         t.shutdown().await;
     }
@@ -820,10 +821,9 @@ async fn local_cwd_warm_pool_reuse_and_redacted_stderr_diagnostics_work() {
     let mut pid_cfg = config("pid", None, false);
     pid_cfg.name = "pid_server".into();
     let pool = Arc::new(McpConnectionPool::new());
-    let (pid_tools, _) =
-        connect_cli_servers(&pool, &[pid_cfg], 4096, &CancellationToken::new())
-            .await
-            .unwrap();
+    let (pid_tools, _) = connect_cli_servers(&pool, &[pid_cfg], 4096, &CancellationToken::new())
+        .await
+        .unwrap();
     let r1 = pid_tools[0]
         .execute(&context(&temp), json!({}), CancellationToken::new())
         .await
@@ -872,14 +872,16 @@ async fn mcp_resources_prompts_and_image_resource_blobs_work_end_to_end() {
     )
     .await
     .expect("fetch prompt");
-    assert!(prompt_text.contains("Please summarize: rust"), "{prompt_text}");
+    assert!(
+        prompt_text.contains("Please summarize: rust"),
+        "{prompt_text}"
+    );
 
     // 3. `connect_cli_servers` registers resource tools; reading text redacts secrets and reading PNG populates vision images.
     let pool = Arc::new(McpConnectionPool::new());
-    let (tools, warnings) =
-        connect_cli_servers(&pool, &[rich], 8192, &CancellationToken::new())
-            .await
-            .unwrap();
+    let (tools, warnings) = connect_cli_servers(&pool, &[rich], 8192, &CancellationToken::new())
+        .await
+        .unwrap();
     assert!(warnings.is_empty());
     let list_res = tools
         .iter()
@@ -895,16 +897,32 @@ async fn mcp_resources_prompts_and_image_resource_blobs_work_end_to_end() {
         .expect("read_mcp_resource tool");
 
     let listed = list_res
-        .execute(&context(&temp), json!({"server": "rich_server"}), CancellationToken::new())
+        .execute(
+            &context(&temp),
+            json!({"server": "rich_server"}),
+            CancellationToken::new(),
+        )
         .await
         .unwrap();
-    assert!(listed.content.contains("memo://readme"), "{}", listed.content);
+    assert!(
+        listed.content.contains("memo://readme"),
+        "{}",
+        listed.content
+    );
 
     let templates = list_tpl
-        .execute(&context(&temp), json!({"server": "rich_server"}), CancellationToken::new())
+        .execute(
+            &context(&temp),
+            json!({"server": "rich_server"}),
+            CancellationToken::new(),
+        )
         .await
         .unwrap();
-    assert!(templates.content.contains("memo://{slug}"), "{}", templates.content);
+    assert!(
+        templates.content.contains("memo://{slug}"),
+        "{}",
+        templates.content
+    );
 
     let text_read = read_res
         .execute(

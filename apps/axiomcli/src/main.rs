@@ -1270,26 +1270,22 @@ fn save_cli_mcp_servers(
     if servers.is_empty() {
         table.remove("mcp_servers");
     } else {
-        let value = toml::Value::try_from(servers)
-            .context("failed to serialize mcp_servers to TOML")?;
+        let value =
+            toml::Value::try_from(servers).context("failed to serialize mcp_servers to TOML")?;
         table.insert("mcp_servers".into(), value);
     }
     let serialized = toml::to_string_pretty(&document)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(
-        config_path.parent().unwrap_or_else(|| Path::new(".")),
-    )?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(config_path.parent().unwrap_or_else(|| Path::new(".")))?;
     std::io::Write::write_all(&mut tmp, serialized.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(&config_path)
-        .map_err(|err| anyhow::anyhow!("failed to persist {}: {}", config_path.display(), err.error))?;
+    tmp.persist(&config_path).map_err(|err| {
+        anyhow::anyhow!("failed to persist {}: {}", config_path.display(), err.error)
+    })?;
     Ok(config_path)
 }
 
-async fn manage_mcp(
-    action: McpAction,
-    config: &Config,
-    paths: &AxiomPaths,
-) -> anyhow::Result<()> {
+async fn manage_mcp(action: McpAction, config: &Config, paths: &AxiomPaths) -> anyhow::Result<()> {
     match action {
         McpAction::List => {
             if config.mcp_servers.is_empty() {
@@ -1306,7 +1302,11 @@ async fn manage_mcp(
                     format!(
                         "remote ({}, auth={auth}{})",
                         remote.url,
-                        if remote.legacy_sse { ", legacy_sse" } else { "" }
+                        if remote.legacy_sse {
+                            ", legacy_sse"
+                        } else {
+                            ""
+                        }
                     )
                 } else {
                     format!("local ({})", server.command)

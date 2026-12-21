@@ -274,8 +274,10 @@ impl Tool for ListMcpResourcesTool {
     }
 
     fn effects(&self, _context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
-        let args: ListResourcesArgs = serde_json::from_value(arguments.clone())
-            .map_err(|error| AxiomError::Tool(format!("invalid list_mcp_resources arguments: {error}")))?;
+        let args: ListResourcesArgs =
+            serde_json::from_value(arguments.clone()).map_err(|error| {
+                AxiomError::Tool(format!("invalid list_mcp_resources arguments: {error}"))
+            })?;
         let cfg = resolve_server(&self.servers, &args.server)?;
         Ok(vec![Effect::Mcp {
             server: cfg.name.clone(),
@@ -290,8 +292,9 @@ impl Tool for ListMcpResourcesTool {
         arguments: Value,
         cancellation: CancellationToken,
     ) -> Result<ToolResult> {
-        let args: ListResourcesArgs = serde_json::from_value(arguments)
-            .map_err(|error| AxiomError::Tool(format!("invalid list_mcp_resources arguments: {error}")))?;
+        let args: ListResourcesArgs = serde_json::from_value(arguments).map_err(|error| {
+            AxiomError::Tool(format!("invalid list_mcp_resources arguments: {error}"))
+        })?;
         let cfg = resolve_server(&self.servers, &args.server)?;
         let conn = self
             .pool
@@ -386,9 +389,12 @@ impl Tool for ListMcpResourceTemplatesTool {
     }
 
     fn effects(&self, _context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
-        let args: ListResourcesArgs = serde_json::from_value(arguments.clone()).map_err(|error| {
-            AxiomError::Tool(format!("invalid list_mcp_resource_templates arguments: {error}"))
-        })?;
+        let args: ListResourcesArgs =
+            serde_json::from_value(arguments.clone()).map_err(|error| {
+                AxiomError::Tool(format!(
+                    "invalid list_mcp_resource_templates arguments: {error}"
+                ))
+            })?;
         let cfg = resolve_server(&self.servers, &args.server)?;
         Ok(vec![Effect::Mcp {
             server: cfg.name.clone(),
@@ -404,7 +410,9 @@ impl Tool for ListMcpResourceTemplatesTool {
         cancellation: CancellationToken,
     ) -> Result<ToolResult> {
         let args: ListResourcesArgs = serde_json::from_value(arguments).map_err(|error| {
-            AxiomError::Tool(format!("invalid list_mcp_resource_templates arguments: {error}"))
+            AxiomError::Tool(format!(
+                "invalid list_mcp_resource_templates arguments: {error}"
+            ))
         })?;
         let cfg = resolve_server(&self.servers, &args.server)?;
         let conn = self
@@ -512,8 +520,10 @@ impl Tool for ReadMcpResourceTool {
     }
 
     fn effects(&self, _context: &ToolContext, arguments: &Value) -> Result<Vec<Effect>> {
-        let args: ReadResourceArgs = serde_json::from_value(arguments.clone())
-            .map_err(|error| AxiomError::Tool(format!("invalid read_mcp_resource arguments: {error}")))?;
+        let args: ReadResourceArgs =
+            serde_json::from_value(arguments.clone()).map_err(|error| {
+                AxiomError::Tool(format!("invalid read_mcp_resource arguments: {error}"))
+            })?;
         let cfg = resolve_server(&self.servers, &args.server)?;
         if args.uri.trim().is_empty() || args.uri.contains('\0') {
             return Err(AxiomError::Tool("MCP resource URI cannot be empty".into()));
@@ -531,8 +541,9 @@ impl Tool for ReadMcpResourceTool {
         arguments: Value,
         cancellation: CancellationToken,
     ) -> Result<ToolResult> {
-        let args: ReadResourceArgs = serde_json::from_value(arguments)
-            .map_err(|error| AxiomError::Tool(format!("invalid read_mcp_resource arguments: {error}")))?;
+        let args: ReadResourceArgs = serde_json::from_value(arguments).map_err(|error| {
+            AxiomError::Tool(format!("invalid read_mcp_resource arguments: {error}"))
+        })?;
         let cfg = resolve_server(&self.servers, &args.server)?;
         let conn = self
             .pool

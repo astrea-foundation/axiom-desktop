@@ -52,7 +52,7 @@ pub(crate) fn rebind_restored_desktop_workspaces(
                     serde_json::from_str(&raw).map_err(|error| {
                         AxiomError::Storage(format!("invalid saved Agent settings: {error}"))
                     })?;
-                settings.default_working_directory = default_text.clone();
+                settings.default_working_directory.clone_from(&default_text);
                 if settings.uses_default_directory {
                     settings.working_directory = default_text;
                     let serialized = serde_json::to_string(&settings)?;

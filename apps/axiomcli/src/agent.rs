@@ -6625,7 +6625,8 @@ mod engine_tests {
     };
 
     #[tokio::test]
-    async fn deferred_mcp_controller_scales_to_2500_tools_preserves_kv_cache_prefix_and_triggers_on_schema_bytes() {
+    async fn deferred_mcp_controller_scales_to_2500_tools_preserves_kv_cache_prefix_and_triggers_on_schema_bytes()
+     {
         struct StubMcpTool {
             public_name: String,
             remote_name: String,
@@ -14255,22 +14256,23 @@ mod engine_tests {
             required: false,
             cwd: None,
         };
-        let make_turn = |schema: serde_json::Value, hash: String| crate::desktop_mcp::DesktopMcpTurn {
-            servers: vec![server_cfg.clone()],
-            tools: BTreeSet::from(["mcp__sume__list_assets".into()]),
-            schemas: BTreeMap::from([("mcp__sume__list_assets".into(), hash.clone())]),
-            catalog: vec![crate::desktop_mcp::CatalogToolEntry {
-                server_name: "sume".into(),
-                public_name: "mcp__sume__list_assets".into(),
-                remote_name: "list_assets".into(),
-                description: "List assets".into(),
-                input_schema: schema,
-                schema_hash: hash,
-            }],
-            legacy_unindexed_servers: BTreeSet::new(),
-            resource_servers: vec![],
-            prompts: BTreeMap::new(),
-        };
+        let make_turn =
+            |schema: serde_json::Value, hash: String| crate::desktop_mcp::DesktopMcpTurn {
+                servers: vec![server_cfg.clone()],
+                tools: BTreeSet::from(["mcp__sume__list_assets".into()]),
+                schemas: BTreeMap::from([("mcp__sume__list_assets".into(), hash.clone())]),
+                catalog: vec![crate::desktop_mcp::CatalogToolEntry {
+                    server_name: "sume".into(),
+                    public_name: "mcp__sume__list_assets".into(),
+                    remote_name: "list_assets".into(),
+                    description: "List assets".into(),
+                    input_schema: schema,
+                    schema_hash: hash,
+                }],
+                legacy_unindexed_servers: BTreeSet::new(),
+                resource_servers: vec![],
+                prompts: BTreeMap::new(),
+            };
 
         let mut scripted = ScriptedProvider::new(vec![
             AssistantTurn {
@@ -14296,7 +14298,11 @@ mod engine_tests {
             AssistantTurn {
                 text: String::new(),
                 reasoning: None,
-                tool_calls: vec![tool_call("call-3", "mcp__sume__list_assets", r#"{"limit":5}"#)],
+                tool_calls: vec![tool_call(
+                    "call-3",
+                    "mcp__sume__list_assets",
+                    r#"{"limit":5}"#,
+                )],
             },
             AssistantTurn {
                 text: "Refreshed schema executed.".into(),

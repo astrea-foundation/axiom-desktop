@@ -2101,10 +2101,7 @@ fn repeated_checkpoint_only_encodes_new_media() {
                 messages: Value::Array(messages.clone()),
             },
         );
-        assert_eq!(
-            counter.load(std::sync::atomic::Ordering::Relaxed),
-            expected
-        );
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), expected);
     }
     drop(store);
     let reopened = SessionStore::open_protected_with_key(&path, key()).unwrap();

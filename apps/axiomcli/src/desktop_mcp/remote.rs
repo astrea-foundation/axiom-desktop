@@ -749,10 +749,7 @@ pub async fn cli_authorize(
     cancellation: CancellationToken,
 ) -> Result<()> {
     let key = cli_oauth_key(name, remote)?;
-    let store: Arc<dyn CredentialStore> = Arc::new(CliKeychainOAuthStore {
-        key,
-        staging: true,
-    });
+    let store: Arc<dyn CredentialStore> = Arc::new(CliKeychainOAuthStore { key, staging: true });
     authorize_with_store_and_opener(remote, store, cancellation, |url| {
         open::that(url).map_err(|error| error.to_string())
     })
@@ -806,9 +803,10 @@ pub(crate) fn launch_config(
         }
     }
     if !server.secret_header_keys.is_empty() {
-        let id = server.secret_headers_credential_id.as_ref().ok_or_else(|| {
-            AxiomError::Storage("MCP secret header reference is missing".into())
-        })?;
+        let id = server
+            .secret_headers_credential_id
+            .as_ref()
+            .ok_or_else(|| AxiomError::Storage("MCP secret header reference is missing".into()))?;
         let secret = credential_entry(store, &format!("{}:headers:{id}", server.name))?
             .get_password()
             .map_err(|_| {

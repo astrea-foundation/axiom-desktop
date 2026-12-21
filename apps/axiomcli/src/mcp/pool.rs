@@ -236,13 +236,9 @@ impl McpConnectionPool {
             old.shutdown().await;
         }
 
-        let (conn, _descriptors) = connect_and_discover(
-            config,
-            self.elicitation_router.clone(),
-            true,
-            cancellation,
-        )
-        .await?;
+        let (conn, _descriptors) =
+            connect_and_discover(config, self.elicitation_router.clone(), true, cancellation)
+                .await?;
 
         if let Some(pinned) = expected_schemas
             && let Err(error) = conn.verify_pinned_schemas(pinned).await
@@ -624,10 +620,7 @@ mod tests {
             display_name: Some("Lazy Server".into()),
             name: "lazy".into(),
             command: "/bin/sh".into(),
-            args: vec![
-                "-c".into(),
-                format!("touch '{}'; exit 1", marker.display()),
-            ],
+            args: vec!["-c".into(), format!("touch '{}'; exit 1", marker.display())],
             cwd: None,
             env: BTreeMap::new(),
             env_vars: vec![],
@@ -666,7 +659,10 @@ mod tests {
         // Constructing and inspecting metadata must perform ZERO spawns.
         assert_eq!(tool.name(), "mcp__lazy__ping");
         assert_eq!(tool.mcp_remote_name(), Some("ping"));
-        assert!(!marker.exists(), "LazyMcpTool must not spawn server before execute()");
+        assert!(
+            !marker.exists(),
+            "LazyMcpTool must not spawn server before execute()"
+        );
 
         // Verify descriptors_match_pinned fails closed on schema drift or missing tool.
         let mut descriptors = BTreeMap::new();
@@ -698,7 +694,11 @@ mod tests {
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
         };
-        assert!(tool.execute(&ctx, json!({}), CancellationToken::new()).await.is_err());
+        assert!(
+            tool.execute(&ctx, json!({}), CancellationToken::new())
+                .await
+                .is_err()
+        );
         assert!(marker.exists(), "execute() must lazily spawn the server");
         pool.shutdown_all().await;
     }

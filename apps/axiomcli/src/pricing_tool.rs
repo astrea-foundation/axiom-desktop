@@ -22,8 +22,7 @@ pub struct GetPricingTool {
 /// matching `axiom_api.pool.pricing.charge`.
 #[must_use]
 pub(crate) fn image_variable_microusd(width: u32, height: u32, steps: u32, rate: u64) -> u64 {
-    let numerator =
-        u128::from(width) * u128::from(height) * u128::from(steps) * u128::from(rate);
+    let numerator = u128::from(width) * u128::from(height) * u128::from(steps) * u128::from(rate);
     let total = numerator.div_ceil(1_000_000);
     u64::try_from(total).unwrap_or(u64::MAX)
 }
@@ -135,7 +134,12 @@ impl Tool for GetPricingTool {
 
         if matches!(args.category, PricingCategory::All | PricingCategory::Image) {
             let image_section = self
-                .build_image_pricing(&direct, context.free_tier, args.aspect_ratio.as_deref(), &cancellation)
+                .build_image_pricing(
+                    &direct,
+                    context.free_tier,
+                    args.aspect_ratio.as_deref(),
+                    &cancellation,
+                )
                 .await?;
             payload.insert("image".into(), image_section);
         }
@@ -200,7 +204,12 @@ impl GetPricingTool {
 
         let ratio = match requested_ratio {
             Some(r) => {
-                if !runtime.image.aspect_ratios.iter().any(|allowed| allowed == r) {
+                if !runtime
+                    .image
+                    .aspect_ratios
+                    .iter()
+                    .any(|allowed| allowed == r)
+                {
                     return Err(AxiomError::Tool(format!(
                         "Unsupported image aspect_ratio '{r}'. Supported aspect ratios: {}.",
                         runtime.image.aspect_ratios.join(", ")
@@ -421,7 +430,10 @@ impl GetPricingTool {
             }
         };
 
-        let needle = filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+        let needle = filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
         let entries: Vec<Value> = models
             .into_iter()
             .filter(|m| {
@@ -568,7 +580,10 @@ mod tests {
                     image_ultra_enabled: false,
                     image_microusd_per_megapixel_step: Some(600),
                     video_generation: true,
-                    video_aspect_ratios: vec![VideoAspectRatio::Square, VideoAspectRatio::Landscape],
+                    video_aspect_ratios: vec![
+                        VideoAspectRatio::Square,
+                        VideoAspectRatio::Landscape,
+                    ],
                     video_durations_seconds: vec![3, 5, 8, 10],
                     video_price_microusd: Some(50_000),
                     video_price_microusd_per_second: Some(10_000),
@@ -628,9 +643,18 @@ mod tests {
         assert_eq!(free_body["account_tier"], "free");
         assert_eq!(free_body["image"]["default_quality"], "fast");
         assert_eq!(free_body["image"]["modes"][0]["available_on_account"], true);
-        assert_eq!(free_body["image"]["modes"][1]["available_on_account"], false);
-        assert_eq!(free_body["video"]["durations"][1]["available_on_account"], true);
-        assert_eq!(free_body["video"]["durations"][2]["available_on_account"], false);
+        assert_eq!(
+            free_body["image"]["modes"][1]["available_on_account"],
+            false
+        );
+        assert_eq!(
+            free_body["video"]["durations"][1]["available_on_account"],
+            true
+        );
+        assert_eq!(
+            free_body["video"]["durations"][2]["available_on_account"],
+            false
+        );
     }
 
     #[tokio::test]
