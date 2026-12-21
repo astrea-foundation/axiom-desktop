@@ -201,6 +201,7 @@ export function App() {
       webEnabled: webAccess.enabled,
       mcpServers: agentControl?.mcpServers,
       selectedMcpTools: agentControl?.selection.mcpTools,
+      mcpServerSelections: agentControl?.selection.mcpServerSelections,
       disabledReason: badgeBlockedReason,
       onEnsure: async () => {
         if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
@@ -219,6 +220,7 @@ export function App() {
         webEnabled: webAccess.enabled,
         mcpServers: agentControl?.mcpServers,
         selectedMcpTools: agentControl?.selection.mcpTools,
+        mcpServerSelections: agentControl?.selection.mcpServerSelections,
         disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
         onEnsure: () => headerSecurity.ensure(activeThreadModelId),
         onVerify: () => headerSecurity.verify(activeThreadModelId),
@@ -233,6 +235,7 @@ export function App() {
             webEnabled: false,
             mcpServers: undefined,
             selectedMcpTools: undefined,
+            mcpServerSelections: undefined,
             disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
             onEnsure: () => headerSecurity.ensure(media.id),
             onVerify: () => headerSecurity.verify(media.id),
@@ -659,6 +662,7 @@ export function App() {
                   webEnabled={headerBadge.webEnabled}
                   mcpServers={headerBadge.mcpServers}
                   selectedMcpTools={headerBadge.selectedMcpTools}
+                  mcpServerSelections={headerBadge.mcpServerSelections}
                   disabledReason={headerBadge.disabledReason}
                   onEnsure={headerBadge.onEnsure}
                   onVerify={headerBadge.onVerify}

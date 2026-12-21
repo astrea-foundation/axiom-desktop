@@ -279,23 +279,35 @@ keeps its embedded system prompt and does not start servers from CLI configurati
 Optional `desktopMcp@1` adds `_axiom/desktop/mcp` for account-scoped local stdio
 connections: `list`, `save`, `delete`, `test`, `import` and per-thread `select`.
 `desktopMcp@2` adds remote Streamable HTTP, `connect`, `cancel_connect` and
-`disconnect`. `remoteSupported` reports whether both peers support remote
-connections; older peers receive only local connections and cannot execute saved
-remote selections. Missing `remote` fields preserve existing local configuration.
+`disconnect`. `desktopMcp@3` adds compact per-server thread selection
+(`select_servers` with `all`/`include`/`exclude`), paginated catalog search
+(`list_tools`), explicit MCP prompt fetching (`get_prompt`), remote static and
+write-only `secretHeaders`, hardened same-origin legacy HTTP+SSE (`legacySse`
+plus automatic fallback), local `cwd`, per-server timeouts (`toolTimeoutSecs`,
+`startupTimeoutSecs`), `required` fault-isolation flags, explicit
+`readOnlyTools`, `prompts`, `supportsResources`, `transportUsed`, `catalogStale`,
+and redacted local stderr `diagnostics`. `remoteSupported` and `v3Supported`
+report negotiated capabilities; older peers receive only compatible subsets and
+cannot invoke v3-only actions or execute saved remote selections without
+negotiating them. Missing `remote` fields preserve existing local configuration.
 Mutations carry `expectedRevision` and require idle work. Secrets are write-only
-OS-credential-store variables, bearer tokens and OAuth grants; only variable names and opaque references are
-returned. Thread selections expose only the chosen MCP tools, without granting
-builtin Agent or Web authority. Prompts with `_meta.axiom.mcpRevision` bind to the
-current account-wide configuration/selection revision; mismatches fail before
-acceptance. Missing metadata exposes no Desktop MCP tools, preserving safe older
-client behavior. Connection authority changes invalidate affected selections/grants, while each
-turn uses live tool discovery from the thread's enabled connections (and
-re-testing an unchanged connection updates cached tools in place without
-clearing existing thread selections). This optional feature is
-advertised only by the Desktop frontend. Native tool-call notifications carry
-`_meta.axiomMcpSource` and durable timeline metadata preserves `mcp_source` and
-`started`, identifying the call-time connection/destination and whether execution
-started. These describe tool activity, not inference attestation. See [MCP connections](mcp.md).
+OS-credential-store variables, bearer tokens, secret HTTP headers and OAuth
+grants; only key names and opaque references are returned. Thread selections
+expose only the chosen MCP tools (plus `list_mcp_resources`,
+`list_mcp_resource_templates`, and `read_mcp_resource` when selected servers
+advertise resources), without granting builtin Agent or Web authority. Prompts
+with `_meta.axiom.mcpRevision` bind to the current account-wide
+configuration/selection revision; mismatches fail before acceptance. Missing
+metadata exposes no Desktop MCP tools, preserving safe older client behavior.
+Connection authority changes invalidate affected selections/grants and evict
+warm pooled connections, while re-testing an unchanged enabled connection
+updates cached tools in place without clearing existing thread selections.
+Canonical MCP schema hashes are rechecked fail-closed before each lazy connect
+and call. This optional feature is advertised only by the Desktop frontend.
+Native tool-call notifications carry `_meta.axiomMcpSource` and durable
+timeline metadata preserves `mcp_source` and `started`, identifying the
+call-time connection/destination and whether execution started. These describe
+tool activity, not inference attestation. See [MCP connections](mcp.md).
 
 Every Desktop prompt supplies `_meta.axiom.webEnabled`; only explicit boolean
 `true` permits built-in Web tools. Missing consent is false, and malformed

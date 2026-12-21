@@ -85,7 +85,7 @@ const EXTENSION_CAPABILITIES = {
     collections: 1,
     desktopChat: 1,
     desktopAgent: 1,
-    desktopMcp: 2,
+    desktopMcp: 3,
     localPayload: 2,
     account: 2,
     billing: 9,
@@ -405,6 +405,9 @@ export class AxiomAcpClient extends EventEmitter {
     const timeoutMs = request.action.kind === "connect" ? 0 : undefined;
     const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request, timeoutMs);
     this.assertAccountContext(accountContext);
+    if (request.action.kind === "list_tools" || request.action.kind === "get_prompt") {
+      return result;
+    }
     this.state.setDesktopMcp(result, request.threadId);
     if (request.action.kind !== "list") {
       await Promise.all(Object.keys(this.state.snapshot().sessions).filter((id) => id !== request.threadId).map(async (threadId) => {

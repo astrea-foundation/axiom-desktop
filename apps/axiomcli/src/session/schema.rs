@@ -8,7 +8,7 @@ use crate::{AxiomError, Result};
 use super::SessionStore;
 use super::codec::storage_error;
 
-pub(crate) const SCHEMA_VERSION: i64 = 9;
+pub(crate) const SCHEMA_VERSION: i64 = 10;
 // Clean-slate account-scoped storage contract (`AXA3`). Installation-scoped
 // pre-release databases use a different application ID and are never opened.
 pub(super) const APPLICATION_ID: i64 = 0x4158_4133;
@@ -190,6 +190,23 @@ pub(super) fn initialize_schema(connection: &Connection, version: i64) -> Result
              PRAGMA user_version=9;"
         ).map_err(storage_error)?;
     }
+    if version < 10 {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS desktop_mcp_catalog( \
+                   server_name TEXT NOT NULL, \
+                   public_name TEXT NOT NULL, \
+                   remote_name TEXT NOT NULL, \
+                   description TEXT NOT NULL, \
+                   input_schema TEXT NOT NULL, \
+                   schema_hash TEXT NOT NULL, \
+                   PRIMARY KEY(server_name, public_name) \
+                 ); \
+                 CREATE INDEX IF NOT EXISTS desktop_mcp_catalog_server ON desktop_mcp_catalog(server_name); \
+                 PRAGMA user_version=10;",
+            )
+            .map_err(storage_error)?;
+    }
     Ok(())
 }
 
@@ -200,6 +217,7 @@ pub(super) fn validate_schema(connection: &Connection) -> Result<()> {
         "threads",
         "desktop_mcp_state",
         "desktop_mcp_threads",
+        "desktop_mcp_catalog",
         "turns",
         "timeline_items",
         "prompt_attachments",

@@ -262,7 +262,8 @@ fn tool_kind(name: &str) -> protocol::ToolKind {
     match name {
         "read_file" | "read_image" | "list_files" | "glob_files" | "inspect_metadata"
         | "inspect_git" | "select_context" | "view_session_diff" | "view_image"
-        | "view_video_frames" => protocol::ToolKind::Read,
+        | "view_video_frames" | "list_mcp_resources" | "list_mcp_resource_templates"
+        | "read_mcp_resource" => protocol::ToolKind::Read,
         "apply_patch" | "replace_text" | "save_image" | "plan_create" | "plan_revise" => {
             protocol::ToolKind::Edit
         }
@@ -1787,6 +1788,7 @@ enum ExtensionFeature {
     VideoResources = 1 << 33,
     Composer = 1 << 34,
     Feedback = 1 << 35,
+    DesktopMcpV3 = 1 << 36,
 }
 
 struct ExtensionState {
@@ -1959,6 +1961,9 @@ impl ExtensionState {
         }
         if features.desktop_mcp >= 2 {
             mask |= ExtensionFeature::RemoteMcp as u64;
+        }
+        if features.desktop_mcp >= 3 {
+            mask |= ExtensionFeature::DesktopMcpV3 as u64;
         }
         if features.image_generation >= 3 {
             mask |= ExtensionFeature::ImageGeneration as u64;
@@ -3111,6 +3116,9 @@ mod tests {
             "web_search",
             "fetch_url",
             "search_mcp_tools",
+            "list_mcp_resources",
+            "list_mcp_resource_templates",
+            "read_mcp_resource",
             "stop_background",
             "plan_create",
             "plan_revise",

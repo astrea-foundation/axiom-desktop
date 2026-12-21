@@ -106,6 +106,9 @@ pub trait Tool: Send + Sync {
     fn mcp_source(&self) -> Option<axiom_acp_extension::McpToolSource> {
         None
     }
+    fn mcp_remote_name(&self) -> Option<&str> {
+        None
+    }
     fn access(&self) -> ToolAccess {
         ToolAccess::Write
     }
@@ -497,6 +500,10 @@ impl ToolRegistry {
         self.tools.get(name).and_then(|tool| tool.mcp_source())
     }
     #[must_use]
+    pub fn mcp_remote_name(&self, name: &str) -> Option<&str> {
+        self.tools.get(name).and_then(|tool| tool.mcp_remote_name())
+    }
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -590,7 +597,15 @@ impl ToolRegistry {
     ) -> Vec<ToolDefinition> {
         let mut definitions = self.definitions_for_with_web(profile, web_enabled);
         for tool in self.tools.values().filter(|tool| {
-            desktop_mcp && tool.name().starts_with("mcp__") && !tool.access().is_exposed_to(profile)
+            desktop_mcp
+                && (tool.name().starts_with("mcp__")
+                    || matches!(
+                        tool.name(),
+                        crate::mcp::resources::LIST_MCP_RESOURCES_NAME
+                            | crate::mcp::resources::LIST_MCP_RESOURCE_TEMPLATES_NAME
+                            | crate::mcp::resources::READ_MCP_RESOURCE_NAME
+                    ))
+                && !tool.access().is_exposed_to(profile)
         }) {
             definitions.push(ToolDefinition {
                 kind: "function".into(),

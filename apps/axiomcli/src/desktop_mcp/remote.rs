@@ -118,6 +118,7 @@ fn is_private_literal_ip(url: &Url) -> bool {
 
 pub(crate) fn validate_connection(remote: &McpRemoteConnection) -> Result<()> {
     let base_url = validate_endpoint(&remote.url)?;
+    crate::mcp::validate_custom_headers(&remote.http_headers)?;
     if remote.client_id.as_ref().is_some_and(|s| {
         s.is_empty() || s != s.trim() || s.len() > 2048 || s.chars().any(char::is_control)
     }) {
@@ -599,6 +600,174 @@ impl CredentialStore for KeychainOAuthStore {
     }
 }
 
+pub(crate) struct OAuthRefreshLock {
+    file: std::fs::File,
+}
+
+impl Drop for OAuthRefreshLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
+/// Cross-process advisory lock serializing OAuth refresh-token rotation across
+/// simultaneous Desktop and CLI processes sharing an MCP credential identity.
+pub(crate) async fn acquire_oauth_refresh_lock(identity: &str) -> Result<OAuthRefreshLock> {
+    use sha2::{Digest as _, Sha256};
+    let digest = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    let lock_dir = crate::paths::AxiomPaths::discover().map_or_else(
+        |_| std::env::temp_dir().join("axiom-mcp-oauth-locks"),
+        |paths| paths.data_root().join("shared").join("mcp-oauth-locks"),
+    );
+    let lock_path = lock_dir.join(format!("{digest}.lock"));
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || -> Result<OAuthRefreshLock> {
+            std::fs::create_dir_all(&lock_dir)?;
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            loop {
+                match fs2::FileExt::try_lock_exclusive(&file) {
+                    Ok(()) => return Ok(OAuthRefreshLock { file }),
+                    Err(_) => std::thread::sleep(Duration::from_millis(25)),
+                }
+            }
+        }),
+    )
+    .await
+    .map_err(|_| AxiomError::Storage("timed out waiting for MCP OAuth refresh lock".into()))?
+    .map_err(|_| AxiomError::Storage("MCP OAuth refresh lock task failed".into()))?
+}
+
+#[derive(Clone)]
+struct CliKeychainOAuthStore {
+    key: String,
+    staging: bool,
+}
+
+impl CliKeychainOAuthStore {
+    fn entry(&self) -> Result<keyring::Entry> {
+        keyring::Entry::new(super::KEYRING_SERVICE, &self.key)
+            .map_err(|_| AxiomError::Storage("MCP system credential store is unavailable".into()))
+    }
+}
+
+#[async_trait]
+impl CredentialStore for CliKeychainOAuthStore {
+    async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
+        let bound = self.clone();
+        credential_task(move || match bound.entry()?.get_password() {
+            Ok(secret) => serde_json::from_str(&secret)
+                .map(Some)
+                .map_err(|_| AxiomError::Storage("invalid MCP OAuth credentials".into())),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(AxiomError::Storage(
+                "MCP credentials are missing or locked".into(),
+            )),
+        })
+        .await
+        .map_err(|error| credential_error(&error))
+    }
+
+    async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
+        let bound = self.clone();
+        credential_task(move || {
+            if !bound.staging {
+                let previous: StoredCredentials =
+                    serde_json::from_str(&bound.entry()?.get_password().map_err(|_| {
+                        AxiomError::Storage("MCP credentials are missing or locked".into())
+                    })?)?;
+                let old_scopes: std::collections::BTreeSet<_> =
+                    previous.granted_scopes.iter().collect();
+                let new_scopes: std::collections::BTreeSet<_> =
+                    credentials.granted_scopes.iter().collect();
+                if previous.issuer != credentials.issuer
+                    || previous.client_id != credentials.client_id
+                    || old_scopes != new_scopes
+                {
+                    return Err(AxiomError::Storage(
+                        "MCP authorization changed; run `astrea mcp login` again".into(),
+                    ));
+                }
+            }
+            bound
+                .entry()?
+                .set_password(&serde_json::to_string(&credentials)?)
+                .map_err(|_| AxiomError::Storage("could not save MCP OAuth credentials".into()))
+        })
+        .await
+        .map_err(|error| credential_error(&error))
+    }
+
+    async fn clear(&self) -> std::result::Result<(), AuthError> {
+        let bound = self.clone();
+        credential_task(move || match bound.entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(AxiomError::Storage(
+                "could not remove MCP credentials".into(),
+            )),
+        })
+        .await
+        .map_err(|error| credential_error(&error))
+    }
+}
+
+pub(crate) fn cli_oauth_scope_prefix(paths: &crate::paths::AxiomPaths) -> String {
+    use sha2::{Digest as _, Sha256};
+    let root = paths.frontend_config_dir(crate::paths::FrontendKind::Cli);
+    let digest = Sha256::digest(root.as_os_str().to_string_lossy().as_bytes());
+    format!("cli:{digest:x}:")
+}
+
+fn cli_oauth_key(name: &str, remote: &McpRemoteConnection) -> Result<String> {
+    use sha2::{Digest as _, Sha256};
+    let paths = crate::paths::AxiomPaths::discover()?;
+    let prefix = cli_oauth_scope_prefix(&paths);
+    let url_hash = Sha256::digest(remote.url.as_bytes());
+    Ok(format!("{prefix}{name}:{url_hash:x}"))
+}
+
+pub(crate) fn cli_oauth_store(
+    name: &str,
+    remote: &McpRemoteConnection,
+) -> Result<(Arc<dyn CredentialStore>, String)> {
+    let key = cli_oauth_key(name, remote)?;
+    let store: Arc<dyn CredentialStore> = Arc::new(CliKeychainOAuthStore {
+        key: key.clone(),
+        staging: false,
+    });
+    Ok((store, key))
+}
+
+pub async fn cli_authorize(
+    name: &str,
+    remote: &McpRemoteConnection,
+    cancellation: CancellationToken,
+) -> Result<()> {
+    let key = cli_oauth_key(name, remote)?;
+    let store: Arc<dyn CredentialStore> = Arc::new(CliKeychainOAuthStore {
+        key,
+        staging: true,
+    });
+    authorize_with_store_and_opener(remote, store, cancellation, |url| {
+        open::that(url).map_err(|error| error.to_string())
+    })
+    .await
+}
+
+pub async fn cli_logout(name: &str, remote: &McpRemoteConnection) -> Result<()> {
+    let key = cli_oauth_key(name, remote)?;
+    let store = CliKeychainOAuthStore { key, staging: true };
+    store
+        .clear()
+        .await
+        .map_err(|error| AxiomError::Storage(error.to_string()))
+}
+
 pub(crate) fn launch_config(
     store: &SessionStore,
     server: &DesktopMcpServer,
@@ -606,6 +775,7 @@ pub(crate) fn launch_config(
     let remote = server.remote.as_ref().expect("remote connection");
     validate_connection(remote)?;
     let mut env = BTreeMap::new();
+    let mut secret_headers = BTreeMap::new();
     let mut oauth_credentials: Option<Arc<dyn CredentialStore>> = None;
     match remote.auth {
         McpAuthentication::None => {}
@@ -635,18 +805,59 @@ pub(crate) fn launch_config(
             }));
         }
     }
+    if !server.secret_header_keys.is_empty() {
+        let id = server.secret_headers_credential_id.as_ref().ok_or_else(|| {
+            AxiomError::Storage("MCP secret header reference is missing".into())
+        })?;
+        let secret = credential_entry(store, &format!("{}:headers:{id}", server.name))?
+            .get_password()
+            .map_err(|_| {
+                AxiomError::Storage(
+                    "MCP secret headers are missing or locked; edit the connection and save them again"
+                        .into(),
+                )
+            })?;
+        secret_headers = serde_json::from_str(&secret).map_err(|_| {
+            AxiomError::Storage("invalid MCP secret headers in the system credential store".into())
+        })?;
+        if secret_headers.keys().cloned().collect::<Vec<_>>() != server.secret_header_keys {
+            return Err(AxiomError::Storage(
+                "MCP secret headers changed; save the connection again".into(),
+            ));
+        }
+        crate::mcp::validate_custom_headers(&secret_headers)?;
+    }
+    let tool_timeout_secs = if (1..=86_400).contains(&server.tool_timeout_secs) {
+        server.tool_timeout_secs
+    } else {
+        crate::config::default_mcp_tool_timeout_secs()
+    };
+    let startup_timeout_secs = if (1..=120).contains(&server.startup_timeout_secs) {
+        server.startup_timeout_secs
+    } else {
+        crate::config::default_mcp_startup_timeout_secs()
+    };
     Ok(McpServerConfig {
         name: server.name.clone(),
         display_name: server.display_name.clone(),
         command: String::new(),
         args: vec![],
+        env_vars: vec![],
         env,
         remote: Some(remote.clone()),
+        http_headers: BTreeMap::new(),
+        env_http_headers: BTreeMap::new(),
+        secret_headers,
         oauth_credentials,
         oauth_identity: server.credential_id.clone(),
         bearer_token_env: None,
-        read_only_tools: vec![],
-        tool_timeout_secs: 300,
+        enabled_tools: vec![],
+        disabled_tools: vec![],
+        read_only_tools: server.read_only_tools.clone(),
+        tool_timeout_secs,
+        startup_timeout_secs,
+        required: server.required,
+        cwd: None,
     })
 }
 
@@ -968,5 +1179,33 @@ mod tests {
         let loopback_base = Url::parse("http://127.0.0.1:9000/mcp").unwrap();
         assert!(validate_oauth_endpoint(&loopback_base, "http://127.0.0.1:9000/authorize").is_ok());
         assert!(validate_oauth_endpoint(&loopback_base, "https://169.254.169.254/latest").is_err());
+    }
+
+    #[tokio::test]
+    async fn oauth_refresh_advisory_file_lock_serializes_concurrent_holders() {
+        let identity = format!("test-oauth-lock-{}", uuid::Uuid::new_v4());
+        let first = acquire_oauth_refresh_lock(&identity)
+            .await
+            .expect("first lock acquired");
+        let id2 = identity.clone();
+        let acquired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let acquired_flag = Arc::clone(&acquired);
+        let waiter = tokio::spawn(async move {
+            let _second = acquire_oauth_refresh_lock(&id2)
+                .await
+                .expect("second lock acquired after release");
+            acquired_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            !acquired.load(std::sync::atomic::Ordering::SeqCst),
+            "second holder must wait while first advisory lock is held"
+        );
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter acquires lock promptly")
+            .unwrap();
+        assert!(acquired.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

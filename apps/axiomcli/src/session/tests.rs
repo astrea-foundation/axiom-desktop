@@ -212,11 +212,25 @@ fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() 
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 30,
+        required: false,
+        cwd: None,
         tools: vec![DesktopMcpTool {
             name: "mcp__local__echo".into(),
+            remote_name: None,
             description: "Echo".into(),
             schema_hash: "schema".into(),
         }],
+        tool_count: 1,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: None,
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -295,14 +309,29 @@ fn desktop_mcp_selections_are_account_scoped_revision_checked_and_independent() 
 #[test]
 fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_clear_it() {
     use axiom_acp_extension::{
-        DesktopMcpServer, DesktopMcpTool, McpAuthentication, McpRemoteConnection,
+        DesktopMcpServer, DesktopMcpServerSelection, DesktopMcpTool, McpAuthentication,
+        McpRemoteConnection,
     };
+    use crate::session::mcp::DesktopMcpSelectionWrite;
+
     let (_root, store) = routed_store();
     store.activate_account("account-a").unwrap();
     let enabled_thread = SessionId::new();
     let unselected_thread = SessionId::new();
-    create(&store, &enabled_thread);
-    create(&store, &unselected_thread);
+    let by_server_all = SessionId::new();
+    let by_server_include = SessionId::new();
+    let by_server_include_dropped = SessionId::new();
+    let by_server_exclude_promoted = SessionId::new();
+    for id in [
+        &enabled_thread,
+        &unselected_thread,
+        &by_server_all,
+        &by_server_include,
+        &by_server_include_dropped,
+        &by_server_exclude_promoted,
+    ] {
+        create(&store, id);
+    }
 
     let mut sume = DesktopMcpServer {
         display_name: Some("Sume".into()),
@@ -311,6 +340,8 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             auth: McpAuthentication::None,
             client_id: None,
             client_metadata_url: None,
+            http_headers: std::collections::BTreeMap::new(),
+            legacy_sse: false,
         }),
         name: "sume".into(),
         command: String::new(),
@@ -318,18 +349,33 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 15,
+        required: false,
+        cwd: None,
         tools: vec![
             DesktopMcpTool {
                 name: "mcp__sume__kept".into(),
+                remote_name: Some("kept".into()),
                 description: "Kept".into(),
                 schema_hash: "hash-v1".into(),
             },
             DesktopMcpTool {
                 name: "mcp__sume__removed".into(),
+                remote_name: Some("removed".into()),
                 description: "Removed".into(),
                 schema_hash: "hash-old".into(),
             },
         ],
+        tool_count: 2,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: Some("streamable_http".into()),
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -342,11 +388,25 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 15,
+        required: false,
+        cwd: None,
         tools: vec![DesktopMcpTool {
             name: "mcp__other__ping".into(),
+            remote_name: Some("ping".into()),
             description: "Ping".into(),
             schema_hash: "other-hash".into(),
         }],
+        tool_count: 1,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: Some("stdio".into()),
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -367,23 +427,84 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             )),
         )
         .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            2,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_all,
+                std::collections::BTreeMap::from([("sume".into(), DesktopMcpServerSelection::All)]),
+            )),
+        )
+        .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            3,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_include,
+                std::collections::BTreeMap::from([(
+                    "sume".into(),
+                    DesktopMcpServerSelection::Include {
+                        tools: vec!["mcp__sume__kept".into(), "mcp__sume__removed".into()],
+                    },
+                )]),
+            )),
+        )
+        .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            4,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_include_dropped,
+                std::collections::BTreeMap::from([(
+                    "sume".into(),
+                    DesktopMcpServerSelection::Include {
+                        tools: vec!["mcp__sume__removed".into()],
+                    },
+                )]),
+            )),
+        )
+        .unwrap();
+    store
+        .save_desktop_mcp_with_catalog(
+            5,
+            vec![sume.clone(), other.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(
+                &by_server_exclude_promoted,
+                std::collections::BTreeMap::from([(
+                    "sume".into(),
+                    DesktopMcpServerSelection::Exclude {
+                        tools: vec!["mcp__sume__removed".into()],
+                    },
+                )]),
+            )),
+        )
+        .unwrap();
 
     // Re-testing Sume with changed schemas, removed tools, and added tools keeps
     // Sume enabled in threads that already opted in, without leaking into others.
     sume.tools = vec![
         DesktopMcpTool {
             name: "mcp__sume__kept".into(),
+            remote_name: Some("kept".into()),
             description: "Kept updated".into(),
             schema_hash: "hash-v2".into(),
         },
         DesktopMcpTool {
             name: "mcp__sume__added".into(),
+            remote_name: Some("added".into()),
             description: "Added".into(),
             schema_hash: "hash-new".into(),
         },
     ];
     store
-        .save_desktop_mcp(2, vec![sume.clone(), other.clone()], None)
+        .save_desktop_mcp(6, vec![sume.clone(), other.clone()], None)
         .unwrap();
     assert_eq!(
         store
@@ -399,7 +520,40 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             .selected_tools
             .is_empty()
     );
-    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 3)
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_all))
+            .unwrap()
+            .server_selections
+            .get("sume"),
+        Some(&DesktopMcpServerSelection::All)
+    );
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_include))
+            .unwrap()
+            .server_selections
+            .get("sume"),
+        Some(&DesktopMcpServerSelection::Include {
+            tools: vec!["mcp__sume__kept".into()]
+        })
+    );
+    assert!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_include_dropped))
+            .unwrap()
+            .server_selections
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_exclude_promoted))
+            .unwrap()
+            .server_selections
+            .get("sume"),
+        Some(&DesktopMcpServerSelection::All)
+    );
+    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 7)
         .unwrap()
         .expect("enabled thread has MCP servers");
     assert_eq!(
@@ -410,16 +564,17 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         vec!["other", "sume"]
     );
     assert!(
-        crate::desktop_mcp::turn_config(&store, &unselected_thread, 3)
+        crate::desktop_mcp::turn_config(&store, &unselected_thread, 7)
             .unwrap()
             .is_none()
     );
 
-    // Clearing Sume's discovered tools (e.g. failed test) clears only Sume.
+    // Clearing Sume's discovered tools (e.g. failed test) clears only Sume across Flat & ByServer.
     sume.tools.clear();
+    sume.tool_count = 0;
     sume.status = "error".into();
     store
-        .save_desktop_mcp(3, vec![sume.clone(), other.clone()], None)
+        .save_desktop_mcp(7, vec![sume.clone(), other.clone()], None)
         .unwrap();
     assert_eq!(
         store
@@ -428,10 +583,17 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             .selected_tools,
         vec!["mcp__other__ping"]
     );
+    assert!(
+        store
+            .desktop_mcp_snapshot(Some(&by_server_all))
+            .unwrap()
+            .server_selections
+            .is_empty()
+    );
 
     // Authority changes (e.g. command change) still clear the affected server.
     other.command = "other-server-v2".into();
-    store.save_desktop_mcp(4, vec![sume, other], None).unwrap();
+    store.save_desktop_mcp(8, vec![sume, other], None).unwrap();
     assert!(
         store
             .desktop_mcp_snapshot(Some(&enabled_thread))
@@ -3147,15 +3309,31 @@ fn remote_mcp_authority_changes_clear_selections_and_preserve_historical_destina
             auth: McpAuthentication::None,
             client_id: None,
             client_metadata_url: None,
+            http_headers: std::collections::BTreeMap::new(),
+            legacy_sse: false,
         }),
         enabled: true,
         environment_keys: vec![],
         credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 30,
+        required: false,
+        cwd: None,
         tools: vec![DesktopMcpTool {
             name: "mcp__remote__echo".into(),
+            remote_name: None,
             description: "Echo".into(),
             schema_hash: "hash".into(),
         }],
+        tool_count: 1,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: None,
+        catalog_stale: false,
+        diagnostics: None,
         status: "tested".into(),
         error: None,
     };
@@ -3253,4 +3431,148 @@ fn remote_mcp_authority_changes_clear_selections_and_preserve_historical_destina
     assert!(!store.load(&id).unwrap().iter().any(
         |event| matches!(&event.event, AppEvent::ToolStarted {call_id,..} if call_id == "denied")
     ));
+}
+
+#[test]
+fn sqlite_v9_to_v10_migration_and_2500_tool_catalog_pagination_and_server_selections() {
+    use crate::desktop_mcp::CatalogToolEntry;
+    use crate::session::mcp::DesktopMcpSelectionWrite;
+    use axiom_acp_extension::{DesktopMcpServer, DesktopMcpServerSelection, DesktopMcpTool};
+
+    let (_root, store) = routed_store();
+    store.activate_account("account-scale").unwrap();
+    let thread = SessionId::new();
+    create(&store, &thread);
+
+    // 1. Build a 2,500-tool catalog entry set for a single server and persist via v2 catalog writer.
+    let mut catalog = Vec::with_capacity(2_500);
+    for idx in 0..2_500usize {
+        let remote_name = if idx == 1_337 {
+            "create_github_enterprise_pull_request_review_comment_for_compliance_audit".to_owned()
+        } else {
+            format!("endpoint_action_{idx:04}")
+        };
+        let public_name = format!("mcp__mega__tool_{idx:04}");
+        catalog.push(CatalogToolEntry {
+            server_name: "mega".into(),
+            public_name,
+            remote_name,
+            description: format!("Tool number {idx} for scaling test"),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": { "type": "string" } }
+            }),
+            schema_hash: format!("hash_{idx:04}"),
+        });
+    }
+    let inline_preview: Vec<DesktopMcpTool> = catalog
+        .iter()
+        .take(200)
+        .map(|e| DesktopMcpTool {
+            name: e.public_name.clone(),
+            remote_name: Some(e.remote_name.clone()),
+            description: e.description.clone(),
+            schema_hash: e.schema_hash.clone(),
+        })
+        .collect();
+    let server = DesktopMcpServer {
+        display_name: Some("Mega Enterprise".into()),
+        remote: None,
+        name: "mega".into(),
+        command: "/usr/bin/true".into(),
+        args: vec![],
+        enabled: true,
+        environment_keys: vec![],
+        credential_id: None,
+        secret_header_keys: vec![],
+        secret_headers_credential_id: None,
+        read_only_tools: vec![],
+        tool_timeout_secs: 300,
+        startup_timeout_secs: 15,
+        required: false,
+        cwd: None,
+        tool_count: catalog.len(),
+        tools: inline_preview,
+        prompts: vec![],
+        supports_resources: false,
+        transport_used: Some("stdio".into()),
+        catalog_stale: false,
+        diagnostics: None,
+        status: "tested".into(),
+        error: None,
+    };
+
+    store
+        .save_desktop_mcp_with_catalog(0, vec![server.clone()], Some(("mega", catalog)), None)
+        .expect("save 2500-tool catalog");
+
+    let snap = store.desktop_mcp_snapshot(Some(&thread)).unwrap();
+    assert_eq!(snap.revision, 1);
+    assert_eq!(snap.servers[0].tool_count, 2_500);
+    assert!(
+        snap.servers[0].tools.len() <= 200,
+        "snapshot inline tools must remain bounded"
+    );
+
+    // 2. Paginated list_tools returns pages + search hits beyond the 200-tool inline preview.
+    let page1 = store.desktop_mcp_list_tools("mega", None, 0, 50).unwrap();
+    assert_eq!(page1.total, 2_500);
+    assert_eq!(page1.tools.len(), 50);
+    assert_eq!(page1.next_offset, Some(50));
+
+    let searched = store
+        .desktop_mcp_list_tools("mega", Some("compliance_audit"), 0, 20)
+        .unwrap();
+    assert_eq!(searched.total, 1);
+    assert_eq!(searched.tools[0].name, "mcp__mega__tool_1337");
+    assert_eq!(
+        searched.tools[0].remote_name.as_deref(),
+        Some("create_github_enterprise_pull_request_review_comment_for_compliance_audit")
+    );
+
+    // 3. Compact ServerSelection::All selects all 2,500 tools without serializing 2,500 strings.
+    let mut sel_all = std::collections::BTreeMap::new();
+    sel_all.insert("mega".into(), DesktopMcpServerSelection::All);
+    store
+        .save_desktop_mcp_with_catalog(
+            1,
+            vec![server.clone()],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(&thread, sel_all)),
+        )
+        .expect("save ServerSelection::All");
+    let turn_all = store
+        .desktop_mcp_turn_catalog(&thread, 2)
+        .unwrap()
+        .expect("turn catalog present");
+    assert_eq!(turn_all.catalog.len(), 2_500);
+    assert!(turn_all.legacy_unindexed_servers.is_empty());
+
+    // 4. Compact ServerSelection::Exclude excludes specific tools cleanly.
+    let mut sel_excl = std::collections::BTreeMap::new();
+    sel_excl.insert(
+        "mega".into(),
+        DesktopMcpServerSelection::Exclude {
+            tools: vec!["mcp__mega__tool_1337".into()],
+        },
+    );
+    store
+        .save_desktop_mcp_with_catalog(
+            2,
+            vec![server],
+            None,
+            Some(DesktopMcpSelectionWrite::ByServer(&thread, sel_excl)),
+        )
+        .expect("save ServerSelection::Exclude");
+    let turn_excl = store
+        .desktop_mcp_turn_catalog(&thread, 3)
+        .unwrap()
+        .expect("turn catalog present");
+    assert_eq!(turn_excl.catalog.len(), 2_499);
+    assert!(
+        !turn_excl
+            .catalog
+            .iter()
+            .any(|e| e.public_name == "mcp__mega__tool_1337")
+    );
 }

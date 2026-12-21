@@ -153,33 +153,55 @@ reason = "offline workspace"
 name = "documentation"
 command = "documentation-mcp"
 args = []
+cwd = "/absolute/optional/workdir"
+env_vars = ["DOCS_API_KEY"]          # forward selected host env vars explicitly
+enabled_tools = []                   # optional allowlist of remote tool names
+disabled_tools = []                  # optional denylist of remote tool names
 read_only_tools = ["lookup"]
-tool_timeout_secs = 300 # per-call absolute deadline; 1–86400 seconds
+tool_timeout_secs = 300              # per-call absolute deadline; 1–86400 seconds
+startup_timeout_secs = 15            # startup/discovery deadline; 1–120 seconds
+required = false                     # optional; when true, startup failure aborts the session
 
 [[mcp_servers]]
 name = "remote_docs"
 bearer_token_env = "REMOTE_DOCS_TOKEN" # required when auth = "bearer"; keep tokens out of TOML
+http_headers = { "X-Client" = "astrea" } # static non-secret HTTP headers
+env_http_headers = { "X-Tenant" = "DOCS_TENANT_KEY" } # secret headers resolved from host env
 read_only_tools = ["search"]
 tool_timeout_secs = 300
+startup_timeout_secs = 15
 
 [mcp_servers.remote]
 url = "https://mcp.example.com/mcp" # HTTPS, or loopback HTTP for local development
-auth = "bearer"                      # none | bearer (CLI does not launch browser OAuth)
+auth = "bearer"                      # none | bearer | oauth (use `astrea mcp login <name>` for OAuth)
+legacy_sse = false                   # optional; Streamable HTTP also auto-falls back to same-origin SSE
 ```
 
 Set `model` to an ID discovered by `astrea models` or use the model picker.
 Model availability, prices, context capacity and reasoning capabilities come
 from the authenticated catalog and are validated by the registered provider.
-MCP names and sanitized namespaces are unique; local connections require nonempty commands, while remote CLI connections omit `command`/`args`, use HTTPS (or loopback HTTP), and support `auth = "none"` or `auth = "bearer"` with `bearer_token_env` (browser OAuth connections are managed in Astrea Desktop Settings). `astrea doctor` reports configured MCP server destinations, auth modes, and whether `bearer_token_env` variables are set without exposing values or making MCP network requests. `read_only_tools` is
-an explicit trust decision about a user-configured server; a server's own
-annotation cannot grant that classification. MCP initialization/discovery retain a
-30-second deadline. Tool calls default to five minutes and use the server's
-`tool_timeout_secs`, including any progress notifications; progress does not reset
-the absolute deadline. Stop and timeout use bounded transport-specific MCP cancellation.
-A timed-out tool is never automatically replayed, even when marked read-only.
-Desktop uses its own account-scoped [MCP connections](mcp.md), managed
-through Settings and selected per conversation in the Agent dialog. It does not launch
-servers from shared CLI configuration.
+MCP names and sanitized namespaces are unique; local connections require nonempty
+commands (with optional absolute `cwd` and explicit `env_vars` forwarding),
+while remote CLI connections omit `command`/`args`, use HTTPS (or loopback
+HTTP), and support `auth = "none"`, `auth = "bearer"` with `bearer_token_env`,
+or `auth = "oauth"` with OS-keychain credentials managed via `astrea mcp login
+<name>` and `astrea mcp logout <name>`. CLI MCP configuration can also be
+managed through `astrea mcp list|add-local|add-remote|remove|test|login|logout|prompt`.
+`astrea doctor` reports configured MCP server destinations, auth modes, and
+whether `bearer_token_env` variables are set without exposing values or making
+MCP network requests. Project-level `.axiomcli/config.toml` continues to reject
+`mcp_servers`. `read_only_tools` is an explicit trust decision about a
+user-configured server; a server's own annotation cannot grant that
+classification. Startup uses `startup_timeout_secs` (default 15 seconds, 1–120),
+and optional servers (`required = false`) isolate startup failures with warnings
+while required servers abort. Tool calls default to five minutes and use the
+server's `tool_timeout_secs`, including any progress notifications; progress
+does not reset the absolute deadline. Stop and timeout use bounded
+transport-specific MCP cancellation. A timed-out tool is never automatically
+replayed, even when marked read-only. Desktop uses its own account-scoped
+[MCP connections](mcp.md), managed through Settings and selected per
+conversation in the Agent dialog. It does not launch servers from shared CLI
+configuration.
 
 | Tool profile | Behavior |
 |---|---|

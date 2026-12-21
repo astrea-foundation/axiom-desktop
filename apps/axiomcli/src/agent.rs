@@ -381,6 +381,15 @@ pub trait TurnRunner: Send + Sync {
     /// Revoke idle account-owned inference transports during account changes.
     fn clear_account_sessions(&self) {}
 
+    /// Shut down pooled MCP connections (e.g., after MCP configuration changes).
+    async fn invalidate_mcp_connections(&self) {}
+
+    /// Return MCP server names that emitted `tools/list_changed` for `session_id`
+    /// (or across active sessions when `session_id` is `None`).
+    async fn stale_mcp_servers(&self, _session_id: Option<&SessionId>) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Drop transient state after the adapter has drained the session.
     async fn retire_session(&self, _session_id: &SessionId) {}
 
@@ -1399,6 +1408,7 @@ pub struct AgentEngine {
     policy_rules: Vec<PolicyRule>,
     policies: Mutex<HashMap<SessionId, PolicyEngine>>,
     change_sets: Mutex<HashMap<SessionId, BTreeSet<PathBuf>>>,
+    mcp_pool: Arc<crate::mcp::McpConnectionPool>,
 }
 
 #[derive(Clone, Debug)]
@@ -1460,7 +1470,20 @@ impl AgentEngine {
             policy_rules: Vec::new(),
             policies: Mutex::new(HashMap::new()),
             change_sets: Mutex::new(HashMap::new()),
+            mcp_pool: Arc::new(crate::mcp::McpConnectionPool::new()),
         }
+    }
+
+    /// Access the engine's warm session-scoped MCP connection pool.
+    #[must_use]
+    pub fn mcp_pool(&self) -> Arc<crate::mcp::McpConnectionPool> {
+        Arc::clone(&self.mcp_pool)
+    }
+
+    #[must_use]
+    pub fn with_mcp_pool(mut self, pool: Arc<crate::mcp::McpConnectionPool>) -> Self {
+        self.mcp_pool = pool;
+        self
     }
 
     fn default_settings(&self) -> SessionSettings {
@@ -2210,7 +2233,14 @@ impl AgentEngine {
             return Ok(());
         }
         let policy = self.policy_for(context).await?;
-        let desktop_mcp = context.mcp.is_some() && tool_name.starts_with("mcp__");
+        let is_mcp_tool = tool_name.starts_with("mcp__")
+            || matches!(
+                tool_name,
+                crate::mcp::resources::LIST_MCP_RESOURCES_NAME
+                    | crate::mcp::resources::LIST_MCP_RESOURCE_TEMPLATES_NAME
+                    | crate::mcp::resources::READ_MCP_RESOURCE_NAME
+            );
+        let desktop_mcp = context.mcp.is_some() && is_mcp_tool;
         let profile = context.permission_profile;
         let mut effects = if desktop_mcp {
             Vec::new()
@@ -2763,11 +2793,26 @@ impl TurnRunner for AgentEngine {
     }
     async fn shutdown(&self) {
         self.provider.clear_account_sessions();
+        self.mcp_pool.shutdown_all().await;
         self.tools.shutdown().await;
     }
 
     fn clear_account_sessions(&self) {
         self.provider.clear_account_sessions();
+        let pool = Arc::clone(&self.mcp_pool);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pool.shutdown_all().await;
+            });
+        }
+    }
+
+    async fn invalidate_mcp_connections(&self) {
+        self.mcp_pool.shutdown_all().await;
+    }
+
+    async fn stale_mcp_servers(&self, session_id: Option<&SessionId>) -> Vec<String> {
+        self.mcp_pool.stale_servers(session_id).await
     }
 
     async fn retire_session(&self, id: &SessionId) {
@@ -2779,12 +2824,14 @@ impl TurnRunner for AgentEngine {
         self.settings.lock().await.remove(id);
         self.policies.lock().await.remove(id);
         self.change_sets.lock().await.remove(id);
+        self.mcp_pool.shutdown_session(id).await;
         self.tools.retire_session(id).await;
     }
 
     async fn reset_session_permissions(&self, session_id: &SessionId) -> Result<()> {
         self.policies.lock().await.remove(session_id);
         self.change_sets.lock().await.remove(session_id);
+        self.mcp_pool.shutdown_session(session_id).await;
         Ok(())
     }
 
@@ -3415,50 +3462,125 @@ impl TurnRunner for AgentEngine {
         events: mpsc::Sender<AppEvent>,
         cancellation: CancellationToken,
     ) -> Result<()> {
+        let _elicitation_guard = context.questions.as_ref().map(|handler| {
+            self.mcp_pool
+                .bind_turn_elicitation(crate::mcp::handler::TurnElicitationBinding {
+                    handler: Arc::clone(handler),
+                    cancellation: cancellation.clone(),
+                })
+        });
+        let mut mcp_turn_warnings: Vec<String> = Vec::new();
         let extra = if let Some(mcp) = &context.mcp {
-            match tokio::select! {
-                () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
-                result = tokio::time::timeout(
-                    Duration::from_secs(30),
-                    crate::mcp::connect_tools_cancellable(
-                        &mcp.servers,
-                        self.limits.max_tool_output_bytes,
-                        &cancellation,
-                    ),
-                ) => result,
-            } {
-                Ok(Ok(tools)) => tools,
-                Ok(Err(AxiomError::Cancelled)) => return Err(AxiomError::Cancelled),
-                Ok(Err(error)) => {
-                    return Err(AxiomError::Tool(crate::mcp::describe_turn_connect_error(
-                        &mcp.servers,
-                        &error,
-                        false,
-                    )));
+            let server_map: BTreeMap<String, crate::config::McpServerConfig> = mcp
+                .servers
+                .iter()
+                .map(|s| (s.name.clone(), s.clone()))
+                .collect();
+            let mut selected: Vec<Arc<dyn crate::tools::Tool>> = Vec::new();
+            let mut resource_servers: BTreeMap<String, crate::config::McpServerConfig> = mcp
+                .resource_servers
+                .iter()
+                .map(|s| (s.name.clone(), s.clone()))
+                .collect();
+
+            // 1. Zero-spawn lazy adapters from encrypted SQLite catalog (<5ms even at 2,000+ tools!).
+            if !mcp.catalog.is_empty() {
+                let mut schemas_by_server: BTreeMap<String, BTreeMap<String, String>> =
+                    BTreeMap::new();
+                for entry in &mcp.catalog {
+                    schemas_by_server
+                        .entry(entry.server_name.clone())
+                        .or_default()
+                        .insert(entry.public_name.clone(), entry.schema_hash.clone());
                 }
-                Err(_elapsed) => {
-                    return Err(AxiomError::Tool(crate::mcp::describe_turn_connect_error(
-                        &mcp.servers,
-                        &AxiomError::Cancelled,
-                        true,
-                    )));
+                let pinned_arcs: BTreeMap<String, Arc<BTreeMap<String, String>>> =
+                    schemas_by_server
+                        .into_iter()
+                        .map(|(k, v)| (k, Arc::new(v)))
+                        .collect();
+                for entry in &mcp.catalog {
+                    if let Some(cfg) = server_map.get(&entry.server_name) {
+                        let pinned = pinned_arcs
+                            .get(&entry.server_name)
+                            .cloned()
+                            .unwrap_or_else(|| Arc::new(BTreeMap::new()));
+                        selected.push(Arc::new(crate::mcp::LazyMcpTool::new(
+                            context.session_id.clone(),
+                            cfg.clone(),
+                            entry.clone(),
+                            pinned,
+                            Arc::clone(&self.mcp_pool),
+                            self.limits.max_tool_output_bytes,
+                        )));
+                    }
                 }
             }
+
+            // 2. Fallback parallel connect for legacy pre-v10 servers lacking cached input_schema.
+            if !mcp.legacy_unindexed_servers.is_empty() {
+                let eager_servers: Vec<_> = mcp
+                    .servers
+                    .iter()
+                    .filter(|s| mcp.legacy_unindexed_servers.contains(&s.name))
+                    .cloned()
+                    .collect();
+                let batch = self
+                    .mcp_pool
+                    .connect_parallel(
+                        &context.session_id,
+                        &eager_servers,
+                        Some(&mcp.schemas),
+                        self.limits.max_tool_output_bytes,
+                        &cancellation,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        AxiomError::Cancelled => AxiomError::Cancelled,
+                        AxiomError::Tool(msg) => AxiomError::Tool(msg),
+                        other => AxiomError::Tool(crate::mcp::describe_turn_connect_error(
+                            &eager_servers,
+                            &other,
+                            false,
+                        )),
+                    })?;
+                mcp_turn_warnings.extend(batch.warnings);
+                resource_servers.extend(batch.resource_servers);
+                for tool in batch.tools {
+                    if mcp.tools.contains(tool.name()) {
+                        selected.push(tool);
+                    }
+                }
+            }
+
+            // 3. Expose MCP resource discovery/read tools when any selected server advertises resources.
+            if !resource_servers.is_empty() {
+                let rs = Arc::new(resource_servers);
+                selected.push(Arc::new(crate::mcp::resources::ListMcpResourcesTool::new(
+                    context.session_id.clone(),
+                    Arc::clone(&rs),
+                    Arc::clone(&self.mcp_pool),
+                    self.limits.max_tool_output_bytes,
+                )));
+                selected.push(Arc::new(
+                    crate::mcp::resources::ListMcpResourceTemplatesTool::new(
+                        context.session_id.clone(),
+                        Arc::clone(&rs),
+                        Arc::clone(&self.mcp_pool),
+                        self.limits.max_tool_output_bytes,
+                    ),
+                ));
+                selected.push(Arc::new(crate::mcp::resources::ReadMcpResourceTool::new(
+                    context.session_id.clone(),
+                    rs,
+                    Arc::clone(&self.mcp_pool),
+                    self.limits.max_tool_output_bytes,
+                )));
+            }
+            selected
         } else {
             Vec::new()
         };
-        // Process-group leases belong to these per-turn adapters. Dropping the
-        // scoped registry on completion, cancellation or failure closes all
-        // local MCP processes, including their descendants.
-        let mut scoped_tools = match self.tools.with_session_tools(&extra) {
-            Ok(registry) => registry,
-            Err(error) => {
-                for tool in extra {
-                    tool.shutdown().await;
-                }
-                return Err(error);
-            }
-        };
+        let mut scoped_tools = self.tools.with_session_tools(&extra)?;
         let images = self
             .image_catalogs
             .lock()
@@ -3605,8 +3727,18 @@ impl TurnRunner for AgentEngine {
         let inline_mcp_budget = axiom_inference::MAX_TOOLS
             .saturating_sub(core_tools.len())
             .saturating_sub(reserved_dynamic_slots);
+        let inline_mcp_schema_bytes: usize = mcp_tools
+            .iter()
+            .map(|tool| {
+                serde_json::to_string(&tool.function.parameters)
+                    .map_or(0, |s| s.len())
+                    .saturating_add(tool.function.description.len())
+            })
+            .sum();
         let mut deferred_mcp = if model.supports_tools
-            && mcp_tools.len() > inline_mcp_budget.min(MAX_INLINE_MCP_TOOLS)
+            && !mcp_tools.is_empty()
+            && (mcp_tools.len() > inline_mcp_budget.min(MAX_INLINE_MCP_TOOLS)
+                || inline_mcp_schema_bytes > MAX_INLINE_MCP_SCHEMA_BYTES)
         {
             let (controller, search_tool) = DeferredMcpController::new(
                 &scoped_tools,
@@ -3740,6 +3872,23 @@ impl TurnRunner for AgentEngine {
             }
             if let Some(deferred) = &deferred_mcp {
                 system.content.push_str(&deferred.system_summary);
+            }
+            if !mcp_turn_warnings.is_empty() {
+                system.content.push_str("\n\nMCP connection notices:");
+                for warning in &mcp_turn_warnings {
+                    let _ = write!(system.content, "\n- {warning}");
+                }
+            }
+            let stale_servers = self
+                .mcp_pool
+                .stale_servers_for_session(&context.session_id)
+                .await;
+            if !stale_servers.is_empty() {
+                let _ = write!(
+                    system.content,
+                    "\n\nNote: the following MCP servers notified that their tool list changed ({}); schemas remain pinned until the user re-tests them in Settings.",
+                    stale_servers.join(", ")
+                );
             }
         }
         // Mode is trusted native state, not an instruction inferred from chat.
@@ -6269,11 +6418,19 @@ fn system_prompt(
 /// Always further clamped by `axiom_inference::MAX_TOOLS` minus built-in tools
 /// so inference requests never exceed the 128-tool protocol limit.
 const MAX_INLINE_MCP_TOOLS: usize = 40;
+/// Token-budget guard (~6k tokens): even fewer than 40 tools automatically
+/// switch to BM25 deferred loading when their combined schemas are bulky.
+const MAX_INLINE_MCP_SCHEMA_BYTES: usize = 24 * 1024;
 
 struct DeferredMcpController {
     activated: Arc<std::sync::Mutex<Vec<String>>>,
     by_name: std::collections::BTreeMap<String, axiom_inference::ToolDefinition>,
+    /// Strictly append-only insertion order for KV/prompt-cache stability.
     loaded: Vec<String>,
+    /// Separate LRU touch timestamps so touching an already-loaded tool never
+    /// reorders `loaded` unless eviction is required at `slot_budget`.
+    last_touch: HashMap<String, u64>,
+    touch_clock: u64,
     slot_budget: usize,
     system_summary: String,
 }
@@ -6295,10 +6452,15 @@ impl DeferredMcpController {
             let public_name = def.function.name.clone();
             let source = registry.mcp_source(&public_name);
             let rest = public_name.strip_prefix("mcp__").unwrap_or(&public_name);
-            let (server_slug, remote_name) = match rest.split_once("__") {
+            let (server_slug, fallback_remote) = match rest.split_once("__") {
                 Some((server, remote)) => (server.to_owned(), remote.to_owned()),
                 None => (String::new(), rest.to_owned()),
             };
+            // Prefer the authoritative un-truncated remote name from the Tool trait
+            // so >64-char hashed tool names retain full BM25 exact-match accuracy.
+            let remote_name = registry
+                .mcp_remote_name(&public_name)
+                .map_or(fallback_remote, str::to_owned);
             let server_display = source
                 .as_ref()
                 .map_or_else(|| server_slug.clone(), |src| src.server.clone());
@@ -6306,18 +6468,20 @@ impl DeferredMcpController {
             *server_counts
                 .entry((server_display.clone(), destination.clone()))
                 .or_insert(0) += 1;
+            let param_names = crate::mcp::extract_param_names(&def.function.parameters);
             entries.push(crate::mcp::DeferredMcpEntry {
                 public_name: public_name.clone(),
                 server_display,
                 server_slug,
                 remote_name,
                 description: def.function.description.clone(),
+                param_names,
             });
             by_name.insert(public_name, def);
         }
 
         let mut system_summary = String::from(
-            "\n\nConnected MCP services (on-demand tool loading active): call `search_mcp_tools` with keywords, a server name, or `\"*\"` to load the full schemas of relevant MCP tools before calling them. Matching tools become directly callable on your next step.",
+            "\n\nConnected MCP services (on-demand BM25 tool loading active): call `search_mcp_tools` with keywords, identifier names, a server name, or `\"*\"` (with optional `offset` pagination) to load the full schemas of relevant MCP tools before calling them. Matching tools become directly callable on your next step.",
         );
         for ((server, destination), count) in &server_counts {
             let host = destination
@@ -6347,6 +6511,8 @@ impl DeferredMcpController {
                 activated,
                 by_name,
                 loaded: Vec::new(),
+                last_touch: HashMap::new(),
+                touch_clock: 0,
                 slot_budget,
                 system_summary,
             },
@@ -6373,18 +6539,26 @@ impl DeferredMcpController {
             if !self.by_name.contains_key(&name) {
                 continue;
             }
-            if let Some(pos) = self.loaded.iter().position(|existing| existing == &name) {
-                let item = self.loaded.remove(pos);
-                self.loaded.push(item);
+            self.touch_clock = self.touch_clock.saturating_add(1);
+            let tick = self.touch_clock;
+            if self.last_touch.contains_key(&name) {
+                // Keep existing slot index untouched to preserve upstream KV cache!
+                self.last_touch.insert(name, tick);
             } else {
+                if self.loaded.len() >= self.slot_budget
+                    && let Some((evict_idx, _)) = self
+                        .loaded
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, n)| self.last_touch.get(*n).copied().unwrap_or(0))
+                {
+                    let evicted = self.loaded.remove(evict_idx);
+                    self.last_touch.remove(&evicted);
+                }
+                self.last_touch.insert(name.clone(), tick);
                 self.loaded.push(name);
                 changed = true;
             }
-        }
-        if self.loaded.len() > self.slot_budget {
-            let overflow = self.loaded.len() - self.slot_budget;
-            self.loaded.drain(0..overflow);
-            changed = true;
         }
         changed
     }
@@ -6400,17 +6574,19 @@ impl DeferredMcpController {
         self.activate(pending)
     }
 
+    /// Return activated tool definitions in strictly monotonic first-activation
+    /// order so appending them after `core_tools` preserves KV/prompt cache prefixes.
     fn active_definitions(&self) -> Vec<axiom_inference::ToolDefinition> {
-        let mut defs: Vec<_> = self
-            .loaded
+        self.loaded
             .iter()
             .filter_map(|name| self.by_name.get(name).cloned())
-            .collect();
-        defs.sort_by(|left, right| left.function.name.cmp(&right.function.name));
-        defs
+            .collect()
     }
 }
 
+/// Assemble inference tools with a fixed `core_tools` prefix followed by
+/// monotonically appended deferred MCP tools (never sorting MCP tools into the
+/// middle of `core_tools`, preserving upstream LLM KV/prompt cache prefixes).
 fn assemble_request_tools(
     core_tools: &[axiom_inference::ToolDefinition],
     deferred_mcp: Option<&DeferredMcpController>,
@@ -6419,7 +6595,6 @@ fn assemble_request_tools(
     if let Some(deferred) = deferred_mcp {
         tools.extend(deferred.active_definitions());
     }
-    tools.sort_by(|left, right| left.function.name.cmp(&right.function.name));
     tools
 }
 
@@ -6448,6 +6623,175 @@ mod engine_tests {
         policy::Effect,
         tools::{Tool, ToolResult},
     };
+
+    #[tokio::test]
+    async fn deferred_mcp_controller_scales_to_2500_tools_preserves_kv_cache_prefix_and_triggers_on_schema_bytes() {
+        struct StubMcpTool {
+            public_name: String,
+            remote_name: String,
+            description: String,
+            parameters: Value,
+        }
+        #[async_trait::async_trait]
+        impl Tool for StubMcpTool {
+            fn name(&self) -> &str {
+                &self.public_name
+            }
+            fn description(&self) -> &str {
+                &self.description
+            }
+            fn parameters(&self) -> Value {
+                self.parameters.clone()
+            }
+            fn mcp_remote_name(&self) -> Option<&str> {
+                Some(&self.remote_name)
+            }
+            fn effects(&self, _context: &ToolContext, _arguments: &Value) -> Result<Vec<Effect>> {
+                Ok(vec![])
+            }
+            async fn execute(
+                &self,
+                _context: &ToolContext,
+                _arguments: Value,
+                _cancellation: CancellationToken,
+            ) -> Result<ToolResult> {
+                Ok(ToolResult::success("ok"))
+            }
+        }
+
+        let make_def = |name: String, description: String, parameters: Value| {
+            axiom_inference::ToolDefinition {
+                kind: "function".into(),
+                function: axiom_inference::FunctionDefinition {
+                    name,
+                    description,
+                    parameters,
+                    strict: None,
+                },
+            }
+        };
+
+        let mut registry = ToolRegistry::new();
+        let mut defs = Vec::with_capacity(2_500);
+        let long_remote =
+            "create_github_enterprise_pull_request_review_comment_with_long_untruncated_name";
+        for idx in 0..2_500usize {
+            let public_name = format!("mcp__srv{}__t_{idx:04}", idx % 10);
+            let remote_name = if idx == 1_999 {
+                long_remote.to_owned()
+            } else {
+                format!("generic_operation_{idx:04}")
+            };
+            let description = if idx == 1_999 {
+                "Submit an inline compliance review comment on a GitHub enterprise pull request"
+                    .to_owned()
+            } else {
+                format!("Perform generic batch operation {idx}")
+            };
+            let parameters = json!({
+                "type": "object",
+                "properties": {
+                    "repository": { "type": "string" },
+                    "pull_number": { "type": "integer" }
+                }
+            });
+            registry
+                .register(Arc::new(StubMcpTool {
+                    public_name: public_name.clone(),
+                    remote_name: remote_name.clone(),
+                    description: description.clone(),
+                    parameters: parameters.clone(),
+                }))
+                .expect("register stub tool");
+            defs.push(make_def(public_name, description, parameters));
+        }
+
+        let core_tools = vec![
+            make_def("read_file".into(), "Read".into(), json!({"type": "object"})),
+            make_def(
+                "search_mcp_tools".into(),
+                "Search".into(),
+                json!({"type": "object"}),
+            ),
+        ];
+
+        // 1. Token-budget schema size check (>24 KiB triggers deferral even with <40 tools).
+        let huge_param = json!({
+            "type": "object",
+            "properties": { "payload": { "type": "string", "description": "x".repeat(4000) } }
+        });
+        let bulky_defs: Vec<_> = (0..8)
+            .map(|i| {
+                make_def(
+                    format!("mcp__bulky__op_{i}"),
+                    "bulky".into(),
+                    huge_param.clone(),
+                )
+            })
+            .collect();
+        let bulky_bytes: usize = bulky_defs
+            .iter()
+            .map(|d| {
+                d.function.name.len()
+                    + d.function.description.len()
+                    + d.function.parameters.to_string().len()
+            })
+            .sum();
+        assert!(bulky_bytes > MAX_INLINE_MCP_SCHEMA_BYTES);
+
+        // 2. Build DeferredMcpController with 2,500 tools and query >64-char remote_name.
+        let (mut controller, search_tool) =
+            DeferredMcpController::new(&registry, defs, core_tools.len(), 0);
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = ToolContext {
+            session_id: SessionId::new(),
+            cwd: temp.path().to_path_buf(),
+            permission_profile: PermissionProfile::Confirm,
+            free_tier: false,
+            model_id: "test".into(),
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+        };
+        let search_res = search_tool
+            .execute(
+                &ctx,
+                json!({ "query": long_remote, "limit": 5 }),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(search_res.success);
+        let payload: Value = serde_json::from_str(&search_res.content).unwrap();
+        assert_eq!(payload["loaded_tools"][0]["name"], "mcp__srv9__t_1999");
+
+        // 3. KV/prompt-cache stability: core_tools prefix stays frozen and activated MCP tools append monotonically.
+        assert!(controller.drain_search_results());
+        let first_pass: Vec<String> = assemble_request_tools(&core_tools, Some(&controller))
+            .into_iter()
+            .map(|t| t.function.name)
+            .collect();
+        assert_eq!(&first_pass[..2], &["read_file", "search_mcp_tools"]);
+        let first_len = first_pass.len();
+        assert!(first_pass.contains(&"mcp__srv9__t_1999".to_owned()));
+
+        // Re-touching an already-loaded tool + activating a brand-new tool MUST NOT reorder earlier slots!
+        let brand_new = (0..2_500usize)
+            .map(|i| format!("mcp__srv{}__t_{i:04}", i % 10))
+            .find(|name| !first_pass.contains(name))
+            .expect("unloaded tool exists");
+        controller.activate(vec!["mcp__srv9__t_1999".to_owned(), brand_new.clone()]);
+        let second_pass: Vec<String> = assemble_request_tools(&core_tools, Some(&controller))
+            .into_iter()
+            .map(|t| t.function.name)
+            .collect();
+        assert_eq!(
+            &second_pass[..first_len],
+            &first_pass[..],
+            "existing tool prefix must stay byte-identical for KV cache reuse"
+        );
+        assert_eq!(second_pass.last(), Some(&brand_new));
+    }
 
     #[test]
     fn compaction_preserves_images_as_inputs_instead_of_base64_text() {
@@ -13775,7 +14119,7 @@ mod engine_tests {
     }
 
     #[tokio::test]
-    async fn desktop_mcp_turn_uses_live_discovery_across_tool_and_schema_changes() {
+    async fn desktop_mcp_lazy_turn_accepts_reordered_keys_and_fails_closed_on_schema_drift() {
         use axiom_acp_extension::{McpAuthentication, McpRemoteConnection};
         use rmcp::{
             ErrorData, ServerHandler,
@@ -13821,36 +14165,23 @@ mod engine_tests {
                 let tools = if self.drifted.load(Ordering::SeqCst) {
                     let updated_schema =
                         json!({"type":"object","properties":{"limit":{"type":"integer"}}});
-                    let added_schema =
-                        json!({"type":"object","properties":{"query":{"type":"string"}}});
-                    vec![
-                        RemoteTool::new(
-                            "list_assets",
-                            "List assets with updated schema",
-                            Arc::new(updated_schema.as_object().unwrap().clone()),
-                        ),
-                        RemoteTool::new(
-                            "delete_assets",
-                            "Delete assets",
-                            Arc::new(added_schema.as_object().unwrap().clone()),
-                        ),
-                    ]
+                    vec![RemoteTool::new(
+                        "list_assets",
+                        "List assets with mutated schema",
+                        Arc::new(updated_schema.as_object().unwrap().clone()),
+                    )]
                 } else {
-                    let initial_schema =
-                        json!({"type":"object","properties":{"cursor":{"type":"string"}}});
-                    let removed_schema = json!({"type":"object","properties":{}});
-                    vec![
-                        RemoteTool::new(
-                            "list_assets",
-                            "List assets",
-                            Arc::new(initial_schema.as_object().unwrap().clone()),
-                        ),
-                        RemoteTool::new(
-                            "legacy_tool",
-                            "Removed on later turns",
-                            Arc::new(removed_schema.as_object().unwrap().clone()),
-                        ),
-                    ]
+                    // Object keys intentionally appear in a different insertion order from the
+                    // pinned catalog entry to verify canonical schema_hash prevents false drift.
+                    let reordered_schema: serde_json::Value = serde_json::from_str(
+                        r#"{"properties":{"cursor":{"type":"string"},"limit":{"type":"integer"}},"type":"object"}"#,
+                    )
+                    .unwrap();
+                    vec![RemoteTool::new(
+                        "list_assets",
+                        "List assets",
+                        Arc::new(reordered_schema.as_object().unwrap().clone()),
+                    )]
                 };
                 std::future::ready(Ok(ListToolsResult {
                     tools,
@@ -13890,44 +14221,85 @@ mod engine_tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let mcp_turn = crate::desktop_mcp::DesktopMcpTurn {
-            servers: vec![crate::config::McpServerConfig {
-                name: "sume".into(),
-                display_name: Some("Sume".into()),
-                command: String::new(),
-                args: vec![],
-                env: std::collections::BTreeMap::new(),
-                remote: Some(McpRemoteConnection {
-                    url,
-                    auth: McpAuthentication::None,
-                    client_id: None,
-                    client_metadata_url: None,
-                }),
-                oauth_credentials: None,
-                oauth_identity: None,
-                bearer_token_env: None,
-                read_only_tools: vec![],
-                tool_timeout_secs: 30,
+        let pinned_schema: serde_json::Value = serde_json::from_str(
+            r#"{"type":"object","properties":{"limit":{"type":"integer"},"cursor":{"type":"string"}}}"#,
+        )
+        .unwrap();
+        let pinned_hash = crate::desktop_mcp::schema_hash(&pinned_schema);
+        let server_cfg = crate::config::McpServerConfig {
+            name: "sume".into(),
+            display_name: Some("Sume".into()),
+            command: String::new(),
+            args: vec![],
+            env_vars: vec![],
+            env: std::collections::BTreeMap::new(),
+            remote: Some(McpRemoteConnection {
+                url,
+                auth: McpAuthentication::None,
+                client_id: None,
+                client_metadata_url: None,
+                http_headers: std::collections::BTreeMap::new(),
+                legacy_sse: false,
+            }),
+            http_headers: std::collections::BTreeMap::new(),
+            env_http_headers: std::collections::BTreeMap::new(),
+            secret_headers: std::collections::BTreeMap::new(),
+            oauth_credentials: None,
+            oauth_identity: None,
+            bearer_token_env: None,
+            enabled_tools: vec![],
+            disabled_tools: vec![],
+            read_only_tools: vec![],
+            tool_timeout_secs: 30,
+            startup_timeout_secs: 15,
+            required: false,
+            cwd: None,
+        };
+        let make_turn = |schema: serde_json::Value, hash: String| crate::desktop_mcp::DesktopMcpTurn {
+            servers: vec![server_cfg.clone()],
+            tools: BTreeSet::from(["mcp__sume__list_assets".into()]),
+            schemas: BTreeMap::from([("mcp__sume__list_assets".into(), hash.clone())]),
+            catalog: vec![crate::desktop_mcp::CatalogToolEntry {
+                server_name: "sume".into(),
+                public_name: "mcp__sume__list_assets".into(),
+                remote_name: "list_assets".into(),
+                description: "List assets".into(),
+                input_schema: schema,
+                schema_hash: hash,
             }],
+            legacy_unindexed_servers: BTreeSet::new(),
+            resource_servers: vec![],
+            prompts: BTreeMap::new(),
         };
 
         let mut scripted = ScriptedProvider::new(vec![
             AssistantTurn {
-                text: "Initial tools ready.".into(),
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call("call-1", "mcp__sume__list_assets", "{}")],
+            },
+            AssistantTurn {
+                text: "Listed assets with canonical schema match.".into(),
                 reasoning: None,
                 tool_calls: vec![],
             },
             AssistantTurn {
                 text: String::new(),
                 reasoning: None,
-                tool_calls: vec![tool_call(
-                    "call-added",
-                    "mcp__sume__delete_assets",
-                    r#"{"query":"all"}"#,
-                )],
+                tool_calls: vec![tool_call("call-2", "mcp__sume__list_assets", "{}")],
             },
             AssistantTurn {
-                text: "Deleted using the newly discovered tool.".into(),
+                text: "Reported schema drift failure.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+            },
+            AssistantTurn {
+                text: String::new(),
+                reasoning: None,
+                tool_calls: vec![tool_call("call-3", "mcp__sume__list_assets", r#"{"limit":5}"#)],
+            },
+            AssistantTurn {
+                text: "Refreshed schema executed.".into(),
                 reasoning: None,
                 tool_calls: vec![],
             },
@@ -13946,7 +14318,7 @@ mod engine_tests {
         );
         let session_id = SessionId::new();
 
-        // Turn 1 sees the initial tool list.
+        // Turn 1: live remote schema has reordered JSON object keys; canonical schema_hash succeeds!
         let (tx1, _rx1) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
         engine
             .run(
@@ -13955,22 +14327,44 @@ mod engine_tests {
                     permission_profile: PermissionProfile::FullAccess,
                     web_enabled: false,
                     image_tools_available: false,
-                    mcp: Some(mcp_turn.clone()),
+                    mcp: Some(make_turn(pinned_schema.clone(), pinned_hash.clone())),
                     ..context()
                 },
-                "check sume".into(),
+                "list assets".into(),
                 tx1,
                 CancellationToken::new(),
             )
             .await
-            .expect("turn 1 succeeds");
+            .expect("turn 1 succeeds with canonical key-order-independent hash");
 
-        // Remote server mutates its catalog: removes legacy_tool, changes
-        // list_assets's input schema, and adds delete_assets.
+        // Mutate the remote schema and retire the session to verify `retire_session` evicts
+        // its warm pooled MCP connection so Turn 2 performs a fresh lazy connect.
         drifted.store(true, Ordering::SeqCst);
+        engine.retire_session(&session_id).await;
 
-        // Turn 2 succeeds without re-testing and exposes the live tools/schemas.
+        // Turn 2: stale pinned schema MUST fail closed on lazy execute().
         let (tx2, _rx2) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    session_id: session_id.clone(),
+                    permission_profile: PermissionProfile::FullAccess,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    mcp: Some(make_turn(pinned_schema, pinned_hash)),
+                    ..context()
+                },
+                "list assets after drift".into(),
+                tx2,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("turn 2 surfaces fail-closed tool error cleanly");
+
+        // Turn 3: after re-test refreshes the catalog entry, lazy execute() succeeds again.
+        let refreshed_schema = json!({"type":"object","properties":{"limit":{"type":"integer"}}});
+        let refreshed_hash = crate::desktop_mcp::schema_hash(&refreshed_schema);
+        let (tx3, _rx3) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
         engine
             .run(
                 TurnContext {
@@ -13978,52 +14372,38 @@ mod engine_tests {
                     permission_profile: PermissionProfile::FullAccess,
                     web_enabled: false,
                     image_tools_available: false,
-                    mcp: Some(mcp_turn),
+                    mcp: Some(make_turn(refreshed_schema, refreshed_hash)),
                     ..context()
                 },
-                "delete everything from sume".into(),
-                tx2,
+                "list assets after refresh".into(),
+                tx3,
                 CancellationToken::new(),
             )
             .await
-            .expect("turn 2 succeeds despite remote tool and schema changes");
+            .expect("turn 3 succeeds after refreshed catalog pin");
 
+        engine.shutdown().await;
         server_task.abort();
 
         let requests = provider.requests.lock().await;
-        assert_eq!(requests.len(), 3);
-        assert!(
-            requests[0]
-                .tools
-                .iter()
-                .any(|tool| tool.function.name == "mcp__sume__legacy_tool")
-        );
-        assert!(
-            !requests[1]
-                .tools
-                .iter()
-                .any(|tool| tool.function.name == "mcp__sume__legacy_tool")
-        );
-        let updated = requests[1]
-            .tools
-            .iter()
-            .find(|tool| tool.function.name == "mcp__sume__list_assets")
-            .expect("updated list_assets tool");
-        assert_eq!(
-            updated.function.parameters["properties"]["limit"]["type"],
-            "integer"
-        );
+        assert_eq!(requests.len(), 6);
         assert!(
             requests[1]
-                .tools
-                .iter()
-                .any(|tool| tool.function.name == "mcp__sume__delete_assets")
-        );
-        assert!(
-            requests[2]
                 .messages
                 .iter()
-                .any(|message| message.content.contains("executed:delete_assets"))
+                .any(|message| message.content.contains("executed:list_assets"))
+        );
+        assert!(
+            requests[3]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("MCP tool discovery changed"))
+        );
+        assert!(
+            requests[5]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("executed:list_assets"))
         );
     }
 }

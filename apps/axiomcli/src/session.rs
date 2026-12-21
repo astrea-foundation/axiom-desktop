@@ -26,7 +26,7 @@ mod connection;
 mod events;
 mod execution;
 mod local_payloads;
-mod mcp;
+pub(crate) mod mcp;
 mod model_history;
 mod preferences;
 mod projection;

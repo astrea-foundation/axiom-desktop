@@ -174,11 +174,22 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     selection: currentAgent ? {
       enabled: currentAgent.enabled, permission: currentAgent.permission,
       workingDirectory: currentAgent.usesDefaultDirectory ? null : currentAgent.workingDirectory,
-      mcpTools: activeSession?.desktopMcp?.selectedTools ?? []
+      mcpTools: activeSession?.desktopMcp?.selectedTools ?? [],
+      ...(activeSession?.desktopMcp?.serverSelections ? { mcpServerSelections: activeSession.desktopMcp.serverSelections } : {}),
     } : surface === "thread" ? DEFAULT_AGENT_SELECTION : newAgentSelection,
     defaultDirectory: currentAgent?.defaultWorkingDirectory,
     mcpServers: agentState.mcp?.servers,
+    mcpV3Supported: Boolean(agentState.mcp?.v3Supported),
     mcpError,
+    onListMcpTools: agentState.mcp?.v3Supported ? async (name, query, offset, limit) => {
+      const api = window.axiomDesktop?.agent;
+      if (!api?.desktopMcp) return null;
+      const response = await api.desktopMcp({
+        threadId: surface === "thread" ? activeThreadId : undefined,
+        action: { kind: "list_tools", name, query: query || undefined, offset, limit },
+      });
+      return response.toolPage ?? null;
+    } : undefined,
     disabledReason: !billingAccountId || !agentState.connected ? "Sign in and connect to configure tools and Agent mode."
       : typeof window.axiomDesktop?.agent.configureDesktopAgent !== "function" ? "Restart AstreaAI to enable the Agent controls."
         : surface === "thread" && !currentAgent ? "Agent settings are unavailable. Restart AstreaAI to load the updated native app."
@@ -199,11 +210,25 @@ export function useConversations(agentState: ClientState, connection: ReturnType
         if (!current.connected || current.account?.state !== "valid" || current.account.account?.id !== billingAccountId
           || current.runtimeInstanceId !== agentState.runtimeInstanceId) throw new Error("The account or connection changed. No Agent settings were applied.");
         if (surface === "thread" && activeThreadId && currentAgent) {
-          const { mcpTools, ...agentSelection } = selection;
+          const { mcpTools, mcpServerSelections, ...agentSelection } = selection;
           let mcpApplied = false;
           if (agentState.mcp) {
             const mcp = await api.desktopMcp({ threadId: activeThreadId, action: { kind: "list" } });
-            if (JSON.stringify([...mcp.selectedTools].sort()) !== JSON.stringify([...(mcpTools ?? [])].sort())) {
+            if (mcp.v3Supported && mcpServerSelections !== undefined) {
+              const canon = (rules?: Record<string, { mode: string; tools?: string[] }>) => JSON.stringify(
+                Object.entries(rules ?? {})
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([name, rule]) => [name, rule.mode, [...(rule.tools ?? [])].sort()]),
+              );
+              if (canon(mcp.serverSelections) !== canon(mcpServerSelections)) {
+                await api.desktopMcp({
+                  threadId: activeThreadId,
+                  expectedRevision: mcp.revision,
+                  action: { kind: "select_servers", servers: mcpServerSelections },
+                });
+                mcpApplied = true;
+              }
+            } else if (JSON.stringify([...mcp.selectedTools].sort()) !== JSON.stringify([...(mcpTools ?? [])].sort())) {
               await api.desktopMcp({ threadId: activeThreadId, expectedRevision: mcp.revision, action: { kind: "select", tools: mcpTools ?? [] } });
               mcpApplied = true;
             }
@@ -444,14 +469,25 @@ export function useConversations(agentState: ClientState, connection: ReturnType
         if (!await currentSubmissionState()) return;
         if (newAgentSelection.enabled || newAgentSelection.permission !== "approve_commands" || newAgentSelection.workingDirectory) {
           if (typeof api.configureDesktopAgent !== "function") throw new Error("Restart AstreaAI to enable Agent mode. Your draft was kept.");
-          const { mcpTools: _mcpTools, ...agentSelection } = newAgentSelection;
+          const { mcpTools: _mcpTools, mcpServerSelections: _mcpServerSelections, ...agentSelection } = newAgentSelection;
           await api.configureDesktopAgent({ threadId: sessionId, expectedRevision: 0, ...agentSelection });
           if (!submissionCurrent()) return;
         }
-        if (newAgentSelection.mcpTools?.length) {
+        const hasNewServerSelections = Boolean(
+          newAgentSelection.mcpServerSelections && Object.keys(newAgentSelection.mcpServerSelections).length > 0,
+        );
+        if (hasNewServerSelections || newAgentSelection.mcpTools?.length) {
           const mcp = await api.desktopMcp({ threadId: sessionId, action: { kind: "list" } });
           if (!submissionCurrent()) return;
-          await api.desktopMcp({ threadId: sessionId, expectedRevision: mcp.revision, action: { kind: "select", tools: newAgentSelection.mcpTools } });
+          if (mcp.v3Supported && newAgentSelection.mcpServerSelections) {
+            await api.desktopMcp({
+              threadId: sessionId,
+              expectedRevision: mcp.revision,
+              action: { kind: "select_servers", servers: newAgentSelection.mcpServerSelections },
+            });
+          } else if (newAgentSelection.mcpTools?.length) {
+            await api.desktopMcp({ threadId: sessionId, expectedRevision: mcp.revision, action: { kind: "select", tools: newAgentSelection.mcpTools } });
+          }
         }
       } else if (sessionId && !agentState.sessions[sessionId]) {
         await api.loadChat(sessionId);

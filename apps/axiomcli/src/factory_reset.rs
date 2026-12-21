@@ -446,6 +446,9 @@ fn credential_scopes(plan: &ResetPlan) -> anyhow::Result<(BTreeSet<String>, BTre
         logins.insert(login);
     }
     let mut mcp = BTreeSet::new();
+    mcp.insert(crate::desktop_mcp::remote::cli_oauth_scope_prefix(
+        &plan.paths,
+    ));
     let accounts = plan.paths.data_root().join("accounts");
     if accounts.try_exists()? {
         for account in fs::read_dir(accounts)? {

@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { Globe2 } from "lucide-react";
-import type { DesktopMcpServer, ToolActivity } from "@axiom/chat-core/viewTypes";
+import type { DesktopMcpServer, DesktopMcpServerSelection, ToolActivity } from "@axiom/chat-core/viewTypes";
 import { useChatLocale } from "./ChatLocale";
 
 export function mcpHost(destination?: string | null): string | null {
@@ -34,14 +34,32 @@ export function McpSourceLabel({ source }: { source: NonNullable<ToolActivity["m
   </span>;
 }
 
-export function McpPrivacyDetails({ servers = [], selectedTools = [], session }: {
-  servers?: DesktopMcpServer[]; selectedTools?: string[]; session: { timeline: Array<{ tool?: ToolActivity }> };
+function isServerEnabledForPrivacy(
+  server: DesktopMcpServer,
+  selected: ReadonlySet<string>,
+  serverSelections?: Record<string, DesktopMcpServerSelection>,
+): boolean {
+  const rule = serverSelections?.[server.name];
+  if (rule) {
+    const total = server.toolCount ?? server.tools.length;
+    if (rule.mode === "all") return total > 0;
+    if (rule.mode === "include") return rule.tools.length > 0;
+    return total > rule.tools.length;
+  }
+  return server.tools.some(t => selected.has(t.name));
+}
+
+export function McpPrivacyDetails({ servers = [], selectedTools = [], serverSelections, session }: {
+  servers?: DesktopMcpServer[];
+  selectedTools?: string[];
+  serverSelections?: Record<string, DesktopMcpServerSelection>;
+  session: { timeline: Array<{ tool?: ToolActivity }> };
 }) {
   const { t } = useChatLocale();
   const selected = new Set(selectedTools);
-  const enabled = [...new Set(servers.filter(s => s.enabled && s.remote && s.tools.some(t => selected.has(t.name)))
+  const enabled = [...new Set(servers.filter(s => s.enabled && s.remote && isServerEnabledForPrivacy(s, selected, serverSelections))
     .map(s => mcpHost(s.remote?.url)).filter((h): h is string => !!h))];
-  const localEnabled = servers.some(s => s.enabled && !s.remote && s.tools.some(t => selected.has(t.name)));
+  const localEnabled = servers.some(s => s.enabled && !s.remote && isServerEnabledForPrivacy(s, selected, serverSelections));
   const used = [...new Set(session.timeline.filter(item => item.tool?.started === true || item.tool?.status === "completed")
     .map(item => mcpHost(item.tool?.mcpSource?.destination)).filter((h): h is string => !!h))];
   if (!enabled.length && !used.length && !localEnabled) return null;
