@@ -58,10 +58,27 @@ const IMAGE_QUALITY_CONFIG: Record<ImageQuality, { steps: number; maxPixels: num
   ultra: { steps: 25, maxPixels: 2048 * 2048 },
 };
 
-/** The ratios the image tool accepts today. */
-export const COMPOSER_IMAGE_ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "1:2", "2:1", "9:21", "21:9"] as const;
-/** The ratios the video tool accepts today. */
-export const COMPOSER_VIDEO_ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"] as const;
+import {
+  COMPOSER_AUTO_ASPECT_RATIO,
+  COMPOSER_AUTO_FALLBACK_ASPECT_RATIO,
+  COMPOSER_IMAGE_ASPECT_RATIOS,
+  COMPOSER_VIDEO_ASPECT_RATIOS,
+  ratioParts,
+  ratioShape,
+  resolveAutoAspectRatio,
+  resolveDraftAspectRatio,
+  type ReferenceDimensions,
+} from "./composerAspectRatio";
+
+export {
+  COMPOSER_AUTO_ASPECT_RATIO,
+  COMPOSER_AUTO_FALLBACK_ASPECT_RATIO,
+  COMPOSER_IMAGE_ASPECT_RATIOS,
+  COMPOSER_VIDEO_ASPECT_RATIOS,
+  resolveAutoAspectRatio,
+  resolveDraftAspectRatio,
+  type ReferenceDimensions,
+};
 
 /** Image references are optional; video needs one or two. */
 const REFERENCE_LIMITS: Record<MediaKind, { min: number; max: number }> = {
@@ -238,6 +255,7 @@ interface Reference {
   id: string;
   file: File;
   url: string;
+  dimensions: ReferenceDimensions | null;
 }
 
 interface Draft {
@@ -256,14 +274,40 @@ const KIND_ICON = { image: ImageIcon, video: Clapperboard } as const;
 let nextLocalId = 0;
 const localId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `cm-${Date.now()}-${++nextLocalId}`);
 
-function ratioParts(ratio: string): [number, number] {
-  const [width, height] = ratio.split(":").map(Number);
-  return [width || 1, height || 1];
-}
-
-function ratioShape(ratio: string): "square" | "portrait" | "landscape" {
-  const [width, height] = ratioParts(ratio);
-  return width === height ? "square" : width < height ? "portrait" : "landscape";
+async function readImageDimensions(file: File): Promise<ReferenceDimensions | null> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      try {
+        if (bitmap.width > 0 && bitmap.height > 0) {
+          return { width: bitmap.width, height: bitmap.height };
+        }
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to HTMLImageElement decoding when available.
+    }
+  }
+  if (typeof Image === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    const url = URL.createObjectURL(file);
+    try {
+      const dims = await new Promise<ReferenceDimensions | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          resolve(img.naturalWidth > 0 && img.naturalHeight > 0
+            ? { width: img.naturalWidth, height: img.naturalHeight }
+            : null);
+        };
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+      return dims;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  return null;
 }
 
 function estimateImageMicrousd(aspectRatio: string, quality: ImageQuality, ratePerMpStep: number): number {
@@ -606,17 +650,31 @@ function RewriteModelMenu({ anchor, models, selectedId, onSelect, onClose }: {
   );
 }
 
-function AspectRatioMenu({ anchor, ratios, value, onSelect, onClose }: {
+function AspectRatioMenu({ anchor, ratios, value, resolvedAutoRatio, onSelect, onClose }: {
   anchor: RefObject<HTMLElement | null>;
   ratios: readonly string[];
   value: string;
+  resolvedAutoRatio: string;
   onSelect: (ratio: string) => void;
   onClose: () => void;
 }) {
   const { t } = useChatLocale();
+  const totalOptions = ratios.length + 1;
   return (
-    <FloatingMenu anchor={anchor} label={t("composerMode.aspectRatio")} width={ratios.length > 4 ? 312 : 236} align="end" onClose={onClose}>
-      <div className="cm-ratio-grid" data-count={ratios.length}>
+    <FloatingMenu anchor={anchor} label={t("composerMode.aspectRatio")} width={totalOptions > 4 ? 312 : 236} align="end" onClose={onClose}>
+      <div className="cm-ratio-grid" data-count={totalOptions}>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={value === COMPOSER_AUTO_ASPECT_RATIO}
+          aria-label={t("composerMode.aspectRatioAutoLabel", { ratio: resolvedAutoRatio, shape: t(`composerMode.${ratioShape(resolvedAutoRatio)}`) })}
+          className="cm-ratio-option"
+          onClick={() => { onSelect(COMPOSER_AUTO_ASPECT_RATIO); onClose(); anchor.current?.focus({ preventScroll: true }); }}
+        >
+          <RatioGlyph ratio={resolvedAutoRatio} size={22} />
+          <span className="cm-ratio-option-label">{t("composerMode.aspectRatioAuto")}</span>
+          <span className="cm-ratio-option-sub">{resolvedAutoRatio}</span>
+        </button>
         {ratios.map((ratio) => (
           <button
             key={ratio}
@@ -1236,10 +1294,19 @@ export function ComposerModeView({
     onKindChange?.(kind);
   }, [kind, onKindChange]);
   const [drafts, setDrafts] = useState<Record<MediaKind, Draft>>(() => ({
-    image: emptyDraft(ratios.image.includes("1:1") ? "1:1" : ratios.image[0]!),
-    video: emptyDraft(ratios.video.includes("1:1") ? "1:1" : ratios.video[0]!),
+    image: emptyDraft(COMPOSER_AUTO_ASPECT_RATIO),
+    video: emptyDraft(COMPOSER_AUTO_ASPECT_RATIO),
   }));
   const draft = drafts[kind];
+  const resolvedAutoRatio = useMemo(
+    () => resolveAutoAspectRatio(
+      draft.references.flatMap((reference) => (reference.dimensions ? [reference.dimensions] : [])),
+      ratios[kind],
+    ),
+    [draft.references, ratios[kind]],
+  );
+  const effectiveAspectRatio = resolveDraftAspectRatio(draft.aspectRatio, draft.references, ratios[kind]);
+  const isAutoAspectRatio = draft.aspectRatio === COMPOSER_AUTO_ASPECT_RATIO;
   // Reads after an await see the latest drafts, not the render that started them.
   const latestDrafts = useRef(drafts);
   latestDrafts.current = drafts;
@@ -1416,13 +1483,18 @@ export function ComposerModeView({
     let hadTooMany = toRead.length < candidates.length;
 
     const task = (async () => {
-      const results = await Promise.all(toRead.map(({ file, type }) => snapshotReferenceFile(file, type)));
+      const results = await Promise.all(toRead.map(async ({ file, type }) => {
+        const snapped = await snapshotReferenceFile(file, type);
+        if (!snapped.ok) return snapped;
+        const dimensions = await readImageDimensions(snapped.file);
+        return { ...snapped, dimensions };
+      }));
       if (!mounted.current) return;
       let hadUnreadable = false;
       let hadTooLarge = false;
-      const readyFiles: File[] = [];
+      const readyFiles: Array<{ file: File; dimensions: ReferenceDimensions | null }> = [];
       for (const result of results) {
-        if (result.ok) readyFiles.push(result.file);
+        if (result.ok) readyFiles.push({ file: result.file, dimensions: result.dimensions });
         else if (result.reason === "tooLarge") hadTooLarge = true;
         else hadUnreadable = true;
       }
@@ -1434,10 +1506,10 @@ export function ComposerModeView({
         : hadUnsupported ? "composerMode.unsupportedFile"
         : hadTooMany ? "composerMode.tooManyReferences"
         : null;
-      const added = accepted.map((file) => {
+      const added = accepted.map(({ file, dimensions }) => {
         const url = URL.createObjectURL(file);
         objectUrls.current.add(url);
-        return { id: localId(), file, url };
+        return { id: localId(), file, url, dimensions };
       });
       const references = [...current, ...added];
       latestDrafts.current = {
@@ -1490,11 +1562,12 @@ export function ComposerModeView({
       if (controller.signal.aborted) return;
       const latest = latestDrafts.current[target];
       const references = latest.references.map((reference) => reference.file);
+      const resolvedAspectRatio = resolveDraftAspectRatio(latest.aspectRatio, latest.references, ratios[target]);
       const selectedModel = selectRewriteModel(references.length > 0);
       if (!selectedModel) return;
       const result = await onRewritePrompt(
         {
-          kind: target, prompt: original, modelId: selectedModel.id, aspectRatio: latest.aspectRatio,
+          kind: target, prompt: original, modelId: selectedModel.id, aspectRatio: resolvedAspectRatio,
           referenceCount: references.length, references,
         },
         { signal: controller.signal, onText: (text) => { if (!controller.signal.aborted) updateDraft(target, { prompt: text }); } },
@@ -1543,10 +1616,11 @@ export function ComposerModeView({
           ? latest.videoDurationSeconds
           : (allowedDurations.includes(5) ? 5 : allowedDurations[0]!))
       : undefined;
+    const resolvedAspectRatio = resolveDraftAspectRatio(latest.aspectRatio, latest.references, ratios[target]);
     const request: MediaGenerationRequest = {
       kind: target,
       prompt,
-      aspectRatio: latest.aspectRatio,
+      aspectRatio: resolvedAspectRatio,
       references,
       ...(target === "image" && imageQualityModes
         ? { imageQuality: resolvedQuality }
@@ -1905,15 +1979,16 @@ export function ComposerModeView({
               <span className="cm-field-button-text">
                 <span className="cm-field-label">{t("composerMode.aspectRatio")}</span>
                 <span className="cm-field-value">
-                  <RatioGlyph ratio={draft.aspectRatio} />
-                  {draft.aspectRatio}
-                  <span className="cm-field-value-note">{t(`composerMode.${ratioShape(draft.aspectRatio)}`)}</span>
+                  <RatioGlyph ratio={effectiveAspectRatio} />
+                  {isAutoAspectRatio ? `${t("composerMode.aspectRatioAuto")} (${effectiveAspectRatio})` : effectiveAspectRatio}
+                  <span className="cm-field-value-note">{t(`composerMode.${ratioShape(effectiveAspectRatio)}`)}</span>
                 </span>
               </span>
               <ChevronRight size={15} aria-hidden="true" className="cm-field-button-chevron" />
             </button>
             {menu === "aspect" ? (
               <AspectRatioMenu anchor={aspectAnchor} ratios={ratios[kind]} value={draft.aspectRatio}
+                resolvedAutoRatio={resolvedAutoRatio}
                 onSelect={(ratio) => updateDraft(kind, { aspectRatio: ratio })} onClose={closeMenu} />
             ) : null}
 
@@ -2035,7 +2110,7 @@ export function ComposerModeView({
                 : 5;
               const livePrice = kind === "image"
                 ? (imageMicrousdPerMegapixelStep && imageMicrousdPerMegapixelStep > 0
-                    ? formatMediaPrice(estimateImageMicrousd(draft.aspectRatio, imageQualityModes ? activeQuality : "fast", imageMicrousdPerMegapixelStep))
+                    ? formatMediaPrice(estimateImageMicrousd(effectiveAspectRatio, imageQualityModes ? activeQuality : "fast", imageMicrousdPerMegapixelStep))
                     : priceLabels.image)
                 : (videoPriceMicrousdPerSecond && videoPriceMicrousdPerSecond > 0
                     ? formatMediaPrice(videoPriceMicrousdPerSecond * activeDuration)

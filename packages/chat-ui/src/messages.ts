@@ -161,6 +161,8 @@ const messages = {
   "composerMode.searchModels": { en: "Search models", ja: "モデルを検索" },
   "composerMode.noModels": { en: "No models match", ja: "一致するモデルはありません" },
   "composerMode.aspectRatio": { en: "Aspect ratio", ja: "アスペクト比" },
+  "composerMode.aspectRatioAuto": { en: "Auto", ja: "自動" },
+  "composerMode.aspectRatioAutoLabel": { en: "Auto ({ratio} {shape})", ja: "自動（{ratio} {shape}）" },
   "composerMode.quality": { en: "Quality", ja: "品質" },
   "composerMode.qualityFast": { en: "Fast", ja: "高速" },
   "composerMode.qualityQuality": { en: "Quality", ja: "高品質" },
