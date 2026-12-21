@@ -496,6 +496,12 @@ function installAgentIpc(): void {
     }
     return sidecar.setSettings(settings);
   });
+  agentHandle("agent:set-custom-instructions", (_event, value: unknown) => {
+    if (typeof value !== "string" || value.includes("\0") || value.length > 32 * 1024) {
+      throw new Error("custom instructions are invalid");
+    }
+    return sidecar.setProfilePreferences({ customInstructions: value });
+  });
   agentHandle("agent:account-status", () => sidecar.accountStatus());
   agentHandle("agent:api-keys", async (_event, accountId: unknown) => {
     const id = boundedString(accountId, "account ID", 128);

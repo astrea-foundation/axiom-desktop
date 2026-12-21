@@ -88,11 +88,13 @@ pub(super) fn desktop_bootstrap(
                     .unwrap_or_else(|| ctx_default_model.clone()),
             ),
             thinking_level: preferences.thinking_level.to_string(),
+            custom_instructions: preferences.custom_instructions,
             updated_at: preferences.updated_at,
         },
         None => extension::ProfilePreferences {
             model: Some(ctx_default_model.clone()),
             thinking_level: ctx_default_thinking.to_string(),
+            custom_instructions: None,
             updated_at: chrono::Utc::now().to_rfc3339(),
         },
     };
@@ -264,7 +266,7 @@ pub(super) fn new_session(
                     )
                 })
         );
-        let created = respond_or_return!(
+        let mut created = respond_or_return!(
             responder,
             ctx_runtime
                 .dispatch(AppCommand::CreateSession {
@@ -276,6 +278,24 @@ pub(super) fn new_session(
                 .await
                 .map_err(agent_error)
         );
+        if let Some(instructions) = preferences
+            .as_ref()
+            .and_then(|preferences| preferences.custom_instructions.as_deref())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let snapped = respond_or_return!(
+                responder,
+                ctx_runtime
+                    .dispatch(AppCommand::SetCustomInstructions {
+                        session_id: internal_id.clone(),
+                        instructions: instructions.to_owned(),
+                    })
+                    .await
+                    .map_err(agent_error)
+            );
+            created.extend(snapped);
+        }
         if let Some(store) = &ctx_store {
             respond_or_return!(responder, store.append_all(&created).map_err(agent_error));
         }

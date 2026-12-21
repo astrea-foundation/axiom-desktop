@@ -1741,3 +1741,66 @@ test("cancel resolves prompt waiting on stalled verifySecurity immediately and a
   const reused = await client.prompt(created.sessionId, "follow-up prompt", "preflight-reuse");
   assert.equal(reused.stopReason, "end_turn");
 });
+
+test("profile custom instructions save before model selection, reject invalid values, and persist across restarts", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "axiom-custom-instructions-"));
+  const create = () => new AxiomAcpClient({
+    command: binary,
+    args: ["acp", "--frontend", "desktop-chat"],
+    env: {
+      AXIOMCLI_TEST_RUNNER: "echo",
+      XDG_CONFIG_HOME: resolve(root, "config"),
+      XDG_DATA_HOME: resolve(root, "data"),
+    },
+  });
+  let client = create();
+  let firstThreadId = "";
+  try {
+    await client.initialize();
+    const boot = await client.bootstrapDesktop();
+    assert.equal(boot.newThreadSettings.customInstructions ?? null, null);
+
+    const saved = await client.setProfilePreferences({ customInstructions: "  Respond concisely in bullet points.  " });
+    assert.equal(saved.preferences.customInstructions, "Respond concisely in bullet points.");
+    assert.equal(client.getState().preferences?.customInstructions, "Respond concisely in bullet points.");
+
+    await assert.rejects(
+      client.setProfilePreferences({ customInstructions: "bad\0value" }),
+      (error: unknown) => error instanceof AcpError,
+    );
+    await assert.rejects(
+      client.setProfilePreferences({ customInstructions: "x".repeat(8_001) }),
+      (error: unknown) => error instanceof AcpError,
+    );
+    assert.equal(client.getState().preferences?.customInstructions, "Respond concisely in bullet points.");
+
+    const first = await client.newChat();
+    firstThreadId = first.sessionId;
+    assert.equal((await client.prompt(firstThreadId, "hello", "custom-1")).stopReason, "end_turn");
+  } finally {
+    await client.close();
+  }
+
+  client = create();
+  try {
+    await client.initialize();
+    const reopened = await client.bootstrapDesktop();
+    assert.equal(reopened.newThreadSettings.customInstructions, "Respond concisely in bullet points.");
+    await client.loadChat(firstThreadId);
+
+    const cleared = await client.setProfilePreferences({ customInstructions: "   " });
+    assert.equal(cleared.preferences.customInstructions ?? null, null);
+    assert.equal(client.getState().preferences?.customInstructions ?? null, null);
+  } finally {
+    await client.close();
+  }
+
+  client = create();
+  try {
+    await client.initialize();
+    const afterClear = await client.bootstrapDesktop();
+    assert.equal(afterClear.newThreadSettings.customInstructions ?? null, null);
+  } finally {
+    await client.close();
+  }
+});

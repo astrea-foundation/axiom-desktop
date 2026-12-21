@@ -41,6 +41,7 @@ mod timeline;
 
 pub use codec::{model_for_resume, permission_for_resume, thinking_for_resume};
 pub use execution::ContextOperationGuard;
+pub use preferences::validate_custom_instructions;
 pub use records::{
     Collection, CollectionChange, CollectionState, ExportOptions, InterruptedTool, LoadOutcome,
     ProfilePreferences, RecoveryStatus, SessionSummary, ThreadCatalogPage, ThreadLifecycle,

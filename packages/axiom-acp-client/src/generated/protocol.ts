@@ -810,6 +810,7 @@ export interface DesktopBootstrapResponse {
 export interface ProfilePreferences {
   model?: string | null;
   thinkingLevel: string;
+  customInstructions?: string | null;
   updatedAt: string;
   [k: string]: unknown;
 }
@@ -1189,6 +1190,11 @@ export interface GetProfilePreferencesRequest {
 export interface SetProfilePreferencesRequest {
   model?: string | null;
   thinkingLevel?: string | null;
+  /**
+   * Additional user instructions appended for newly created chats.
+   * `Some("")` clears saved instructions; `None` leaves them unchanged.
+   */
+  customInstructions?: string | null;
   [k: string]: unknown;
 }
 export interface ProfilePreferencesResponse {
@@ -1198,6 +1204,7 @@ export interface ProfilePreferencesResponse {
 export interface ProfilePreferences1 {
   model?: string | null;
   thinkingLevel: string;
+  customInstructions?: string | null;
   updatedAt: string;
   [k: string]: unknown;
 }

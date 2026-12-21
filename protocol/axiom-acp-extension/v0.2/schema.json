@@ -1814,6 +1814,12 @@
         "thinkingLevel": {
           "type": "string"
         },
+        "customInstructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "updatedAt": {
           "type": "string"
         }
@@ -3191,6 +3197,13 @@
           ]
         },
         "thinkingLevel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customInstructions": {
+          "description": "Additional user instructions appended for newly created chats.\n`Some(\"\")` clears saved instructions; `None` leaves them unchanged.",
           "type": [
             "string",
             "null"

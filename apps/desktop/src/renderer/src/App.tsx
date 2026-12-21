@@ -931,6 +931,20 @@ export function App() {
             unavailableReason: !agentState.connected || !billingAccountId ? "Sign in and connect to clear your chats." : undefined,
             onClear: deleteAllThreads,
           }}
+          customInstructions={{
+            value: agentState.preferences?.customInstructions ?? "",
+            unavailableReason: !agentState.connected || !billingAccountId
+              ? copy.customInstructionsUnavailable
+              : typeof window.axiomDesktop?.agent.setCustomInstructions !== "function"
+                ? "Restart AstreaAI to save custom instructions."
+                : undefined,
+            onSave: async (instructions) => {
+              const save = window.axiomDesktop?.agent.setCustomInstructions;
+              if (!save) throw new Error("Restart AstreaAI to save custom instructions.");
+              const response = await save(instructions);
+              return response.preferences.customInstructions ?? "";
+            },
+          }}
           runtimeInstanceId={agentState.runtimeInstanceId}
           onClose={closeAccountScreen}
           connected={agentState.connected}

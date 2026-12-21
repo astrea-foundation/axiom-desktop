@@ -25,6 +25,7 @@ import {
   type LoginMethod,
   type PendingInteraction,
   type PermissionOutcome,
+  type SetProfilePreferencesRequest,
   type ThreadSettingsRequest,
   type SteerTurnRequest,
   type UsageSummaryRequest,
@@ -316,6 +317,12 @@ export class AgentSidecar {
 
   setSettings(settings: ThreadSettingsRequest) {
     return this.requireClient().setSettings(settings);
+  }
+
+  setProfilePreferences(request: SetProfilePreferencesRequest) {
+    return this.requireClient().setProfilePreferences(request).catch((error: unknown) => {
+      throw actionableAcpError(error);
+    });
   }
 
   accountStatus() {

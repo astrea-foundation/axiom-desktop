@@ -111,6 +111,8 @@ pub struct ThreadSummary {
     pub last_message_at: Option<String>,
     #[serde(default)]
     pub last_user_message_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
 }
 
 /// Compact thread projection used by the terminal session picker.
@@ -190,6 +192,8 @@ pub struct ThreadCatalogPage {
 pub struct ProfilePreferences {
     pub model: Option<String>,
     pub thinking_level: ThinkingLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
     pub updated_at: String,
 }
 

@@ -50,6 +50,7 @@ import type {
   NativeLoginStartResponse,
   PendingInteraction,
   PermissionOutcome,
+  ProfilePreferencesResponse,
   PromptResult,
   RenameThreadResponse,
   SessionStartResult,
@@ -98,6 +99,7 @@ export interface AgentApi {
   renameThread: (threadId: string, title: string) => Promise<RenameThreadResponse>;
   listModels: () => Promise<ListModelsResponse>;
   setSettings: (settings: ThreadSettingsRequest) => Promise<ThreadSettingsResult>;
+  setCustomInstructions?: (instructions: string) => Promise<ProfilePreferencesResponse>;
   accountStatus: () => Promise<AccountStatusResponse>;
   billingStatus: () => Promise<BillingStatusResponse>;
   creditBilling?: (action: CreditBillingAction, accountId: string) => Promise<CreditBillingResponse>;
@@ -397,6 +399,7 @@ export const agentApi: AgentApi = {
   renameThread: (threadId, title) => invoke("thread-rename", threadId, title),
   listModels: () => invoke("models-list"),
   setSettings: (settings) => invoke("set-settings", settings),
+  setCustomInstructions: (instructions) => invoke("set-custom-instructions", instructions),
   accountStatus: () => invoke("account-status"),
   billingStatus: () => invoke("billing-status"),
   creditBilling: (action, accountId) => invoke("credit-billing", action, accountId),

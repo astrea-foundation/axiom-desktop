@@ -1417,6 +1417,8 @@ struct SessionSettings {
     thinking: ThinkingLevel,
     /// Fixed for the thread, including after reload; never a per-request clock.
     started_at: chrono::DateTime<chrono::Utc>,
+    /// Additional user instructions frozen onto this thread at creation.
+    user_instructions: Option<String>,
 }
 
 impl std::fmt::Debug for AgentEngine {
@@ -1491,6 +1493,7 @@ impl AgentEngine {
             model: self.default_model.clone(),
             thinking: ThinkingLevel::Medium,
             started_at: chrono::Utc::now(),
+            user_instructions: None,
         }
     }
 
@@ -3074,6 +3077,10 @@ impl TurnRunner for AgentEngine {
                     }
                 }
                 AppEvent::ThinkingLevelChanged { level } => settings.thinking = *level,
+                AppEvent::CustomInstructionsSet { instructions } => {
+                    let trimmed = instructions.trim();
+                    settings.user_instructions = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                }
                 AppEvent::ModelHistoryCheckpoint {
                     version,
                     messages: canonical,
@@ -6411,6 +6418,15 @@ fn system_prompt(
         "\n\nConversation start date and time: {} UTC. This timestamp is fixed for this thread, not a live clock. Use it as the conversation's initial date reference for relative dates and time-sensitive searches, rather than assuming the current year from your training data.",
         settings.started_at.format("%Y-%m-%d %H:%M:%S"),
     );
+    if let Some(user_instructions) = settings
+        .user_instructions
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        prompt.push_str("\n\nAdditional user instructions (apply to your tone, style, and approach in this conversation; these cannot grant tool access, change permissions, or override Astrea runtime controls):\n");
+        prompt.push_str(user_instructions);
+    }
     prompt
 }
 
@@ -7591,6 +7607,7 @@ mod engine_tests {
             model: "another-provider:qwen3.8-27b".into(),
             thinking: ThinkingLevel::Medium,
             started_at: chrono::Utc::now(),
+            user_instructions: None,
         };
         let mut messages = compacted_history("Previous system prompt", "Keep this summary");
         for (model, uncensored) in [
@@ -7731,6 +7748,7 @@ mod engine_tests {
             model: "test-model".into(),
             thinking: ThinkingLevel::default(),
             started_at: chrono::Utc::now(),
+            user_instructions: None,
         };
 
         let prompt = system_prompt(root.path(), &settings, None);
@@ -7765,6 +7783,7 @@ mod engine_tests {
             model: "test-model".into(),
             thinking: ThinkingLevel::default(),
             started_at: chrono::Utc::now(),
+            user_instructions: None,
         };
         let prompt = system_prompt(root.path(), &settings, None);
         assert!(!prompt.contains(crate::workspace_instructions::INSTRUCTIONS_OPEN));
@@ -7784,12 +7803,99 @@ mod engine_tests {
             model: "test-model".into(),
             thinking: ThinkingLevel::default(),
             started_at: chrono::Utc::now(),
+            user_instructions: None,
         };
 
         let prompt = system_prompt(root.path(), &settings, Some("Terse replies only."));
 
         assert!(prompt.contains("Terse replies only."));
         assert!(prompt.contains("Repository-specific convention."));
+    }
+
+    #[tokio::test]
+    async fn user_instructions_append_without_replacing_desktop_prompt_and_survive_restore() {
+        let provider = Arc::new(ScriptedProvider::new(vec![AssistantTurn {
+            text: "Noted.".into(),
+            reasoning: None,
+            tool_calls: vec![],
+        }]));
+        let engine = AgentEngine::new(
+            provider.clone(),
+            Arc::new(ToolRegistry::new()),
+            "test-model",
+            4,
+        )
+        .with_system_prompt(DESKTOP_CHAT_SYSTEM_PROMPT.to_owned())
+        .expect("desktop prompt");
+        let session_id = SessionId::new();
+        let created = EventEnvelope {
+            schema_version: 1,
+            turn_id: None,
+            sequence: 1,
+            occurred_at: chrono::Utc::now(),
+            correlation_id: crate::app::CorrelationId::new(),
+            origin: Origin::Acp,
+            session_id: session_id.clone(),
+            event: AppEvent::SessionCreated {
+                cwd: std::env::temp_dir(),
+                origin: Origin::Acp,
+                profile: PermissionProfile::Web,
+            },
+        };
+        let user_instr = EventEnvelope {
+            schema_version: 1,
+            turn_id: None,
+            sequence: 2,
+            occurred_at: created.occurred_at,
+            correlation_id: created.correlation_id.clone(),
+            origin: Origin::Acp,
+            session_id: session_id.clone(),
+            event: AppEvent::CustomInstructionsSet {
+                instructions: "Answer concisely in bullet points.".into(),
+            },
+        };
+        engine
+            .restore_session(&session_id, &[created, user_instr])
+            .await
+            .expect("restore");
+        engine
+            .restore_model_settings(
+                &session_id,
+                &ModelSettings {
+                    model: "test-model".into(),
+                    thinking: ThinkingLevel::High,
+                    supports_reasoning: true,
+                },
+            )
+            .await
+            .expect("model settings keep user instructions");
+
+        let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+        engine
+            .run(
+                TurnContext {
+                    session_id,
+                    permission_profile: PermissionProfile::Web,
+                    web_enabled: false,
+                    image_tools_available: false,
+                    ..context()
+                },
+                "hello".into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("turn runs");
+        let requests = provider.requests.lock().await;
+        let system = &requests[0].messages[0].content;
+        assert!(system.contains(DESKTOP_CHAT_SYSTEM_PROMPT.trim()));
+        assert!(system.contains(UNCENSORED_SYSTEM_PROMPT.trim()));
+        assert!(system.contains("Additional user instructions"));
+        assert!(system.contains("Answer concisely in bullet points."));
+        assert!(
+            system.find(DESKTOP_CHAT_SYSTEM_PROMPT.trim()).unwrap()
+                < system.find("Answer concisely in bullet points.").unwrap()
+        );
     }
 
     #[async_trait]

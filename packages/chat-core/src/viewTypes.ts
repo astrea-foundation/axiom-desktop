@@ -157,6 +157,7 @@ export interface DesktopAgentSettings {
 export interface ProfilePreferences {
   model?: string | null;
   thinkingLevel: string;
+  customInstructions?: string | null;
   updatedAt: string;
   [k: string]: unknown;
 }

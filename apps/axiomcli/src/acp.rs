@@ -703,6 +703,7 @@ fn extension_preferences(
     extension::ProfilePreferences {
         model: value.model,
         thinking_level: value.thinking_level.to_string(),
+        custom_instructions: value.custom_instructions,
         updated_at: value.updated_at,
     }
 }

@@ -38,6 +38,7 @@ pub(super) struct StoredThread {
     updated_at: String,
     last_message_at: Option<String>,
     last_user_message_at: Option<String>,
+    custom_instructions: Option<String>,
 }
 
 impl StoredThread {
@@ -59,6 +60,7 @@ impl StoredThread {
             updated_at: row.get(13)?,
             last_message_at: row.get(14)?,
             last_user_message_at: row.get(15)?,
+            custom_instructions: row.get(16)?,
         })
     }
 
@@ -84,12 +86,16 @@ impl StoredThread {
             updated_at: self.updated_at,
             last_message_at: self.last_message_at,
             last_user_message_at: self.last_user_message_at,
+            custom_instructions: self
+                .custom_instructions
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()),
         })
     }
 }
 
 pub(super) const THREAD_COLUMNS: &str = "id, title, cwd, cwd_encoding, origin, profile, selected_model, thinking_level, lifecycle, \
-     archived, revision, next_timeline_sequence, created_at, updated_at, last_message_at, last_user_message_at";
+     archived, revision, next_timeline_sequence, created_at, updated_at, last_message_at, last_user_message_at, custom_instructions";
 
 pub(super) fn query_thread_summary(
     connection: &Connection,

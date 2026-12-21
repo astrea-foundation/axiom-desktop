@@ -347,6 +347,10 @@ pub enum AppCommand {
         session_id: SessionId,
         level: ThinkingLevel,
     },
+    SetCustomInstructions {
+        session_id: SessionId,
+        instructions: String,
+    },
     RecordContextCompaction {
         session_id: SessionId,
         summary: String,
@@ -375,6 +379,7 @@ impl AppCommand {
             | Self::ChangeModel { session_id, .. }
             | Self::ChangeModelSettings { session_id, .. }
             | Self::ChangeThinkingLevel { session_id, .. }
+            | Self::SetCustomInstructions { session_id, .. }
             | Self::RecordContextCompaction { session_id, .. }
             | Self::CloseSession { session_id } => session_id,
         }
@@ -565,6 +570,10 @@ pub enum AppEvent {
     },
     ThinkingLevelChanged {
         level: ThinkingLevel,
+    },
+    /// User-supplied additional instructions frozen onto a thread at creation.
+    CustomInstructionsSet {
+        instructions: String,
     },
     /// Exact provider-neutral inference state at a safe model boundary. Display
     /// clients ignore this internal checkpoint and use the semantic timeline.
@@ -987,6 +996,18 @@ impl Kernel {
                     ));
                 }
                 vec![AppEvent::ThinkingLevelChanged { level }]
+            }
+            AppCommand::SetCustomInstructions {
+                session_id,
+                instructions,
+            } => {
+                let session = self.session_mut(&session_id)?;
+                if session.lifecycle != SessionLifecycle::Ready {
+                    return Err(AxiomError::InvalidTransition(
+                        "custom instructions may be set only while the session is ready".into(),
+                    ));
+                }
+                vec![AppEvent::CustomInstructionsSet { instructions }]
             }
             AppCommand::RecordContextCompaction {
                 session_id,

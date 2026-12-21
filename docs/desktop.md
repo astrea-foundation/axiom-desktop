@@ -98,6 +98,12 @@ opens the hosted account app; **Sign out** stays available as a separate action.
 Settings tabs keep keyboard focus inside their selected shape so the scrolling
 navigation does not clip it.
 
+**Settings → Chats → Custom instructions** saves an optional account-local
+addition (up to 8,000 characters) appended to Astrea's built-in system prompt
+for newly created chats. Existing chats keep whatever instructions they started
+with, and custom instructions never replace Astrea's runtime prompt or change
+tool, Web, or Agent permissions.
+
 **Settings → Chats → Clear all chats…** permanently deletes every chat listed
 for the signed-in account on this computer after an in-app confirmation that
 shows the count. Active responses stop first. Folders, settings, sign-ins and

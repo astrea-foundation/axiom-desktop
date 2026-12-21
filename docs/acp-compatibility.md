@@ -148,7 +148,7 @@ are never an instruction to send conversation plaintext through a hosted endpoin
 | Desktop | `desktop/bootstrap`, `desktop/agent/configure`, `desktop/mcp` |
 | Explicit commands | `session/command` (requires `commandInvocation@1`) |
 | Threads | `thread/list`, `thread/timeline`, `thread/attachments`, `thread/rename`, `thread/delete_preview`, `thread/delete_confirm` |
-| Models/preferences | `models/list`, `profile/preferences`, `profile/preferences/set` |
+| Models/preferences | `models/list`, `profile/preferences`, `profile/preferences/set` (optional `customInstructions`, up to 8,000 Unicode characters / 32 KiB UTF-8, savable before model selection; empty clears; frozen onto newly created threads) |
 | Collections | `collection/list`, `collection/create`, `collection/rename`, `collection/set_collapsed`, `collection/move`, `collection/delete`, `collection/assign` |
 | Native account | `account/status`, `account/native_login_start`, `account/native_login_complete`, `account/native_login_cancel`, `account/logout` |
 | Automation-key management | `account/api_keys`, `account/api_key_create`, `account/api_key_revoke` |

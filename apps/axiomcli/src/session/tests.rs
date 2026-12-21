@@ -168,7 +168,7 @@ fn version_two_store_upgrades_preserving_titles_and_history() {
         .lock()
         .unwrap()
         .execute_batch(
-            "DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;",
+            "ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_catalog; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;",
         )
         .unwrap();
     drop(store);
@@ -192,6 +192,164 @@ fn version_two_store_upgrades_preserving_titles_and_history() {
             .unwrap()
             .is_some()
     );
+}
+
+/// Every schema object with its columns in order.
+fn schema_shape(store: &SessionStore) -> Vec<(String, String, Vec<String>)> {
+    let connection = store.lock().unwrap();
+    let mut objects = connection
+        .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
+        .unwrap();
+    let names = objects
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<std::result::Result<Vec<(String, String)>, _>>()
+        .unwrap();
+    names
+        .into_iter()
+        .map(|(kind, name)| {
+            let source = if kind == "index" {
+                "SELECT seqno || ':' || cid || ':' || COALESCE(name, '') FROM pragma_index_info(?1) ORDER BY seqno"
+            } else {
+                "SELECT cid || ':' || name || ':' || type || ':' || \"notnull\" || ':' || pk FROM pragma_table_info(?1) ORDER BY cid"
+            };
+            let columns = connection
+                .prepare(source)
+                .unwrap()
+                .query_map([&name], |row| row.get(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<String>, _>>()
+                .unwrap();
+            (kind, name, columns)
+        })
+        .collect()
+}
+
+#[test]
+fn every_version_nine_and_ten_variant_converges_on_the_fresh_schema() {
+    const WITHOUT_TABLE: &str = "DROP TABLE desktop_mcp_catalog;";
+    const WITHOUT_COLUMNS: &str = "ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions;";
+    let root = tempdir().unwrap();
+    let fresh = SessionStore::open(root.path().join("fresh.sqlite3")).unwrap();
+    let expected = schema_shape(&fresh);
+    assert!(
+        expected
+            .iter()
+            .any(|(_, name, _)| name == "desktop_mcp_catalog_server")
+    );
+
+    for (name, version, keeps_table, keeps_columns) in [
+        ("nine", 9, false, false),
+        ("ten-catalog", 10, true, false),
+        ("ten-instructions", 10, false, true),
+        ("ten-both", 10, true, true),
+    ] {
+        let path = root.path().join(format!("{name}.sqlite3"));
+        let store = SessionStore::open(&path).unwrap();
+        let id = SessionId::new();
+        create(&store, &id);
+        store.rename(&id, "Kept chat").unwrap();
+        store
+            .set_profile_preferences("near/model", ThinkingLevel::High)
+            .unwrap();
+        {
+            let connection = store.lock().unwrap();
+            if keeps_table {
+                connection
+                    .execute_batch("INSERT INTO desktop_mcp_catalog VALUES('files','mcp_files_read','read','Read a file','{}','hash');")
+                    .unwrap();
+            } else {
+                connection.execute_batch(WITHOUT_TABLE).unwrap();
+            }
+            if keeps_columns {
+                connection
+                    .execute_batch("UPDATE profile_preferences SET custom_instructions='Be brief'; UPDATE threads SET custom_instructions='Be brief';")
+                    .unwrap();
+            } else {
+                connection.execute_batch(WITHOUT_COLUMNS).unwrap();
+            }
+            connection
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+        }
+        drop(store);
+
+        // Reopen twice: the second open must find nothing left to change.
+        for _ in 0..2 {
+            let upgraded = SessionStore::open(&path).unwrap();
+            assert_eq!(schema_shape(&upgraded), expected, "{name}");
+            let thread = upgraded.thread_summary(&id).unwrap();
+            assert_eq!(thread.title.as_deref(), Some("Kept chat"), "{name}");
+            let preferences = upgraded.profile_preferences().unwrap();
+            assert_eq!(preferences.model.as_deref(), Some("near/model"), "{name}");
+            let instructions = keeps_columns.then_some("Be brief");
+            assert_eq!(
+                preferences.custom_instructions.as_deref(),
+                instructions,
+                "{name}"
+            );
+            assert_eq!(
+                thread.custom_instructions.as_deref(),
+                instructions,
+                "{name}"
+            );
+            let connection = upgraded.lock().unwrap();
+            let catalog: i64 = connection
+                .query_row("SELECT COUNT(*) FROM desktop_mcp_catalog", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(catalog, i64::from(keeps_table), "{name}");
+            let version: i64 = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION, "{name}");
+        }
+        assert_eq!(
+            SessionStore::open(&path)
+                .unwrap()
+                .set_custom_instructions("Use tables")
+                .unwrap()
+                .custom_instructions
+                .as_deref(),
+            Some("Use tables"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_convergence_leaves_the_version_ten_store_unchanged() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("state.sqlite3");
+    let store = SessionStore::open(&path).unwrap();
+    // The missing columns are added before validation finds the missing table.
+    store
+        .lock()
+        .unwrap()
+        .execute_batch("ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; PRAGMA user_version=10;")
+        .unwrap();
+    drop(store);
+
+    let error = SessionStore::open(&path).err().unwrap().to_string();
+    assert!(error.contains("composer_items"), "{error}");
+
+    let key = Arc::new(crate::local_storage::StorageKey::from_bytes([0x53; 32]));
+    let connection = crate::local_storage::open_database_with_key(&path, key)
+        .unwrap()
+        .connection;
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 10);
+    let added: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='custom_instructions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(added, 0);
 }
 
 #[test]
@@ -2338,6 +2496,86 @@ fn profile_preferences_default_to_medium_and_update_together() {
 }
 
 #[test]
+fn custom_instructions_persist_independently_and_freeze_per_thread() {
+    let store = SessionStore::in_memory().expect("store");
+    let before_id = SessionId::new();
+    create(&store, &before_id);
+
+    // Custom instructions can be saved before any model is selected.
+    let saved = store
+        .set_custom_instructions("  Always explain trade-offs briefly.  ")
+        .expect("save instructions");
+    assert_eq!(saved.model, None);
+    assert_eq!(
+        saved.custom_instructions.as_deref(),
+        Some("Always explain trade-offs briefly.")
+    );
+
+    // Updating model/thinking preserves saved custom instructions.
+    let updated_model = store
+        .set_profile_preferences("near/model", ThinkingLevel::High)
+        .expect("update model");
+    assert_eq!(
+        updated_model.custom_instructions.as_deref(),
+        Some("Always explain trade-offs briefly.")
+    );
+
+    // A new thread freezes its creation-time instructions cleanly.
+    let frozen_id = SessionId::new();
+    store
+        .append_all(&[
+            envelope(
+                &frozen_id,
+                1,
+                AppEvent::SessionCreated {
+                    cwd: PathBuf::from("/tmp/project"),
+                    origin: Origin::Acp,
+                    profile: PermissionProfile::Web,
+                },
+            ),
+            envelope(
+                &frozen_id,
+                2,
+                AppEvent::CustomInstructionsSet {
+                    instructions: "Always explain trade-offs briefly.".into(),
+                },
+            ),
+        ])
+        .expect("create thread with frozen instructions");
+
+    // Changing or clearing global custom instructions never mutates existing threads.
+    let cleared = store.set_custom_instructions("   \n ").expect("clear");
+    assert_eq!(cleared.custom_instructions, None);
+
+    assert_eq!(
+        store
+            .thread_summary(&before_id)
+            .expect("before")
+            .custom_instructions,
+        None
+    );
+    assert_eq!(
+        store
+            .thread_summary(&frozen_id)
+            .expect("frozen")
+            .custom_instructions
+            .as_deref(),
+        Some("Always explain trade-offs briefly.")
+    );
+    let projected = store.load(&frozen_id).expect("load frozen");
+    assert!(projected.iter().any(|entry| matches!(
+        &entry.event,
+        AppEvent::CustomInstructionsSet { instructions }
+            if instructions == "Always explain trade-offs briefly."
+    )));
+
+    // Reject NUL bytes and over-limit inputs.
+    assert!(store.set_custom_instructions("bad\0input").is_err());
+    let too_long = "a".repeat(axiom_acp_extension::MAX_CUSTOM_INSTRUCTIONS_CHARS + 1);
+    assert!(store.set_custom_instructions(&too_long).is_err());
+}
+
+#[test]
 fn collection_mutations_return_authoritative_state_and_bump_thread_revision() {
     let store = SessionStore::in_memory().expect("store");
     let id = SessionId::new();
@@ -3434,7 +3672,7 @@ fn remote_mcp_authority_changes_clear_selections_and_preserve_historical_destina
 }
 
 #[test]
-fn sqlite_v9_to_v10_migration_and_2500_tool_catalog_pagination_and_server_selections() {
+fn a_2500_tool_catalog_paginates_and_keeps_server_selections() {
     use crate::desktop_mcp::CatalogToolEntry;
     use crate::session::mcp::DesktopMcpSelectionWrite;
     use axiom_acp_extension::{DesktopMcpServer, DesktopMcpServerSelection, DesktopMcpTool};

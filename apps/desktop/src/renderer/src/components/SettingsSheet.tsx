@@ -18,12 +18,14 @@ import type { DesktopUpdates } from "../useDesktopUpdates";
 import { accountAvatar } from "../lib/accountAvatar";
 import { FactoryResetPanel } from "./FactoryResetPanel";
 import { ClearChatsPanel, type ClearChatsOptions } from "./ClearChatsPanel";
+import { CustomInstructionsPanel, type CustomInstructionsOptions } from "./CustomInstructionsPanel";
 import { accountPresentation } from "../signInFlow";
 
 interface SettingsSheetProps {
   initialCategory?: SettingsCategory;
   updates?: DesktopUpdates;
   chats?: ClearChatsOptions;
+  customInstructions?: CustomInstructionsOptions;
   onClose: () => void;
   connected: boolean;
   account: AccountStatus | null;
@@ -38,6 +40,7 @@ export function SettingsSheet({
   initialCategory = "appearance",
   updates,
   chats,
+  customInstructions,
   onClose,
   connected,
   account,
@@ -212,6 +215,14 @@ export function SettingsSheet({
 
           <SettingsPanel category="chats" active={category} idPrefix={id}>
             {category === "chats" ? <div className="max-w-[560px]">
+              {customInstructions ? (
+                <div className="mb-8 border-b border-[var(--color-border)] pb-6">
+                  <CustomInstructionsPanel
+                    key={`${runtimeInstanceId}:${account?.account?.id ?? ""}`}
+                    {...customInstructions}
+                  />
+                </div>
+              ) : null}
               <ClearChatsPanel {...chats ?? { count: 0, onClear: async () => 0, unavailableReason: "Chats are unavailable." }} />
               <FactoryResetPanel />
             </div> : null}

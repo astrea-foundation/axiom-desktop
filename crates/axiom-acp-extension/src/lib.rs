@@ -28,6 +28,8 @@ pub const MAX_EVIDENCE_VALUE_BYTES: usize = 8 * 1024;
 pub const MAX_WORKLOAD_MANIFEST_BYTES: usize = 1024 * 1024;
 pub const MAX_IDENTIFIER_BYTES: usize = 512;
 pub const MAX_COLLECTION_NAME_BYTES: usize = 256;
+pub const MAX_CUSTOM_INSTRUCTIONS_CHARS: usize = 8_000;
+pub const MAX_CUSTOM_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 pub const MAX_TIMELINE_PAGE_SIZE: u32 = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -910,6 +912,8 @@ pub struct ProfilePreferences {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub thinking_level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
     pub updated_at: String,
 }
 
@@ -1530,6 +1534,10 @@ pub struct SetProfilePreferencesRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// Additional user instructions appended for newly created chats.
+    /// `Some("")` clears saved instructions; `None` leaves them unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, JsonRpcResponse)]
