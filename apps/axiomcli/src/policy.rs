@@ -818,12 +818,13 @@ impl PolicyEngine {
     }
 
     fn normalize_path(&self, path: PathBuf) -> Result<PathBuf> {
+        // Check before joining: joining onto a verbatim Windows root resolves `..`.
+        crate::workspace::reject_parent_components(&path)?;
         let absolute = if path.is_absolute() {
             path
         } else {
             self.roots[0].join(path)
         };
-        crate::workspace::reject_parent_components(&absolute)?;
         Ok(normalize_for_policy(&absolute))
     }
 
@@ -907,12 +908,12 @@ fn normalize_rule(mut rule: PolicyRule, root: &Path) -> Result<PolicyRule> {
         | EffectClass::FileDelete
         | EffectClass::PlanWrite => {
             let path = PathBuf::from(prefix);
+            crate::workspace::reject_parent_components(&path)?;
             let absolute = if path.is_absolute() {
                 path
             } else {
                 root.join(path)
             };
-            crate::workspace::reject_parent_components(&absolute)?;
             normalize_for_policy(&absolute)
                 .to_string_lossy()
                 .into_owned()
