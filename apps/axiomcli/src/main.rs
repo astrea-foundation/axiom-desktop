@@ -1435,8 +1435,9 @@ async fn manage_mcp(action: McpAction, config: &Config, paths: &AxiomPaths) -> a
             };
             if let Some(remote) = &removed.remote
                 && remote.auth == axiom_acp_extension::McpAuthentication::Oauth
+                && let Err(error) = axiomcli::desktop_mcp::cli_logout(&removed.name, remote).await
             {
-                let _ = axiomcli::desktop_mcp::cli_logout(&removed.name, remote).await;
+                eprintln!("astrea: warning: could not clear saved sign-in for `{name}`: {error}");
             }
             let mut servers = config.mcp_servers.clone();
             servers.retain(|s| s.name != name);
