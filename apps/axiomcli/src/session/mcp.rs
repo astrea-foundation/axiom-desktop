@@ -887,19 +887,20 @@ impl SessionStore {
                         for (server_name, old_names, new_names) in &refreshed_servers {
                             let prefix =
                                 format!("mcp__{}__", crate::mcp::sanitize_name(server_name));
-                            if selected
-                                .iter()
-                                .any(|tool| old_names.contains(tool) || tool.starts_with(&prefix))
-                            {
-                                selected.retain(|tool| {
-                                    !old_names.contains(tool) && !tool.starts_with(&prefix)
+                            let (chosen, others): (Vec<String>, Vec<String>) =
+                                selected.into_iter().partition(|tool| {
+                                    old_names.contains(tool) || tool.starts_with(&prefix)
                                 });
-                                for name in new_names {
-                                    if !selected.iter().any(|existing| existing == name) {
-                                        selected.push(name.clone());
-                                    }
-                                }
-                            }
+                            selected = others;
+                            let chosen = BTreeSet::from_iter(chosen);
+                            // Only a fully selected server gains its new tools.
+                            let whole_server = chosen.is_superset(old_names);
+                            selected.extend(
+                                new_names
+                                    .iter()
+                                    .filter(|name| whole_server || chosen.contains(*name))
+                                    .cloned(),
+                            );
                         }
                         serde_json::to_string(&selected)?
                     }

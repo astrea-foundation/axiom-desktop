@@ -475,6 +475,7 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
     let (_root, store) = routed_store();
     store.activate_account("account-a").unwrap();
     let enabled_thread = SessionId::new();
+    let partly_enabled_thread = SessionId::new();
     let unselected_thread = SessionId::new();
     let by_server_all = SessionId::new();
     let by_server_include = SessionId::new();
@@ -482,6 +483,7 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
     let by_server_exclude_promoted = SessionId::new();
     for id in [
         &enabled_thread,
+        &partly_enabled_thread,
         &unselected_thread,
         &by_server_all,
         &by_server_include,
@@ -645,6 +647,14 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         )
         .unwrap();
 
+    store
+        .save_desktop_mcp(
+            6,
+            vec![sume.clone(), other.clone()],
+            Some((&partly_enabled_thread, vec!["mcp__sume__kept".into()])),
+        )
+        .unwrap();
+
     // Re-testing Sume with changed schemas, removed tools, and added tools keeps
     // Sume enabled in threads that already opted in, without leaking into others.
     sume.tools = vec![
@@ -662,8 +672,16 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         },
     ];
     store
-        .save_desktop_mcp(6, vec![sume.clone(), other.clone()], None)
+        .save_desktop_mcp(7, vec![sume.clone(), other.clone()], None)
         .unwrap();
+    assert_eq!(
+        store
+            .desktop_mcp_snapshot(Some(&partly_enabled_thread))
+            .unwrap()
+            .selected_tools,
+        vec!["mcp__sume__kept"],
+        "tools the user left out stay out"
+    );
     assert_eq!(
         store
             .desktop_mcp_snapshot(Some(&enabled_thread))
@@ -711,7 +729,7 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
             .get("sume"),
         Some(&DesktopMcpServerSelection::All)
     );
-    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 7)
+    let turn = crate::desktop_mcp::turn_config(&store, &enabled_thread, 8)
         .unwrap()
         .expect("enabled thread has MCP servers");
     assert_eq!(
@@ -722,7 +740,7 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
         vec!["other", "sume"]
     );
     assert!(
-        crate::desktop_mcp::turn_config(&store, &unselected_thread, 7)
+        crate::desktop_mcp::turn_config(&store, &unselected_thread, 8)
             .unwrap()
             .is_none()
     );
@@ -732,7 +750,7 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
     sume.tool_count = 0;
     sume.status = "error".into();
     store
-        .save_desktop_mcp(7, vec![sume.clone(), other.clone()], None)
+        .save_desktop_mcp(8, vec![sume.clone(), other.clone()], None)
         .unwrap();
     assert_eq!(
         store
@@ -751,7 +769,7 @@ fn desktop_mcp_tool_refresh_preserves_thread_selection_while_authority_changes_c
 
     // Authority changes (e.g. command change) still clear the affected server.
     other.command = "other-server-v2".into();
-    store.save_desktop_mcp(8, vec![sume, other], None).unwrap();
+    store.save_desktop_mcp(9, vec![sume, other], None).unwrap();
     assert!(
         store
             .desktop_mcp_snapshot(Some(&enabled_thread))
