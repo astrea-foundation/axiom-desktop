@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readAttachment } from "../../../packages/chat-core/src/attachments";
 
-test("generation attachments retain the 2K budget on the model grid without JPEG loss", async () => {
+test("generation attachments preserve source proportions before provider grid fitting", async () => {
   const originalBitmap = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap");
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const context = { imageSmoothingEnabled: false, imageSmoothingQuality: "low", drawImage() {} };
@@ -17,11 +17,14 @@ test("generation attachments retain the 2K budget on the model grid without JPEG
     assert.equal(format, "image/png");
     assert.equal(context.imageSmoothingQuality, "high");
     assert.ok(context.imageSmoothingEnabled);
-    assert.equal(canvas.width % 32, 0); assert.equal(canvas.height % 32, 0);
+    assert.equal(canvas.width * 4, canvas.height * 3);
     assert.ok(canvas.width * canvas.height > 1024 * 1024);
     assert.ok(canvas.width * canvas.height <= 2048 * 2048);
     await readAttachment(new File(["photo"], "photo.jpg", { type: "image/jpeg" }), { maxImagePixels: 1024 * 1024 });
     assert.ok(canvas.width * canvas.height <= 1024 * 1024);
+    Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => ({ width: 288, height: 255, close() {} }) });
+    await readAttachment(new File(["art"], "art.png", { type: "image/png" }));
+    assert.deepEqual([canvas.width, canvas.height], [288, 255]);
   } finally {
     if (originalBitmap) Object.defineProperty(globalThis, "createImageBitmap", originalBitmap);
     else Reflect.deleteProperty(globalThis, "createImageBitmap");
