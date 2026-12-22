@@ -1482,7 +1482,7 @@ impl Tool for ApplyPatch {
     }
 
     fn description(&self) -> &'static str {
-        "Apply an all-prevalidated create/update/delete transaction. Updates and deletes require exact SHA-256 versions."
+        "Apply an all-prevalidated create/update/delete transaction. Updates and deletes require exact SHA-256 versions. A symbolic link cannot be deleted; an update through one changes its target."
     }
 
     fn parameters(&self) -> Value {
@@ -1550,7 +1550,7 @@ impl Tool for ApplyPatch {
                     })
                 }
                 EditIntent::Delete { path, .. } => Ok(Effect::FileDelete {
-                    path: workspace.resolve_existing(path)?,
+                    path: workspace.resolve_for_delete(path)?,
                 }),
             })
             .collect()
@@ -1570,9 +1570,8 @@ impl Tool for ApplyPatch {
             .map(|edit| {
                 let (target_path, existed) = match edit {
                     EditIntent::Create { path, .. } => (workspace.resolve_for_write(path)?, false),
-                    EditIntent::Update { path, .. } | EditIntent::Delete { path, .. } => {
-                        (workspace.resolve_existing(path)?, true)
-                    }
+                    EditIntent::Update { path, .. } => (workspace.resolve_existing(path)?, true),
+                    EditIntent::Delete { path, .. } => (workspace.resolve_for_delete(path)?, true),
                 };
                 let old_text = if existed {
                     Some(std::fs::read_to_string(&target_path)?)
@@ -3720,5 +3719,41 @@ mod tests {
         assert_eq!(bytes, 16 * 1024 * 1024);
         assert!(!truncated);
         assert!(ticks > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_link_is_refused_before_permission_is_requested() {
+        let root = tempdir().expect("root");
+        std::fs::write(root.path().join("target.txt"), "kept\n").expect("target");
+        std::os::unix::fs::symlink("target.txt", root.path().join("link.txt")).expect("link");
+        let context = ToolContext {
+            model_id: "fixture".into(),
+            session_id: SessionId::new(),
+            cwd: root.path().to_owned(),
+            permission_profile: PermissionProfile::Confirm,
+            free_tier: false,
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+        };
+        let tool = ApplyPatch {
+            max_diff_bytes: 4096,
+        };
+        let delete = |path: &str| {
+            json!({"edits": [{
+                "operation": "delete",
+                "path": path,
+                "expected_sha256": "0".repeat(64),
+            }]})
+        };
+        let error = tool.effects(&context, &delete("link.txt")).unwrap_err();
+        assert!(error.to_string().contains("symbolic link"), "{error}");
+        assert_eq!(
+            tool.effects(&context, &delete("target.txt")).unwrap(),
+            vec![Effect::FileDelete {
+                path: root.path().canonicalize().unwrap().join("target.txt"),
+            }]
+        );
     }
 }

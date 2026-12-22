@@ -224,6 +224,10 @@ and session-diff reads retain normal approvals, including an explicit diff's
 first snapshot. Retained baseline content and fallback patches are checked again
 before being returned. Denied files are omitted; explicit `ask` rules require
 approval for each file even after the tool was approved.
+`apply_patch` refuses to delete a symbolic link and leaves the link and its
+target unchanged, because the expected content hash describes the target. An
+update through a link changes its target, and links in parent folders are
+followed; both stay inside the workspace.
 Declining a file approval stops the turn. URL fetching checks destination
 policy on every redirect, including redirects within one origin, before DNS
 resolution and dispatch. Routine redirects are covered by the tool invocation
