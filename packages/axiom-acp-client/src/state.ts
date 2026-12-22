@@ -69,6 +69,11 @@ export interface ClientSessionState {
   sessionId: string;
   title: string | null;
   cwd: string;
+  /**
+   * The native runtime has created or loaded this session, so it accepts
+   * prompts. Saved history or an early update alone never makes it true.
+   */
+  loaded?: boolean;
   settings: ThreadSettings | null;
   security: SecurityStatus | null;
   /** Public report from the actual verified session or preflight; never terminal receipt proof. */
@@ -132,6 +137,7 @@ function emptySession(sessionId: string, cwd = ""): ClientSessionState {
     sessionId,
     title: null,
     cwd,
+    loaded: false,
     settings: null,
     security: null,
     contextUsage: null,
@@ -576,11 +582,25 @@ export class AxiomStateStore extends EventEmitter {
     this.changed([]);
   }
 
+  /** Record a session that the native runtime has created or loaded. */
   addSession(sessionId: string, cwd: string): ClientSessionState {
     const session = (this.value.sessions[sessionId] ??= emptySession(sessionId, cwd));
     if (cwd) session.cwd = cwd;
+    session.loaded = true;
     this.changed([sessionId]);
     return session;
+  }
+
+  isLoaded(sessionId: string): boolean {
+    return this.value.sessions[sessionId]?.loaded === true;
+  }
+
+  /** The native runtime no longer knows this session; it must be loaded again. */
+  markUnloaded(sessionId: string): void {
+    const session = this.value.sessions[sessionId];
+    if (!session?.loaded) return;
+    session.loaded = false;
+    this.changed([sessionId]);
   }
 
   removeSession(sessionId: string): void {
@@ -595,6 +615,16 @@ export class AxiomStateStore extends EventEmitter {
       if (this.value.sessions[thread.threadId]) this.applyThreadSummary(thread);
     }
     this.changed();
+  }
+
+  /** Advance a listed thread's revision without opening the thread. */
+  advanceListedRevision(threadId: string, revision: number, lastTimelineSequence: number): void {
+    const listed = this.value.catalog.find((entry) => entry.threadId === threadId);
+    if (!listed || revision <= listed.revision) return;
+    this.value.catalog = this.value.catalog.map((entry) => entry === listed
+      ? { ...entry, revision, lastTimelineSequence: Math.max(entry.lastTimelineSequence, lastTimelineSequence) }
+      : entry);
+    this.changed([]);
   }
 
   applyThreadRename(thread: ThreadSummary): void {

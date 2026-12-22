@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_AGENT_SELECTION, type AgentControlOptions, type AgentSelection } from "./components/AgentModeControl";
 import { MessageQueue as MessageQueueController } from "./messageQueue";
 import { desktopErrorMessage } from "./signInFlow";
-import { ThreadLoadTracker } from "./threadLoading";
+import { isThreadLoaded, ThreadLoadTracker } from "./threadLoading";
 import { compareThreadMessages, newestMessageAt, orderFoldersByMessages, threadIsWorking } from "./threadOrdering";
 import type { PendingUserMessage, Thread } from "./types";
 import { useAttachmentDraft } from "./useAttachmentDraft";
@@ -266,7 +266,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
 
   const ensureThreadLoaded = useCallback(async (id: string, retry = false) => {
     const api = window.axiomDesktop?.agent;
-    if (!api || activeThreadIdRef.current !== id || agentState.sessions[id]
+    if (!api || activeThreadIdRef.current !== id || isThreadLoaded(agentState.sessions[id])
       || threadLoads.current.isBlocked(id)) return;
     if (retry) setThreadLoadError(null);
     const result = await threadLoads.current.load(id, () => api.loadChat(id), retry);
@@ -293,7 +293,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
 
   useEffect(() => {
     if (agentState.connected && desktopReady && surface === "thread" && activeThread
-      && activeThreadId && !agentState.sessions[activeThreadId]) {
+      && activeThreadId && !isThreadLoaded(agentState.sessions[activeThreadId])) {
       // Reconciliation must never select a thread. A failed load is retried
       // only by an explicit click, not by every incoming state notification.
       void ensureThreadLoaded(activeThreadId);
@@ -497,7 +497,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
             await api.desktopMcp({ threadId: sessionId, expectedRevision: mcp.revision, action: { kind: "select", tools: newAgentSelection.mcpTools } });
           }
         }
-      } else if (sessionId && !agentState.sessions[sessionId]) {
+      } else if (sessionId && !isThreadLoaded(agentState.sessions[sessionId])) {
         await api.loadChat(sessionId);
       }
       if (!sessionId) throw new Error("The thread could not be created. Your draft was kept.");

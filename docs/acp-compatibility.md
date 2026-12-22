@@ -216,6 +216,12 @@ sidecars can ignore the metadata and the timeline still replaces their replay.
 The local pipe reader buffers fragments until a complete frame arrives, so
 large image pages require linear copying while keeping the 64 MiB frame limit.
 
+Reading a timeline or changing a thread's folder works on saved data and does not
+load the thread. Only a successful `session/new` or `session/load` makes it ready
+for prompts. A client that files an unopened thread applies the returned folder
+state and `threadRevision` to its list. After `-32014` (unknown session), it must
+load the thread again before prompting.
+
 Optional `imageResources@1` makes generated-image timeline content metadata-only:
 `{type:"image", mimeType:"image/png", width, height, imageResource:{callId,sha256}}`.
 Live tool updates carry the same descriptor in `rawOutput.imageResource`.

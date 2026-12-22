@@ -483,6 +483,8 @@ export interface ClientSessionState {
   sessionId: string;
   title: string | null;
   cwd: string;
+  /** False while only saved history or an early update is known; the runtime cannot accept prompts yet. */
+  loaded?: boolean;
   settings: ThreadSettings | null;
   security: SecurityStatus | null;
   /** Public report from the last explicit/local preflight; never response-receipt proof. */
