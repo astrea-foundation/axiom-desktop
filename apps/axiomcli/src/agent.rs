@@ -9089,13 +9089,22 @@ mod engine_tests {
             .add_generated(&crate::image_tool::tests::generated_fixture())
             .unwrap();
         let prompt = "Make a video from this image with a slow camera tilt.";
-        let arguments = json!({
-            "prompt": "Slow camera tilt over <Picture 1>.",
-            "reference_image_ids": [reference],
-            // Copied from an older chat: accepted, but never pins frame zero.
-            "opening_reference_id": reference,
-        });
-        for video_available in [true, false] {
+        let mut second = crate::image_tool::tests::generated_fixture();
+        second.request_id = "ab".repeat(16);
+        let other = images.add_generated(&second).unwrap();
+        for (video_available, opening) in [
+            (true, None),
+            (true, Some(&reference)),
+            (true, Some(&other)),
+            (false, None),
+        ] {
+            let mut arguments = json!({
+                "prompt": "Slow camera tilt over <Picture 1>.",
+                "reference_image_ids": [reference, other],
+            });
+            if let Some(id) = opening {
+                arguments["opening_reference_id"] = json!(id);
+            }
             let mut scripted = ScriptedProvider::new(vec![
                 AssistantTurn {
                     text: String::new(),
@@ -9164,11 +9173,8 @@ mod engine_tests {
             });
             assert_eq!(clip.is_some(), video_available);
             if let Some(clip) = clip {
-                assert_eq!(clip.source_image_ids, [reference.as_str()]);
-                assert_eq!(
-                    clip.opening_reference_id, None,
-                    "no reference pins frame zero"
-                );
+                assert_eq!(clip.source_image_ids, [reference.as_str(), other.as_str()]);
+                assert_eq!(clip.opening_reference_id.as_ref(), opening);
             }
         }
     }
