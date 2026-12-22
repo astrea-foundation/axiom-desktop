@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     env:
       AXIOM_LIVE_BASE_URL: https://api.ai.astrea.systems
-      AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1017-abliterated
+      AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1214-abliterated
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:

@@ -11,10 +11,11 @@ export function publicSecurityEvidence(result: VerifySecurityResponse, modelId: 
   const degraded = result.status.state === "degraded";
   const acceptedOutdatedCheck = (check: { name: string; detail: string; passed: boolean }) =>
     degraded && evidence?.providerId === "near" && evidence.e2eeProtocol === "near-v3"
-    && ["near-tdx-nvidia-v2", "near-tdx-nvidia-gateway-v1", "near-tdx-nvidia-gateway-v2"].includes(evidence.attestationProtocol)
-    && (check.name === "Intel TDX"
-      || (evidence.attestationProtocol.startsWith("near-tdx-nvidia-gateway-") && check.name === "NEAR gateway (Intel TDX)")
-      || (evidence.attestationProtocol === "near-tdx-nvidia-gateway-v2" && /^Worker (?:[2-9]|1[0-6]) \(Intel TDX\)$/.test(check.name)))
+    && ((evidence.attestationProtocol === "near-snp-nvidia-gateway-v1" && check.name === "NEAR gateway (Intel TDX)")
+      || (["near-tdx-nvidia-v2", "near-tdx-nvidia-gateway-v1", "near-tdx-nvidia-gateway-v2"].includes(evidence.attestationProtocol)
+        && (check.name === "Intel TDX"
+          || (evidence.attestationProtocol.startsWith("near-tdx-nvidia-gateway-") && check.name === "NEAR gateway (Intel TDX)")
+          || (evidence.attestationProtocol === "near-tdx-nvidia-gateway-v2" && /^Worker (?:[2-9]|1[0-6]) \(Intel TDX\)$/.test(check.name)))))
     && check.detail === "OutOfDate" && check.passed === false;
   const text = (value: unknown, max = 512): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
   const positive = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;

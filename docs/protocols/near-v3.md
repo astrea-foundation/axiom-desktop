@@ -1,7 +1,6 @@
 # NEAR worker sessions
 
-Contract: `near-v3`, encryption wire version `2`, attestation
-`near-tdx-nvidia-v2`, inference envelope `provider_e2ee_v2`.
+NEAR uses `near-v3`, encryption wire version `2` and the `provider_e2ee_v2` envelope.
 
 This contract uses one freshly attested Ed25519 identity for recipient-key
 conversion and response signatures. It replaces NEAR v2's independently fetched
@@ -10,6 +9,25 @@ direct model workers; `near-tdx-nvidia-gateway-v1` covers the same workers reach
 through NEAR's attested cloud gateway (see [Gateway route](#gateway-route)).
 `near-tdx-nvidia-gateway-v2` verifies multiple supplied environments sharing the
 selected recipient key, while retaining the same E2EE and response authentication.
+
+## NEAR 1214 worker group
+
+`deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated` requires
+`near-snp-nvidia-gateway-v1`. The gateway still uses Intel TDX. The worker
+group follows the same selection, challenge, NVIDIA, TLS and signed-receipt
+rules as the TDX group. The client rejects mixed profiles and checks every
+AMD report locally with the [shared native verifier](https://github.com/astrea-foundation/axiom-inference/blob/dev/docs/native-direct-verifier.md#near-worker-cpu-evidence).
+The client treats the supplied AMD certificates, CRL and dstack envelope as
+untrusted inputs. It requires the installed Turin firmware floor, dstack OS
+0.6.8 launch, application identity, exact compose digest and uncensored
+service's model declaration. Workload details include each verified manifest.
+This proves the measured deployment configuration. It does not independently
+validate the model weights.
+
+Worker leases cannot exceed any worker's AMD collateral validity. The explicit
+Intel `OutOfDate` option applies only to the gateway for this profile. The
+1017 offering retains its Intel contracts. Catalog preferences are evaluated
+before establishment. An authentication failure ends the attempt.
 
 ## Establishment
 

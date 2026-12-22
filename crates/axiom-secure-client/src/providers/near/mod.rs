@@ -29,10 +29,25 @@ pub(crate) const GATEWAY_ATTESTATION_PROTOCOL: &str = "near-tdx-nvidia-gateway-v
 /// Every advertised replica sharing the recipient key must be locally verified.
 pub(crate) const GATEWAY_GROUP_ATTESTATION_PROTOCOL: &str = "near-tdx-nvidia-gateway-v2";
 
+pub(crate) const SNP_GATEWAY_ATTESTATION_PROTOCOL: &str = "near-snp-nvidia-gateway-v1";
+
+fn is_group_protocol(protocol: &str) -> bool {
+    matches!(
+        protocol,
+        GATEWAY_GROUP_ATTESTATION_PROTOCOL | SNP_GATEWAY_ATTESTATION_PROTOCOL
+    )
+}
+
+fn matches_worker_profile(protocol: &str, model: &str) -> bool {
+    (protocol == SNP_GATEWAY_ATTESTATION_PROTOCOL) == (model == axiom_direct_verifier::near::MODEL)
+}
+
 pub(crate) fn is_gateway_protocol(protocol: &str) -> bool {
     matches!(
         protocol,
-        GATEWAY_ATTESTATION_PROTOCOL | GATEWAY_GROUP_ATTESTATION_PROTOCOL
+        GATEWAY_ATTESTATION_PROTOCOL
+            | GATEWAY_GROUP_ATTESTATION_PROTOCOL
+            | SNP_GATEWAY_ATTESTATION_PROTOCOL
     )
 }
 
@@ -81,6 +96,7 @@ impl SecureProvider for NearProvider {
             || model.e2ee_protocol != E2EE_PROTOCOL
             || model.e2ee_encryption_version != ENCRYPTION_VERSION
             || !supports_attestation_protocol(&model.attestation_protocol)
+            || !matches_worker_profile(&model.attestation_protocol, &model.upstream_model)
         {
             return Err(SecureClientError::capability(
                 "model does not match the compiled NEAR provider contract",
@@ -114,7 +130,7 @@ impl SecureProvider for NearProvider {
     }
 
     fn contract_preference(&self, attestation_protocol: &str) -> u8 {
-        u8::from(attestation_protocol != GATEWAY_GROUP_ATTESTATION_PROTOCOL)
+        u8::from(!is_group_protocol(attestation_protocol))
     }
 
     async fn establish(
@@ -426,6 +442,28 @@ mod tests {
             ..valid.clone()
         };
         assert!(provider.supports(&gateway).is_ok());
+        let snp = ModelInfo {
+            upstream_model: axiom_direct_verifier::near::MODEL.into(),
+            attestation_protocol: SNP_GATEWAY_ATTESTATION_PROTOCOL.into(),
+            ..gateway.clone()
+        };
+        assert!(provider.supports(&snp).is_ok());
+        assert!(
+            provider
+                .supports(&ModelInfo {
+                    attestation_protocol: GATEWAY_GROUP_ATTESTATION_PROTOCOL.into(),
+                    ..snp.clone()
+                })
+                .is_err()
+        );
+        assert!(
+            provider
+                .supports(&ModelInfo {
+                    upstream_model: snp.upstream_model.replace("1214", "1017"),
+                    ..snp
+                })
+                .is_err()
+        );
         assert!(provider.supports_contract(
             E2EE_PROTOCOL,
             ENCRYPTION_VERSION,

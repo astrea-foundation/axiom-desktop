@@ -27,8 +27,9 @@ invalid metadata and withdrawals do not authorize fallback. A loaded conversatio
 is withdrawn stays unavailable until the user chooses another model. New-session
 native preferences resolve against current offerings; Desktop requires an explicit
 choice when its remembered model is unavailable. The default configuration uses
-`auto` to prefer NEAR's attested, abliterated DeepSeek V4.1 Flash
-(`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`) from the validated catalog,
+`auto` to prefer NEAR's **DeepSeek 1214 Flash Uncensored**
+(`deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated`), then **DeepSeek 1017 Flash Uncensored**
+(`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`),
 then Tinfoil's DeepSeek V4.1 Flash (`deepseek-v4-1-flash`), then other Tinfoil
 offerings, then NEAR. Desktop and TUI show
 the same provider preference order. Explicit configuration and remembered model

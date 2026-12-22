@@ -677,6 +677,7 @@ const messages = {
   "privacy.group.sourceProvenanceDesc": { en: "The router’s measured software matches its verified Sigstore build provenance.", ja: "ルーターの計測済みソフトウェアは検証済み Sigstore ビルド来歴に一致します。" },
   "privacy.group.keyFreshness": { en: "Encryption key and freshness", ja: "暗号鍵と鮮度" },
   "privacy.group.keyFreshnessDesc": { en: "A fresh connection binds the live router identity and encryption key to the verified environment. The report expires after its bounded lease.", ja: "新しい接続により、ルーターの識別情報と暗号鍵が検証済み環境に紐付けられています。レポートは一定期間で失効します。" },
+  "privacy.group.nearSnpHardwareDesc": { en: "The verifier checked each worker’s AMD SEV-SNP report, dstack launch and NVIDIA GPU evidence.", ja: "各ワーカーの AMD SEV-SNP レポート、dstack の起動状態、NVIDIA GPU の証明を検証しました。" },
   "privacy.group.nearHardwareDesc": { en: "This device checked the model environment’s Intel CPU and NVIDIA GPU evidence.", ja: "このデバイスがモデル環境の Intel CPU と NVIDIA GPU の証明を検証しました。" },
   "privacy.group.encryptionKey": { en: "Encryption key", ja: "暗号鍵" },
   "privacy.group.encryptionKeyDesc": { en: "The encryption key is bound to the verified environment before model messages are sent.", ja: "モデルメッセージを送信する前に、暗号鍵が検証済み環境に紐付けられます。" },

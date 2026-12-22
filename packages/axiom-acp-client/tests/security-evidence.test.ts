@@ -98,8 +98,8 @@ test("degraded reports retain OutOfDate and reject every other failed check", ()
 });
 
 test("NEAR gateway and replica OutOfDate consent stays visible without permitting other failures", () => {
-  for (const protocol of ["near-tdx-nvidia-gateway-v1", "near-tdx-nvidia-gateway-v2"]) {
-    for (const name of ["Intel TDX", "NEAR gateway (Intel TDX)", "Worker 2 (Intel TDX)", "Worker 16 (Intel TDX)"]) {
+  for (const protocol of ["near-tdx-nvidia-gateway-v1", "near-tdx-nvidia-gateway-v2", "near-snp-nvidia-gateway-v1"]) {
+    for (const name of ["AMD SEV-SNP", "Intel TDX", "NEAR gateway (Intel TDX)", "Worker 2 (Intel TDX)", "Worker 16 (Intel TDX)"]) {
       const evidence = securityEvidence();
       evidence.status.state = "degraded";
       evidence.providerId = "near";
@@ -107,7 +107,8 @@ test("NEAR gateway and replica OutOfDate consent stays visible without permittin
       evidence.e2eeProtocol = "near-v3";
       evidence.checks.push({ name, detail: "OutOfDate", passed: false });
       const result: VerifySecurityResponse = { status: { state: "degraded" }, evidence };
-      if (protocol === "near-tdx-nvidia-gateway-v1" && name.startsWith("Worker")) {
+      if (name === "AMD SEV-SNP" || (protocol === "near-snp-nvidia-gateway-v1" && name !== "NEAR gateway (Intel TDX)")
+        || (protocol === "near-tdx-nvidia-gateway-v1" && name.startsWith("Worker"))) {
         assert.throws(() => publicSecurityEvidence(result, "test-model"));
         continue;
       }

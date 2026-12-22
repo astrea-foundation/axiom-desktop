@@ -48,7 +48,7 @@ test('fresh installed profiles require separate native sessions and Keychain roo
 });
 
 const preferredModel = { id: 'near-abliterated', providerId: 'near',
-  upstreamModel: 'deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated', tags: [{ id: 'uncensored' }] };
+  upstreamModel: 'deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated', tags: [{ id: 'uncensored' }] };
 const fallbackModel = { id: 'tinfoil-deepseek', providerId: 'tinfoil', upstreamModel: 'deepseek-v4-1-flash', tags: [] };
 
 test('release acceptance fails when NEAR discovery vanishes even if Tinfoil and AstreaAI work', () => {
@@ -56,7 +56,8 @@ test('release acceptance fails when NEAR discovery vanishes even if Tinfoil and 
   assert.throws(() => requiredReleaseDefault([fallbackModel, imageModel]), /Release catalog must contain/);
   assert.equal(requiredReleaseDefault([fallbackModel, preferredModel, imageModel]), preferredModel);
   for (const invalid of [{ ...preferredModel, providerId: 'tinfoil' }, { ...preferredModel, tags: [] },
-    { ...preferredModel, upstreamModel: 'deepseek-ai/DeepSeek-V4.1-Flash-1017' }]) {
+    { ...preferredModel, upstreamModel: 'deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated' },
+    { ...preferredModel, upstreamModel: 'deepseek-ai/DeepSeek-V4.1-Flash-1214' }]) {
     assert.throws(() => requiredReleaseDefault([invalid, fallbackModel, imageModel]), /Release catalog must contain/);
   }
 });

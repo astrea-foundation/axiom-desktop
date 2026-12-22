@@ -555,10 +555,9 @@ Desktop service-origin pairing and development overrides are described in
 a sanitized environment, not the application's credentials; per-command additions
 are limited by native policy.
 
-The default model setting is `auto`: prefer NEAR's attested, abliterated
-DeepSeek V4.1 Flash (`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`) when it
-appears in the validated provider catalog, then Tinfoil's DeepSeek V4.1 Flash
-(`deepseek-v4-1-flash`). Other Tinfoil offerings come next, followed by NEAR and
-then other registered providers.
+With the default `auto` setting, new sessions prefer **DeepSeek 1214 Flash Uncensored**
+on NEAR, followed by **DeepSeek 1017 Flash Uncensored** on NEAR and DeepSeek V4.1
+Flash on Tinfoil. The client considers only available, compatible catalog entries.
+Other Tinfoil offerings come next, followed by NEAR and then other registered providers.
 Configure an explicit model ID to select a particular offering. Saved selections
 take precedence; this preference cannot add an unavailable model to the catalog.

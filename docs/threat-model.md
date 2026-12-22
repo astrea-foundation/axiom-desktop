@@ -37,6 +37,7 @@ cannot authorize an unsupported protocol or unverified public key.
 | Provider | Registered contract | Authentication boundary |
 |---|---|---|
 | NEAR | `near-v3`, encryption `2`, `near-tdx-nvidia-v2` | Fresh challenged direct-worker evidence, locally verified Intel/NVIDIA and key/manifest bindings; Ed25519 receipt for exact request/response/model |
+| NEAR (AMD worker group) | `near-v3`, encryption `2`, `near-snp-nvidia-gateway-v1` | Intel TDX gateway, freshly verified AMD SEV-SNP launch and measured model service with NVIDIA evidence on each worker, signed worker receipts |
 | NEAR (gateway) | `near-v3`, encryption `2`, `near-tdx-nvidia-gateway-v1` | Same worker evidence and receipt, plus a fresh challenged, locally verified Intel TDX quote and manifest for NEAR's cloud gateway, whose attested TLS key the backend pins |
 | Tinfoil | `tinfoil-ehbp-v1`, encryption `1`, `tinfoil-snp-sigstore-v1` | Pinned verifier checks SNP router/build/TLS/HPKE binding; request-bound encrypted response and authenticated completion |
 

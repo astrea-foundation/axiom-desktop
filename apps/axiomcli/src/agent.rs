@@ -236,11 +236,12 @@ pub fn reconcile_new_session_settings(
     Ok(reconcile_model_settings(selected, preferred_thinking))
 }
 
-/// Upstream identity of the default model: NEAR's attested, abliterated
-/// `DeepSeek-V4.1-Flash-1017`. When the catalog withdraws it, Tinfoil's
-/// `deepseek-v4-1-flash` and then the remaining provider order take over.
-const DEFAULT_MODEL: (&str, &str) = ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated");
-const FALLBACK_DEFAULT_MODEL: (&str, &str) = ("tinfoil", "deepseek-v4-1-flash");
+/// Ordered new-chat defaults. Only use offerings in the verified client catalog.
+const DEFAULT_MODELS: [(&str, &str); 3] = [
+    ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated"),
+    ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated"),
+    ("tinfoil", "deepseek-v4-1-flash"),
+];
 
 /// Order discovered offerings for new-session defaults and model pickers.
 /// This preference never creates an offering or authorizes a provider protocol.
@@ -248,15 +249,12 @@ pub(crate) fn compare_model_preference(
     left: &axiom_inference::ModelInfo,
     right: &axiom_inference::ModelInfo,
 ) -> std::cmp::Ordering {
-    fn key(model: &axiom_inference::ModelInfo) -> (u8, u8, &str, &str) {
+    fn key(model: &axiom_inference::ModelInfo) -> (usize, u8, &str, &str) {
         let identity = (model.provider_id.as_str(), model.upstream_model.as_str());
-        let pinned = if identity == DEFAULT_MODEL {
-            0
-        } else if identity == FALLBACK_DEFAULT_MODEL {
-            1
-        } else {
-            2
-        };
+        let pinned = DEFAULT_MODELS
+            .iter()
+            .position(|entry| *entry == identity)
+            .unwrap_or(DEFAULT_MODELS.len());
         let priority = match model.provider_id.as_str() {
             "tinfoil" => 0,
             "near" => 1,
@@ -7470,11 +7468,16 @@ mod engine_tests {
                 "near",
                 "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated",
             ),
+            model(
+                "latest",
+                "near",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated",
+            ),
             // Same upstream name from another provider is not the default.
             model(
                 "other-abliterated",
                 "other",
-                "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated",
             ),
         ];
         let engine = AgentEngine::new(
@@ -7491,6 +7494,7 @@ mod engine_tests {
                 .await
                 .unwrap(),
             [
+                "latest",
                 "deepseek-v4-1-flash-1017-abliterated",
                 "tinfoil-deepseek",
                 "a-near",
@@ -7498,12 +7502,28 @@ mod engine_tests {
             ]
         );
         for (catalog, saved, expected) in [
-            (models.clone(), None, "deepseek-v4-1-flash-1017-abliterated"),
+            (models.clone(), None, "latest"),
+            (
+                models.clone(),
+                Some("deepseek-v4-1-flash-1017-abliterated"),
+                "deepseek-v4-1-flash-1017-abliterated",
+            ),
+            (
+                models
+                    .iter()
+                    .filter(|model| model.id != "latest")
+                    .cloned()
+                    .collect(),
+                None,
+                "deepseek-v4-1-flash-1017-abliterated",
+            ),
             (models.clone(), Some("a-near"), "a-near"),
             (
                 models
                     .iter()
-                    .filter(|model| model.id != "deepseek-v4-1-flash-1017-abliterated")
+                    .filter(|model| {
+                        model.id != "latest" && model.id != "deepseek-v4-1-flash-1017-abliterated"
+                    })
                     .cloned()
                     .collect(),
                 None,

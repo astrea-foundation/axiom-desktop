@@ -1,15 +1,24 @@
 import type { ProviderModel } from "./types";
 
-/** NEAR's attested, abliterated DeepSeek V4.1 Flash is the default; Tinfoil's DeepSeek V4.1 Flash is the fallback. */
-const DEFAULT_MODEL = { providerId: "near", model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated" } as const;
-const FALLBACK_DEFAULT_MODEL = { providerId: "tinfoil", model: "deepseek-v4-1-flash" } as const;
+/** New chats use the first available provider and snapshot when no choice is saved. */
+const defaults = [
+  { providerId: "near", model: "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated" },
+  { providerId: "near", model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated" },
+  { providerId: "tinfoil", model: "deepseek-v4-1-flash" },
+];
 
-/** 0 for the default model, 1 for the fallback default, 2 otherwise. */
-export const defaultModelRank = (model: ProviderModel): number => (
-  model.providerId === DEFAULT_MODEL.providerId && model.model === DEFAULT_MODEL.model ? 0
-    : model.providerId === FALLBACK_DEFAULT_MODEL.providerId && model.model === FALLBACK_DEFAULT_MODEL.model ? 1
-      : 2
-);
+export function defaultModelRank(model: ProviderModel): number {
+  const index = defaults.findIndex(item => model.providerId === item.providerId && model.model === item.model);
+  return index < 0 ? defaults.length : index;
+}
+
+export function preferredDefaultModel(models: readonly ProviderModel[]): ProviderModel | undefined {
+  for (const candidate of defaults) {
+    const found = models.find(model => model.providerId === candidate.providerId && model.model === candidate.model);
+    if (found) return found;
+  }
+  return undefined;
+}
 
 const providerPriority = (provider: string): number => provider === "tinfoil" ? 0 : provider === "near" ? 1 : 2;
 

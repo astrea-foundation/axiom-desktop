@@ -62,7 +62,7 @@ export function groupModels(models: readonly ProviderModel[]): ModelGroup[] {
   return [...groups].map(([key, offerings]) => ({ key, offerings: offerings.sort(compareOfferings) }));
 }
 
-/** The default model's group first, then the fallback default's, then by name. */
+/** Order groups by new-chat preference, then by name. */
 export function compareModelGroups(left: ModelGroup, right: ModelGroup): number {
   const rank = (group: ModelGroup) => Math.min(...group.offerings.map(defaultModelRank));
   const leftLabel = left.offerings[0]!.label;

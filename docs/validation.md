@@ -773,3 +773,13 @@ intact, and silent and interactive UAC elevation check the machine destinations.
 Also test the real patched Bridge to Astrea path, including a locked-file
 abort, profile preservation and a clean retry. Keep these native checks open
 until verified with signed artifacts.
+
+## NEAR 1214 and 1017 release checks
+
+Use a clean account profile to check 1214 first, then a profile with 1017
+saved. Verify both exact labels, the Intelligent tag on 1214 only, independent
+AMD worker and Intel gateway evidence, tool and image responses and terminal
+receipts. Check withdrawal with a 1017-only catalog and an older client.
+Test changed peer sets, expired collateral and a mismatched CPU profile.
+Include both packaged native targets and the measured web gateway before
+release. Local source tests do not qualify a signed installer.
