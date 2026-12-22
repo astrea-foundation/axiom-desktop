@@ -2,9 +2,9 @@
   "schema": 1,
   "canonical_repository": "https://github.com/astrea-foundation/axiom-inference",
   "files": {
-    "Cargo.toml": "f188f1385fffd372698d695596ad5915560379e7d711916677963f5b80bafb4a",
+    "Cargo.toml": "cac3d0b1e1975d0d1ca2b6079fcb4846949e6c2354d958bf9949ec8d12e6c750",
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "Cargo.lock": "1a9d9c0f26cb9db204d27cf5a0f4cf39f31745bf9efb503fd9b41719d99fd877",
+    "Cargo.lock": "0a471747939e0d68eca80c62ebd3b0d7902f6a82ef97b9ec047c0d2502a69240",
     "src/cert.rs": "8d6fc9ce2881b13e132715e5e756f86c98d19507ef0d159687e031657c5407c8",
     "src/dstack_sev.rs": "755e99612e5f97200d43f146a3686bf70f85b5c2d89b33bbadcd978e5defac9d",
     "src/json.rs": "e1cee46660ae266bab4c4c1e96a3b5854f9601b68e09f97b9c2d368c2093e953",
@@ -16,6 +16,18 @@
     "src/snp.rs": "28811ddbdb0df5def7f87cb677ba6b1fadecd4e3e8de7ceab39263a0767131da",
     "src/strict.rs": "570c0c6fb098a674eb8985d960aabfc6aabbd124955328e9babff2eb135ea9a0",
     "tests/fixtures/equivalence.json": "bcdda96c05415a87d95ed11611dd6e8097d2eba638ecd6fa0fcae6d818da90f8",
-    "tests/fixtures/timing.json": "9d7985689e9306ff9e6e714d6d3d5e3302d1cd0a33e24239027bf87ca366e05d"
+    "tests/fixtures/timing.json": "9d7985689e9306ff9e6e714d6d3d5e3302d1cd0a33e24239027bf87ca366e05d",
+    "vendor/dstack-types/Cargo.toml": "b4c9a95c9146fe84301ac6c5b43d2c490e63d182bc25dd7c836dd5f88c9bfb9a",
+    "vendor/dstack-types/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "vendor/dstack-types/src/authorization.rs": "1bc01d43fa5dfeba73f5e00315b1e811548122ca39ad04c89ec504a3e5db5b73",
+    "vendor/dstack-types/src/lib.rs": "c5c2e7cebf9e1e586e3d6c5cc6e58c32149ab01a14aa565d785ccc9f8aa83060",
+    "vendor/dstack-types/src/mr_config.rs": "0fe6bf5fa593ce4e65c90fafda18811196a90881750238c25e028ddee0cc65a1",
+    "vendor/dstack-types/src/root_epoch.rs": "c9e54a4f3616744b03f4a8e89e9250d314a4ccb0896ba757139fdbe62440d48e",
+    "vendor/dstack-types/src/sha256sum.rs": "1f2492b550c35ed7ba613d446f7f01e37998ed69f22c96ba30e6e4601f861abe",
+    "vendor/dstack-types/src/shared_filenames.rs": "1c6513818b03b46840ca8c9560fe2bc30ad83aa770a2ba5f4419915d8ed65496",
+    "vendor/dstack-types/src/version.rs": "c81f1fe59ede16300c50f36ab3d587eca2238612724da87ed8e7b92adc1e7a95",
+    "vendor/size-parser/Cargo.toml": "9f9707c547154d878255f0e2538272061c40a45e154e6769c3f059f80b60828f",
+    "vendor/size-parser/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "vendor/size-parser/src/lib.rs": "f435a59f2498065f760f958278fd3da2cdf07f61ce33a3e1de9fc99678deeeab"
   }
 }
