@@ -430,6 +430,12 @@ pub enum AppEvent {
     PromptContinued {
         turn_id: TurnId,
     },
+    /// Stands in for `VideoGenerated` while restoring a chat, so its file is
+    /// read only when the video is inspected. Never saved or sent.
+    #[serde(skip)]
+    SavedVideoRestored {
+        video: crate::session::SavedVideo,
+    },
     TextDelta {
         turn_id: TurnId,
         text: String,

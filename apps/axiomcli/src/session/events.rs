@@ -1228,6 +1228,11 @@ pub(super) fn persist_event(
         | AppEvent::ModelHistoryCheckpoint { .. }
         | AppEvent::CompactionProgressUpdated { .. }
         | AppEvent::ToolCallDrafting { .. } => {}
+        AppEvent::SavedVideoRestored { .. } => {
+            return Err(AxiomError::Storage(
+                "a restored video reference is not a history record".into(),
+            ));
+        }
         AppEvent::ResponseVerified { turn_id } => {
             mark_response_verified(transaction, &thread_id, &turn_id.to_string(), &now)?;
         }

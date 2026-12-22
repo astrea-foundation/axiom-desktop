@@ -43,7 +43,24 @@ pub struct LocalVideo {
     pub fps: u32,
     pub source_image_ids: Vec<String>,
     pub sha256: String,
-    pub mp4: Arc<Zeroizing<Vec<u8>>>,
+    source: VideoSource,
+}
+
+/// A video from this process stays in memory. One from saved history is read
+/// again for each inspection, so opening a chat never loads its videos.
+#[derive(Clone)]
+enum VideoSource {
+    Memory(Arc<Zeroizing<Vec<u8>>>),
+    Saved(crate::session::SavedVideo),
+}
+
+impl VideoSource {
+    fn read(&self) -> Result<Arc<Zeroizing<Vec<u8>>>> {
+        match self {
+            Self::Memory(mp4) => Ok(Arc::clone(mp4)),
+            Self::Saved(video) => Ok(Arc::new(Zeroizing::new(video.read()?))),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -228,6 +245,19 @@ pub(crate) fn select_video_frames(
 impl VideoCatalog {
     pub fn add_generated(&self, video: &axiom_secure_client::GeneratedVideo) -> Result<String> {
         let raw = validate_generated_video(video)?;
+        self.add(video, VideoSource::Memory(Arc::new(Zeroizing::new(raw))))
+    }
+
+    fn add_saved(&self, video: &crate::session::SavedVideo) -> Result<String> {
+        validate_video_record(video.record())?;
+        self.add(video.record(), VideoSource::Saved(video.clone()))
+    }
+
+    fn add(
+        &self,
+        video: &axiom_secure_client::GeneratedVideo,
+        source: VideoSource,
+    ) -> Result<String> {
         let id = format!("vid_{}", video.request_id);
         let mut state = self
             .0
@@ -257,7 +287,7 @@ impl VideoCatalog {
                 fps: video.fps,
                 source_image_ids: video.source_image_ids.clone(),
                 sha256: video.sha256.clone(),
-                mp4: Arc::new(Zeroizing::new(raw)),
+                source,
             },
         );
         Ok(id)
@@ -273,9 +303,12 @@ impl VideoCatalog {
                     "video history belongs to another conversation".into(),
                 ));
             }
-            if let AppEvent::VideoGenerated { video, .. } = &envelope.event
-                && catalog.add_generated(video).is_err()
-            {
+            let added = match &envelope.event {
+                AppEvent::VideoGenerated { video, .. } => catalog.add_generated(video),
+                AppEvent::SavedVideoRestored { video } => catalog.add_saved(video),
+                _ => continue,
+            };
+            if added.is_err() {
                 tracing::warn!(%session_id, "unusable saved generated video omitted from runtime catalog");
             }
         }
@@ -373,11 +406,15 @@ impl VideoCatalog {
         }
 
         if !uncached.is_empty() {
-            let mp4 = Arc::clone(&local.mp4);
+            let source = local.source.clone();
             let blocking_cancel = cancellation.child_token();
             let worker_cancel = blocking_cancel.clone();
             let handle = tokio::task::spawn_blocking(move || {
-                crate::video_frames::extract_video_frames(&mp4, &uncached, &worker_cancel)
+                crate::video_frames::extract_video_frames(
+                    &source.read()?,
+                    &uncached,
+                    &worker_cancel,
+                )
             });
             let decoded = tokio::select! {
                 biased;
@@ -560,9 +597,7 @@ pub(crate) fn valid_mp4_bytes(bytes: &[u8]) -> bool {
     box_size >= 12 && box_size <= bytes.len()
 }
 
-pub(crate) fn validate_generated_video(
-    video: &axiom_secure_client::GeneratedVideo,
-) -> Result<Vec<u8>> {
+fn validate_video_record(video: &axiom_secure_client::GeneratedVideo) -> Result<()> {
     if video.request_id.len() != 32
         || !video
             .request_id
@@ -576,6 +611,13 @@ pub(crate) fn validate_generated_video(
             "verified generated MP4 video required".into(),
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn validate_generated_video(
+    video: &axiom_secure_client::GeneratedVideo,
+) -> Result<Vec<u8>> {
+    validate_video_record(video)?;
     let raw = STANDARD
         .decode(&video.data)
         .map_err(|_| AxiomError::Storage("invalid video bytes".into()))?;

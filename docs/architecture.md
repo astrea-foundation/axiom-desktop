@@ -223,9 +223,13 @@ boundaries. Live attestation state and evidence remain ephemeral; historical
 response verification never restores a live lease. Resume uses this source; timeline edits cannot rewrite inference
 context. Display remains a projection of the same semantic events. The latest
 exact checkpoint for each turn is retained alongside the full semantic source
-history, so earlier message revisions preserve exact model structure. Checkpoints
-reference deduplicated model messages, avoiding a new copy of every earlier
-image or file at every checkpoint.
+history, so earlier message revisions preserve exact model structure. A restored
+runtime starts from the latest checkpoint and also reads the small earlier records
+whose effect outlives it, including custom instructions, model selection and
+generated media. Earlier videos are restored as references: opening, editing or
+stopping a chat never reads their files, and a frame inspection reads and verifies
+only the requested video. Checkpoints reference deduplicated model messages,
+avoiding a new copy of every earlier image or file at every checkpoint.
 Legacy threads without canonical records use their existing compatible timeline
 projection until the next write adopts it atomically. A partial legacy load
 refuses migration with an explicit error and retains the original records. Unsupported canonical

@@ -2552,3 +2552,242 @@ async fn a_refusal_after_output_started_is_never_repeated() {
     assert_eq!(tool_runs.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(last_checkpoint(&events).1, None);
 }
+
+/// The system prompt of a run that starts from this saved history.
+async fn system_prompt_after(session_id: &SessionId, history: &[EventEnvelope]) -> String {
+    let provider = Arc::new(ContextProvider::new("test"));
+    let engine = AgentEngine::new(provider.clone(), Arc::new(ToolRegistry::new()), "test", 4);
+    engine.restore_session(session_id, history).await.unwrap();
+    let mut ctx = context();
+    ctx.session_id = session_id.clone();
+    let (tx, _rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    engine
+        .run(ctx, "next".into(), tx, CancellationToken::new())
+        .await
+        .unwrap();
+    let requests = provider.requests.lock().await;
+    requests[0].messages[0].content.clone()
+}
+
+#[tokio::test]
+async fn custom_instructions_survive_reopen_edit_stop_and_compaction() {
+    const FIRST: &str = "Answer in French.";
+    let store = crate::session::SessionStore::in_memory().unwrap();
+    let mut ctx = context();
+    let session_id = ctx.session_id.clone();
+    let checkpoint = |text: &str| AppEvent::ModelHistoryCheckpoint {
+        version: 1,
+        rejected_by: None,
+        messages: serde_json::to_value([
+            ChatMessage::text(ChatRole::System, "system"),
+            ChatMessage::text(ChatRole::User, text),
+        ])
+        .unwrap(),
+    };
+    save(
+        &store,
+        &session_id,
+        None,
+        [
+            AppEvent::SessionCreated {
+                cwd: ctx.cwd.clone(),
+                origin: crate::app::Origin::Test,
+                profile: ctx.permission_profile,
+            },
+            AppEvent::CustomInstructionsSet {
+                instructions: FIRST.into(),
+            },
+        ],
+    );
+    for text in ["one", "two"] {
+        ctx.turn_id = TurnId::new();
+        save_prompt(&store, &ctx, text);
+        save(
+            &store,
+            &session_id,
+            Some(&ctx.turn_id),
+            [
+                checkpoint(text),
+                AppEvent::TurnCompleted {
+                    turn_id: ctx.turn_id.clone(),
+                },
+            ],
+        );
+    }
+    let reopened = store.load(&session_id).unwrap();
+    assert!(
+        system_prompt_after(&session_id, &reopened)
+            .await
+            .contains(FIRST)
+    );
+
+    let snapshot = store.thread_snapshot(&session_id, None, 100).unwrap();
+    let second = snapshot
+        .items
+        .iter()
+        .filter(|item| item.kind == crate::session::TimelineItemKind::UserMessage)
+        .nth(1)
+        .unwrap();
+    let before_second = store
+        .history_before_user_message(
+            &session_id,
+            &axiom_acp_extension::PromptRevision {
+                user_item_id: second.id.clone(),
+                expected_revision: snapshot.thread.revision,
+                replace_attachments: false,
+            },
+        )
+        .unwrap();
+    assert!(
+        system_prompt_after(&session_id, &before_second)
+            .await
+            .contains(FIRST)
+    );
+
+    ctx.turn_id = TurnId::new();
+    save_prompt(&store, &ctx, "stopped");
+    save(
+        &store,
+        &session_id,
+        Some(&ctx.turn_id),
+        [
+            checkpoint("stopped"),
+            AppEvent::TurnCancelled {
+                turn_id: ctx.turn_id.clone(),
+            },
+        ],
+    );
+    let stopped = store.load(&session_id).unwrap();
+    assert!(
+        system_prompt_after(&session_id, &stopped)
+            .await
+            .contains(FIRST)
+    );
+
+    save(
+        &store,
+        &session_id,
+        None,
+        [AppEvent::ContextCompacted {
+            summary: "summary".into(),
+            messages_before: 2,
+        }],
+    );
+    let compacted = store.load(&session_id).unwrap();
+    assert!(
+        system_prompt_after(&session_id, &compacted)
+            .await
+            .contains(FIRST)
+    );
+
+    // Clearing them is kept across a later checkpoint as well.
+    save(
+        &store,
+        &session_id,
+        None,
+        [
+            AppEvent::CustomInstructionsSet {
+                instructions: String::new(),
+            },
+            checkpoint("after clearing"),
+        ],
+    );
+    let cleared = store.load(&session_id).unwrap();
+    assert!(
+        !system_prompt_after(&session_id, &cleared)
+            .await
+            .contains(FIRST)
+    );
+}
+
+#[tokio::test]
+async fn restoring_from_a_checkpoint_keeps_the_settings_of_the_full_history() {
+    let store = crate::session::SessionStore::in_memory().unwrap();
+    let mut ctx = context();
+    let session_id = ctx.session_id.clone();
+    save(
+        &store,
+        &session_id,
+        None,
+        [
+            AppEvent::SessionCreated {
+                cwd: ctx.cwd.clone(),
+                origin: crate::app::Origin::Test,
+                profile: ctx.permission_profile,
+            },
+            AppEvent::CustomInstructionsSet {
+                instructions: "Be brief.".into(),
+            },
+            AppEvent::ModelChanged {
+                model: "first-model".into(),
+            },
+            AppEvent::ThinkingLevelChanged {
+                level: ThinkingLevel::High,
+            },
+        ],
+    );
+    save_prompt(&store, &ctx, "one");
+    save(
+        &store,
+        &session_id,
+        Some(&ctx.turn_id),
+        [
+            AppEvent::WorkspaceChanged {
+                paths: vec!["changed.txt".into()],
+            },
+            AppEvent::TurnCompleted {
+                turn_id: ctx.turn_id.clone(),
+            },
+        ],
+    );
+    save(
+        &store,
+        &session_id,
+        None,
+        [AppEvent::ModelChanged {
+            model: "second-model".into(),
+        }],
+    );
+    ctx.turn_id = TurnId::new();
+    save(
+        &store,
+        &session_id,
+        Some(&ctx.turn_id),
+        [
+            AppEvent::TurnStarted {
+                turn_id: ctx.turn_id.clone(),
+            },
+            AppEvent::PromptContinued {
+                turn_id: ctx.turn_id.clone(),
+            },
+            AppEvent::ModelHistoryCheckpoint {
+                version: 1,
+                rejected_by: None,
+                messages: serde_json::json!([{"role":"system","content":"system"},{"role":"user","content":"one"}]),
+            },
+            AppEvent::TurnCompleted {
+                turn_id: ctx.turn_id.clone(),
+            },
+        ],
+    );
+    let mut restored = Vec::new();
+    for history in [
+        store.load(&session_id).unwrap(),
+        store.load_presentation(&session_id).unwrap().events,
+    ] {
+        let engine = AgentEngine::new(
+            Arc::new(ContextProvider::new("test")),
+            Arc::new(ToolRegistry::new()),
+            "test",
+            4,
+        );
+        engine.restore_session(&session_id, &history).await.unwrap();
+        restored.push((
+            format!("{:?}", engine.settings_for(&session_id).await),
+            engine.change_set(&session_id).await,
+            engine.histories.lock().await[&session_id].clone(),
+        ));
+    }
+    assert!(restored[0].0.contains("second-model"), "{}", restored[0].0);
+    assert_eq!(restored[0], restored[1]);
+}
