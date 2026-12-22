@@ -829,9 +829,10 @@ async fn ensure_cli_account_store_active(
     begin_account_switch(sessions, account_work, None, None)
         .await
         .map_err(agent_error)?;
-    if let Err(error) =
-        publish_account_switch_started(connection, extension_state, auth, runner).await
-    {
+    // No account was open, so the only MCP connections are those opened at
+    // startup from the configuration. This session is about to use them.
+    runner.clear_account_sessions();
+    if let Err(error) = publish_account_opening(connection, extension_state, auth).await {
         finish_account_switch(sessions, account_work).await;
         return Err(error);
     }

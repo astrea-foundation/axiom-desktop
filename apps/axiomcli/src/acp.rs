@@ -842,6 +842,15 @@ async fn publish_account_switch_started(
     // The switch barrier already prevents new account work. Drop idle
     // credential-bearing helpers before publishing the identity transition.
     runner.clear_account_sessions();
+    runner.invalidate_mcp_connections().await;
+    publish_account_opening(connection, extension_state, auth).await
+}
+
+async fn publish_account_opening(
+    connection: &ConnectionTo<Client>,
+    extension_state: &ExtensionState,
+    auth: &AuthManager,
+) -> agent_client_protocol::Result<()> {
     // Delete grants are account-local capabilities. Invalidate them at the
     // same publication boundary that tells clients the old account context is
     // no longer usable, before the replacement store can be opened.

@@ -1746,3 +1746,55 @@ async fn in_process_failed_account_check_keeps_the_open_account_and_its_sessions
     assert_eq!(still_out["result"]["status"]["state"], "signed_out");
     client.close().await;
 }
+
+#[tokio::test]
+async fn in_process_first_session_keeps_startup_servers_and_an_account_change_replaces_them() {
+    use crate::mcp::pool::tests::{call, pid_config};
+
+    let state = tempfile::tempdir().expect("state");
+    let paths = crate::paths::AxiomPaths::from_roots(
+        state.path().join("config"),
+        state.path().join("data"),
+    );
+    let pool = Arc::new(crate::mcp::McpConnectionPool::new());
+    let turn = CancellationToken::new();
+    let (tools, warnings) = crate::mcp::connect_cli_servers(&pool, &[pid_config()], 4096, &turn)
+        .await
+        .expect("startup servers");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let engine = Arc::new(
+        AgentEngine::new(
+            Arc::new(MockProvider::with_steps(
+                vec![fixture_model("model-a")],
+                vec![],
+            )),
+            Arc::new(ToolRegistry::new()),
+            "model-a",
+            8,
+        )
+        .with_mcp_pool(pool),
+    );
+    let started = call(tools[0].as_ref(), json!({}), &turn).await.unwrap();
+    let mut client = StreamClient::start(
+        engine,
+        Config {
+            model: "model-a".into(),
+            ..Config::default()
+        },
+        Some(SessionStore::account_routed(paths, FrontendKind::Cli)),
+    )
+    .await;
+    client.initialize(json!({ "account": 2 })).await;
+    client.new_session(2, state.path()).await;
+    let used = call(tools[0].as_ref(), json!({}), &turn).await.unwrap();
+    assert_eq!(used, started, "the first session uses the startup server");
+
+    let (signed_out, _) = client.call(3, "_axiom/account/logout", json!({})).await;
+    assert_eq!(signed_out["result"]["status"]["state"], "signed_out");
+    let replaced = call(tools[0].as_ref(), json!({}), &turn).await.unwrap();
+    assert_ne!(
+        replaced, started,
+        "an account change ends the servers used by the earlier account"
+    );
+    client.close().await;
+}

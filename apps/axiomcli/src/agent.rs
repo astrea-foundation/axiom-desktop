@@ -2812,12 +2812,6 @@ impl TurnRunner for AgentEngine {
 
     fn clear_account_sessions(&self) {
         self.provider.clear_account_sessions();
-        let pool = Arc::clone(&self.mcp_pool);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                pool.shutdown_all().await;
-            });
-        }
     }
 
     async fn invalidate_mcp_connections(&self) {
@@ -3528,7 +3522,7 @@ impl TurnRunner for AgentEngine {
                             context.session_id.clone(),
                             cfg.clone(),
                             entry.clone(),
-                            pinned,
+                            Some(pinned),
                             Arc::clone(&self.mcp_pool),
                             self.limits.max_tool_output_bytes,
                         )));

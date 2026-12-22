@@ -49,13 +49,15 @@ struct PoolKey {
 struct PooledEntry {
     connection: Arc<McpConnection>,
     last_used: Instant,
+    /// Connected at startup for every session. It is not closed for being idle
+    /// or because one turn stopped.
+    startup: bool,
 }
 
 impl PooledEntry {
-    /// Anyone else holding the connection is mid-call or keeps tools that call
-    /// it directly.
+    /// Anyone else holding the connection is mid-call.
     fn is_idle(&self) -> bool {
-        Arc::strong_count(&self.connection) == 1
+        !self.startup && Arc::strong_count(&self.connection) == 1
     }
 }
 
@@ -324,6 +326,7 @@ impl McpConnectionPool {
                     PooledEntry {
                         connection: Arc::clone(&conn),
                         last_used: Instant::now(),
+                        startup: self.startup_session.get() == Some(session_id),
                     },
                 );
                 Some(take_surplus_idle(&mut entries, MAX_IDLE_CONNECTIONS))
@@ -410,13 +413,7 @@ impl McpConnectionPool {
             let pool = Arc::clone(self);
             let session_id = session_id.clone();
             let config = config.clone();
-            let expected = expected_schemas.map(|all| {
-                let prefix = format!("mcp__{}__", super::sanitize_name(&config.name));
-                all.iter()
-                    .filter(|(name, _)| name.starts_with(&prefix))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<BTreeMap<String, String>>()
-            });
+            let expected = expected_schemas.map(|all| pinned_for_server(all, &config.name));
             let cancel = cancellation.clone();
             let sem = Arc::clone(&semaphore);
             join_set.spawn(async move {
@@ -459,6 +456,10 @@ impl McpConnectionPool {
                     if !discovered_prompts.is_empty() {
                         prompts.insert(config.name.clone(), discovered_prompts);
                     }
+                    // Tools take the connection from the pool for every call. It can be
+                    // closed and opened again while they stay registered.
+                    let pinned =
+                        expected_schemas.map(|all| Arc::new(pinned_for_server(all, &config.name)));
                     for descriptor in descriptors.into_values() {
                         if !config.allows_tool(&descriptor.remote_name) {
                             continue;
@@ -470,24 +471,25 @@ impl McpConnectionPool {
                                 "duplicate MCP tool namespace `{public_name}`"
                             )));
                         }
-                        let trusted_read_only = config
-                            .read_only_tools
-                            .iter()
-                            .any(|name| name == &descriptor.remote_name);
-                        tools.push(Arc::new(super::McpTool {
+                        let entry = CatalogToolEntry {
+                            server_name: config.name.clone(),
                             public_name,
                             remote_name: descriptor.remote_name,
-                            server_name: config.name.clone(),
                             description: super::redact_environment_text(
                                 &descriptor.description,
                                 &secrets,
                             ),
-                            schema: descriptor.schema,
-                            trusted_read_only,
-                            connection: Arc::clone(&connection),
-                            max_output_bytes: max_output_bytes.max(MIN_OUTPUT_BYTES),
-                            tool_timeout: Duration::from_secs(config.tool_timeout_secs),
-                        }));
+                            schema_hash: crate::desktop_mcp::schema_hash(&descriptor.schema),
+                            input_schema: descriptor.schema,
+                        };
+                        tools.push(Arc::new(LazyMcpTool::new(
+                            session_id.clone(),
+                            config.clone(),
+                            entry,
+                            pinned.clone(),
+                            Arc::clone(self),
+                            max_output_bytes,
+                        )));
                     }
                 }
                 Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
@@ -527,11 +529,15 @@ impl McpConnectionPool {
     /// Close a connection whose running call was stopped. The server was asked
     /// to cancel, but it may not support that and would keep working.
     async fn close_stopped(&self, connection: Arc<McpConnection>) {
-        self.entries
+        let removed: Vec<_> = self
+            .entries
             .lock()
             .await
-            .retain(|_, entry| !Arc::ptr_eq(&entry.connection, &connection));
-        tokio::spawn(async move { connection.shutdown().await });
+            .extract_if(|_, entry| !entry.startup && Arc::ptr_eq(&entry.connection, &connection))
+            .collect();
+        if !removed.is_empty() {
+            tokio::spawn(async move { connection.shutdown().await });
+        }
     }
 
     pub async fn shutdown_session(&self, session_id: &SessionId) {
@@ -590,6 +596,14 @@ impl McpConnectionPool {
     }
 }
 
+fn pinned_for_server(all: &BTreeMap<String, String>, server: &str) -> BTreeMap<String, String> {
+    let prefix = format!("mcp__{}__", super::sanitize_name(server));
+    all.iter()
+        .filter(|(name, _)| name.starts_with(&prefix))
+        .map(|(name, hash)| (name.clone(), hash.clone()))
+        .collect()
+}
+
 /// Lazy catalog-backed MCP tool adapter.
 ///
 /// Constructed in <1ms from encrypted `desktop_mcp_catalog` rows without spawning
@@ -603,7 +617,9 @@ pub(crate) struct LazyMcpTool {
     remote_name: String,
     description: String,
     schema: Value,
-    pinned_server_schemas: Arc<BTreeMap<String, String>>,
+    /// Every pinned schema of this server. Without them, a call still compares
+    /// this tool's own schema.
+    pinned_server_schemas: Option<Arc<BTreeMap<String, String>>>,
     trusted_read_only: bool,
     pool: Arc<McpConnectionPool>,
     max_output_bytes: usize,
@@ -616,7 +632,7 @@ impl LazyMcpTool {
         session_id: SessionId,
         config: McpServerConfig,
         entry: CatalogToolEntry,
-        pinned_server_schemas: Arc<BTreeMap<String, String>>,
+        pinned_server_schemas: Option<Arc<BTreeMap<String, String>>>,
         pool: Arc<McpConnectionPool>,
         max_output_bytes: usize,
     ) -> Self {
@@ -703,7 +719,7 @@ impl Tool for LazyMcpTool {
             .get_or_connect(
                 &self.session_id,
                 &self.config,
-                Some(&self.pinned_server_schemas),
+                self.pinned_server_schemas.as_deref(),
                 &cancellation,
             )
             .await?;
@@ -751,7 +767,7 @@ pub(crate) fn descriptors_match_pinned(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         agent::QuestionHandler,
@@ -866,6 +882,7 @@ mod tests {
             PooledEntry {
                 connection: Arc::clone(&connection),
                 last_used: Instant::now(),
+                startup: false,
             },
         );
         evict_idle(&pool.entries, Duration::ZERO).await;
@@ -943,7 +960,7 @@ mod tests {
         }
     }
 
-    fn pid_config() -> McpServerConfig {
+    pub(crate) fn pid_config() -> McpServerConfig {
         let mut config: McpServerConfig = toml::from_str("name = 'fixture'\ncommand = ''").unwrap();
         config.command = std::env::current_exe().unwrap().display().to_string();
         config.args = [
@@ -980,14 +997,17 @@ mod tests {
                 input_schema: pid_schema(),
                 schema_hash: schema_hash.clone(),
             },
-            Arc::new(BTreeMap::from([("mcp__fixture__pid".into(), schema_hash)])),
+            Some(Arc::new(BTreeMap::from([(
+                "mcp__fixture__pid".into(),
+                schema_hash,
+            )]))),
             Arc::clone(pool),
             4096,
         )
     }
 
-    async fn call(
-        tool: &LazyMcpTool,
+    pub(crate) async fn call(
+        tool: &dyn Tool,
         arguments: Value,
         turn: &CancellationToken,
     ) -> Result<String> {
@@ -1221,7 +1241,7 @@ mod tests {
             session_id,
             cfg,
             entry,
-            Arc::new(pinned),
+            Some(Arc::new(pinned)),
             Arc::clone(&pool),
             4096,
         );

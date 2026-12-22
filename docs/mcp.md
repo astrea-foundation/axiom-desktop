@@ -176,7 +176,10 @@ A connection that failed is opened again on the next call, and a remote
 connection that was idle is checked before it is used again. **Stop** cancels the
 running tool call and closes that chat's connection to its server, because a
 server may ignore the cancellation notice. A server that did not answer before
-the deadline is replaced before the next message. Multi-server startups
+the deadline is replaced before the next message. In the CLI, servers from
+`config.toml` connect at startup, serve every session and stay open until the
+account changes or the CLI exits; after an account change the next call opens
+them again. Multi-server startups
 run concurrently (up to 8 at once) and isolate failures of optional (`required =
 false`) servers unless explicitly marked `required = true`. On MCP configuration
 changes, thread deletion, account switch, or shutdown, connections terminate
