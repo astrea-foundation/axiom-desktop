@@ -33,8 +33,7 @@ use rmcp::{
         CallToolRequestParams, ContentBlock, JsonObject, ResourceContents, Tool as RemoteTool,
     },
     service::{
-        ClientInitializeError, Peer, RunningService, ServiceError,
-        serve_client_with_lifecycle_and_ct,
+        ClientInitializeError, Peer, RunningService, ServiceError, serve_client_with_lifecycle,
     },
     transport::TokioChildProcess,
 };
@@ -292,13 +291,10 @@ async fn connect_legacy_sse(
     .await
     .map_err(|error| classify_streamable_http_error(&config.name, remote.auth, &error))?;
     let stale_flags = handler.stale_flags();
-    let service = handler
-        .serve_with_ct(transport, cancellation.child_token())
-        .await
-        .map_err(|error| {
-            let mapped = classify_initialize_error(&config.name, remote.auth, &error);
-            redact_axiom_error(mapped, config)
-        })?;
+    let service = handler.serve(transport).await.map_err(|error| {
+        let mapped = classify_initialize_error(&config.name, remote.auth, &error);
+        redact_axiom_error(mapped, config)
+    })?;
     Ok(ConnectedMcp {
         service,
         process_group: None,
@@ -368,13 +364,7 @@ async fn connect_remote(
         let manager = shared_oauth_manager(config, remote).await?;
         let client = http::SafeOAuthHttpClient::new(http, manager, config.oauth_identity.clone());
         let transport = StreamableHttpClientTransport::with_client(client, transport_config);
-        serve_client_with_lifecycle_and_ct(
-            handler,
-            transport,
-            lifecycle,
-            cancellation.child_token(),
-        )
-        .await
+        serve_client_with_lifecycle(handler, transport, lifecycle).await
     } else {
         if remote.auth == McpAuthentication::Bearer {
             let token = config
@@ -384,13 +374,7 @@ async fn connect_remote(
             transport_config = transport_config.auth_header(token);
         }
         let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-        serve_client_with_lifecycle_and_ct(
-            handler,
-            transport,
-            lifecycle,
-            cancellation.child_token(),
-        )
-        .await
+        serve_client_with_lifecycle(handler, transport, lifecycle).await
     };
 
     match attempt {
@@ -910,6 +894,7 @@ const MAX_SCHEMA_BYTES: usize = 128 * 1024;
 pub(super) const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 const MAX_MCP_RESULT_IMAGES: usize = axiom_inference::MAX_ATTACHMENTS;
 const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const LIVENESS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ToolDescriptor {
@@ -941,6 +926,9 @@ pub(crate) struct McpConnection {
     elicitation_router: handler::McpElicitationRouter,
     advertise_elicitation: bool,
     supports_resources: AtomicBool,
+    /// The last call was abandoned without an answer, so the server may be
+    /// stuck or still working on it.
+    unanswered: AtomicBool,
     shutting_down: AtomicBool,
 }
 
@@ -980,6 +968,7 @@ impl McpConnection {
             elicitation_router,
             advertise_elicitation,
             supports_resources: AtomicBool::new(supports_resources),
+            unanswered: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         }
     }
@@ -1071,15 +1060,67 @@ impl McpConnection {
         self.shutting_down.load(Ordering::Acquire)
     }
 
+    fn note_outcome<T>(&self, outcome: &std::result::Result<T, CallFailure>) {
+        let abandoned = matches!(
+            outcome,
+            Err(CallFailure::Cancelled | CallFailure::Timeout(_))
+        );
+        self.unanswered.store(abandoned, Ordering::Release);
+    }
+
+    pub(super) fn note_unanswered(&self) {
+        self.unanswered.store(true, Ordering::Release);
+    }
+
+    pub(super) fn has_unanswered_call(&self) -> bool {
+        self.unanswered.load(Ordering::Acquire)
+    }
+
+    /// A remote service can end an idle session without telling the client.
+    /// Find out before a call that must not be repeated depends on it.
+    pub(super) async fn close_if_expired(&self) {
+        if self.config.remote.is_none() {
+            return;
+        }
+        let (peer, _, generation) = self.current().await;
+        let ping = peer.send_request(rmcp::model::ClientRequest::PingRequest(
+            rmcp::model::PingRequest::default(),
+        ));
+        let expired = match tokio::time::timeout(LIVENESS_TIMEOUT, ping).await {
+            Ok(Err(error)) => matches!(
+                classify_service_error(&self.config.name, None, &error),
+                CallFailure::SessionExpired | CallFailure::TransportClosed(_)
+            ),
+            Ok(Ok(_)) => false,
+            Err(_) => true,
+        };
+        if expired {
+            self.invalidate_if_current(generation).await;
+        }
+    }
+
+    /// Closing a connection is not a Stop: report it as an error so that the
+    /// running turn can continue.
+    fn ensure_open(&self, cancellation: &CancellationToken) -> Result<()> {
+        if cancellation.is_cancelled() {
+            return Err(AxiomError::Cancelled);
+        }
+        if self.is_shut_down() {
+            return Err(bounded_mcp_error(
+                &self.config.name,
+                "the connection was closed; try again",
+            ));
+        }
+        Ok(())
+    }
+
     async fn healthy_service(
         &self,
         expected_name: &str,
         expected_schema: &Value,
         cancellation: &CancellationToken,
     ) -> Result<(Peer<RoleClient>, CancellationToken, u64)> {
-        if self.shutting_down.load(Ordering::Acquire) || cancellation.is_cancelled() {
-            return Err(AxiomError::Cancelled);
-        }
+        self.ensure_open(cancellation)?;
         let current = self.current().await;
         if !peer_closed(&current.0, &current.1) {
             return self.verified_current(expected_name, expected_schema).await;
@@ -1103,9 +1144,7 @@ impl McpConnection {
             () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
             guard = self.reconnect.lock() => guard,
         };
-        if self.shutting_down.load(Ordering::Acquire) || cancellation.is_cancelled() {
-            return Err(AxiomError::Cancelled);
-        }
+        self.ensure_open(cancellation)?;
         let current = self.current().await;
         if current.2 != failed_generation && !peer_closed(&current.0, &current.1) {
             return match expected_tool {
@@ -1151,9 +1190,9 @@ impl McpConnection {
             graceful_close_parts(Some(connected.service), connected.process_group).await;
             return Err(error);
         }
-        if self.shutting_down.load(Ordering::Acquire) || cancellation.is_cancelled() {
+        if let Err(error) = self.ensure_open(cancellation) {
             graceful_close_parts(Some(connected.service), connected.process_group).await;
-            return Err(AxiomError::Cancelled);
+            return Err(error);
         }
         let prompts = resources::discover_prompts(
             &peer,
@@ -1216,7 +1255,10 @@ async fn graceful_close_parts(
 ) {
     if let Some(service) = service {
         // Awaits rmcp transport close(), including remote Streamable HTTP DELETE session cleanup.
-        let _ = tokio::time::timeout(Duration::from_secs(2), service.cancel()).await;
+        // A local server gets less time to leave by itself: its process group must be gone
+        // before a client that closes the CLI stops waiting and ends it.
+        let grace = if process_group.is_some() { 1 } else { 2 };
+        let _ = tokio::time::timeout(Duration::from_secs(grace), service.cancel()).await;
     }
     if let Some(mut pg) = process_group.take() {
         // Graceful SIGTERM with 150ms window before guaranteed SIGKILL.
@@ -1542,6 +1584,8 @@ pub(crate) async fn connect_tools_cancellable(
     Ok(adapters)
 }
 
+/// `cancellation` ends the setup only. An established connection outlives the
+/// turn that opened it and stays open until its owner closes it.
 async fn connect(
     config: &McpServerConfig,
     process_groups: &crate::process_env::ProcessGroupRegistry,
@@ -1614,7 +1658,7 @@ async fn connect(
         }
         result = tokio::time::timeout(
             startup_timeout,
-            handler.serve_with_ct(transport, cancellation.child_token()),
+            handler.serve(transport),
         ) => match result {
             Ok(Ok(service)) => service,
             Ok(Err(error)) => {
@@ -2079,6 +2123,8 @@ pub(super) async fn execute_tool_on_connection(
             CallToolRequestParams::new(remote_name.to_owned()).with_arguments(arguments.clone())
         };
 
+        // Also true if this future is dropped before the server answers.
+        connection.note_unanswered();
         let first = call_with_limits(
             &peer,
             request(),
@@ -2089,6 +2135,7 @@ pub(super) async fn execute_tool_on_connection(
             deadline,
         )
         .await;
+        connection.note_outcome(&first);
         let result = match first {
             Ok(result) => result,
             Err(CallFailure::Cancelled) => return Err(AxiomError::Cancelled),
@@ -2138,6 +2185,7 @@ pub(super) async fn execute_tool_on_connection(
                     deadline,
                 )
                 .await;
+                connection.note_outcome(&retry);
                 if matches!(retry, Err(CallFailure::SessionExpired)) {
                     connection.invalidate_if_current(generation).await;
                 }

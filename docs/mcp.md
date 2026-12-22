@@ -168,8 +168,15 @@ service received or completed an action.
 Desktop turns hydrate tool schemas from the encrypted local catalog without
 spawning MCP servers upfront. Connections open lazily on the first tool or
 resource call for a server (rechecking canonical pinned schema hashes
-fail-closed before dispatch) and stay warm in a session-scoped connection pool
-across consecutive turns, with 10-minute idle eviction. Multi-server startups
+fail-closed before dispatch) and belong to the chat, not to the message that
+opened them: they stay warm in a session-scoped connection pool across
+consecutive turns. An idle connection closes after about 10 minutes, and at most
+32 idle connections are kept across all chats, closing the longest unused first.
+A connection that failed is opened again on the next call, and a remote
+connection that was idle is checked before it is used again. **Stop** cancels the
+running tool call and closes that chat's connection to its server, because a
+server may ignore the cancellation notice. A server that did not answer before
+the deadline is replaced before the next message. Multi-server startups
 run concurrently (up to 8 at once) and isolate failures of optional (`required =
 false`) servers unless explicitly marked `required = true`. On MCP configuration
 changes, thread deletion, account switch, or shutdown, connections terminate

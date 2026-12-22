@@ -3479,6 +3479,7 @@ impl TurnRunner for AgentEngine {
         events: mpsc::Sender<AppEvent>,
         cancellation: CancellationToken,
     ) -> Result<()> {
+        self.mcp_pool.close_unanswered(&context.session_id).await;
         let _elicitation_guard = context.questions.as_ref().map(|handler| {
             self.mcp_pool.bind_turn_elicitation(
                 &context.session_id,

@@ -32,6 +32,12 @@ use super::{
 
 const MAX_PARALLEL_CONNECTS: usize = 8;
 const IDLE_EVICTION_TTL: Duration = Duration::from_secs(600);
+const IDLE_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+/// Idle connections kept across all chats. Every chat opens its own, so
+/// without a limit many open chats would each keep a set of server processes.
+const MAX_IDLE_CONNECTIONS: usize = 32;
+/// A remote connection unused for this long is checked before its next call.
+const LIVENESS_CHECK_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct PoolKey {
@@ -43,6 +49,35 @@ struct PoolKey {
 struct PooledEntry {
     connection: Arc<McpConnection>,
     last_used: Instant,
+}
+
+impl PooledEntry {
+    /// Anyone else holding the connection is mid-call or keeps tools that call
+    /// it directly.
+    fn is_idle(&self) -> bool {
+        Arc::strong_count(&self.connection) == 1
+    }
+}
+
+type Entries = Mutex<HashMap<PoolKey, PooledEntry>>;
+
+async fn close_all(connections: Vec<Arc<McpConnection>>) {
+    futures::future::join_all(connections.iter().map(|connection| connection.shutdown())).await;
+}
+
+async fn evict_idle(entries: &Entries, ttl: Duration) {
+    let now = Instant::now();
+    let expired = {
+        let mut entries = entries.lock().await;
+        for entry in entries.values_mut().filter(|entry| !entry.is_idle()) {
+            entry.last_used = now;
+        }
+        entries
+            .extract_if(|_, entry| entry.is_idle() && now.duration_since(entry.last_used) >= ttl)
+            .map(|(_, entry)| entry.connection)
+            .collect()
+    };
+    close_all(expired).await;
 }
 
 /// Result of a parallel multi-server connection batch (with `required` fault isolation).
@@ -119,13 +154,36 @@ pub(crate) fn config_fingerprint(config: &McpServerConfig) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Take the longest unused idle connections beyond `limit`.
+fn take_surplus_idle(
+    entries: &mut HashMap<PoolKey, PooledEntry>,
+    limit: usize,
+) -> Vec<Arc<McpConnection>> {
+    let mut idle: Vec<(Instant, PoolKey)> = entries
+        .iter()
+        .filter(|(_, entry)| entry.is_idle())
+        .map(|(key, entry)| (entry.last_used, key.clone()))
+        .collect();
+    let surplus = idle.len().saturating_sub(limit);
+    idle.sort_by_key(|(last_used, _)| *last_used);
+    idle.into_iter()
+        .take(surplus)
+        .filter_map(|(_, key)| entries.remove(&key).map(|entry| entry.connection))
+        .collect()
+}
+
 /// Warm, session-scoped MCP connection pool owned by `AgentEngine`.
 ///
-/// Connections stay warm across consecutive turns inside a thread and are
-/// shut down gracefully on MCP revision change, thread deletion, account
-/// switch, idle expiry, or runtime shutdown.
+/// The pool owns every connection. A turn's cancellation ends the setup or the
+/// call it is waiting for, never the connection itself: connections stay warm
+/// across consecutive turns inside a thread and are shut down gracefully on MCP
+/// revision change, thread deletion, account switch, idle expiry, or runtime
+/// shutdown.
 pub struct McpConnectionPool {
-    entries: Mutex<HashMap<PoolKey, PooledEntry>>,
+    entries: Arc<Entries>,
+    idle_sweeper: std::sync::Once,
+    /// One slot per connection being opened. Closing a session removes its
+    /// slots, so a connection still being opened is not added afterwards.
     connecting: Mutex<HashMap<PoolKey, Arc<Mutex<()>>>>,
     /// Turns in different sessions run at the same time, so each session's
     /// servers must ask their questions in that session only.
@@ -145,7 +203,8 @@ impl McpConnectionPool {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Arc::default(),
+            idle_sweeper: std::sync::Once::new(),
             connecting: Mutex::new(HashMap::new()),
             elicitation_routers: std::sync::Mutex::new(HashMap::new()),
             startup_session: std::sync::OnceLock::new(),
@@ -185,7 +244,7 @@ impl McpConnectionPool {
         expected_schemas: Option<&BTreeMap<String, String>>,
         cancellation: &CancellationToken,
     ) -> Result<Arc<McpConnection>> {
-        self.evict_idle().await;
+        self.start_idle_sweeper();
         let key = PoolKey {
             session_id: session_id.clone(),
             server_name: config.name.clone(),
@@ -236,9 +295,7 @@ impl McpConnectionPool {
                 .filter_map(|k| entries.remove(&k).map(|e| e.connection))
                 .collect()
         };
-        for old in replaced {
-            old.shutdown().await;
-        }
+        close_all(replaced).await;
 
         let (conn, _descriptors) = connect_and_discover(
             config,
@@ -255,14 +312,51 @@ impl McpConnectionPool {
             return Err(error);
         }
 
-        self.entries.lock().await.insert(
-            key,
-            PooledEntry {
-                connection: Arc::clone(&conn),
-                last_used: Instant::now(),
-            },
-        );
+        let surplus = {
+            let connecting = self.connecting.lock().await;
+            if connecting
+                .get(&key)
+                .is_some_and(|slot| Arc::ptr_eq(slot, &slot_lock))
+            {
+                let mut entries = self.entries.lock().await;
+                entries.insert(
+                    key,
+                    PooledEntry {
+                        connection: Arc::clone(&conn),
+                        last_used: Instant::now(),
+                    },
+                );
+                Some(take_surplus_idle(&mut entries, MAX_IDLE_CONNECTIONS))
+            } else {
+                None
+            }
+        };
+        let Some(surplus) = surplus else {
+            conn.shutdown().await;
+            return Err(super::bounded_mcp_error(
+                &config.name,
+                "the connection was closed while it was starting; try again",
+            ));
+        };
+        if !surplus.is_empty() {
+            tokio::spawn(close_all(surplus));
+        }
         Ok(conn)
+    }
+
+    fn start_idle_sweeper(&self) {
+        self.idle_sweeper.call_once(|| {
+            let entries = Arc::downgrade(&self.entries);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(IDLE_SWEEP_INTERVAL).await;
+                    let Some(entries) = entries.upgrade() else {
+                        return;
+                    };
+                    evict_idle(&entries, IDLE_EVICTION_TTL).await;
+                }
+            });
+        });
     }
 
     /// Return the pooled connection for `key`, reconnecting it if its server is gone.
@@ -272,7 +366,7 @@ impl McpConnectionPool {
         expected_schemas: Option<&BTreeMap<String, String>>,
         cancellation: &CancellationToken,
     ) -> Result<Option<Arc<McpConnection>>> {
-        let conn = {
+        let (conn, idle) = {
             let mut entries = self.entries.lock().await;
             let Some(entry) = entries.get_mut(key) else {
                 return Ok(None);
@@ -281,9 +375,17 @@ impl McpConnectionPool {
                 entries.remove(key);
                 return Ok(None);
             }
+            let idle = entry.last_used.elapsed();
             entry.last_used = Instant::now();
-            Arc::clone(&entry.connection)
+            (Arc::clone(&entry.connection), idle)
         };
+        if idle >= LIVENESS_CHECK_AFTER {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
+                () = conn.close_if_expired() => {}
+            }
+        }
         conn.ensure_connected(cancellation).await?;
         if let Some(pinned) = expected_schemas {
             conn.verify_pinned_schemas(pinned).await?;
@@ -406,58 +508,57 @@ impl McpConnectionPool {
         })
     }
 
-    pub async fn evict_idle(&self) {
-        self.evict_idle_after(IDLE_EVICTION_TTL).await;
+    /// Close this session's connections whose last call got no answer before its
+    /// deadline. They stay usable for the rest of that turn, but the next one
+    /// starts with a working server.
+    pub(crate) async fn close_unanswered(&self, session_id: &SessionId) {
+        let stuck = self
+            .entries
+            .lock()
+            .await
+            .extract_if(|key, entry| {
+                key.session_id == *session_id && entry.connection.has_unanswered_call()
+            })
+            .map(|(_, entry)| entry.connection)
+            .collect();
+        close_all(stuck).await;
     }
 
-    async fn evict_idle_after(&self, ttl: Duration) {
-        let now = Instant::now();
-        let expired: Vec<Arc<McpConnection>> = {
-            let mut entries = self.entries.lock().await;
-            let keys: Vec<PoolKey> = entries
-                .iter()
-                .filter(|(_, e)| {
-                    // Anyone else holding the connection is mid-call or keeps
-                    // tools that call it directly.
-                    Arc::strong_count(&e.connection) == 1 && now.duration_since(e.last_used) >= ttl
-                })
-                .map(|(k, _)| k.clone())
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| entries.remove(&k).map(|e| e.connection))
-                .collect()
-        };
-        for conn in expired {
-            conn.shutdown().await;
-        }
+    /// Close a connection whose running call was stopped. The server was asked
+    /// to cancel, but it may not support that and would keep working.
+    async fn close_stopped(&self, connection: Arc<McpConnection>) {
+        self.entries
+            .lock()
+            .await
+            .retain(|_, entry| !Arc::ptr_eq(&entry.connection, &connection));
+        tokio::spawn(async move { connection.shutdown().await });
     }
 
     pub async fn shutdown_session(&self, session_id: &SessionId) {
-        let to_close: Vec<Arc<McpConnection>> = {
-            let mut entries = self.entries.lock().await;
-            let keys: Vec<PoolKey> = entries
-                .keys()
-                .filter(|k| &k.session_id == session_id)
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| entries.remove(&k).map(|e| e.connection))
-                .collect()
-        };
-        for conn in to_close {
-            conn.shutdown().await;
-        }
+        self.connecting
+            .lock()
+            .await
+            .retain(|key, _| key.session_id != *session_id);
+        let to_close = self
+            .entries
+            .lock()
+            .await
+            .extract_if(|key, _| key.session_id == *session_id)
+            .map(|(_, entry)| entry.connection)
+            .collect();
+        close_all(to_close).await;
     }
 
     pub async fn shutdown_all(&self) {
-        let to_close: Vec<Arc<McpConnection>> = {
-            let mut entries = self.entries.lock().await;
-            entries.drain().map(|(_, e)| e.connection).collect()
-        };
         self.connecting.lock().await.clear();
-        for conn in to_close {
-            conn.shutdown().await;
-        }
+        let to_close = self
+            .entries
+            .lock()
+            .await
+            .drain()
+            .map(|(_, entry)| entry.connection)
+            .collect();
+        close_all(to_close).await;
     }
 
     /// Check whether any pooled connection in this session received a `tools/list_changed`
@@ -606,7 +707,7 @@ impl Tool for LazyMcpTool {
                 &cancellation,
             )
             .await?;
-        execute_tool_on_connection(
+        let result = execute_tool_on_connection(
             &connection,
             &self.remote_name,
             &self.schema,
@@ -617,7 +718,11 @@ impl Tool for LazyMcpTool {
             arguments,
             cancellation,
         )
-        .await
+        .await;
+        if matches!(result, Err(AxiomError::Cancelled)) && connection.has_unanswered_call() {
+            self.pool.close_stopped(connection).await;
+        }
+        result
     }
 }
 
@@ -763,15 +868,302 @@ mod tests {
                 last_used: Instant::now(),
             },
         );
-        pool.evict_idle_after(Duration::ZERO).await;
+        evict_idle(&pool.entries, Duration::ZERO).await;
         assert!(!connection.is_shut_down(), "a call may still be running");
         drop(connection);
-        pool.evict_idle_after(Duration::ZERO).await;
+        evict_idle(&pool.entries, Duration::ZERO).await;
         assert!(pool.entries.lock().await.is_empty());
         tokio::time::timeout(Duration::from_secs(5), server)
             .await
             .expect("eviction closes the connection")
             .unwrap();
+    }
+
+    const PID_SERVER: &str = "AXIOM_TEST_PID_SERVER";
+
+    /// Reports its process ID. With `wait` it first works for a long time and
+    /// ignores the cancellation notice, as servers are allowed to.
+    struct PidServer;
+
+    impl rmcp::ServerHandler for PidServer {
+        fn supported_protocol_versions(
+            &self,
+        ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+            std::borrow::Cow::Borrowed(&[rmcp::model::ProtocolVersion::V_2025_11_25])
+        }
+
+        fn get_info(&self) -> rmcp::model::ServerConfig {
+            rmcp::model::ServerConfig::new(
+                rmcp::model::ServerCapabilities::builder()
+                    .enable_tools()
+                    .build(),
+            )
+        }
+
+        async fn list_tools(
+            &self,
+            _request: Option<rmcp::model::PaginatedRequestParams>,
+            _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> std::result::Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+            let schema = Arc::new(pid_schema().as_object().unwrap().clone());
+            Ok(rmcp::model::ListToolsResult::with_all_items(vec![
+                rmcp::model::Tool::new("pid", "Process ID", schema),
+            ]))
+        }
+
+        async fn call_tool(
+            &self,
+            request: rmcp::model::CallToolRequestParams,
+            _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        ) -> std::result::Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+            if request
+                .arguments
+                .is_some_and(|args| args.contains_key("wait"))
+            {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+            Ok(
+                rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+                    std::process::id().to_string(),
+                )])
+                .into(),
+            )
+        }
+    }
+
+    fn pid_schema() -> Value {
+        json!({"type": "object", "properties": {"wait": {"type": "boolean"}}})
+    }
+
+    #[tokio::test]
+    async fn pid_server_helper() {
+        if std::env::var_os(PID_SERVER).is_some() {
+            let server = rmcp::ServiceExt::serve(PidServer, rmcp::transport::stdio());
+            let _ = server.await.unwrap().waiting().await;
+        }
+    }
+
+    fn pid_config() -> McpServerConfig {
+        let mut config: McpServerConfig = toml::from_str("name = 'fixture'\ncommand = ''").unwrap();
+        config.command = std::env::current_exe().unwrap().display().to_string();
+        config.args = [
+            "--exact",
+            "mcp::pool::tests::pid_server_helper",
+            "--quiet",
+            "--nocapture",
+        ]
+        .map(String::from)
+        .into();
+        config.env = BTreeMap::from([(PID_SERVER.into(), "enabled".into())]);
+        config.tool_timeout_secs = 1;
+        config
+    }
+
+    fn pid_tool(pool: &Arc<McpConnectionPool>, session_id: &SessionId) -> LazyMcpTool {
+        pid_tool_on(pid_config(), pool, session_id)
+    }
+
+    fn pid_tool_on(
+        config: McpServerConfig,
+        pool: &Arc<McpConnectionPool>,
+        session_id: &SessionId,
+    ) -> LazyMcpTool {
+        let schema_hash = crate::desktop_mcp::schema_hash(&pid_schema());
+        LazyMcpTool::new(
+            session_id.clone(),
+            config,
+            CatalogToolEntry {
+                server_name: "fixture".into(),
+                public_name: "mcp__fixture__pid".into(),
+                remote_name: "pid".into(),
+                description: "Process ID".into(),
+                input_schema: pid_schema(),
+                schema_hash: schema_hash.clone(),
+            },
+            Arc::new(BTreeMap::from([("mcp__fixture__pid".into(), schema_hash)])),
+            Arc::clone(pool),
+            4096,
+        )
+    }
+
+    async fn call(
+        tool: &LazyMcpTool,
+        arguments: Value,
+        turn: &CancellationToken,
+    ) -> Result<String> {
+        let context = ToolContext {
+            session_id: SessionId::new(),
+            cwd: std::env::temp_dir(),
+            permission_profile: PermissionProfile::Confirm,
+            free_tier: false,
+            model_id: "test".into(),
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+        };
+        let result = tool.execute(&context, arguments, turn.clone()).await?;
+        let envelope: Value = serde_json::from_str(&result.content).unwrap();
+        Ok(envelope["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_connection_outlives_the_turn_that_opened_it_but_not_its_session() {
+        let pool = Arc::new(McpConnectionPool::new());
+        let (first, second) = (SessionId::new(), SessionId::new());
+        let tool = pid_tool(&pool, &first);
+        // A finished turn cancels its token, whether or not it was stopped.
+        let turn = CancellationToken::new();
+        let pid = call(&tool, json!({}), &turn).await.unwrap();
+        turn.cancel();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let turn = CancellationToken::new();
+        assert_eq!(call(&tool, json!({}), &turn).await.unwrap(), pid);
+
+        let other = pid_tool(&pool, &second);
+        let other_pid = call(&other, json!({}), &turn).await.unwrap();
+        assert_ne!(other_pid, pid, "each session has its own server");
+        pool.shutdown_session(&first).await;
+        assert_eq!(call(&other, json!({}), &turn).await.unwrap(), other_pid);
+        assert_ne!(call(&tool, json!({}), &turn).await.unwrap(), pid);
+        pool.shutdown_all().await;
+        assert!(pool.entries.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_or_unanswered_call_does_not_keep_its_server() {
+        let pool = Arc::new(McpConnectionPool::new());
+        let session = SessionId::new();
+        let tool = pid_tool(&pool, &session);
+        let turn = CancellationToken::new();
+        let pid = call(&tool, json!({}), &turn).await.unwrap();
+        let stop = turn.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.cancel();
+        });
+        assert!(matches!(
+            call(&tool, json!({"wait": true}), &turn).await,
+            Err(AxiomError::Cancelled)
+        ));
+        let turn = CancellationToken::new();
+        let restarted = call(&tool, json!({}), &turn).await.unwrap();
+        assert_ne!(restarted, pid, "Stop ends the work, not only the wait");
+
+        // After its deadline a call may still be running, so the server stays
+        // for the rest of the turn and is replaced before the next one.
+        assert!(call(&tool, json!({"wait": true}), &turn).await.is_err());
+        assert_eq!(pool.entries.lock().await.len(), 1);
+        pool.close_unanswered(&session).await;
+        assert!(pool.entries.lock().await.is_empty());
+        assert_ne!(call(&tool, json!({}), &turn).await.unwrap(), restarted);
+        pool.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_opened_while_its_session_closes_is_not_kept() {
+        let pool = Arc::new(McpConnectionPool::new());
+        let session = SessionId::new();
+        let tool = pid_tool(&pool, &session);
+        let turn = CancellationToken::new();
+        let opening = call(&tool, json!({}), &turn);
+        let closing = async {
+            while pool.connecting.lock().await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            pool.shutdown_session(&session).await;
+        };
+        let (opened, ()) = tokio::join!(opening, closing);
+        assert!(matches!(opened, Err(AxiomError::Protocol(_))));
+        assert!(pool.entries.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_idle_remote_session_that_expired_is_replaced_before_the_next_call() {
+        use axum::{extract::Request, middleware::Next, response::IntoResponse as _};
+        use rmcp::transport::streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let expired = Arc::new(AtomicBool::new(false));
+        let service: StreamableHttpService<PidServer, LocalSessionManager> =
+            StreamableHttpService::new(
+                || Ok(PidServer),
+                Arc::default(),
+                StreamableHttpServerConfig::default().with_legacy_session_mode(true),
+            );
+        let expire = Arc::clone(&expired);
+        let app =
+            axum::Router::new()
+                .nest_service("/mcp", service)
+                .layer(axum::middleware::from_fn(
+                    move |request: Request, next: Next| {
+                        let expire = Arc::clone(&expire);
+                        async move {
+                            if !request.headers().contains_key("mcp-session-id") {
+                                expire.store(false, Ordering::SeqCst);
+                            } else if expire.load(Ordering::SeqCst) {
+                                return axum::http::StatusCode::NOT_FOUND.into_response();
+                            }
+                            next.run(request).await
+                        }
+                    },
+                ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config: McpServerConfig = toml::from_str("name = 'fixture'\ncommand = ''").unwrap();
+        config.remote = Some(axiom_acp_extension::McpRemoteConnection {
+            url: format!("http://{}/mcp", listener.local_addr().unwrap()),
+            auth: axiom_acp_extension::McpAuthentication::None,
+            client_id: None,
+            client_metadata_url: None,
+            http_headers: BTreeMap::new(),
+            legacy_sse: false,
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let pool = Arc::new(McpConnectionPool::new());
+        let tool = pid_tool_on(config, &pool, &SessionId::new());
+        let turn = CancellationToken::new();
+        call(&tool, json!({}), &turn).await.unwrap();
+        expired.store(true, Ordering::SeqCst);
+        for entry in pool.entries.lock().await.values_mut() {
+            entry.last_used -= LIVENESS_CHECK_AFTER;
+        }
+        call(&tool, json!({}), &turn)
+            .await
+            .expect("a call that may have side effects does not meet the expired session");
+        pool.shutdown_all().await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn idle_connections_are_limited_across_sessions() {
+        let pool = Arc::new(McpConnectionPool::new());
+        let sessions = [SessionId::new(), SessionId::new(), SessionId::new()];
+        let turn = CancellationToken::new();
+        for session in &sessions {
+            call(&pid_tool(&pool, session), json!({}), &turn)
+                .await
+                .unwrap();
+        }
+        let mut entries = pool.entries.lock().await;
+        let in_use = entries
+            .iter()
+            .find(|(key, _)| key.session_id == sessions[0])
+            .map(|(_, entry)| Arc::clone(&entry.connection));
+        let surplus = take_surplus_idle(&mut entries, 1);
+        assert_eq!(surplus.len(), 1);
+        assert!(
+            entries.keys().all(|key| key.session_id != sessions[1]),
+            "the longest unused idle connection goes first"
+        );
+        assert_eq!(entries.len(), 2);
+        drop((entries, in_use));
+        close_all(surplus).await;
+        pool.shutdown_all().await;
     }
 
     const SPAWN_MARKER: &str = "AXIOM_TEST_SPAWN_MARKER";

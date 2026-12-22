@@ -1500,6 +1500,10 @@ async fn drain_account_switch(
         .map(|(_, s)| s.internal_id)
         .collect::<HashSet<_>>();
     drop(registry);
+    if let Some(runner) = runner.as_ref().filter(|_| !ids.is_empty()) {
+        // Close every connection at once instead of one session at a time.
+        runner.invalidate_mcp_connections().await;
+    }
     for id in ids {
         if let Some(runner) = &runner {
             runner.retire_session(&id).await;
