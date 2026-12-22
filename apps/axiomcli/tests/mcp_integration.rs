@@ -844,6 +844,15 @@ async fn local_cwd_warm_pool_reuse_and_redacted_stderr_diagnostics_work() {
         .unwrap()
         .to_owned();
     assert_eq!(p1, p2, "warm pool should reuse the same child PID");
+
+    // 4. Registered tools open a new connection after the pool closed the old one.
+    pool.shutdown_all().await;
+    let r3 = pid_tools[0]
+        .execute(&context(&temp), json!({}), CancellationToken::new())
+        .await
+        .expect("a registered tool reconnects through the pool");
+    let envelope = serde_json::from_str::<Value>(&r3.content).unwrap();
+    assert_ne!(envelope["result"]["content"][0]["text"], p1.as_str());
     pool.shutdown_all().await;
 }
 

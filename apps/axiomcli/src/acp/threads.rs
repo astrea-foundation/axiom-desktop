@@ -487,8 +487,8 @@ pub(super) async fn delete_confirm(
                 .lock()
                 .await
                 .retain(|_, session| !requested.contains(&session.internal_id));
+            futures::future::join_all(requested.iter().map(|id| runner.retire_session(id))).await;
             for id in &requested {
-                runner.retire_session(id).await;
                 runtime.retire_session(id).await;
             }
             Ok(DeleteConfirmResponse {

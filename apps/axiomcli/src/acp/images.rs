@@ -470,7 +470,7 @@ mod tests {
             )
             .unwrap();
         store.append(&runtime.emit(id.clone(), AppEvent::ModelHistoryCheckpoint {
-            version: 1, messages: json!([{"role":"system","content":"system"},{"role":"user","content":"compacted context"}]),
+            version: 1, rejected_by: None, messages: json!([{"role":"system","content":"system"},{"role":"user","content":"compacted context"}]),
         }).await.unwrap()).unwrap();
         let model = store.load(&id).unwrap();
         assert!(

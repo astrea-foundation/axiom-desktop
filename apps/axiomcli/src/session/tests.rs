@@ -3419,6 +3419,7 @@ fn earlier_turn_revisions_keep_exact_checkpoints_with_deduplicated_messages() {
                 4,
                 AppEvent::ModelHistoryCheckpoint {
                     version: 1,
+                    rejected_by: None,
                     messages: original.clone(),
                 },
             ))
@@ -3443,6 +3444,7 @@ fn earlier_turn_revisions_keep_exact_checkpoints_with_deduplicated_messages() {
             6,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: next,
             },
         ))

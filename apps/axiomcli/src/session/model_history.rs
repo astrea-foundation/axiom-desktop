@@ -1,6 +1,7 @@
 //! Versioned authoritative semantic history, independent from presentation rows.
 //! Version 1 stores typed semantic records plus exact model-message checkpoints.
 //! Runtime envelope sequence/correlation metadata is reconstructed on read.
+use super::SessionStore;
 use super::codec::{
     decode_path, encode_path, origin_from_name, origin_name, parse_time, storage_error,
 };
@@ -41,7 +42,12 @@ pub(super) fn append(
         )
         .map_err(storage_error)?;
     let mut payload;
-    if let AppEvent::ModelHistoryCheckpoint { version, messages } = &envelope.event {
+    if let AppEvent::ModelHistoryCheckpoint {
+        version,
+        messages,
+        rejected_by,
+    } = &envelope.event
+    {
         if *version != 1 {
             return Err(AxiomError::Storage(
                 "unsupported model checkpoint version".into(),
@@ -132,6 +138,9 @@ pub(super) fn append(
         }
         payload["messages"] = serde_json::to_value(references)?;
         payload["_axiom_message_refs"] = serde_json::Value::Bool(true);
+        if let Some(model) = rejected_by {
+            payload["rejected_by"] = serde_json::Value::String(model.clone());
+        }
         // Retain exact state for earlier turn revisions. Each message/media
         // payload is stored once; checkpoints contain only local message IDs.
         transaction.execute("DELETE FROM model_history WHERE thread_id=?1 AND turn_id IS ?2 AND json_extract(payload,'$.kind')='model_history_checkpoint'", params![id, turn]).map_err(storage_error)?;
@@ -171,8 +180,9 @@ pub(super) fn load(
     connection: &Connection,
     assets: &AssetManager,
     id: &SessionId,
+    store: &SessionStore,
 ) -> Result<Option<Vec<EventEnvelope>>> {
-    load_range(connection, assets, id, i64::MAX, true)
+    load_range(connection, assets, id, i64::MAX, Some(store))
 }
 
 pub(super) fn load_presentation(
@@ -180,7 +190,7 @@ pub(super) fn load_presentation(
     assets: &AssetManager,
     id: &SessionId,
 ) -> Result<Option<Vec<EventEnvelope>>> {
-    load_range(connection, assets, id, i64::MAX, false)
+    load_range(connection, assets, id, i64::MAX, None)
 }
 
 pub(super) fn before_turn(
@@ -188,28 +198,34 @@ pub(super) fn before_turn(
     assets: &AssetManager,
     id: &SessionId,
     turn: &str,
+    store: &SessionStore,
 ) -> Result<Option<Vec<EventEnvelope>>> {
     if !exists(connection, id)? {
         return Ok(None);
     }
     let boundary: i64 = connection.query_row("SELECT MIN(sequence) FROM model_history WHERE thread_id=?1 AND turn_id=?2 AND json_extract(payload,'$.kind')='prompt_accepted'", params![id.to_string(), turn], |row| row.get(0)).map_err(storage_error)?;
-    load_range(connection, assets, id, boundary, true)
+    load_range(connection, assets, id, boundary, Some(store))
 }
 
+/// `restore` selects the smaller history that a runner needs, and is the store
+/// from which its saved videos can later be read.
 fn load_range(
     connection: &Connection,
     assets: &AssetManager,
     id: &SessionId,
     before: i64,
-    selective: bool,
+    restore: Option<&SessionStore>,
 ) -> Result<Option<Vec<EventEnvelope>>> {
+    let selective = restore.is_some();
     if !exists(connection, id)? {
         return Ok(None);
     }
     // Older model bodies are overwritten by the canonical checkpoint. Read
     // their small state/lifecycle projection only, and retain historical image
-    // uploads/generations for the catalog. In particular, never deserialize old
-    // text/tool-output bodies, file attachments, or obsolete checkpoint media.
+    // uploads/generations and video records for the catalogs. Every event kind
+    // whose effect outlives a checkpoint belongs in this list. In particular,
+    // never deserialize old text/tool-output bodies, file attachments, or
+    // obsolete checkpoint media.
     // This does not trim the presentation/export journal or revision history.
     let mut statement = connection
         .prepare(
@@ -240,8 +256,9 @@ fn load_range(
             OR (NOT ?3 AND json_extract(payload,'$.kind')<>'model_history_checkpoint')
             OR json_extract(payload,'$.kind') IN (
                 'session_created','session_resumed','model_changed','thinking_level_changed','permission_profile_changed',
-                'desktop_agent_configured','session_closed',
-                'workspace_changed','image_generated','prompt_accepted','steering_applied',
+                'custom_instructions_set','desktop_agent_configured','session_closed',
+                'workspace_changed','image_generated','video_generated',
+                'prompt_accepted','prompt_continued','steering_applied',
                 'turn_started','turn_completed','turn_cancelled','error_raised',
                 'tool_started','tool_completed','context_compacted'
             )
@@ -271,7 +288,7 @@ fn load_range(
                 "unsupported authoritative model history record version".into(),
             ));
         }
-        let (event, count) = decode_event(connection, assets, id, &payload)?;
+        let (event, count) = decode_event(connection, assets, id, &payload, restore)?;
         if matches!(event, AppEvent::ModelHistoryCheckpoint { .. }) {
             checkpoint = Some((events.len(), source_sequence));
         }
@@ -382,10 +399,17 @@ fn decode_event(
     assets: &AssetManager,
     id: &SessionId,
     payload: &str,
+    restore: Option<&SessionStore>,
 ) -> Result<(AppEvent, usize)> {
     let mut value: serde_json::Value = serde_json::from_str(payload).map_err(|error| {
         AxiomError::Storage(format!("invalid authoritative model history: {error}"))
     })?;
+    if value["kind"] == "video_generated"
+        && let Some(video) =
+            restore.and_then(|store| super::SavedVideo::from_event(store, id, &value))
+    {
+        return Ok((AppEvent::SavedVideoRestored { video }, 0));
+    }
     if value
         .get("_axiom_message_refs")
         .and_then(serde_json::Value::as_bool)

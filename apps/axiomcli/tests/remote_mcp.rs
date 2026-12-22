@@ -4,7 +4,7 @@ use axiomcli::{
     app::{PermissionProfile, SessionId},
     config::{Config, McpServerConfig},
     desktop_mcp::authorize_with_store_and_opener,
-    mcp::{connect_tools, inspect_cli_server},
+    mcp::{McpConnectionPool, connect_cli_servers, connect_tools, inspect_cli_server},
     tools::ToolContext,
 };
 use axum::{
@@ -551,6 +551,14 @@ async fn public_remote_works_and_authentication_is_not_inherited() {
         .await
         .unwrap();
     tools[0].shutdown().await;
+    for modern in [true, false] {
+        let public = fixture(modern, true, false, "").await;
+        assert_connection_outlives_its_turn(
+            config(public.url.clone(), false),
+            json!({"value":"later"}),
+        )
+        .await;
+    }
     let private = fixture(true, true, true, "").await;
     let err = connect_tools(&[config(private.url.clone(), false)], 4096)
         .await
@@ -1265,6 +1273,24 @@ auth = "bearer"
     tools[0].shutdown().await;
 }
 
+async fn assert_connection_outlives_its_turn(cfg: McpServerConfig, arguments: Value) {
+    let pool = Arc::new(McpConnectionPool::new());
+    let turn = CancellationToken::new();
+    let (tools, _) = connect_cli_servers(&pool, &[cfg], 4096, &turn)
+        .await
+        .unwrap();
+    turn.cancel();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let temp = tempfile::tempdir().unwrap();
+    let out = tools[0]
+        .execute(&context(&temp), arguments, CancellationToken::new())
+        .await
+        .unwrap();
+    let envelope: Value = serde_json::from_str(&out.content).unwrap();
+    assert_eq!(envelope["connection_generation"], 1, "{envelope}");
+    pool.shutdown_all().await;
+}
+
 #[tokio::test]
 async fn legacy_sse_auto_fallback_and_direct_preference_work_end_to_end() {
     use futures::stream;
@@ -1427,6 +1453,9 @@ async fn legacy_sse_auto_fallback_and_direct_preference_work_end_to_end() {
         probes_before_direct,
         "direct legacy_sse must skip Streamable HTTP POST probe"
     );
+
+    // 3. The event stream stays open when the turn that opened it ends.
+    assert_connection_outlives_its_turn(direct_cfg, json!({"msg": "later"})).await;
 
     handle.abort();
 }

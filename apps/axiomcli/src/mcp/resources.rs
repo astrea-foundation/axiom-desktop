@@ -311,7 +311,10 @@ impl Tool for ListMcpResourcesTool {
                 Duration::from_secs(cfg.startup_timeout_secs.max(30)),
                 peer.list_resources(Some(PaginatedRequestParams::default().with_cursor(args.cursor))),
             ) => res
-                .map_err(|_| bounded_mcp_error(&cfg.name, "resources/list timed out"))?
+                .map_err(|_| {
+                    conn.note_unanswered();
+                    bounded_mcp_error(&cfg.name, "resources/list timed out")
+                })?
                 .map_err(|error| classify_service_error(&cfg.name, remote_auth, &error).into_axiom_error())?,
         };
         collect_all_secrets(cfg, &mut secrets).await?;
@@ -430,7 +433,10 @@ impl Tool for ListMcpResourceTemplatesTool {
                 Duration::from_secs(cfg.startup_timeout_secs.max(30)),
                 peer.list_resource_templates(Some(PaginatedRequestParams::default().with_cursor(args.cursor))),
             ) => res
-                .map_err(|_| bounded_mcp_error(&cfg.name, "resources/templates/list timed out"))?
+                .map_err(|_| {
+                    conn.note_unanswered();
+                    bounded_mcp_error(&cfg.name, "resources/templates/list timed out")
+                })?
                 .map_err(|error| classify_service_error(&cfg.name, remote_auth, &error).into_axiom_error())?,
         };
         collect_all_secrets(cfg, &mut secrets).await?;
@@ -560,7 +566,10 @@ impl Tool for ReadMcpResourceTool {
                 Duration::from_secs(cfg.tool_timeout_secs),
                 peer.read_resource(ReadResourceRequestParams::new(args.uri.clone())),
             ) => res
-                .map_err(|_| bounded_mcp_error(&cfg.name, "resources/read timed out"))?
+                .map_err(|_| {
+                    conn.note_unanswered();
+                    bounded_mcp_error(&cfg.name, "resources/read timed out")
+                })?
                 .map_err(|error| classify_service_error(&cfg.name, remote_auth, &error).into_axiom_error())?,
         };
 

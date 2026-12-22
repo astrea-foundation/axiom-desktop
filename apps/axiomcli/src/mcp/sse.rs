@@ -147,7 +147,8 @@ impl LegacySseTransport {
         };
 
         let (tx, rx) = mpsc::channel(256);
-        let cancel = cancellation.child_token();
+        // The stream belongs to the connection, not to the turn that opened it.
+        let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let reader_task = tokio::spawn(async move {
             loop {

@@ -271,11 +271,20 @@ struct StreamClient {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
     server: tokio::task::JoinHandle<agent_client_protocol::Result<()>>,
-    _auth_harness: crate::auth::TestSignedInAuth,
+    auth_harness: crate::auth::TestSignedInAuth,
 }
 
 impl StreamClient {
     async fn start(engine: Arc<AgentEngine>, config: Config, store: Option<SessionStore>) -> Self {
+        Self::start_frontend(engine, config, store, FrontendKind::Cli).await
+    }
+
+    async fn start_frontend(
+        engine: Arc<AgentEngine>,
+        config: Config,
+        store: Option<SessionStore>,
+        frontend: FrontendKind,
+    ) -> Self {
         let auth_harness = AuthManager::test_signed_in().await;
         let auth = auth_harness.auth.clone();
         let (client_to_server, server_read) = tokio::io::duplex(128 * 1024);
@@ -288,7 +297,7 @@ impl StreamClient {
                 config,
                 store,
                 auth,
-                FrontendKind::Cli,
+                frontend,
                 server_read,
                 server_write,
             )
@@ -298,7 +307,7 @@ impl StreamClient {
             writer,
             lines: BufReader::new(reader).lines(),
             server,
-            _auth_harness: auth_harness,
+            auth_harness,
         }
     }
 
@@ -350,6 +359,12 @@ impl StreamClient {
             }
             messages.push(msg);
         }
+    }
+
+    async fn call(&mut self, id: i64, method: &str, params: Value) -> (Value, Vec<Value>) {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await;
+        self.read_until_id(id).await
     }
 
     async fn new_session(&mut self, id: i64, cwd: &Path) -> String {
@@ -1630,4 +1645,156 @@ async fn in_process_feedback_sends_only_previewed_diagnostics_and_propagates_rat
     );
     assert_eq!(captured[1]["include_diagnostics"], false);
     assert!(captured[1].get("diagnostics").is_none());
+}
+
+#[tokio::test]
+async fn in_process_failed_account_check_keeps_the_open_account_and_its_sessions() {
+    let state = tempfile::tempdir().expect("state");
+    let paths = crate::paths::AxiomPaths::from_roots(
+        state.path().join("config"),
+        state.path().join("data"),
+    );
+    let provider = Arc::new(MockProvider::with_steps(
+        vec![fixture_model("model-a")],
+        vec![
+            ScriptedStep::Text("during the outage".into()),
+            ScriptedStep::Text("after recovery".into()),
+        ],
+    ));
+    let engine = Arc::new(AgentEngine::new(
+        provider,
+        Arc::new(ToolRegistry::new()),
+        "model-a",
+        8,
+    ));
+    let mut client = StreamClient::start_frontend(
+        engine,
+        Config {
+            model: "model-a".into(),
+            ..Config::default()
+        },
+        Some(SessionStore::account_routed(
+            paths,
+            FrontendKind::DesktopChat,
+        )),
+        FrontendKind::DesktopChat,
+    )
+    .await;
+    client
+        .initialize(json!({
+            "desktopChat": 1, "account": 2, "activity": 2, "timeline": 2, "webConsent": 1
+        }))
+        .await;
+    let account_id = client.auth_harness.account_id();
+    let (signed_in, _) = client.call(2, "_axiom/account/status", json!({})).await;
+    assert_eq!(signed_in["result"]["status"]["state"], "valid");
+    let (bootstrap, _) = client.call(3, "_axiom/desktop/bootstrap", json!({})).await;
+    let chat_cwd = bootstrap["result"]["chatCwd"].as_str().expect("chat cwd");
+    let session = client.new_session(4, Path::new(chat_cwd)).await;
+    let prompt = |text: &str| {
+        json!({
+            "sessionId": session,
+            "prompt": [{ "type": "text", "text": text }],
+            "_meta": { "axiom": { "clientItemId": text.replace(' ', "-"), "webEnabled": false, "agentRevision": 0 } }
+        })
+    };
+
+    client.auth_harness.clear_cached_access_token();
+    client.auth_harness.set_refresh_failure(1);
+    let (failed, notes) = client.call(5, "_axiom/account/status", json!({})).await;
+    let status = &failed["result"]["status"];
+    assert_eq!(status["state"], "unavailable", "{failed}");
+    assert_eq!(status["retainedAccountId"], account_id.as_str(), "{failed}");
+    assert!(status.get("account").is_none(), "{failed}");
+    let account_changed = |notes: &[Value]| {
+        notes
+            .iter()
+            .any(|note| note["params"]["event"]["kind"] == "account_changed")
+    };
+    assert!(
+        !account_changed(&notes),
+        "a failed check is not an account transition: {notes:?}"
+    );
+    let (during, _) = client
+        .call(6, "session/prompt", prompt("still signed in"))
+        .await;
+    assert_eq!(during["result"]["stopReason"], "end_turn", "{during}");
+
+    client.auth_harness.set_refresh_failure(0);
+    let (recovered, notes) = client.call(7, "_axiom/account/status", json!({})).await;
+    assert_eq!(recovered["result"]["status"]["state"], "valid");
+    assert!(
+        recovered["result"]["status"]
+            .get("retainedAccountId")
+            .is_none(),
+        "{recovered}"
+    );
+    assert!(!account_changed(&notes), "{notes:?}");
+    let (after, _) = client
+        .call(8, "session/prompt", prompt("checked again"))
+        .await;
+    assert_eq!(after["result"]["stopReason"], "end_turn", "{after}");
+
+    let (signed_out, _) = client.call(9, "_axiom/account/logout", json!({})).await;
+    assert_eq!(signed_out["result"]["status"]["state"], "signed_out");
+    let (closed, _) = client
+        .call(10, "session/prompt", prompt("signed out"))
+        .await;
+    assert!(closed.get("error").is_some(), "{closed}");
+    client.auth_harness.set_refresh_failure(1);
+    let (still_out, _) = client.call(11, "_axiom/account/status", json!({})).await;
+    assert_eq!(still_out["result"]["status"]["state"], "signed_out");
+    client.close().await;
+}
+
+#[tokio::test]
+async fn in_process_first_session_keeps_startup_servers_and_an_account_change_replaces_them() {
+    use crate::mcp::pool::tests::{call, pid_config};
+
+    let state = tempfile::tempdir().expect("state");
+    let paths = crate::paths::AxiomPaths::from_roots(
+        state.path().join("config"),
+        state.path().join("data"),
+    );
+    let pool = Arc::new(crate::mcp::McpConnectionPool::new());
+    let turn = CancellationToken::new();
+    let (tools, warnings) = crate::mcp::connect_cli_servers(&pool, &[pid_config()], 4096, &turn)
+        .await
+        .expect("startup servers");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let engine = Arc::new(
+        AgentEngine::new(
+            Arc::new(MockProvider::with_steps(
+                vec![fixture_model("model-a")],
+                vec![],
+            )),
+            Arc::new(ToolRegistry::new()),
+            "model-a",
+            8,
+        )
+        .with_mcp_pool(pool),
+    );
+    let started = call(tools[0].as_ref(), json!({}), &turn).await.unwrap();
+    let mut client = StreamClient::start(
+        engine,
+        Config {
+            model: "model-a".into(),
+            ..Config::default()
+        },
+        Some(SessionStore::account_routed(paths, FrontendKind::Cli)),
+    )
+    .await;
+    client.initialize(json!({ "account": 2 })).await;
+    client.new_session(2, state.path()).await;
+    let used = call(tools[0].as_ref(), json!({}), &turn).await.unwrap();
+    assert_eq!(used, started, "the first session uses the startup server");
+
+    let (signed_out, _) = client.call(3, "_axiom/account/logout", json!({})).await;
+    assert_eq!(signed_out["result"]["status"]["state"], "signed_out");
+    let replaced = call(tools[0].as_ref(), json!({}), &turn).await.unwrap();
+    assert_ne!(
+        replaced, started,
+        "an account change ends the servers used by the earlier account"
+    );
+    client.close().await;
 }

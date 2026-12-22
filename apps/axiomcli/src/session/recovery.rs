@@ -142,7 +142,7 @@ impl SessionStore {
         let canonical = if presentation {
             super::model_history::load_presentation(&connection, connection.assets(), id)?
         } else {
-            super::model_history::load(&connection, connection.assets(), id)?
+            super::model_history::load(&connection, connection.assets(), id, self)?
         };
         if let Some(events) = canonical {
             let warnings = if events.iter().any(|event| matches!(&event.event,

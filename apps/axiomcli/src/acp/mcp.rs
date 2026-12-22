@@ -585,12 +585,12 @@ impl McpOperation {
         if cancellation.is_cancelled() || work_cancellation.is_cancelled() {
             return Err(AxiomError::Cancelled);
         }
+        runner.invalidate_mcp_connections().await;
         for session in registry.values() {
             runner
                 .reset_session_permissions(&session.internal_id)
                 .await?;
         }
-        runner.invalidate_mcp_connections().await;
         let old_servers = store.desktop_mcp_snapshot(None)?.servers;
         let catalog_ref = updated_catalog
             .as_ref()

@@ -216,6 +216,18 @@ sidecars can ignore the metadata and the timeline still replaces their replay.
 The local pipe reader buffers fragments until a complete frame arrives, so
 large image pages require linear copying while keeping the 64 MiB frame limit.
 
+Reading a timeline or changing a thread's folder works on saved data and does not
+load the thread. Only a successful `session/new` or `session/load` makes it ready
+for prompts. A client that files an unopened thread applies the returned folder
+state and `threadRevision` to its list. After `-32014` (unknown session), it must
+load the thread again before prompting.
+
+A Desktop client that lost its copy of a loaded thread can send `session/load`
+with `skipHistoryReplay` again. The runtime returns the current modes and
+settings of the same session with the same ID and workspace, leaves its history
+and any running turn unchanged, and the client reads the timeline. Other
+`session/load` requests for a loaded thread are rejected.
+
 Optional `imageResources@1` makes generated-image timeline content metadata-only:
 `{type:"image", mimeType:"image/png", width, height, imageResource:{callId,sha256}}`.
 Live tool updates carry the same descriptor in `rawOutput.imageResource`.
@@ -459,6 +471,13 @@ database. Fresh stores and legacy migrations do not emit that decryption stage.
 The renderer replaces the composer during preparation and retains its draft.
 `storageMigration` continues to carry actual migration phases/counts and takes
 precedence over ordinary preparation observations.
+
+When only a check of the signed-in account fails, for example because the
+service cannot be reached, `unavailable` also carries `retainedAccountId`. That
+account's store, sessions and running turns stay open, so a client that shows the
+same account keeps its state and reports the failed check. Without
+`retainedAccountId`, or with a different account, `unavailable` ends the previous
+context like sign-out does. This is additive metadata on `account@2`.
 
 `billing@2` carries account-ledger status with required trial/paid buckets,
 nullable mainnet deposit metadata and a current ZEC/USD quote. Credit uses integer

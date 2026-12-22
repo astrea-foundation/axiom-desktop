@@ -24,6 +24,20 @@ function Resolve-AxiomCliBinary([string]$LaunchersDir) {
     }
     return [IO.Path]::GetFullPath((Join-Path $LaunchersDir '../bin/axiomcli.exe'))
 }
+# Check the prepared update before anything is replaced. .NET reads both files as
+# UTF-8 and joins the path: Windows PowerShell 5 assumes the legacy code page for
+# files without a byte order mark, and its path provider rejects some path forms.
+function Read-AxiomUpdate([string]$Handoff) {
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $jobPath = [IO.File]::ReadAllText($Handoff, $utf8).Trim()
+    $job = [IO.File]::ReadAllText($jobPath, $utf8) | ConvertFrom-Json
+    $helper = [IO.Path]::Combine([IO.Path]::GetDirectoryName($jobPath), 'update-helper.exe')
+    if (-not [IO.File]::Exists($helper)) { throw 'The update helper is missing.' }
+    if (-not $job.restart.cwd) { throw 'The update does not name the folder to reopen.' }
+    $restart = @('tui', '--cwd', [string]$job.restart.cwd)
+    if ($job.restart.resume) { $restart += @('--resume', [string]$job.restart.resume) }
+    return @{ Job = $jobPath; Helper = $helper; Restart = $restart }
+}
 $arguments = @($args)
 $directory = Join-Path ([IO.Path]::GetTempPath()) ('axiom-console-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($directory) | Out-Null
@@ -34,16 +48,23 @@ try {
         $runtime = Resolve-AxiomCliBinary $PSScriptRoot
         $result = Invoke-AxiomNative $runtime $arguments
         if ($result -ne 85) { exit $result }
-        $jobPath = (Get-Content -LiteralPath $env:AXIOM_UPDATE_HANDOFF -Raw).Trim()
-        Remove-Item -LiteralPath $env:AXIOM_UPDATE_HANDOFF
-        $job = Get-Content -LiteralPath $jobPath -Raw | ConvertFrom-Json
-        $helper = Join-Path (Split-Path $jobPath -Parent) 'update-helper.exe'
-        $result = Invoke-AxiomNative $helper @('update','--apply-job',$jobPath)
-        if ($result -ne 0) { exit $result }
+        try {
+            $update = Read-AxiomUpdate $env:AXIOM_UPDATE_HANDOFF
+        } catch {
+            # The installer has not started, so the version that just closed still
+            # works. Reopen it unless this was a plain update command.
+            [Console]::Error.WriteLine('AstreaAI could not start the update. Nothing was changed. ' + $_.Exception.Message)
+            if ($arguments -contains 'update') { exit 1 }
+            [void](Read-Host 'Press Enter to reopen the installed version')
+            continue
+        } finally {
+            Remove-Item -LiteralPath $env:AXIOM_UPDATE_HANDOFF -ErrorAction SilentlyContinue
+        }
         # No shell evaluation: the native installer revalidates the job and its
         # signed manifest. The launcher keeps this console alive during replacement.
-        $arguments = @('tui', '--cwd', [string]$job.restart.cwd)
-        if ($job.restart.resume) { $arguments += @('--resume', [string]$job.restart.resume) }
+        $result = Invoke-AxiomNative $update.Helper @('update','--apply-job',$update.Job)
+        if ($result -ne 0) { exit $result }
+        $arguments = $update.Restart
     }
 } finally {
     $env:AXIOM_UPDATE_HANDOFF = $oldHandoff

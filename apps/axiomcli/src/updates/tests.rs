@@ -1085,3 +1085,63 @@ fn old_update_failure_retires_at_install() {
     assert!(applicable_failure(&outcome, "0.2.0").unwrap().is_none());
     assert!(applicable_failure(&outcome, "0.3.0").unwrap().is_none());
 }
+
+#[test]
+fn the_terminal_launcher_gets_an_ordinary_path_to_the_same_checked_files() {
+    for (path, ordinary) in [
+        (
+            r"\\?\C:\Users\José\日本\job.json",
+            Some(r"C:\Users\José\日本\job.json"),
+        ),
+        (
+            r"\\?\UNC\server\share\job.json",
+            Some(r"\\server\share\job.json"),
+        ),
+        (
+            r"\\?\unc\server\share\job.json",
+            Some(r"\\server\share\job.json"),
+        ),
+        (r"C:\Users\a\job.json", Some(r"C:\Users\a\job.json")),
+        (r"\\server\share\job.json", Some(r"\\server\share\job.json")),
+        // These have no drive or share form that names the same file.
+        (r"\\?\Volume{0a}\job.json", None),
+        (r"\\?\C:relative", None),
+        (r"\\?\", None),
+        (r"\\?\日本", None),
+    ] {
+        assert_eq!(
+            apply::ordinary_windows_path(path).as_deref(),
+            ordinary,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn an_update_the_terminal_launcher_cannot_use_fails_before_the_app_exits() {
+    let root = tempfile::tempdir().unwrap();
+    let pending = root.path().join("José 日本");
+    fs::create_dir(&pending).unwrap();
+    let job = pending.join("job.json");
+    let helper = pending.join(if cfg!(windows) {
+        "update-helper.exe"
+    } else {
+        "update-helper"
+    });
+    fs::write(&job, "{}").unwrap();
+    let missing = apply::launcher_handoff(&job.canonicalize().unwrap());
+    assert!(missing.is_err());
+    fs::write(&helper, "helper").unwrap();
+    let handoff = apply::launcher_handoff(&job.canonicalize().unwrap()).unwrap();
+    assert!(!handoff.starts_with(r"\\?\"));
+    assert!(same_file::is_same_file(&handoff, &job).unwrap());
+
+    let deep = pending.canonicalize().unwrap().join("a".repeat(120));
+    let deep = deep.join("b".repeat(120));
+    fs::create_dir_all(&deep).unwrap();
+    for file in [&job, &helper] {
+        fs::copy(file, deep.join(file.file_name().unwrap())).unwrap();
+    }
+    let error = apply::launcher_handoff(&deep.join("job.json")).unwrap_err();
+    assert!(error.to_string().contains("too long"), "{error}");
+}

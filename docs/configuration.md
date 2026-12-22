@@ -224,6 +224,10 @@ and session-diff reads retain normal approvals, including an explicit diff's
 first snapshot. Retained baseline content and fallback patches are checked again
 before being returned. Denied files are omitted; explicit `ask` rules require
 approval for each file even after the tool was approved.
+`apply_patch` refuses to delete a symbolic link and leaves the link and its
+target unchanged, because the expected content hash describes the target. An
+update through a link changes its target, and links in parent folders are
+followed; both stay inside the workspace.
 Declining a file approval stops the turn. URL fetching checks destination
 policy on every redirect, including redirects within one origin, before DNS
 resolution and dispatch. Routine redirects are covered by the tool invocation
@@ -261,9 +265,11 @@ approval enforcement still come from the runtime.
 Users may also configure optional per-account **Custom instructions** (up to
 8,000 Unicode characters / 32 KiB UTF-8) in **Settings → Chats**. Native storage
 freezes the current value onto each newly created thread and appends it after
-Astrea's built-in system prompt and runtime context; editing or clearing the
-preference only affects subsequent new threads, and custom instructions cannot
-replace the product prompt or grant tool/permission authority.
+Astrea's built-in system prompt and runtime context. The thread keeps that value
+when it is reopened, edited, regenerated, stopped or compacted. Editing or
+clearing the preference only affects subsequent new threads, and custom
+instructions cannot replace the product prompt or grant tool/permission
+authority.
 
 After authentication, `desktopAgent@1` can atomically configure a thread's
 Agent enablement, approval level and working directory while idle. This is the

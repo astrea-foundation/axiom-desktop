@@ -448,11 +448,40 @@ pub(super) async fn load_session(
         let work = SessionWork::new(SessionWorkKind::Loading);
         {
             let mut registry = ctx_sessions.lock().await;
-            if registry
-                .values()
-                .any(|session| session.internal_id == internal_id)
+            if let Some((loaded_id, session)) = registry
+                .iter()
+                .find(|(_, session)| session.internal_id == internal_id)
             {
-                return responder.respond_with_internal_error("ACP session is already loaded");
+                // One process serves one client. A client that restores the
+                // authoritative timeline itself can pick its own session up
+                // again after losing its copy; the session, its history and
+                // any running turn stay exactly as they are.
+                if replay_history
+                    || *loaded_id != external_id
+                    || registry.account_switching
+                    || registry
+                        .active_work
+                        .get(&internal_id)
+                        .is_some_and(|work| matches!(work.kind, SessionWorkKind::Deletion))
+                {
+                    return responder.respond_with_internal_error("ACP session is already loaded");
+                }
+                if session.cwd != request.cwd {
+                    return responder.respond_with_internal_error(
+                        "ACP load cwd does not match the session workspace identity",
+                    );
+                }
+                let response = protocol::LoadSessionResponse::new()
+                    .modes(permission_modes(session.profile, ctx_frontend))
+                    .config_options(session_config_options(
+                        &session.model,
+                        &session.models,
+                        session.thinking,
+                        session.supported_thinking.as_deref(),
+                    ));
+                drop(registry);
+                responder.respond(response)?;
+                return send_available_commands(&connection, &external_id);
             }
             if registry.active_work.contains_key(&internal_id) {
                 return responder
@@ -800,9 +829,10 @@ async fn ensure_cli_account_store_active(
     begin_account_switch(sessions, account_work, None, None)
         .await
         .map_err(agent_error)?;
-    if let Err(error) =
-        publish_account_switch_started(connection, extension_state, auth, runner).await
-    {
+    // No account was open, so the only MCP connections are those opened at
+    // startup from the configuration. This session is about to use them.
+    runner.clear_account_sessions();
+    if let Err(error) = publish_account_opening(connection, extension_state, auth).await {
         finish_account_switch(sessions, account_work).await;
         return Err(error);
     }

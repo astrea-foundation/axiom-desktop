@@ -1411,6 +1411,8 @@ pub struct AgentEngine {
     /// Distinguish local estimates from provider usage when selecting a raw
     /// compaction pass. Estimates alone never justify tokenizer-sensitive fit.
     estimated_contexts: Mutex<HashSet<SessionId>>,
+    /// Model that refused each session's current history as too long.
+    rejected_contexts: Mutex<HashMap<SessionId, String>>,
     settings: Mutex<HashMap<SessionId, SessionSettings>>,
     policy_rules: Vec<PolicyRule>,
     policies: Mutex<HashMap<SessionId, PolicyEngine>>,
@@ -1475,6 +1477,7 @@ impl AgentEngine {
             video_catalogs: Mutex::new(HashMap::new()),
             context_tokens: Mutex::new(HashMap::new()),
             estimated_contexts: Mutex::new(HashSet::new()),
+            rejected_contexts: Mutex::new(HashMap::new()),
             settings: Mutex::new(HashMap::new()),
             policy_rules: Vec::new(),
             policies: Mutex::new(HashMap::new()),
@@ -1572,6 +1575,38 @@ impl AgentEngine {
             .lock()
             .await
             .insert(session_id.clone());
+    }
+
+    async fn history_checkpoint(
+        &self,
+        session_id: &SessionId,
+        messages: &[ChatMessage],
+    ) -> Result<AppEvent> {
+        Ok(AppEvent::ModelHistoryCheckpoint {
+            version: 1,
+            messages: serde_json::to_value(messages)?,
+            rejected_by: self.rejected_contexts.lock().await.get(session_id).cloned(),
+        })
+    }
+
+    /// Record a refused history before trying to shorten it, so Stop, a failed
+    /// compaction or a restart cannot leave the next message sending it again.
+    async fn mark_context_rejected(
+        &self,
+        session_id: &SessionId,
+        model: &axiom_inference::ModelInfo,
+        messages: &[ChatMessage],
+        events: &mpsc::Sender<AppEvent>,
+    ) -> Result<()> {
+        self.rejected_contexts
+            .lock()
+            .await
+            .insert(session_id.clone(), model.id.clone());
+        let checkpoint = self.history_checkpoint(session_id, messages).await?;
+        events
+            .send(checkpoint)
+            .await
+            .map_err(|_| AxiomError::Cancelled)
     }
 
     async fn persist_interrupted_history(
@@ -1998,6 +2033,7 @@ impl AgentEngine {
 
     /// Restart only this model invocation. Earlier tools and verified history
     /// remain outside this loop; unverified fragments never become model input.
+    #[allow(clippy::too_many_arguments)]
     async fn recovering_provider_turn(
         &self,
         model: &axiom_inference::ModelInfo,
@@ -2006,6 +2042,7 @@ impl AgentEngine {
         output: &mpsc::Sender<AppEvent>,
         cancellation: CancellationToken,
         recoveries: &mut u8,
+        generated: &mut bool,
     ) -> Result<ProviderTurnResult> {
         request.request_id = Some(uuid::Uuid::new_v4().simple().to_string());
         loop {
@@ -2019,6 +2056,7 @@ impl AgentEngine {
                     context,
                     output,
                     cancellation.child_token(),
+                    generated,
                 )
                 .await
             {
@@ -2095,7 +2133,9 @@ impl AgentEngine {
         context: &TurnContext,
         output: &mpsc::Sender<AppEvent>,
         cancellation: CancellationToken,
+        generated: &mut bool,
     ) -> Result<ProviderTurnResult> {
+        *generated = false;
         let (provider_tx, mut provider_rx) = mpsc::channel(64);
         let future =
             self.provider
@@ -2114,6 +2154,7 @@ impl AgentEngine {
                         provider_open = false;
                         continue;
                     };
+                    *generated |= is_generation_event(&event);
                     response_verified |= matches!(event, ProviderEvent::ResponseVerified);
                     capture_provider_usage(&event, &mut usage);
                     if let ProviderEvent::Finished(reason) = &event { finish_reason = Some(reason.clone()); }
@@ -2123,6 +2164,7 @@ impl AgentEngine {
             }
         };
         while let Ok(event) = provider_rx.try_recv() {
+            *generated |= is_generation_event(&event);
             response_verified |= matches!(event, ProviderEvent::ResponseVerified);
             capture_provider_usage(&event, &mut usage);
             if let ProviderEvent::Finished(reason) = &event {
@@ -2810,12 +2852,6 @@ impl TurnRunner for AgentEngine {
 
     fn clear_account_sessions(&self) {
         self.provider.clear_account_sessions();
-        let pool = Arc::clone(&self.mcp_pool);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                pool.shutdown_all().await;
-            });
-        }
     }
 
     async fn invalidate_mcp_connections(&self) {
@@ -2832,6 +2868,7 @@ impl TurnRunner for AgentEngine {
         self.video_catalogs.lock().await.remove(id);
         self.context_tokens.lock().await.remove(id);
         self.estimated_contexts.lock().await.remove(id);
+        self.rejected_contexts.lock().await.remove(id);
         self.settings.lock().await.remove(id);
         self.policies.lock().await.remove(id);
         self.change_sets.lock().await.remove(id);
@@ -2902,6 +2939,7 @@ impl TurnRunner for AgentEngine {
             matches!(envelope.event, AppEvent::ModelHistoryCheckpoint { .. })
         });
         let mut authoritative_history = false;
+        let mut rejected_context = None;
         for (index, envelope) in events.iter().enumerate() {
             match &envelope.event {
                 AppEvent::SessionCreated {
@@ -3092,7 +3130,9 @@ impl TurnRunner for AgentEngine {
                 AppEvent::ModelHistoryCheckpoint {
                     version,
                     messages: canonical,
+                    rejected_by,
                 } => {
+                    rejected_context.clone_from(rejected_by);
                     let canonical: Vec<ChatMessage> = serde_json::from_value(canonical.clone())
                         .map_err(|error| {
                             AxiomError::Storage(format!(
@@ -3124,6 +3164,7 @@ impl TurnRunner for AgentEngine {
                 }
                 AppEvent::ContextCompacted { summary, .. } => {
                     reported_context = None;
+                    rejected_context = None;
                     // A pre-turn automatic compaction is journaled after the
                     // prompt was accepted, even though the summary covers only
                     // the older history. Preserve that exact pending prompt
@@ -3187,6 +3228,13 @@ impl TurnRunner for AgentEngine {
             .lock()
             .await
             .insert(session_id.clone(), videos);
+        {
+            let mut rejected = self.rejected_contexts.lock().await;
+            match rejected_context {
+                Some(model) => rejected.insert(session_id.clone(), model),
+                None => rejected.remove(session_id),
+            };
+        }
         // A report covering this exact completed context remains authoritative
         // across reload. Otherwise the next turn estimates with live metadata.
         if let Some(tokens) = restored_tokens {
@@ -3477,6 +3525,7 @@ impl TurnRunner for AgentEngine {
         events: mpsc::Sender<AppEvent>,
         cancellation: CancellationToken,
     ) -> Result<()> {
+        self.mcp_pool.close_unanswered(&context.session_id).await;
         let _elicitation_guard = context.questions.as_ref().map(|handler| {
             self.mcp_pool.bind_turn_elicitation(
                 &context.session_id,
@@ -3525,7 +3574,7 @@ impl TurnRunner for AgentEngine {
                             context.session_id.clone(),
                             cfg.clone(),
                             entry.clone(),
-                            pinned,
+                            Some(pinned),
                             Arc::clone(&self.mcp_pool),
                             self.limits.max_tool_output_bytes,
                         )));
@@ -3985,11 +4034,11 @@ impl TurnRunner for AgentEngine {
         {
             // PromptAccepted remains visible in the timeline. Record the usable
             // context explicitly so restart cannot reinsert this unfit prompt.
+            let checkpoint = self
+                .history_checkpoint(&context.session_id, &messages)
+                .await?;
             events
-                .send(AppEvent::ModelHistoryCheckpoint {
-                    version: 1,
-                    messages: serde_json::to_value(&messages)?,
-                })
+                .send(checkpoint)
                 .await
                 .map_err(|_| AxiomError::Cancelled)?;
             self.histories
@@ -4026,12 +4075,21 @@ impl TurnRunner for AgentEngine {
         let transport_fits = provider_request_fits(&model, &prospective_request)?;
         let template_tokens = prospective_request.messages.len() as u64 * 8;
         drop(prospective_request);
-        if (auto_compact_limit.is_some_and(|limit| {
-            prospective_context_tokens
-                .saturating_add(tool_tokens)
-                .saturating_add(template_tokens)
-                >= u64::try_from(limit).unwrap_or(u64::MAX)
-        }) || !transport_fits)
+        let context_rejected = self
+            .rejected_contexts
+            .lock()
+            .await
+            .get(&context.session_id)
+            .is_some_and(|rejected_by| *rejected_by == model.id);
+        let mut compacted_before_turn = false;
+        if (context_rejected
+            || auto_compact_limit.is_some_and(|limit| {
+                prospective_context_tokens
+                    .saturating_add(tool_tokens)
+                    .saturating_add(template_tokens)
+                    >= u64::try_from(limit).unwrap_or(u64::MAX)
+            })
+            || !transport_fits)
             && messages.len() > 1
         {
             match self
@@ -4040,11 +4098,14 @@ impl TurnRunner for AgentEngine {
                     &model,
                     CompactionHistory {
                         messages: &project_files(&messages, &model, exclude_before),
-                        tokens: if self
-                            .estimated_contexts
-                            .lock()
-                            .await
-                            .contains(&context.session_id)
+                        // A refusal shows that the known count does not hold
+                        // for this history, so plan it as an estimate.
+                        tokens: if context_rejected
+                            || self
+                                .estimated_contexts
+                                .lock()
+                                .await
+                                .contains(&context.session_id)
                             || !self
                                 .context_tokens
                                 .lock()
@@ -4065,6 +4126,7 @@ impl TurnRunner for AgentEngine {
                 Ok((compacted, result)) => {
                     messages = compacted;
                     exclude_before = 0;
+                    compacted_before_turn = true;
                     prospective_context_tokens =
                         model_context_tokens(&model, &messages).saturating_add(prompt_tokens);
                     events
@@ -4075,14 +4137,14 @@ impl TurnRunner for AgentEngine {
                         .await
                         .map_err(|_| AxiomError::Cancelled)?;
                 }
-                Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
-                Err(error) => {
-                    return Err(AxiomError::Provider(format!(
-                        "Context compaction failed; original conversation and media were retained. Retry compaction or choose a model with a larger context: {error}"
-                    )));
-                }
+                Err(error) => return Err(context_compaction_failure(error)),
             }
         }
+        // The history is now shortened, or goes to a model that never refused it.
+        self.rejected_contexts
+            .lock()
+            .await
+            .remove(&context.session_id);
         let pre_turn_messages = messages.clone();
         messages.push(user_message);
         let mut known_context_tokens = prospective_context_tokens;
@@ -4093,6 +4155,9 @@ impl TurnRunner for AgentEngine {
         let mut step = 0_usize;
         let mut history_persisted = false;
         let mut rollback_rejected_turn = false;
+        let mut answered = false;
+        let mut recovered_context = false;
+        let mut compact_rejected = false;
         let turn_result: Result<()> = async {
         loop {
             if let Some(max_steps) = self.limits.max_steps
@@ -4124,22 +4189,24 @@ impl TurnRunner for AgentEngine {
                         .map_err(|_| AxiomError::Cancelled)?;
                 }
             }
-            if step > 0
-                && (auto_compact_limit.is_some_and(|limit| {
-                    known_context_tokens
-                        .saturating_add(tool_tokens)
-                        .saturating_add(messages.len() as u64 * 8)
-                        >= u64::try_from(limit).unwrap_or(u64::MAX)
-                }) || !provider_request_fits(
-                    &model,
-                    &inference_request_for_model(
+            let forced = std::mem::take(&mut compact_rejected);
+            if (forced
+                || step > 0
+                    && (auto_compact_limit.is_some_and(|limit| {
+                        known_context_tokens
+                            .saturating_add(tool_tokens)
+                            .saturating_add(messages.len() as u64 * 8)
+                            >= u64::try_from(limit).unwrap_or(u64::MAX)
+                    }) || !provider_request_fits(
                         &model,
-                        settings.model.clone(),
-                        project_files(&messages, &model, exclude_before).into_owned(),
-                        request_tools.clone(),
-                        settings.thinking,
-                    ),
-                )?)
+                        &inference_request_for_model(
+                            &model,
+                            settings.model.clone(),
+                            project_files(&messages, &model, exclude_before).into_owned(),
+                            request_tools.clone(),
+                            settings.thinking,
+                        ),
+                    )?))
                 && messages.len() > 1
             {
                 let (mut compacted, result) = self
@@ -4148,11 +4215,12 @@ impl TurnRunner for AgentEngine {
                         &model,
                         CompactionHistory {
                             messages: &project_files(&messages, &model, exclude_before),
-                            tokens: if self
-                                .estimated_contexts
-                                .lock()
-                                .await
-                                .contains(&context.session_id)
+                            tokens: if forced
+                                || self
+                                    .estimated_contexts
+                                    .lock()
+                                    .await
+                                    .contains(&context.session_id)
                             {
                                 None
                             } else {
@@ -4163,7 +4231,14 @@ impl TurnRunner for AgentEngine {
                         &events,
                         cancellation.child_token(),
                     )
-                    .await?;
+                    .await
+                    .map_err(|error| {
+                        if forced {
+                            context_compaction_failure(error)
+                        } else {
+                            error
+                        }
+                    })?;
                 retain_near_visual_context(
                     &model,
                     &messages,
@@ -4179,6 +4254,10 @@ impl TurnRunner for AgentEngine {
                 messages = compacted;
                 exclude_before = 0;
                 known_context_tokens = model_context_tokens(&model, &messages);
+                self.rejected_contexts
+                    .lock()
+                    .await
+                    .remove(&context.session_id);
                 self.histories
                     .lock()
                     .await
@@ -4198,7 +4277,7 @@ impl TurnRunner for AgentEngine {
                 self.limits.max_context_bytes,
                 self.limits.max_context_tokens,
             ) {
-                if step == 1 {
+                if !answered {
                     rollback_rejected_turn = true;
                 }
                 return Err(error);
@@ -4207,11 +4286,11 @@ impl TurnRunner for AgentEngine {
                 self.update_estimated_context_tokens(&context.session_id, known_context_tokens)
                     .await;
             }
+            let checkpoint = self
+                .history_checkpoint(&context.session_id, &messages)
+                .await?;
             events
-                .send(AppEvent::ModelHistoryCheckpoint {
-                    version: 1,
-                    messages: serde_json::to_value(&messages)?,
-                })
+                .send(checkpoint)
                 .await
                 .map_err(|_| AxiomError::Cancelled)?;
             let request = inference_request_for_model_with_context(
@@ -4223,11 +4302,12 @@ impl TurnRunner for AgentEngine {
                 Some(known_context_tokens),
             );
             if !provider_request_fits(&model, &request)? {
-                if step == 1 {
+                if !answered {
                     rollback_rejected_turn = true;
                 }
                 return Err(AxiomError::Provider("Conversation still exceeds the provider request limit after compaction; original context was retained. Reduce the prompt or choose another model.".into()));
             }
+            let mut generated = false;
             let provider_result = before_optional_deadline(
                 deadline,
                 self.recovering_provider_turn(
@@ -4237,6 +4317,7 @@ impl TurnRunner for AgentEngine {
                     &events,
                     cancellation.clone(),
                     &mut recoveries,
+                    &mut generated,
                 ),
             )
             .await;
@@ -4248,17 +4329,94 @@ impl TurnRunner for AgentEngine {
             } = match provider_result {
                 Ok(Ok(result)) => result,
                 Ok(Err(error)) | Err(error) => {
+                    // The provider refused this history before generating, so
+                    // shorten it and repeat only this inference, once per turn.
+                    // Finished tool calls are part of the history and never rerun.
+                    if !generated && is_context_length_rejection(&error) {
+                        if answered {
+                            self.mark_context_rejected(
+                                &context.session_id,
+                                &model,
+                                &messages,
+                                &events,
+                            )
+                            .await?;
+                            if !recovered_context {
+                                recovered_context = true;
+                                compact_rejected = true;
+                                step = step.saturating_sub(1);
+                                continue;
+                            }
+                        } else if !recovered_context
+                            && !compacted_before_turn
+                            && pre_turn_messages.len() > 1
+                        {
+                            recovered_context = true;
+                            self.mark_context_rejected(
+                                &context.session_id,
+                                &model,
+                                &messages,
+                                &events,
+                            )
+                            .await?;
+                            let compaction = self
+                                .compact_messages(
+                                    &settings,
+                                    &model,
+                                    CompactionHistory {
+                                        messages: &project_files(
+                                            &pre_turn_messages,
+                                            &model,
+                                            exclude_before,
+                                        ),
+                                        tokens: None,
+                                    },
+                                    None,
+                                    &events,
+                                    cancellation.child_token(),
+                                )
+                                .await;
+                            let (compacted, result) = match compaction {
+                                Ok(compaction) => compaction,
+                                Err(AxiomError::Cancelled) => return Err(AxiomError::Cancelled),
+                                Err(error) => {
+                                    rollback_rejected_turn = true;
+                                    return Err(context_compaction_failure(error));
+                                }
+                            };
+                            // This turn's own input stays exactly as sent.
+                            let input = messages.split_off(pre_turn_messages.len());
+                            messages = compacted;
+                            messages.extend(input);
+                            exclude_before = 0;
+                            known_context_tokens = model_context_tokens(&model, &messages);
+                            self.rejected_contexts
+                                .lock()
+                                .await
+                                .remove(&context.session_id);
+                            events
+                                .send(AppEvent::ContextCompacted {
+                                    summary: result.summary,
+                                    messages_before: result.messages_before,
+                                })
+                                .await
+                                .map_err(|_| AxiomError::Cancelled)?;
+                            step = step.saturating_sub(1);
+                            continue;
+                        }
+                    }
                     // Provisional text is retained in the local timeline only.
                     // A later Retry/Continue must not treat it as model history.
                     // If the provider rejected the initial turn as too large or
                     // invalid before any reply, exclude it from model history so
                     // follow-up messages do not keep re-sending the rejected input.
-                    if step == 1 && is_unaccepted_request_rejection(&error) {
+                    if !answered && is_unaccepted_request_rejection(&error) {
                         rollback_rejected_turn = true;
                     }
                     return Err(error);
                 }
             };
+            answered = true;
             all_responses_verified &= response_verified;
 
             messages.push(ChatMessage {
@@ -4272,11 +4430,11 @@ impl TurnRunner for AgentEngine {
                 tool_call_id: None,
                 tool_calls: assistant.tool_calls.clone(),
             });
+            let checkpoint = self
+                .history_checkpoint(&context.session_id, &messages)
+                .await?;
             events
-                .send(AppEvent::ModelHistoryCheckpoint {
-                    version: 1,
-                    messages: serde_json::to_value(&messages)?,
-                })
+                .send(checkpoint)
                 .await
                 .map_err(|_| AxiomError::Cancelled)?;
             known_context_tokens = usage.map_or_else(
@@ -4393,11 +4551,11 @@ impl TurnRunner for AgentEngine {
                 {
                     continue;
                 }
+                let checkpoint = self
+                    .history_checkpoint(&context.session_id, &messages)
+                    .await?;
                 events
-                    .send(AppEvent::ModelHistoryCheckpoint {
-                        version: 1,
-                        messages: serde_json::to_value(&messages)?,
-                    })
+                    .send(checkpoint)
                     .await
                     .map_err(|_| AxiomError::Cancelled)?;
                 history_persisted = true;
@@ -4914,13 +5072,12 @@ impl TurnRunner for AgentEngine {
         if let Err(error) = turn_result {
             if !history_persisted {
                 if rollback_rejected_turn {
-                    let _ = events
-                        .send(AppEvent::ModelHistoryCheckpoint {
-                            version: 1,
-                            messages: serde_json::to_value(&pre_turn_messages)
-                                .unwrap_or(serde_json::Value::Array(Vec::new())),
-                        })
-                        .await;
+                    if let Ok(checkpoint) = self
+                        .history_checkpoint(&context.session_id, &pre_turn_messages)
+                        .await
+                    {
+                        let _ = events.send(checkpoint).await;
+                    }
                     let retained_tokens = model_context_tokens(&model, &pre_turn_messages);
                     self.histories
                         .lock()
@@ -5122,6 +5279,7 @@ impl TurnRunner for AgentEngine {
             .insert(session_id.clone(), compacted);
         self.update_estimated_context_tokens(session_id, compacted_tokens)
             .await;
+        self.rejected_contexts.lock().await.remove(session_id);
         Ok(result)
     }
 }
@@ -5188,6 +5346,15 @@ fn is_context_length_rejection(error: &AxiomError) -> bool {
             ..
         }
     )
+}
+
+fn context_compaction_failure(error: AxiomError) -> AxiomError {
+    match error {
+        AxiomError::Cancelled => AxiomError::Cancelled,
+        error => AxiomError::Provider(format!(
+            "Context compaction failed; original conversation and media were retained. Retry compaction or choose a model with a larger context: {error}"
+        )),
+    }
 }
 
 /// Non-retryable pre-generation rejections (413 request too large, 400/422
@@ -10738,6 +10905,7 @@ mod engine_tests {
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
                 messages: serde_json::to_value(&canonical).unwrap(),
+                rejected_by: None,
             },
         ];
         for (index, event) in events.into_iter().enumerate() {

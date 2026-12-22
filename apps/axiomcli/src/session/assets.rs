@@ -34,7 +34,7 @@ enum Backing {
     Disk { root: PathBuf, key: Arc<StorageKey> },
     Memory(Arc<Mutex<HashMap<String, Vec<u8>>>>),
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssetRef {
     version: u8,

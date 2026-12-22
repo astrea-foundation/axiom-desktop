@@ -1,3 +1,8 @@
+/** Seeing a thread's history is not enough: only a loaded thread accepts prompts. */
+export function isThreadLoaded(session: { loaded?: boolean } | null | undefined): boolean {
+  return !!session && session.loaded !== false;
+}
+
 type LoadAttempt = { state: "loading" | "loaded" | "failed" };
 
 export type ThreadLoadResult =

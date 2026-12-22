@@ -265,6 +265,25 @@ impl Workspace {
         Ok(parent.join(name))
     }
 
+    /// Resolve a file that is about to be deleted. Parent folders may be links,
+    /// but the named entry itself must not be one: its content and hash describe
+    /// the target, so deleting either of them would be a guess.
+    pub(crate) fn resolve_for_delete(&self, input: impl AsRef<Path>) -> Result<PathBuf> {
+        let candidate = self.candidate(input.as_ref())?;
+        let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name()) else {
+            return Err(AxiomError::OutsideWorkspace(candidate));
+        };
+        let path = self.ensure_inside(parent.canonicalize()?)?.join(name);
+        if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            return Err(AxiomError::Tool(format!(
+                "{} is a symbolic link; apply_patch deletes regular files only and did not change the link or its target",
+                self.relative(&path).display()
+            )));
+        }
+        // Use the name as stored on disk, also on case-insensitive volumes.
+        self.resolve_existing(path)
+    }
+
     pub fn list(&self, path: impl AsRef<Path>, max_entries: usize) -> Result<Vec<PathBuf>> {
         let directory = self.resolve_existing(path)?;
         let mut entries = std::fs::read_dir(directory)?
@@ -1150,7 +1169,7 @@ impl Workspace {
                 path,
                 expected_sha256,
             } => {
-                let path = self.resolve_existing(path)?;
+                let path = self.resolve_for_delete(path)?;
                 let (old, _permissions) = read_edit_target(&path, &self.root, max_content_bytes)?;
                 let old_sha256 = digest(&old);
                 if expected_sha256 != &old_sha256 {
@@ -3116,6 +3135,61 @@ mod tests {
                 "outside"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn structured_patch_never_deletes_through_a_link_but_updates_through_it() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempdir().expect("root");
+        let workspace = Workspace::new(root.path()).expect("workspace");
+        std::fs::create_dir(root.path().join("real")).expect("folder");
+        std::fs::write(root.path().join("real/file.txt"), "kept\n").expect("target");
+        symlink("real/file.txt", root.path().join("link.txt")).expect("file link");
+        symlink("real", root.path().join("folder")).expect("folder link");
+        symlink("missing", root.path().join("dangling")).expect("dangling link");
+        let delete = |path: &str, content: &[u8]| StructuredPatch {
+            edits: vec![EditIntent::Delete {
+                path: PathBuf::from(path),
+                expected_sha256: digest(content),
+            }],
+        };
+
+        for link in ["link.txt", "dangling"] {
+            let error = workspace
+                .apply_structured_patch(&delete(link, b"kept\n"), 4096)
+                .expect_err("a link is not deleted through its target");
+            assert!(error.to_string().contains("symbolic link"), "{error}");
+            assert!(std::fs::symlink_metadata(root.path().join(link)).is_ok());
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("real/file.txt")).expect("target"),
+            "kept\n"
+        );
+
+        let update = StructuredPatch {
+            edits: vec![EditIntent::Update {
+                path: PathBuf::from("link.txt"),
+                expected_sha256: digest(b"kept\n"),
+                content: "updated\n".into(),
+                preserve_line_endings: true,
+            }],
+        };
+        workspace
+            .apply_structured_patch(&update, 4096)
+            .expect("an update follows the link");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("real/file.txt")).expect("target"),
+            "updated\n"
+        );
+        assert!(root.path().join("link.txt").is_symlink());
+
+        workspace
+            .apply_structured_patch(&delete("folder/file.txt", b"updated\n"), 4096)
+            .expect("a real file below a linked folder is deleted");
+        assert!(!root.path().join("real/file.txt").exists());
+        assert!(root.path().join("folder").is_symlink());
     }
 
     #[tokio::test]

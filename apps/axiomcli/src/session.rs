@@ -38,6 +38,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod videos;
 
 pub use codec::{model_for_resume, permission_for_resume, thinking_for_resume};
 pub use execution::ContextOperationGuard;
@@ -52,6 +53,7 @@ pub use records::{
 pub(crate) use schema::SCHEMA_VERSION;
 pub(crate) use schema::needs_maintenance;
 pub(crate) use settings::rebind_restored_desktop_workspaces;
+pub use videos::SavedVideo;
 
 const MAX_TIMELINE_PAGE: usize = 1_000;
 const MAX_THREAD_CATALOG_PAGE: usize = 200;

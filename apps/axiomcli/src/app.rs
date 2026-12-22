@@ -430,6 +430,12 @@ pub enum AppEvent {
     PromptContinued {
         turn_id: TurnId,
     },
+    /// Stands in for `VideoGenerated` while restoring a chat, so its file is
+    /// read only when the video is inspected. Never saved or sent.
+    #[serde(skip)]
+    SavedVideoRestored {
+        video: crate::session::SavedVideo,
+    },
     TextDelta {
         turn_id: TurnId,
         text: String,
@@ -580,6 +586,11 @@ pub enum AppEvent {
     ModelHistoryCheckpoint {
         version: u32,
         messages: serde_json::Value,
+        /// Model that refused this exact history as too long. The next message
+        /// on that model compacts the history first. A later checkpoint or
+        /// compaction replaces the refused history and so clears this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rejected_by: Option<String>,
     },
     ContextCompacted {
         summary: String,

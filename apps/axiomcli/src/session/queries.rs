@@ -520,7 +520,7 @@ impl SessionStore {
         })?;
         let connection = self.lock()?;
         if let Some(events) =
-            super::model_history::before_turn(&connection, connection.assets(), id, &turn)?
+            super::model_history::before_turn(&connection, connection.assets(), id, &turn, self)?
         {
             return Ok(events);
         }

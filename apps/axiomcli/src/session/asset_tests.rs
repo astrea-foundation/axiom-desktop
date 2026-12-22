@@ -187,6 +187,7 @@ async fn authenticated_external_bad_images_are_omitted_before_continuation_and_c
             &fixture.id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: json!([{"role":"system","content":"system"},{"role":"user","content":"Preserve readable text","images":[image(ORIGINAL),image(PREVIEW)]}]),
             },
         );
@@ -1260,6 +1261,7 @@ fn legacy_inline_media_damage_preserves_usable_history_positions_and_recovery_re
                     &fixture.id,
                     AppEvent::ModelHistoryCheckpoint {
                         version: 1,
+                        rejected_by: None,
                         messages: fixture.messages.clone(),
                     },
                 );
@@ -1496,6 +1498,7 @@ fn damaged_media_is_omitted_from_history_checkpoints_attachments_queue_and_expor
         &fixture.id,
         AppEvent::ModelHistoryCheckpoint {
             version: 1,
+            rejected_by: None,
             messages: checkpoint.clone(),
         },
     );
@@ -1622,6 +1625,7 @@ fn semantic_restore_selects_checkpoint_without_old_bodies_files_or_obsolete_medi
         },
         AppEvent::ModelHistoryCheckpoint {
             version: 1,
+            rejected_by: None,
             messages: current.clone(),
         },
     ] {
@@ -1778,6 +1782,7 @@ fn selective_restore_retains_only_context_reports_that_still_cover_the_checkpoin
             &id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: messages.clone(),
             },
         );
@@ -1811,6 +1816,7 @@ fn selective_restore_retains_only_context_reports_that_still_cover_the_checkpoin
             &id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages,
             },
         );
@@ -2099,6 +2105,7 @@ fn repeated_checkpoint_only_encodes_new_media() {
             &id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: Value::Array(messages.clone()),
             },
         );
@@ -2117,5 +2124,142 @@ fn repeated_checkpoint_only_encodes_new_media() {
                 AppEvent::ModelHistoryCheckpoint { messages: saved, .. }
                     if saved.as_array() == Some(&messages)
             ))
+    );
+}
+
+#[tokio::test]
+async fn opening_a_chat_restores_earlier_videos_without_reading_their_files() {
+    use crate::video_tool::{VideoCatalog, ViewVideoFramesArguments};
+    use tokio_util::sync::CancellationToken;
+
+    let root = tempdir().unwrap();
+    let path = root.path().join("state.sqlite3");
+    let store = SessionStore::open_protected_with_key(&path, key()).unwrap();
+    let id = SessionId::new();
+    let video = crate::video_tool::tests::h3_mp4_generated_fixture(0xab);
+    let checkpoint = || AppEvent::ModelHistoryCheckpoint {
+        version: 1,
+        rejected_by: None,
+        messages: json!([{"role":"system","content":"system"},{"role":"user","content":"animate"}]),
+    };
+    append(
+        &store,
+        &id,
+        AppEvent::SessionCreated {
+            cwd: "/tmp".into(),
+            origin: crate::app::Origin::Test,
+            profile: PermissionProfile::Web,
+        },
+    );
+    for index in 0..3 {
+        let turn_id = TurnId::new();
+        append(
+            &store,
+            &id,
+            AppEvent::PromptAccepted {
+                turn_id: turn_id.clone(),
+                text: format!("prompt {index}"),
+                attachments: vec![],
+            },
+        );
+        append(
+            &store,
+            &id,
+            AppEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+            },
+        );
+        if index == 1 {
+            for event in [
+                AppEvent::ToolProposed {
+                    mcp_source: None,
+                    turn_id: turn_id.clone(),
+                    call_id: "clip".into(),
+                    name: "generate_video".into(),
+                    arguments: json!({"prompt":"animate"}),
+                },
+                AppEvent::ToolStarted {
+                    call_id: "clip".into(),
+                    name: "generate_video".into(),
+                },
+                AppEvent::VideoGenerated {
+                    call_id: "clip".into(),
+                    video: Box::new(video.clone()),
+                },
+                AppEvent::ToolCompleted {
+                    call_id: "clip".into(),
+                    success: true,
+                },
+            ] {
+                append(&store, &id, event);
+            }
+        }
+        append(&store, &id, checkpoint());
+        append(&store, &id, AppEvent::TurnCompleted { turn_id });
+    }
+    drop(store);
+
+    let store = SessionStore::open_protected_with_key(&path, key()).unwrap();
+    let assets = store.lock().unwrap().assets().clone();
+    let history = store.load(&id).unwrap();
+    let catalog = VideoCatalog::from_history(&id, &history).unwrap();
+    let video_id = format!("vid_{}", video.request_id);
+    assert!(catalog.manifest().unwrap().contains(&video_id));
+    assert_eq!(assets.read_count(), 0, "opening must not read saved videos");
+
+    // Editing or regenerating a message restores exactly the videos before it.
+    let snapshot = store
+        .thread_page_with_image_resources(&id, None, None, 100)
+        .unwrap();
+    for (index, available) in [(1, false), (2, true)] {
+        let prompt = snapshot
+            .items
+            .iter()
+            .filter(|item| item.kind == super::TimelineItemKind::UserMessage)
+            .nth(index)
+            .unwrap();
+        let earlier = store
+            .history_before_user_message(
+                &id,
+                &axiom_acp_extension::PromptRevision {
+                    user_item_id: prompt.id.clone(),
+                    expected_revision: snapshot.thread.revision,
+                    replace_attachments: false,
+                },
+            )
+            .unwrap();
+        let earlier = VideoCatalog::from_history(&id, &earlier).unwrap();
+        assert_eq!(!earlier.is_empty().unwrap(), available, "message {index}");
+    }
+    assert_eq!(assets.read_count(), 0);
+
+    let frame = |index: usize| -> ViewVideoFramesArguments {
+        serde_json::from_value(json!({"video_id": video_id, "frame_indices": [index]})).unwrap()
+    };
+    for _ in 0..2 {
+        let viewed = catalog
+            .view_frames(&frame(3), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(viewed.frames.len(), 1);
+        assert_eq!(
+            assets.read_count(),
+            1,
+            "read once, then use the frame cache"
+        );
+    }
+    for file in std::fs::read_dir(asset_directory_for_database(&path)).unwrap() {
+        std::fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    let error = catalog
+        .view_frames(&frame(4), CancellationToken::new())
+        .await
+        .err()
+        .expect("a missing file is reported");
+    assert!(
+        error
+            .to_string()
+            .contains("This saved video is unavailable"),
+        "{error}"
     );
 }

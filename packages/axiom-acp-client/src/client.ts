@@ -151,6 +151,7 @@ export function validateDesktopExtension(meta: {
 const TIMELINE_PAGE_SIZE = 250;
 const TIMELINE_RESTART_LIMIT = 3;
 const DELETE_DRAIN_TIMEOUT_MS = 10_000;
+const UNKNOWN_SESSION = -32014;
 
 export interface ThreadSettingsRequest {
   threadId: string;
@@ -536,6 +537,7 @@ export class AxiomAcpClient extends NotificationEmitter {
       this.assertAccountContext(accountContext);
       return result;
     } catch (error) {
+      this.noteUnknownSession(threadId, error, accountContext);
       if (revision && error instanceof AcpError && typeof error.data === "string") throw new ProtocolError(error.data);
       throw error;
     } finally {
@@ -577,6 +579,9 @@ export class AxiomAcpClient extends NotificationEmitter {
       }, 0);
       this.assertAccountContext(context);
       return result;
+    } catch (error) {
+      this.noteUnknownSession(threadId, error, context);
+      throw error;
     } finally {
       this.pendingPrompts.delete(pending);
       if (this.state.accountContextToken() === context) {
@@ -916,7 +921,8 @@ export class AxiomAcpClient extends NotificationEmitter {
     });
     this.assertAccountContext(accountContext);
     this.state.setCollections(result.state);
-    await this.refreshThread(threadId);
+    if (this.state.isLoaded(threadId)) await this.refreshThread(threadId);
+    else this.state.advanceListedRevision(threadId, result.threadRevision, result.lastTimelineSequence);
     return result;
   }
 
@@ -1465,6 +1471,12 @@ export class AxiomAcpClient extends NotificationEmitter {
     if (this.state.accountContextToken() !== expected) {
       throw new ProtocolError("AstreaAI account changed while the request was in progress");
     }
+  }
+
+  /** Reopening a thread the native runtime does not know must load it again. */
+  private noteUnknownSession(threadId: string, error: unknown, accountContext: number): void {
+    if (error instanceof AcpError && error.code === UNKNOWN_SESSION
+      && this.state.accountContextToken() === accountContext) this.state.markUnloaded(threadId);
   }
 
   private resetClientAccountContext(): void {

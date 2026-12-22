@@ -734,6 +734,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::SignedOut,
             account: None,
             session: None,
@@ -743,6 +744,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::Valid,
             account: Some(extension::AccountProfile {
                 id: account.account.id,
@@ -766,6 +768,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::Expired,
             account: None,
             session: None,
@@ -775,6 +778,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::Unavailable,
             account: None,
             session: None,
@@ -783,11 +787,29 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
     }
 }
 
+/// Report a failed account check without ending the account context it could
+/// not confirm. The open store must belong to the account that this exact
+/// credential was last validated for.
+fn extension_account_check(
+    status: VersionedValidationStatus,
+    auth: &AuthManager,
+    store: Option<&SessionStore>,
+) -> ExtensionAccountStatus {
+    let mut status = extension_account_status(status);
+    if status.state == ExtensionAccountState::Unavailable {
+        status.retained_account_id = store
+            .and_then(SessionStore::active_account_id)
+            .filter(|open| auth.active_account_id().as_ref() == Some(open));
+    }
+    status
+}
+
 fn extension_account_switching(revision: u64) -> ExtensionAccountStatus {
     ExtensionAccountStatus {
         revision,
         preparation_phase: Some(extension::AccountPreparationPhase::SwitchingAccount),
         storage_migration: None,
+        retained_account_id: None,
         state: ExtensionAccountState::Starting,
         account: None,
         session: None,
@@ -820,6 +842,15 @@ async fn publish_account_switch_started(
     // The switch barrier already prevents new account work. Drop idle
     // credential-bearing helpers before publishing the identity transition.
     runner.clear_account_sessions();
+    runner.invalidate_mcp_connections().await;
+    publish_account_opening(connection, extension_state, auth).await
+}
+
+async fn publish_account_opening(
+    connection: &ConnectionTo<Client>,
+    extension_state: &ExtensionState,
+    auth: &AuthManager,
+) -> agent_client_protocol::Result<()> {
     // Delete grants are account-local capabilities. Invalidate them at the
     // same publication boundary that tells clients the old account context is
     // no longer usable, before the replacement store can be opened.
@@ -1478,6 +1509,10 @@ async fn drain_account_switch(
         .map(|(_, s)| s.internal_id)
         .collect::<HashSet<_>>();
     drop(registry);
+    if let Some(runner) = runner.as_ref().filter(|_| !ids.is_empty()) {
+        // Close every connection at once instead of one session at a time.
+        runner.invalidate_mcp_connections().await;
+    }
     for id in ids {
         if let Some(runner) = &runner {
             runner.retire_session(&id).await;

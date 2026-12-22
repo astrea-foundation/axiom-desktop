@@ -75,6 +75,61 @@ pub fn spawn(path: &Path, parent: Option<u32>) -> anyhow::Result<()> {
     Ok(())
 }
 
+const LAUNCHER_HANDOFF: &str = "AXIOM_UPDATE_HANDOFF";
+
+/// A terminal update on Windows needs the installed launcher to keep the
+/// console open. Check this before the TUI closes or a download starts.
+pub fn check_launcher() -> anyhow::Result<()> {
+    ensure!(
+        !cfg!(windows) || std::env::var_os(LAUNCHER_HANDOFF).is_some(),
+        "Start the TUI using the installed astreaai (or astrea) command to update in this terminal"
+    );
+    Ok(())
+}
+
+/// The ordinary form of a verbatim Windows path, where one exists.
+#[cfg(any(windows, test))]
+pub(super) fn ordinary_windows_path(path: &str) -> Option<String> {
+    let Some(verbatim) = path.strip_prefix(r"\\?\") else {
+        return Some(path.to_owned());
+    };
+    if let Some((prefix, share)) = verbatim.split_at_checked(4)
+        && prefix.eq_ignore_ascii_case(r"UNC\")
+    {
+        return Some(format!(r"\\{share}"));
+    }
+    let drive = verbatim.as_bytes();
+    (drive.len() >= 3 && drive[0].is_ascii_alphabetic() && drive[1..3] == *br":\")
+        .then(|| verbatim.to_owned())
+}
+
+/// What the Windows launcher reads after this process exits. Its PowerShell path
+/// provider cannot join verbatim paths, so it gets the ordinary form once that is
+/// shown to name the same checked files. Any problem is an error here, while the
+/// installed version is still running and nothing has been replaced.
+#[cfg(any(windows, test))]
+pub(super) fn launcher_handoff(path: &Path) -> anyhow::Result<String> {
+    // Windows PowerShell 5 does not open longer paths.
+    const MAX_PATH_UNITS: usize = 259;
+    let ordinary = |file: &Path| {
+        let ordinary = file
+            .to_str()
+            .and_then(ordinary_windows_path)
+            .context("The terminal launcher cannot use the update folder path")?;
+        ensure!(
+            ordinary.encode_utf16().count() <= MAX_PATH_UNITS,
+            "The update folder path is too long for the terminal launcher"
+        );
+        ensure!(
+            same_file::is_same_file(file, &ordinary)? && std::fs::metadata(&ordinary)?.is_file(),
+            "The update files changed before the terminal launcher could use them"
+        );
+        Ok(ordinary)
+    };
+    ordinary(&helper(path)?)?;
+    ordinary(path)
+}
+
 pub fn handoff(path: &Path) -> anyhow::Result<()> {
     let (resolved, _) = read_job(path)?;
     let path = resolved.as_path();
@@ -92,10 +147,9 @@ pub fn handoff(path: &Path) -> anyhow::Result<()> {
     {
         // The installed .cmd/PowerShell launcher holds the console open while
         // the old executable exits. Its temporary helper can then replace it.
-        let handoff = std::env::var_os("AXIOM_UPDATE_HANDOFF").context(
-            "Start the TUI using the installed astreaai (or astrea) command to update in this terminal",
-        )?;
-        std::fs::write(handoff, path.to_string_lossy().as_bytes())?;
+        check_launcher()?;
+        let handoff = std::env::var_os(LAUNCHER_HANDOFF).context("Missing launcher handoff")?;
+        std::fs::write(handoff, launcher_handoff(path)?)?;
         std::process::exit(85);
     }
 }
