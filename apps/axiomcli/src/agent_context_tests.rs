@@ -2117,3 +2117,438 @@ async fn workspace_guidance_and_session_retirement_are_independent_of_tool_autho
         assert!(engine.context_tokens.lock().await.is_empty());
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum StrictMode {
+    Normal,
+    FirstCompactionFails,
+    RefuseAfterOutput,
+}
+
+/// Counts one token per character, far above the local estimate, so requests
+/// that look small locally are refused before generation.
+struct StrictProvider {
+    mode: Mutex<StrictMode>,
+    use_tool: bool,
+    requests: Mutex<Vec<InferenceRequest>>,
+}
+
+impl StrictProvider {
+    async fn counts(&self) -> (usize, usize) {
+        let requests = self.requests.lock().await;
+        let compactions = requests.iter().filter(|r| is_compaction(r)).count();
+        (requests.len() - compactions, compactions)
+    }
+}
+
+#[async_trait]
+impl InferenceProvider for StrictProvider {
+    async fn models(&self, _: CancellationToken) -> Result<Vec<ModelInfo>> {
+        Ok(vec![ModelInfo {
+            id: "test".into(),
+            context_window_tokens: 32_768,
+            max_output_tokens: 4096,
+            supports_tools: true,
+            ..Default::default()
+        }])
+    }
+
+    async fn stream(
+        &self,
+        request: InferenceRequest,
+        events: mpsc::Sender<ProviderEvent>,
+        _: CancellationToken,
+    ) -> Result<AssistantTurn> {
+        assert_provider_history_shape(&request.messages);
+        let tokens: usize = request
+            .messages
+            .iter()
+            .map(|message| message.content.chars().count())
+            .sum();
+        let compacting = is_compaction(&request);
+        let wants_tool = self.use_tool
+            && !compacting
+            && request
+                .messages
+                .iter()
+                .all(|message| message.role != ChatRole::Tool)
+            && self.requests.lock().await.is_empty();
+        self.requests.lock().await.push(request);
+        let mut mode = self.mode.lock().await;
+        if compacting && *mode == StrictMode::FirstCompactionFails {
+            *mode = StrictMode::Normal;
+            return Err(AxiomError::Provider("synthetic compaction failure".into()));
+        }
+        if tokens + 4096 > 32_768 {
+            if *mode == StrictMode::RefuseAfterOutput {
+                events
+                    .send(ProviderEvent::ReasoningDelta("started".into()))
+                    .await
+                    .unwrap();
+            }
+            return Err(context_error());
+        }
+        events
+            .send(ProviderEvent::Finished(axiom_inference::FinishReason::Stop))
+            .await
+            .unwrap();
+        events.send(ProviderEvent::ResponseVerified).await.unwrap();
+        Ok(AssistantTurn {
+            text: if compacting {
+                "Summary of the finished work.".into()
+            } else if wants_tool {
+                String::new()
+            } else {
+                "Final answer.".into()
+            },
+            reasoning: None,
+            tool_calls: if wants_tool {
+                vec![crate::provider::ToolCall {
+                    id: "call-1".into(),
+                    kind: "function".into(),
+                    function: crate::provider::FunctionCall {
+                        name: "dense".into(),
+                        arguments: "{}".into(),
+                    },
+                }]
+            } else {
+                vec![]
+            },
+        })
+    }
+}
+
+struct DenseTool(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl crate::tools::Tool for DenseTool {
+    fn name(&self) -> &'static str {
+        "dense"
+    }
+    fn description(&self) -> &'static str {
+        "Returns token-dense output and counts its runs."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type":"object"})
+    }
+    fn effects(&self, _: &ToolContext, _: &serde_json::Value) -> Result<Vec<Effect>> {
+        Ok(vec![])
+    }
+    async fn execute(
+        &self,
+        _: &ToolContext,
+        _: serde_json::Value,
+        _: CancellationToken,
+    ) -> Result<crate::tools::ToolResult> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(crate::tools::ToolResult::success("z".repeat(60_000)))
+    }
+}
+
+struct StrictFixture {
+    provider: Arc<StrictProvider>,
+    engine: AgentEngine,
+    context: TurnContext,
+    tool_runs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+fn strict_fixture(mode: StrictMode, use_tool: bool) -> StrictFixture {
+    let provider = Arc::new(StrictProvider {
+        mode: Mutex::new(mode),
+        use_tool,
+        requests: Mutex::new(vec![]),
+    });
+    let tool_runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(DenseTool(tool_runs.clone())))
+        .unwrap();
+    let mut context = context();
+    context.permission_profile = PermissionProfile::FullAccess;
+    StrictFixture {
+        engine: AgentEngine::new(provider.clone(), Arc::new(registry), "test", 4),
+        provider,
+        context,
+        tool_runs,
+    }
+}
+
+async fn strict_turn(
+    engine: &AgentEngine,
+    context: &TurnContext,
+    prompt: &str,
+) -> (Result<()>, Vec<AppEvent>) {
+    let (tx, mut rx) = mpsc::channel(APP_EVENT_QUEUE_CAPACITY);
+    let result = engine
+        .run(context.clone(), prompt.into(), tx, CancellationToken::new())
+        .await;
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    (result, events)
+}
+
+fn last_checkpoint(events: &[AppEvent]) -> (Vec<ChatMessage>, Option<String>) {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AppEvent::ModelHistoryCheckpoint {
+                messages,
+                rejected_by,
+                ..
+            } => Some((
+                serde_json::from_value(messages.clone()).unwrap(),
+                rejected_by.clone(),
+            )),
+            _ => None,
+        })
+        .expect("model history checkpoint")
+}
+
+fn save(
+    store: &crate::session::SessionStore,
+    session_id: &SessionId,
+    turn_id: Option<&TurnId>,
+    events: impl IntoIterator<Item = AppEvent>,
+) {
+    for event in events {
+        store
+            .append(&EventEnvelope {
+                schema_version: 1,
+                turn_id: turn_id.cloned(),
+                sequence: 1,
+                occurred_at: chrono::Utc::now(),
+                correlation_id: crate::app::CorrelationId::new(),
+                origin: crate::app::Origin::Test,
+                session_id: session_id.clone(),
+                event,
+            })
+            .unwrap();
+    }
+}
+
+fn save_prompt(store: &crate::session::SessionStore, context: &TurnContext, text: &str) {
+    save(
+        store,
+        &context.session_id,
+        Some(&context.turn_id),
+        [
+            AppEvent::PromptAccepted {
+                turn_id: context.turn_id.clone(),
+                text: text.into(),
+                attachments: vec![],
+            },
+            AppEvent::TurnStarted {
+                turn_id: context.turn_id.clone(),
+            },
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_refused_tool_result_is_compacted_and_only_that_inference_is_repeated() {
+    let StrictFixture {
+        provider,
+        engine,
+        context,
+        tool_runs,
+    } = strict_fixture(StrictMode::Normal, true);
+    let (result, events) = strict_turn(&engine, &context, "Inspect the dense file").await;
+    result.unwrap();
+    assert_eq!(tool_runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let (ordinary, compactions) = provider.counts().await;
+    assert_eq!(ordinary, 3, "tool call, refused request, one repeat");
+    assert!(compactions > 0);
+    let compacted_source = provider
+        .requests
+        .lock()
+        .await
+        .iter()
+        .filter(|request| is_compaction(request))
+        .flat_map(|request| &request.messages)
+        .map(|message| message.content.matches('z').count())
+        .sum::<usize>();
+    assert!(
+        compacted_source >= 60_000,
+        "the finished tool result must reach the summary"
+    );
+    let (saved, rejected_by) = last_checkpoint(&events);
+    assert_eq!(rejected_by, None);
+    assert_eq!(saved.last().unwrap().content, "Final answer.");
+    assert!(
+        saved
+            .iter()
+            .any(|m| m.content.contains("Summary of the finished work."))
+    );
+
+    let (result, _) = strict_turn(&engine, &context, "Thanks").await;
+    result.unwrap();
+    assert_eq!(provider.counts().await, (4, compactions));
+}
+
+#[tokio::test]
+async fn a_refused_history_forces_compaction_for_the_next_message_after_a_restart() {
+    let StrictFixture {
+        provider,
+        engine,
+        context,
+        tool_runs,
+    } = strict_fixture(StrictMode::FirstCompactionFails, true);
+    let (result, events) = strict_turn(&engine, &context, "Inspect the dense file").await;
+    let error = result.unwrap_err();
+    assert!(
+        error.to_string().contains("Context compaction failed"),
+        "{error}"
+    );
+    let (refused, rejected_by) = last_checkpoint(&events);
+    assert_eq!(rejected_by.as_deref(), Some("test"));
+    assert!(refused.last().unwrap().content.contains(&"z".repeat(100)));
+
+    let store = crate::session::SessionStore::in_memory().unwrap();
+    save(
+        &store,
+        &context.session_id,
+        None,
+        [AppEvent::SessionCreated {
+            cwd: context.cwd.clone(),
+            origin: crate::app::Origin::Test,
+            profile: context.permission_profile,
+        }],
+    );
+    save_prompt(&store, &context, "Inspect the dense file");
+    save(&store, &context.session_id, Some(&context.turn_id), events);
+    save(
+        &store,
+        &context.session_id,
+        Some(&context.turn_id),
+        [AppEvent::ErrorRaised {
+            turn_id: Some(context.turn_id.clone()),
+            message: error.to_string(),
+        }],
+    );
+    engine.retire_session(&context.session_id).await;
+    engine
+        .restore_session(
+            &context.session_id,
+            &store.load(&context.session_id).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let before = provider.requests.lock().await.len();
+    let mut next = context.clone();
+    next.turn_id = TurnId::new();
+    let (result, events) = strict_turn(&engine, &next, "What did you find?").await;
+    result.unwrap();
+    let requests = provider.requests.lock().await;
+    let sent = &requests[before..];
+    assert!(is_compaction(&sent[0]));
+    let ordinary: Vec<_> = sent.iter().filter(|r| !is_compaction(r)).collect();
+    assert_eq!(ordinary.len(), 1, "the refused history is not sent again");
+    assert_eq!(
+        ordinary[0].messages.last().unwrap().content,
+        "What did you find?"
+    );
+    assert_eq!(tool_runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(last_checkpoint(&events).1, None);
+}
+
+#[tokio::test]
+async fn refused_earlier_history_is_compacted_without_changing_the_new_prompt() {
+    let StrictFixture {
+        provider,
+        engine,
+        context,
+        ..
+    } = strict_fixture(StrictMode::Normal, false);
+    let history = vec![
+        ChatMessage::text(ChatRole::System, "system"),
+        ChatMessage::text(ChatRole::User, "x".repeat(60_000)),
+        ChatMessage::text(ChatRole::Assistant, "Earlier answer"),
+    ];
+    engine
+        .histories
+        .lock()
+        .await
+        .insert(context.session_id.clone(), history);
+    // A refusal by another model says nothing about this one.
+    engine
+        .rejected_contexts
+        .lock()
+        .await
+        .insert(context.session_id.clone(), "another-model".into());
+    let (result, _) = strict_turn(&engine, &context, "New question").await;
+    result.unwrap();
+    let requests = provider.requests.lock().await;
+    assert!(!is_compaction(&requests[0]));
+    assert!(is_compaction(&requests[1]));
+    let repeated = requests.last().unwrap();
+    assert_eq!(repeated.messages.last().unwrap().content, "New question");
+    assert_eq!(requests.iter().filter(|r| !is_compaction(r)).count(), 2);
+}
+
+#[tokio::test]
+async fn an_oversized_prompt_is_still_refused_and_leaves_the_history_unchanged() {
+    let oversized = "p".repeat(40_000);
+    let StrictFixture {
+        provider,
+        engine,
+        context,
+        ..
+    } = strict_fixture(StrictMode::Normal, false);
+    let (result, _) = strict_turn(&engine, &context, &oversized).await;
+    assert!(is_context_length_rejection(&result.unwrap_err()));
+    assert_eq!(
+        provider.counts().await,
+        (1, 0),
+        "nothing earlier to shorten"
+    );
+
+    let StrictFixture {
+        provider,
+        engine,
+        context,
+        ..
+    } = strict_fixture(StrictMode::Normal, false);
+    let history = vec![
+        ChatMessage::text(ChatRole::System, "system"),
+        ChatMessage::text(ChatRole::User, "Earlier question"),
+        ChatMessage::text(ChatRole::Assistant, "Earlier answer"),
+    ];
+    engine
+        .histories
+        .lock()
+        .await
+        .insert(context.session_id.clone(), history.clone());
+    let (result, events) = strict_turn(&engine, &context, &oversized).await;
+    assert!(is_context_length_rejection(&result.unwrap_err()));
+    assert_eq!(provider.counts().await.0, 2, "one repeat at most");
+    let (saved, rejected_by) = last_checkpoint(&events);
+    assert_eq!(saved[1..], history[1..]);
+    assert_eq!(rejected_by, None);
+    assert_eq!(
+        engine.histories.lock().await[&context.session_id][1..],
+        history[1..]
+    );
+    let before = provider.counts().await;
+    let (result, _) = strict_turn(&engine, &context, "Small follow-up").await;
+    result.unwrap();
+    assert_eq!(provider.counts().await, (before.0 + 1, before.1));
+}
+
+#[tokio::test]
+async fn a_refusal_after_output_started_is_never_repeated() {
+    let StrictFixture {
+        provider,
+        engine,
+        context,
+        tool_runs,
+    } = strict_fixture(StrictMode::RefuseAfterOutput, true);
+    let (result, events) = strict_turn(&engine, &context, "Inspect the dense file").await;
+    assert!(is_context_length_rejection(&result.unwrap_err()));
+    assert_eq!(provider.counts().await, (2, 0));
+    assert_eq!(tool_runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(last_checkpoint(&events).1, None);
+}

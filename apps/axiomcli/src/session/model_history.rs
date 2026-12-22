@@ -41,7 +41,12 @@ pub(super) fn append(
         )
         .map_err(storage_error)?;
     let mut payload;
-    if let AppEvent::ModelHistoryCheckpoint { version, messages } = &envelope.event {
+    if let AppEvent::ModelHistoryCheckpoint {
+        version,
+        messages,
+        rejected_by,
+    } = &envelope.event
+    {
         if *version != 1 {
             return Err(AxiomError::Storage(
                 "unsupported model checkpoint version".into(),
@@ -132,6 +137,9 @@ pub(super) fn append(
         }
         payload["messages"] = serde_json::to_value(references)?;
         payload["_axiom_message_refs"] = serde_json::Value::Bool(true);
+        if let Some(model) = rejected_by {
+            payload["rejected_by"] = serde_json::Value::String(model.clone());
+        }
         // Retain exact state for earlier turn revisions. Each message/media
         // payload is stored once; checkpoints contain only local message IDs.
         transaction.execute("DELETE FROM model_history WHERE thread_id=?1 AND turn_id IS ?2 AND json_extract(payload,'$.kind')='model_history_checkpoint'", params![id, turn]).map_err(storage_error)?;

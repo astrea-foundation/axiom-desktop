@@ -186,6 +186,16 @@ verbatim while summarizing older history. A prompt that cannot fit on its own
 fails recoverably; its original remains visible locally, while a model-history
 checkpoint keeps it out of subsequent requests and restored context.
 
+If a provider refuses an ordinary request as too long before generation starts,
+through the same authenticated rejection described below, the runtime compacts the
+kept history and repeats that one inference, at most once per turn. Finished tool
+calls are part of the compacted history and never run again. The refused history
+is saved first with the model that refused it, so if compaction fails or is
+stopped, the next message on that model compacts before it sends anything. The
+provider-reported token count is not changed. A prompt that is still refused with
+the earlier conversation shortened is rejected like any other oversized prompt,
+and the original conversation is kept.
+
 Compaction first checks whether the native conversation and summary output fit
 one request, using provider-reported context counts when available. Local token
 estimates alone use a conservative UTF-8 text-byte bound to select raw requests

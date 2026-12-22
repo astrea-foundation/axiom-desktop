@@ -555,6 +555,9 @@ generated previews and successful `view_image` observations contribute visual
 tokens for vision-capable models. Provider-reported usage takes precedence over
 estimates for existing context. Only new material is estimated until the next
 provider report.
+If a model still refuses a request as too long, for example after a very large tool
+result, the conversation is compacted once and only that request is repeated.
+Finished tool work is kept and never run again.
 Image counts alone do not trigger compaction. The runtime
 uses one summary request whenever the conversation fits with room for summary
 output, reasoning and a safety margin. It passes historical messages and native

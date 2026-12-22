@@ -187,6 +187,7 @@ async fn authenticated_external_bad_images_are_omitted_before_continuation_and_c
             &fixture.id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: json!([{"role":"system","content":"system"},{"role":"user","content":"Preserve readable text","images":[image(ORIGINAL),image(PREVIEW)]}]),
             },
         );
@@ -1260,6 +1261,7 @@ fn legacy_inline_media_damage_preserves_usable_history_positions_and_recovery_re
                     &fixture.id,
                     AppEvent::ModelHistoryCheckpoint {
                         version: 1,
+                        rejected_by: None,
                         messages: fixture.messages.clone(),
                     },
                 );
@@ -1496,6 +1498,7 @@ fn damaged_media_is_omitted_from_history_checkpoints_attachments_queue_and_expor
         &fixture.id,
         AppEvent::ModelHistoryCheckpoint {
             version: 1,
+            rejected_by: None,
             messages: checkpoint.clone(),
         },
     );
@@ -1622,6 +1625,7 @@ fn semantic_restore_selects_checkpoint_without_old_bodies_files_or_obsolete_medi
         },
         AppEvent::ModelHistoryCheckpoint {
             version: 1,
+            rejected_by: None,
             messages: current.clone(),
         },
     ] {
@@ -1778,6 +1782,7 @@ fn selective_restore_retains_only_context_reports_that_still_cover_the_checkpoin
             &id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: messages.clone(),
             },
         );
@@ -1811,6 +1816,7 @@ fn selective_restore_retains_only_context_reports_that_still_cover_the_checkpoin
             &id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages,
             },
         );
@@ -2099,6 +2105,7 @@ fn repeated_checkpoint_only_encodes_new_media() {
             &id,
             AppEvent::ModelHistoryCheckpoint {
                 version: 1,
+                rejected_by: None,
                 messages: Value::Array(messages.clone()),
             },
         );
