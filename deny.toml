@@ -41,4 +41,4 @@ deny = [{ crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "Use the patched 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/Dstack-TEE/dstack", "https://github.com/tinfoilsh/tinfoil-rs", "https://github.com/tinfoilsh/encrypted-http-body-protocol"]
+allow-git = ["https://github.com/tinfoilsh/tinfoil-rs", "https://github.com/tinfoilsh/encrypted-http-body-protocol"]
