@@ -13620,11 +13620,21 @@ mod engine_tests {
 
             async fn video_request_with_progress(
                 &self,
-                _request: axiom_inference::VideoGenerationRequest<'_>,
+                request: axiom_inference::VideoGenerationRequest<'_>,
                 _progress: mpsc::Sender<axiom_inference::VideoGenerationProgress>,
                 _cancellation: CancellationToken,
             ) -> Result<axiom_secure_client::GeneratedVideo> {
-                Ok(crate::video_tool::tests::h3_mp4_generated_fixture(0xab))
+                // Like the real provider, the clip records the references it was made from.
+                let mut clip = crate::video_tool::tests::h3_mp4_generated_fixture(0xab);
+                clip.source_image_ids = request
+                    .references
+                    .iter()
+                    .map(|(id, _)| (*id).to_owned())
+                    .collect();
+                clip.opening_reference_id = request
+                    .opening_reference_index
+                    .and_then(|index| clip.source_image_ids.get(index as usize).cloned());
+                Ok(clip)
             }
 
             async fn stream(

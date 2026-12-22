@@ -466,3 +466,63 @@ pub(super) async fn regenerate(
     )
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{EventEnvelope, SessionId};
+
+    #[test]
+    fn regeneration_uses_the_clips_recorded_opening_shot() {
+        let call_id = "clip".to_owned();
+        let mut video = crate::video_tool::tests::generated_fixture();
+        let reference = video.source_image_ids[0].clone();
+        for recorded in [Some(reference.clone()), None] {
+            video.opening_reference_id.clone_from(&recorded);
+            let history = [
+                AppEvent::ToolProposed {
+                    mcp_source: None,
+                    turn_id: TurnId::new(),
+                    call_id: call_id.clone(),
+                    name: "generate_video".into(),
+                    // An older call could name an opening shot that the clip never used.
+                    arguments: serde_json::json!({
+                        "prompt": "animate <Picture 1>",
+                        "reference_image_ids": [reference],
+                        "opening_reference_id": reference,
+                    }),
+                },
+                AppEvent::VideoGenerated {
+                    call_id: call_id.clone(),
+                    video: Box::new(video.clone()),
+                },
+                AppEvent::ToolCompleted {
+                    call_id: call_id.clone(),
+                    success: true,
+                },
+            ]
+            .map(|event| EventEnvelope {
+                schema_version: 1,
+                turn_id: None,
+                sequence: 1,
+                occurred_at: chrono::Utc::now(),
+                correlation_id: crate::app::CorrelationId::new(),
+                origin: crate::app::Origin::Test,
+                session_id: SessionId::new(),
+                event,
+            });
+            let (arguments, model) = recipe(&history, &call_id).unwrap();
+            assert_eq!(model, video.chat_model_id);
+            assert_eq!(
+                arguments["reference_image_ids"],
+                serde_json::json!([reference])
+            );
+            assert_eq!(
+                arguments
+                    .get("opening_reference_id")
+                    .and_then(serde_json::Value::as_str),
+                recorded.as_deref()
+            );
+        }
+    }
+}
