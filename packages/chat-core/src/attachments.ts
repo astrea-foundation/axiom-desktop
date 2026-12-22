@@ -78,8 +78,10 @@ export async function readAttachment(file: File, options: { maxImagePixels?: num
       const canvas = document.createElement("canvas");
       // The provider knows the selected preset. Keep the source proportions here
       // and let it fit the model grid once, after the attachment is selected.
-      canvas.width = Math.max(1, Math.floor(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.floor(bitmap.height * scale));
+      // Uploads keep at least 32 pixels per side: chat models can reject less.
+      const minimum = options.maxImagePixels === undefined ? 32 : 1;
+      canvas.width = Math.max(minimum, Math.floor(bitmap.width * scale));
+      canvas.height = Math.max(minimum, Math.floor(bitmap.height * scale));
       const context = canvas.getContext("2d", { willReadFrequently: true });
       if (!context) throw new Error("Local image resizing is unavailable.");
       context.imageSmoothingEnabled = true;

@@ -353,7 +353,8 @@ request the matching supported aspect ratio. Style and identity references can u
 different composition. Omitting the ratio still produces the installed default.
 Composer keeps the selected ratio.
 
-Attachments keep their own proportions. The provider fits each reference to the
+Attachments keep their own proportions, except that a side shorter than 32 pixels is
+enlarged to 32. The provider fits each reference to the
 32-pixel model grid once, when the request is prepared: image references share the
 image pixel limit, and each video reference is limited to the area of 768 × 768.
 Workers that accept WebP receive lossless WebP for small palettes and quality 92 for

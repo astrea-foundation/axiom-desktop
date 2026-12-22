@@ -25,6 +25,9 @@ test("generation attachments preserve source proportions before provider grid fi
     Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => ({ width: 288, height: 255, close() {} }) });
     await readAttachment(new File(["art"], "art.png", { type: "image/png" }));
     assert.deepEqual([canvas.width, canvas.height], [288, 255]);
+    Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => ({ width: 500, height: 1, close() {} }) });
+    await readAttachment(new File(["line"], "line.png", { type: "image/png" }));
+    assert.deepEqual([canvas.width, canvas.height], [500, 32], "very thin uploads keep a usable size");
   } finally {
     if (originalBitmap) Object.defineProperty(globalThis, "createImageBitmap", originalBitmap);
     else Reflect.deleteProperty(globalThis, "createImageBitmap");
