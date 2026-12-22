@@ -13,7 +13,7 @@
     "src/strict.rs": "e1cee46660ae266bab4c4c1e96a3b5854f9601b68e09f97b9c2d368c2093e953",
     "src/test_support.rs": "b866fbb23082a7aae0ec43586d53945d2c5cdb5740456f9d6684e11f4c2da7ab",
     "src/tools.rs": "6698e2f818fdacf00befc5e3e20dc8efe2b254f3b8cbe2273df8c3564c06fd21",
-    "src/types.rs": "3845def2a690f69724977652f0539afe02701418b838e0c5024ca911d604c98d",
+    "src/types.rs": "792508a31616d0968132422716bcc5ee3af83568b02596e6c777abc6acd3d8cd",
     "src/video.rs": "11daf5f40d43e044b213db73b32525cb57a64c8d39fae8cf5481e55552a7b05f",
     "src/vision.rs": "53f57679bf868090876504891d0b06fbb915b1036fda5ce3db473fbd17e5eb0a",
     "examples/generate_vectors.rs": "574e4cfdbec81f69484b922d2b3d0acf21c61ba3f7894216e302f79812c13fdb"
