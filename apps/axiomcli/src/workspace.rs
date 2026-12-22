@@ -641,7 +641,7 @@ impl Workspace {
             .exclude_submodules(true)
             .disable_pathspec_match(true);
         for path in allowed {
-            options.pathspec(path);
+            options.pathspec(path)?;
         }
         // Empty pathspec means all files to libgit2, so do not call it at all
         // when no worktree files were authorized.
@@ -690,7 +690,7 @@ impl Workspace {
             .disable_pathspec_match(true)
             .ignore_submodules(true);
         for path in allowed {
-            diff_options.pathspec(path);
+            diff_options.pathspec(path)?;
         }
         let output = std::cell::RefCell::new(Vec::new());
         let truncated = std::cell::Cell::new(false);
