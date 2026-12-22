@@ -9,7 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use axiom_inference::{ImageContent, PromptAttachment};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use image::ImageReader;
+use image::{ImageDecoder as _, ImageReader};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -102,7 +102,7 @@ pub(crate) fn configure_runtime_definition(
         "Omit aspect_ratio to retain a reference's shape."
     };
     tool.function.description = format!(
-        "Create or change one image only when the user requests it. The native client fits the requested aspect ratio within the generation pixel budget. Available aspect ratios: {}. New images default to {} at {}×{}. Use up to {} distinct conversation-local reference_image_ids; refer to them as <image1>, <image2>, etc. in order and describe what to preserve. {} Results appear automatically. Vision-capable chat models also receive a preview as visual input after the tool responses; inspect that preview directly without calling view_image again for the new result.{}",
+        "Create or change one image only when the user requests it. The native client fits the requested aspect ratio within the generation pixel budget. Available aspect ratios: {}. New images default to {} at {}×{}. Use up to {} distinct conversation-local reference_image_ids; refer to them as <image1>, <image2>, etc. in order and describe what to preserve. {} For an edit preserving the framing of an existing shot, explicitly choose its aspect_ratio if supported. For style or subject references, choose the requested composition. Always honor the user's requested ratio. Results appear automatically. Vision-capable chat models also receive a preview as visual input after the tool responses; inspect that preview directly without calling view_image again for the new result.{}",
         p.aspect_ratios.join(", "),
         p.default_aspect_ratio,
         size.width,
@@ -129,6 +129,7 @@ pub struct LocalImage {
     pub position: usize,
     pub source_image_ids: Vec<String>,
     pub image: Arc<ImageContent>,
+    dimensions: Option<(u32, u32)>,
 }
 
 impl std::fmt::Debug for ImageCatalog {
@@ -137,16 +138,43 @@ impl std::fmt::Debug for ImageCatalog {
     }
 }
 
+fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // Read only the header while the upload bytes are already available.
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(if decoder.orientation().ok()?.to_exif() >= 5 {
+        (height, width)
+    } else {
+        (width, height)
+    })
+}
+
+fn aspect_ratio(width: u32, height: u32) -> String {
+    let (mut gcd, mut remainder) = (width, height);
+    while remainder != 0 {
+        (gcd, remainder) = (remainder, gcd % remainder);
+    }
+    format!("{}:{}", width / gcd, height / gcd)
+}
+
 impl ImageCatalog {
     fn insert(&self, mut asset: LocalImage) -> Result<String> {
-        asset
+        let raw = asset
             .image
-            .validate_bounded(if asset.origin == "uploaded" {
+            .validated_bytes(if asset.origin == "uploaded" {
                 axiom_inference::MAX_IMAGE_BYTES
             } else {
                 axiom_inference::MAX_GENERATED_IMAGE_BYTES
             })
             .map_err(|e| AxiomError::Protocol(e.to_string()))?;
+        asset.dimensions = image_dimensions(&raw);
         let mut images = self
             .0
             .lock()
@@ -194,6 +222,7 @@ impl ImageCatalog {
                     origin: "uploaded",
                     position: 0,
                     source_image_ids: Vec::new(),
+                    dimensions: None,
                     image: Arc::new(image.clone()),
                 })?;
             }
@@ -230,6 +259,7 @@ impl ImageCatalog {
             },
             position: 0,
             source_image_ids: image.source_image_ids.clone(),
+            dimensions: None,
             image: Arc::new(ImageContent {
                 mime_type: image.mime_type.clone(),
                 data: image.data.clone(),
@@ -388,7 +418,16 @@ impl ImageCatalog {
             .map_err(|_| AxiomError::Storage("image catalog unavailable".into()))?;
         let mut ordered = images.values().collect::<Vec<_>>();
         ordered.sort_by_key(|a| a.position);
-        Ok(serde_json::to_string(&ordered.into_iter().map(|a|json!({"image_id":a.id,"name":a.name,"origin":a.origin,"position":a.position,"source_image_ids":a.source_image_ids})).collect::<Vec<_>>())?)
+        let manifest = ordered.into_iter().map(|a| {
+            let mut entry = json!({"image_id":a.id,"name":a.name,"origin":a.origin,"position":a.position,"source_image_ids":a.source_image_ids});
+            if let Some((width, height)) = a.dimensions {
+                entry["width"] = json!(width);
+                entry["height"] = json!(height);
+                entry["aspect_ratio"] = json!(aspect_ratio(width, height));
+            }
+            entry
+        }).collect::<Vec<_>>();
+        Ok(serde_json::to_string(&manifest)?)
     }
 }
 
@@ -643,7 +682,7 @@ impl Tool for ImageGenerationTool {
         "generate"
     }
     fn description(&self) -> &'static str {
-        "Create one image with AstreaAI's encrypted image service only when the user requests image creation or changes. Provide a self-contained prompt and optional aspect_ratio such as 1:1, 16:9, 9:16, 3:2 or 4:3. The native client fits the exact aspect ratio on a 32-pixel grid within 2,359,296 pixels. New images default to 1:1 square at 1536×1536. Available aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 1:2, 2:1, 9:21 and 21:9. To edit or use references, supply up to five exact conversation-local image IDs in reference_image_ids. In the prompt refer to them as <image1>, <image2>, etc. in that array's order; describe each reference's role and what to preserve. Without an aspect_ratio, reference-based calls use the installed default size or retain the first reference's shape within the pixel budget. The result is displayed automatically. Vision-capable chat models receive a visual preview after the tool responses; inspect it directly without calling view_image again for the new result."
+        "Create one image with AstreaAI's encrypted image service only when the user requests image creation or changes. Provide a self-contained prompt and optional aspect_ratio such as 1:1, 16:9, 9:16, 3:2 or 4:3. The native client fits the exact aspect ratio on a 32-pixel grid within 2,359,296 pixels. New images default to 1:1 square at 1536×1536. Available aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 1:2, 2:1, 9:21 and 21:9. To edit or use references, supply up to five exact conversation-local image IDs in reference_image_ids. In the prompt refer to them as <image1>, <image2>, etc. in that array's order; describe each reference's role and what to preserve. For an edit preserving the framing of an existing shot, explicitly choose its aspect_ratio if supported. For style or subject references, choose the requested composition. Always honor the user's requested ratio. Without an aspect_ratio, reference-based calls use the installed default size or retain the first reference's shape within the pixel budget. The result is displayed automatically. Vision-capable chat models receive a visual preview after the tool responses; inspect it directly without calling view_image again for the new result."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object", "properties":{
@@ -1419,6 +1458,7 @@ pub(crate) mod tests {
                     origin: "uploaded",
                     position: 0,
                     source_image_ids: Vec::new(),
+                    dimensions: None,
                     image: image.clone(),
                 })
                 .unwrap();
@@ -1678,7 +1718,13 @@ pub(crate) mod tests {
         assert_ne!(id(&other), first);
         assert!(other.resolve(&first).is_err());
         let source = own.resolve(&first).unwrap();
-        assert!(!own.manifest().unwrap().contains(&source.image.data));
+        let manifest = own.manifest().unwrap();
+        let row = &serde_json::from_str::<Value>(&manifest).unwrap()[0];
+        assert_eq!(row["width"], 64);
+        assert_eq!(row["height"], 64);
+        assert_eq!(row["aspect_ratio"], "1:1");
+        assert_eq!(aspect_ratio(1920, 1080), "16:9");
+        assert!(!manifest.contains(&source.image.data));
         assert!(!format!("{own:?}").contains(&source.image.data));
         assert!(own.resolve("https://example.com/image.png").is_err());
         assert!(own.resolve("/tmp/private.png").is_err());

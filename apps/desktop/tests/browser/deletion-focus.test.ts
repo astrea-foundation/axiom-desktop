@@ -4096,7 +4096,7 @@ for (const vision of [false, true]) {
         assert.deepEqual(decoded.original.slice(0, 2), [1, 1]);
         assert.deepEqual(decoded.sent.slice(0, 2), [32, 32]);
         assert.ok(decoded.sent.slice(2).every((value, index) => value === decoded.original[2 + index % 4]),
-          "the 32-pixel reference grid preserves every original color and alpha channel");
+          "the 32-pixel minimum preserves every original color and alpha channel");
       }
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
@@ -5454,7 +5454,7 @@ test("image card viewer enlarges local images, fits the window, and restores key
     const image = dialog.getByRole("img", { name: "landscape.png" });
     await page.waitForFunction(() => (document.querySelector<HTMLImageElement>("dialog img")?.naturalWidth ?? 0) > 1000);
     const normalized = await image.evaluate(element => ({ width: element.naturalWidth, height: element.naturalHeight, src: element.src }));
-    assert.deepEqual([normalized.width, normalized.height], [1600, 896]);
+    assert.deepEqual([normalized.width, normalized.height], [1600, 900]);
     assert.ok(Math.abs(normalized.width / normalized.height - 16 / 9) < .01);
     assert.match(normalized.src, /^(?:blob:|data:image\/(?:png|jpeg);base64,)/);
     assert.notEqual(normalized.src, `data:image/png;base64,${data}`);

@@ -87,6 +87,11 @@ impl ImageContent {
     }
 
     pub fn validate_bounded(&self, maximum: usize) -> Result<(), ValidationError> {
+        self.validated_bytes(maximum).map(drop)
+    }
+
+    /// Obtain the same bounded, signature-checked bytes for local image inspection.
+    pub fn validated_bytes(&self, maximum: usize) -> Result<Vec<u8>, ValidationError> {
         if self.data.len() > maximum.div_ceil(3) * 4 {
             return Err(ValidationError::invalid("image.size"));
         }
@@ -103,7 +108,7 @@ impl ImageContent {
         if bytes.len() > maximum || !matches {
             return Err(ValidationError::invalid("image.content"));
         }
-        Ok(())
+        Ok(bytes)
     }
 
     #[must_use]

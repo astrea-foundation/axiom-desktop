@@ -786,7 +786,11 @@ impl Tool for VideoGenerationTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 8192,
-                    "description": "Motion, scene, and audio instructions. Refer to reference_image_ids in order as <Picture 1> and <Picture 2>."
+                    "description": "Describe the subject motion, camera movement, scene and audio over the shot. Refer to reference_image_ids in order as <Picture 1> and <Picture 2>. For requested dialogue, preserve quoted words and language, use stable speaker labels and mark speech, e.g. <Picture 1> (S1) says <d>[English] Good morning.</d>."
+                },
+                "opening_reference_id": {
+                    "type": "string", "pattern": "^img_[0-9a-f]{32}$",
+                    "description": "Optionally select one of reference_image_ids to guide the first frame when the shot should start from that image. Omit for equal references, including a single subject or style reference. Never assume the first image is the opening frame. The guide is center-cropped. Match its supported ratio unless the user requests reframing."
                 },
                 "reference_image_ids": {
                     "type": "array",
@@ -816,6 +820,12 @@ impl Tool for VideoGenerationTool {
         arguments: Value,
         cancellation: CancellationToken,
     ) -> Result<ToolResult> {
+        // Absent means equal references. A supplied value must be a string.
+        fn optional_id<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> std::result::Result<Option<String>, D::Error> {
+            String::deserialize(d).map(Some)
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Arguments {
@@ -824,10 +834,8 @@ impl Tool for VideoGenerationTool {
             duration_seconds: Option<u32>,
             prompt: String,
             reference_image_ids: Vec<String>,
-            // Older chats show calls with this field. A model copying one must not
-            // fail, so it is accepted and ignored: every reference stays equal.
-            #[serde(default, rename = "opening_reference_id")]
-            _legacy_opening_reference_id: Option<serde::de::IgnoredAny>,
+            #[serde(default, deserialize_with = "optional_id")]
+            opening_reference_id: Option<String>,
         }
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             AxiomError::Tool(
@@ -896,6 +904,21 @@ impl Tool for VideoGenerationTool {
             }
             sources.push(context.images.resolve(id)?);
         }
+        let opening_reference_index = args
+            .opening_reference_id
+            .as_ref()
+            .map(|opening| {
+                args.reference_image_ids
+                    .iter()
+                    .position(|id| id == opening)
+                    .and_then(|idx| u32::try_from(idx).ok())
+                    .ok_or_else(|| {
+                        AxiomError::Tool(
+                            "opening_reference_id must be one of reference_image_ids.".into(),
+                        )
+                    })
+            })
+            .transpose()?;
         for tail in args.prompt.split("<Picture ").skip(1) {
             let Some((label, _)) = tail.split_once('>') else {
                 continue;
@@ -921,9 +944,7 @@ impl Tool for VideoGenerationTool {
             chat_model_id: &context.model_id,
             prompt: &args.prompt,
             references: &references,
-            // Every reference is an equal reference image. The worker can pin frame
-            // zero to one of them, but this tool deliberately does not offer that.
-            opening_reference_index: None,
+            opening_reference_index,
             seed: None,
             allow_long_queue: true,
         };
@@ -950,6 +971,13 @@ impl Tool for VideoGenerationTool {
                 }
             }
         };
+        if video.opening_reference_id != args.opening_reference_id
+            || video.source_image_ids != args.reference_image_ids
+        {
+            return Err(AxiomError::Protocol(
+                "Video reference binding differs.".into(),
+            ));
+        }
         video_result(context, video)
     }
 }
@@ -1036,17 +1064,13 @@ pub(crate) mod tests {
                 tool.function.parameters["properties"]["aspect_ratio"]["enum"],
                 ratios
             );
-            // Every reference is just a reference image: nothing offers to pin the first frame.
-            assert!(
-                tool.function.parameters["properties"]
-                    .get("opening_reference_id")
-                    .is_none()
+            assert_eq!(
+                tool.function.parameters["properties"]["opening_reference_id"]["type"],
+                "string"
             );
-            assert!(
-                !serde_json::to_string(&tool)
-                    .unwrap()
-                    .to_lowercase()
-                    .contains("opening")
+            assert_eq!(
+                tool.function.parameters["required"],
+                json!(["prompt", "reference_image_ids"])
             );
         }
 
@@ -1104,6 +1128,8 @@ pub(crate) mod tests {
             .add_generated(&crate::image_tool::tests::generated_fixture())
             .unwrap();
         for args in [
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": foreign}),
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": null}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": []}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign]}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign, foreign]}),
@@ -1115,8 +1141,6 @@ pub(crate) mod tests {
             );
         }
         assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
-        // A legacy opening_reference_id copied from an older chat is accepted, so the
-        // call reaches the provider (the agent test shows it is never forwarded).
         let _ = tool
             .execute(
                 &context,
