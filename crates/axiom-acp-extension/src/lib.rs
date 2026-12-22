@@ -961,6 +961,11 @@ pub struct AccountStatus {
     /// Local storage work must finish before this account becomes usable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_migration: Option<StorageMigrationProgress>,
+    /// With `unavailable`: this account's store and open sessions are still in
+    /// use because only the check failed. Absent when the failure left no
+    /// usable account context; clients must then discard the previous one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

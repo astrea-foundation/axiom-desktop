@@ -734,6 +734,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::SignedOut,
             account: None,
             session: None,
@@ -743,6 +744,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::Valid,
             account: Some(extension::AccountProfile {
                 id: account.account.id,
@@ -766,6 +768,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::Expired,
             account: None,
             session: None,
@@ -775,6 +778,7 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
             preparation_phase: None,
             revision,
             storage_migration: None,
+            retained_account_id: None,
             state: ExtensionAccountState::Unavailable,
             account: None,
             session: None,
@@ -783,11 +787,29 @@ fn extension_account_status(status: VersionedValidationStatus) -> ExtensionAccou
     }
 }
 
+/// Report a failed account check without ending the account context it could
+/// not confirm. The open store must belong to the account that this exact
+/// credential was last validated for.
+fn extension_account_check(
+    status: VersionedValidationStatus,
+    auth: &AuthManager,
+    store: Option<&SessionStore>,
+) -> ExtensionAccountStatus {
+    let mut status = extension_account_status(status);
+    if status.state == ExtensionAccountState::Unavailable {
+        status.retained_account_id = store
+            .and_then(SessionStore::active_account_id)
+            .filter(|open| auth.active_account_id().as_ref() == Some(open));
+    }
+    status
+}
+
 fn extension_account_switching(revision: u64) -> ExtensionAccountStatus {
     ExtensionAccountStatus {
         revision,
         preparation_phase: Some(extension::AccountPreparationPhase::SwitchingAccount),
         storage_migration: None,
+        retained_account_id: None,
         state: ExtensionAccountState::Starting,
         account: None,
         session: None,

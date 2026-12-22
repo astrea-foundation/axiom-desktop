@@ -537,7 +537,15 @@ export class AxiomStateStore extends EventEmitter {
   }
 
   private applyAccount(account: AccountStatus): boolean {
-    if (this.value.account && account.revision <= this.value.account.revision) return false;
+    const current = this.value.account;
+    if (current && account.revision <= current.revision) return false;
+    if (account.state === "unavailable" && account.retainedAccountId
+      && current?.state === "valid" && current.account?.id === account.retainedAccountId) {
+      // Only this check failed. The native store and sessions of the confirmed
+      // account are still open, so everything shown for it stays valid.
+      this.value.account = { ...current, revision: account.revision };
+      return true;
+    }
     const previousAccountId = this.value.account?.account?.id ?? null;
     const nextAccountId = account.state === "valid" ? account.account?.id ?? null : null;
     if (previousAccountId !== nextAccountId) {

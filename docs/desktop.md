@@ -68,6 +68,11 @@ opening (a different credential, account or session), the store was closed, or
 more than 30 seconds passed, as during a long storage update. A result for any
 account other than the one whose store was opened is reported as unavailable.
 
+If a later account check fails, for example without a network connection, Desktop
+keeps the confirmed account, its open chats, running replies and the local proxy,
+and shows that the check failed. **Refresh account** tries again. An expired or
+revoked session, sign-out and an account change still close everything.
+
 The textbox, model picker, Web, Agent and Send controls are absent during
 preparation. Drafts remain in local state and return with the composer when the
 account is ready. Readiness does not steal focus from Settings or the sidebar.

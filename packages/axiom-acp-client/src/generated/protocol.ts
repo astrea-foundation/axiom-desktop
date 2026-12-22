@@ -1295,6 +1295,12 @@ export interface AccountStatus {
    * Local storage work must finish before this account becomes usable.
    */
   storageMigration?: StorageMigrationProgress | null;
+  /**
+   * With `unavailable`: this account's store and open sessions are still in
+   * use because only the check failed. Absent when the failure left no
+   * usable account context; clients must then discard the previous one.
+   */
+  retainedAccountId?: string | null;
   [k: string]: unknown;
 }
 export interface AccountProfile {

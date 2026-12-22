@@ -422,6 +422,45 @@ test("setAccountUnavailable transitions starting state without blocking next sid
   assert.equal(store.snapshot().account?.revision, 2);
 });
 
+test("a failed check of the open account keeps its chats, while any other loss of the account clears them", () => {
+  const open = () => {
+    const store = new AxiomStateStore();
+    store.setAccount({ revision: 1, state: "valid", account: { id: "account-a", linkedMethods: ["google"] } });
+    store.addSession("thread", "/account-a");
+    store.standardUpdate({ sessionId: "thread", update: { sessionUpdate: "agent_message_chunk", messageId: "assistant:1", content: { type: "text", text: "before " } } });
+    return store;
+  };
+  const store = open();
+  const context = store.accountContextToken();
+  store.setAccount({ revision: 2, state: "unavailable", detail: "HTTP 503", retainedAccountId: "account-a" });
+  assert.equal(store.accountContextToken(), context, "requests in progress keep their account context");
+  assert.equal(store.snapshot().account?.state, "valid", "the local proxy and open chats still belong to this account");
+  assert.equal(store.snapshot().account?.account?.id, "account-a");
+  assert.equal(store.snapshot().account?.revision, 2);
+  store.standardUpdate({ sessionId: "thread", update: { sessionUpdate: "agent_message_chunk", messageId: "assistant:1", content: { type: "text", text: "after" } } });
+  assert.equal(store.snapshot().sessions.thread!.timeline[0]!.text, "before after", "a running reply stays visible");
+  store.setAccount({ revision: 2, state: "signed_out" });
+  assert.equal(store.snapshot().account?.state, "valid", "an older result cannot end the account");
+
+  for (const status of [
+    { state: "unavailable", detail: "authorization changed" },
+    { state: "unavailable", retainedAccountId: "account-b" },
+    { state: "starting", preparationPhase: "switching_account" },
+    { state: "signed_out" }, { state: "expired" },
+    { state: "valid", account: { id: "account-b", linkedMethods: [] } },
+  ] as const) {
+    const lost = open(), previous = lost.accountContextToken();
+    lost.setAccount({ revision: 2, ...status } as Parameters<typeof lost.setAccount>[0]);
+    assert.deepEqual(lost.snapshot().sessions, {}, JSON.stringify(status));
+    assert.notEqual(lost.accountContextToken(), previous);
+  }
+
+  // Without a confirmed account to keep, a retained ID is only a failure report.
+  const starting = new AxiomStateStore();
+  starting.setAccount({ revision: 1, state: "unavailable", retainedAccountId: "account-a" });
+  assert.equal(starting.snapshot().account?.state, "unavailable");
+});
+
 test("an account-context change atomically clears every previous account projection", () => {
   const store = new AxiomStateStore();
   store.setAccount({

@@ -115,3 +115,33 @@ test("history read without a load is not readiness, and a rejected prompt makes 
     assert.equal(client.getState().sessions[threadId]!.loaded, false);
   } finally { await client.close(); }
 });
+
+test("a client that lost its copy of a loaded thread picks the same session up again", async () => {
+  const { client, threadId, cwd, log } = await restarted();
+  try {
+    await client.loadChat(threadId);
+    await client.setSettings({ threadId, thinkingLevel: "high" });
+    const before = client.getState().sessions[threadId]!;
+    client.state.removeSession(threadId);
+    assert.equal(client.getState().sessions[threadId], undefined);
+
+    log.length = 0;
+    await client.loadChat(threadId);
+    const after = client.getState().sessions[threadId]!;
+    assert.deepEqual(log.filter(entry => entry.startsWith(">")).sort(), [">_axiom/desktop/mcp", ">_axiom/thread/timeline", ">session/load"]);
+    assert.equal(after.loaded, true);
+    assert.deepEqual(after.timeline, before.timeline);
+    assert.deepEqual(after.settings, before.settings);
+    assert.equal(after.threadRevision, before.threadRevision, "picking a session up again adds no history");
+    assert.equal((await client.prompt(threadId, "after reopening", "load-chat-4")).stopReason, "end_turn");
+
+    // The session keeps its own workspace, and clients that need the replayed
+    // transcript still cannot open it a second time.
+    const detail = (pattern: RegExp) => (error: { data?: unknown }) => pattern.test(String(error.data));
+    await assert.rejects(client.loadSession(threadId, resolve(cwd, "..", "elsewhere")), detail(/workspace identity/));
+    await assert.rejects(client.process.request("session/load", { sessionId: threadId, cwd, mcpServers: [] }), detail(/already loaded/));
+    await assert.rejects(client.process.request("session/load", {
+      sessionId: threadId.toUpperCase(), cwd, mcpServers: [], _meta: { axiom: { skipHistoryReplay: true } },
+    }), detail(/already loaded/));
+  } finally { await client.close(); }
+});
