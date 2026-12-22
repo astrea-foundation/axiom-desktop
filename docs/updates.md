@@ -18,8 +18,14 @@ requested frontend.
 The TUI closes its terminal UI before downloading. On Unix it replaces itself
 with the copied helper and then the updated TUI. Windows' installed CMD/PowerShell
 launcher keeps the terminal open while the old binary exits; it runs the helper
-and resumes the same session/workspace. Update failures are recorded locally and
-shown on the next check while the failed target is newer than the installed version. Restart resets all runtime-only attestation consent.
+and resumes the same session/workspace. Before the old binary exits, it checks
+that the launcher is present and that the job and helper have an ordinary path,
+without the verbatim `\\?\` prefix, that names the same checked files. The
+launcher reads the job as UTF-8 and checks it before starting the helper. If
+that check fails, nothing has been replaced and the launcher reopens the
+installed version. Update failures are recorded locally and shown on the next
+check while the failed target is newer than the installed version. Restart
+resets all runtime-only attestation consent.
 
 Installation identity comes from `axiom-install.json`. Desktop and its bundled
 CLI always update the complete Desktop package. Standalone CLI and proxy update

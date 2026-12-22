@@ -1781,6 +1781,10 @@ pub async fn run(
                                         match command {
                                             Err(error) => show_slash_error(&mut state, &error.to_string()),
                                             Ok(SlashCommand::Update) => {
+                                                if let Err(error) = crate::updates::check_launcher() {
+                                                    show_slash_error(&mut state, &error.to_string());
+                                                    continue;
+                                                }
                                                 update_requested = true;
                                                 break 'ui;
                                             }

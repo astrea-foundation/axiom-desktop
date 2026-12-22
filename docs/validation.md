@@ -640,6 +640,42 @@ last argument, preserving Unicode and spaces. The Desktop installer also
 normalizes paths from older clients before registering the app and creating
 shortcuts. Signed native checks include that legacy update argument format.
 
+Terminal updates require a manual check on Windows 11 before release. Portable
+tests cover the path conversion and its checks. `windows-cli-launcher.test.ts`
+runs the real launchers in PowerShell 7 with script fixtures and is skipped on
+Windows, so neither covers Windows PowerShell 5.1, its code pages or a real
+installer. Use a signed older version A that already contains these launchers and
+a signed newer version B:
+
+1. Create two standard users, one with an ASCII name such as `Ana` and one with a
+   non-ASCII name such as `José 日本`. Install A for each user. In Windows
+   PowerShell, record `$PSVersionTable.PSVersion` and
+   `[Text.Encoding]::Default.CodePage`. Repeat the steps below with code page 1252
+   and with 65001 (Settings → Time & language → Language & region → Administrative
+   language settings → Use Unicode UTF-8 for worldwide language support, then
+   restart).
+2. Open Command Prompt in a project folder whose name has a space and a non-ASCII
+   character, for example `C:\Work\Prüf 日本`. Run `astreaai`, send a message, then
+   enter `/update`. Expect B to install in the same console and the same
+   conversation and folder to reopen. `astreaai --version` must report B.
+3. Reinstall A and repeat step 2 from Windows PowerShell with `astrea`, and once
+   more with `astreaai update` in place of `/update`.
+4. Repeat step 2 with the project opened through its extended path:
+   `astreaai tui --cwd "\\?\C:\Work\Prüf 日本"`.
+5. With A installed, run `astrea.exe` from the installed `bin` folder instead of
+   the launcher and enter `/update`. Expect an error in the app, which must stay
+   open and usable.
+6. With A installed, run this in a second Windows PowerShell window, then enter
+   `/update` in the first:
+   `while ($true) { Remove-Item "$env:LOCALAPPDATA\axiom\updates\*\pending-*\update-helper.exe" -ErrorAction SilentlyContinue }`.
+   Expect either an error that returns to the prompt or **Nothing was changed**
+   followed by A reopening after Enter. In both cases `astreaai --version` must
+   still report A, the earlier conversation must open, and `/update` must succeed
+   after the second window is closed.
+
+Record the Windows build, architecture, both code pages, both versions and the
+result of each step. Repeat on x64 and ARM64.
+
 VM qualification also exercises a previously persisted canonical installation
 path, rather than only passing one to a new installer. Setup normalizes that
 registry path before using Windows PowerShell's path provider. Desktop normalizes

@@ -24,6 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use apply::check_launcher;
 pub use installation::lease;
 
 const TRUSTED_KEYS: &str = match option_env!("AXIOM_UPDATE_PUBLIC_KEYS") {
@@ -417,6 +418,9 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
     if arguments.check || !newer {
         return Ok(());
     }
+    if !arguments.prepare {
+        check_launcher()?;
+    }
     let restart = if arguments.desktop {
         Restart::Desktop
     } else {
@@ -433,6 +437,7 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
 }
 
 pub async fn run_with_resume(cwd: PathBuf, resume: String) -> anyhow::Result<()> {
+    check_launcher()?;
     let installation = discover()?;
     let release = latest_release().await?;
     accept_sequence(&installation, &release)?;
