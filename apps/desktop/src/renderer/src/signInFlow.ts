@@ -98,6 +98,7 @@ export function signInErrorPresentation(message: string): {
   title: string;
   message: string;
   technicalDetails?: string;
+  requiresSignOut?: boolean;
 } {
   // This cause identifies invalid TLS data, not the component that sent it.
   // Only a failed start establishes that browser authorization has not begun.
@@ -108,6 +109,9 @@ export function signInErrorPresentation(message: string): {
       message: "AstreaAI received an invalid response while establishing a secure connection, so browser sign-in could not start. Check any VPN, proxy, or network filter, or try another network such as a phone hotspot.",
       technicalDetails: message,
     };
+  }
+  if (/sign out of the current .* before starting another native login/i.test(message)) {
+    return { title: "Sign-in didn’t finish", message, requiresSignOut: true };
   }
   return { title: "Sign-in didn’t finish", message };
 }

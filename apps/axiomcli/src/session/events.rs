@@ -1157,6 +1157,15 @@ pub(super) fn persist_event(
                 )
                 .map_err(storage_error)?;
         }
+        AppEvent::CustomInstructionsSet { instructions } => {
+            let instructions = super::preferences::validate_custom_instructions(instructions)?;
+            transaction
+                .execute(
+                    "UPDATE threads SET custom_instructions=?2 WHERE id=?1",
+                    params![thread_id, instructions],
+                )
+                .map_err(storage_error)?;
+        }
         AppEvent::ContextCompacted {
             summary,
             messages_before,
@@ -1219,6 +1228,11 @@ pub(super) fn persist_event(
         | AppEvent::ModelHistoryCheckpoint { .. }
         | AppEvent::CompactionProgressUpdated { .. }
         | AppEvent::ToolCallDrafting { .. } => {}
+        AppEvent::SavedVideoRestored { .. } => {
+            return Err(AxiomError::Storage(
+                "a restored video reference is not a history record".into(),
+            ));
+        }
         AppEvent::ResponseVerified { turn_id } => {
             mark_response_verified(transaction, &thread_id, &turn_id.to_string(), &now)?;
         }

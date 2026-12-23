@@ -121,3 +121,22 @@ test("stop during asynchronous launch cannot resurrect the proxy", async () => {
     assert.equal(child?.exitCode, 0);
   } finally { release(); await proxy.dispose(); }
 });
+
+test("stderr bounds each complete line and preserves the first split-line failure through close", async () => {
+  let child!: ChildProcessWithoutNullStreams;
+  const failures: string[] = [];
+  const proxy = new ProxySupervisor(async port => child = childFor(port), state => {
+    if (state.status === "failed") failures.push(state.error!);
+  });
+  try {
+    proxy.setAccount("a", "runtime");
+    await proxy.start(await freePort(), "a", "runtime");
+    child.stderr.emit("data", "ignored\n".repeat(10_000));
+    assert.equal(proxy.snapshot().status, "running");
+    child.stderr.emit("data", "x".repeat(64 * 1024));
+    child.stderr.emit("data", "y\n");
+    await waitFor(() => child.signalCode !== null || child.exitCode !== null);
+    assert.deepEqual(failures, ["The native proxy exceeded its status output limit."]);
+    assert.equal(proxy.snapshot().error, failures[0]);
+  } finally { await proxy.dispose(); }
+});

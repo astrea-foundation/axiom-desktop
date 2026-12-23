@@ -26,7 +26,7 @@ mod connection;
 mod events;
 mod execution;
 mod local_payloads;
-mod mcp;
+pub(crate) mod mcp;
 mod model_history;
 mod preferences;
 mod projection;
@@ -38,9 +38,11 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod timeline;
+mod videos;
 
 pub use codec::{model_for_resume, permission_for_resume, thinking_for_resume};
 pub use execution::ContextOperationGuard;
+pub use preferences::validate_custom_instructions;
 pub use records::{
     Collection, CollectionChange, CollectionState, ExportOptions, InterruptedTool, LoadOutcome,
     ProfilePreferences, RecoveryStatus, SessionSummary, ThreadCatalogPage, ThreadLifecycle,
@@ -50,6 +52,8 @@ pub use records::{
 #[cfg(test)]
 pub(crate) use schema::SCHEMA_VERSION;
 pub(crate) use schema::needs_maintenance;
+pub(crate) use settings::rebind_restored_desktop_workspaces;
+pub use videos::SavedVideo;
 
 const MAX_TIMELINE_PAGE: usize = 1_000;
 const MAX_THREAD_CATALOG_PAGE: usize = 200;

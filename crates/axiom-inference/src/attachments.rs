@@ -1,6 +1,5 @@
 //! Local user attachments. Only provider adapters serialize image bytes onto
 //! their authenticated encrypted wire; attachments are never relay metadata.
-use std::fmt::Write as _;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use schemars::JsonSchema;
@@ -49,10 +48,20 @@ impl FileContent {
         {
             return Err(ValidationError::invalid("file.content"));
         }
-        let bytes = STANDARD
-            .decode(&self.data)
-            .map_err(|_| ValidationError::invalid("file.base64"))?;
-        if bytes.len() > MAX_FILE_BYTES || STANDARD.encode(&bytes) != self.data {
+        // Validate in complete base64 quanta. Only the last block may have
+        // padding. STANDARD rejects noncanonical padding and trailing bits.
+        let mut scratch = [0_u8; 3072];
+        let mut size = 0;
+        let mut chunks = self.data.as_bytes().chunks(4096).peekable();
+        while let Some(chunk) = chunks.next() {
+            if chunks.peek().is_some() && chunk.contains(&b'=') {
+                return Err(ValidationError::invalid("file.base64"));
+            }
+            size += STANDARD
+                .decode_slice(chunk, &mut scratch)
+                .map_err(|_| ValidationError::invalid("file.base64"))?;
+        }
+        if size > MAX_FILE_BYTES {
             return Err(ValidationError::invalid("file.size"));
         }
         Ok(())
@@ -78,6 +87,11 @@ impl ImageContent {
     }
 
     pub fn validate_bounded(&self, maximum: usize) -> Result<(), ValidationError> {
+        self.validated_bytes(maximum).map(drop)
+    }
+
+    /// Obtain the same bounded, signature-checked bytes for local image inspection.
+    pub fn validated_bytes(&self, maximum: usize) -> Result<Vec<u8>, ValidationError> {
         if self.data.len() > maximum.div_ceil(3) * 4 {
             return Err(ValidationError::invalid("image.size"));
         }
@@ -94,7 +108,7 @@ impl ImageContent {
         if bytes.len() > maximum || !matches {
             return Err(ValidationError::invalid("image.content"));
         }
-        Ok(())
+        Ok(bytes)
     }
 
     #[must_use]
@@ -220,36 +234,53 @@ pub fn validate_stored_prompt(
         return Err(ValidationError::count("prompt.attachments"));
     }
     let mut total = text.len();
+    let mut length = ContentLength(text.len());
     for attachment in attachments {
         attachment.validate()?;
         total = total.saturating_add(attachment.bytes());
+        attachment.write_content(&mut length);
     }
-    if total > MAX_ATTACHMENT_BYTES
-        || user_message(text, attachments).content.len() > MAX_MESSAGE_TEXT_BYTES
-    {
+    if total > MAX_ATTACHMENT_BYTES || length.0 > MAX_MESSAGE_TEXT_BYTES {
         return Err(ValidationError::invalid("prompt.size"));
     }
     Ok(())
+}
+
+struct ContentLength(usize);
+
+impl std::fmt::Write for ContentLength {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
+        Ok(())
+    }
+}
+
+impl PromptAttachment {
+    fn write_content(&self, output: &mut impl std::fmt::Write) {
+        if matches!(self, Self::File { .. }) {
+            return;
+        }
+        let name = serde_json::to_string(self.name()).expect("string serialization");
+        match self {
+            Self::Text { text, .. } => write!(
+                output,
+                "\n\n[Attached file {name}]\n{text}\n[End attached file]"
+            ),
+            Self::Image { .. } => write!(output, "\n[Attached image {name}]"),
+            Self::File { .. } => Ok(()),
+        }
+        .expect("infallible prompt writer");
+    }
 }
 
 #[must_use]
 pub fn user_message(text: &str, attachments: &[PromptAttachment]) -> ChatMessage {
     let mut message = ChatMessage::text(ChatRole::User, text);
     for attachment in attachments {
-        // JSON quotes preserve filename boundaries. Attachments are user data,
-        // with exactly the same instruction authority as the surrounding prompt.
-        let name = serde_json::to_string(attachment.name()).expect("string serialization");
+        attachment.write_content(&mut message.content);
         match attachment {
-            PromptAttachment::Text { text, .. } => {
-                let _ = write!(
-                    message.content,
-                    "\n\n[Attached file {name}]\n{text}\n[End attached file]"
-                );
-            }
-            PromptAttachment::Image { image, .. } => {
-                let _ = write!(message.content, "\n[Attached image {name}]");
-                message.images.push(image.clone());
-            }
+            PromptAttachment::Text { .. } => (),
+            PromptAttachment::Image { image, .. } => message.images.push(image.clone()),
             PromptAttachment::File { file, .. } => message.files.push(file.clone()),
         }
     }
@@ -300,6 +331,36 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn file_validation_streams_canonical_blocks_with_one_padding_boundary() {
+        let mut file = FileContent {
+            name: "example.txt".into(),
+            mime_type: "text/plain".into(),
+            data: String::new(),
+        };
+        for bytes in [3071, 3072, 3073, 8192] {
+            file.data = STANDARD.encode(vec![1; bytes]);
+            file.validate().unwrap();
+        }
+        let attachments = vec![
+            PromptAttachment::File {
+                name: file.name.clone(),
+                file: file.clone(),
+            };
+            10
+        ];
+        validate_stored_prompt("test", &attachments).unwrap();
+        assert_eq!(user_message("test", &attachments).content, "test");
+        for invalid in [
+            "YQ".to_owned(),
+            "YR==".to_owned(),
+            format!("{}YQ==", STANDARD.encode(vec![1; 3071])),
+        ] {
+            file.data = invalid;
+            assert!(file.validate().is_err());
+        }
     }
 
     #[test]

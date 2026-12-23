@@ -24,6 +24,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use apply::check_launcher;
 pub use installation::lease;
 
 const TRUSTED_KEYS: &str = match option_env!("AXIOM_UPDATE_PUBLIC_KEYS") {
@@ -311,8 +312,10 @@ async fn prepare(
     Ok(path)
 }
 
-fn read_job(path: &Path) -> anyhow::Result<Job> {
-    read_job_with_keys(path, TRUSTED_KEYS)
+fn read_job(path: &Path) -> anyhow::Result<(PathBuf, Job)> {
+    let path = path.canonicalize()?;
+    let job = read_job_with_keys(&path, TRUSTED_KEYS)?;
+    Ok((path, job))
 }
 fn read_job_with_keys(path: &Path, trusted_keys: &str) -> anyhow::Result<Job> {
     ensure!(
@@ -398,7 +401,13 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
     let installation = discover()
         .context("Use an installed AstreaAI package to update; source builds must be rebuilt")?;
     prune_caches(&installation)?;
-    let release = latest_release().await?;
+    let release = latest_release().await.inspect_err(|error| {
+        if arguments.json
+            && let Some(unavailable) = error.downcast_ref::<axiom_update_client::FeedsUnavailable>()
+        {
+            emit(&json!({"event":"unavailable", "dns":unavailable.dns_failure, "message":unavailable.details}), true);
+        }
+    })?;
     accept_sequence(&installation, &release)?;
     let newer = version_parts(&release.version)? > version_parts(env!("CARGO_PKG_VERSION"))?;
     let previous_error = last_error(&installation);
@@ -414,6 +423,9 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
     );
     if arguments.check || !newer {
         return Ok(());
+    }
+    if !arguments.prepare {
+        check_launcher()?;
     }
     let restart = if arguments.desktop {
         Restart::Desktop
@@ -431,6 +443,7 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
 }
 
 pub async fn run_with_resume(cwd: PathBuf, resume: String) -> anyhow::Result<()> {
+    check_launcher()?;
     let installation = discover()?;
     let release = latest_release().await?;
     accept_sequence(&installation, &release)?;
@@ -479,12 +492,31 @@ enum CacheOutcome {
     Failed(String),
 }
 
-fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
-    #[derive(Deserialize)]
-    struct Outcome {
-        success: bool,
-        error: Option<String>,
+#[derive(Deserialize)]
+struct Outcome {
+    version: Option<String>,
+    success: bool,
+    error: Option<String>,
+}
+
+fn applicable_failure(outcome: &Outcome, installed: &str) -> anyhow::Result<Option<String>> {
+    if outcome.success {
+        return Ok(None);
     }
+    let error = outcome
+        .error
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .context("Missing update error")?;
+    if let Some(version) = outcome.version.as_deref()
+        && version_parts(version)? <= version_parts(installed)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(error.to_owned()))
+}
+
+fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
     let path = directory.join("last-update.json");
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -501,11 +533,10 @@ fn read_outcome_state(directory: &Path) -> anyhow::Result<CacheOutcome> {
     if outcome.success {
         return Ok(CacheOutcome::Success);
     }
-    let error = outcome
-        .error
-        .filter(|text| !text.is_empty())
-        .context("Missing update error")?;
-    Ok(CacheOutcome::Failed(error))
+    match applicable_failure(&outcome, env!("CARGO_PKG_VERSION"))? {
+        Some(error) => Ok(CacheOutcome::Failed(error)),
+        None => Ok(CacheOutcome::Missing),
+    }
 }
 
 fn last_error(installation: &Installation) -> Option<String> {

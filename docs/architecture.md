@@ -186,6 +186,16 @@ verbatim while summarizing older history. A prompt that cannot fit on its own
 fails recoverably; its original remains visible locally, while a model-history
 checkpoint keeps it out of subsequent requests and restored context.
 
+If a provider refuses an ordinary request as too long before generation starts,
+through the same authenticated rejection described below, the runtime compacts the
+kept history and repeats that one inference, at most once per turn. Finished tool
+calls are part of the compacted history and never run again. The refused history
+is saved first with the model that refused it, so if compaction fails or is
+stopped, the next message on that model compacts before it sends anything. The
+provider-reported token count is not changed. A prompt that is still refused with
+the earlier conversation shortened is rejected like any other oversized prompt,
+and the original conversation is kept.
+
 Compaction first checks whether the native conversation and summary output fit
 one request, using provider-reported context counts when available. Local token
 estimates alone use a conservative UTF-8 text-byte bound to select raw requests
@@ -213,9 +223,13 @@ boundaries. Live attestation state and evidence remain ephemeral; historical
 response verification never restores a live lease. Resume uses this source; timeline edits cannot rewrite inference
 context. Display remains a projection of the same semantic events. The latest
 exact checkpoint for each turn is retained alongside the full semantic source
-history, so earlier message revisions preserve exact model structure. Checkpoints
-reference deduplicated model messages, avoiding a new copy of every earlier
-image or file at every checkpoint.
+history, so earlier message revisions preserve exact model structure. A restored
+runtime starts from the latest checkpoint and also reads the small earlier records
+whose effect outlives it, including custom instructions, model selection and
+generated media. Earlier videos are restored as references: opening, editing or
+stopping a chat never reads their files, and a frame inspection reads and verifies
+only the requested video. Checkpoints reference deduplicated model messages,
+avoiding a new copy of every earlier image or file at every checkpoint.
 Legacy threads without canonical records use their existing compatible timeline
 projection until the next write adopts it atomically. A partial legacy load
 refuses migration with an explicit error and retains the original records. Unsupported canonical

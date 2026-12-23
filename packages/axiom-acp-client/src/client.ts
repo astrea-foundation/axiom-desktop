@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { NotificationEmitter } from "./notifications.js";
 import { validateCreditBalances } from "@axiom/chat-core/creditBalances";
 import type {
   AccountStatusResponse,
@@ -85,7 +85,7 @@ const EXTENSION_CAPABILITIES = {
     collections: 1,
     desktopChat: 1,
     desktopAgent: 1,
-    desktopMcp: 2,
+    desktopMcp: 3,
     localPayload: 2,
     account: 2,
     billing: 9,
@@ -96,8 +96,9 @@ const EXTENSION_CAPABILITIES = {
     imageResources: 2,
     videoResources: 1,
     steering: 1,
-    messageRevision: 1,
+    messageRevision: 2,
     attachments: 2,
+    excludePreviousAttachments: 1,
     compaction: 1,
     activity: 2,
     commandInvocation: 1,
@@ -150,6 +151,7 @@ export function validateDesktopExtension(meta: {
 const TIMELINE_PAGE_SIZE = 250;
 const TIMELINE_RESTART_LIMIT = 3;
 const DELETE_DRAIN_TIMEOUT_MS = 10_000;
+const UNKNOWN_SESSION = -32014;
 
 export interface ThreadSettingsRequest {
   threadId: string;
@@ -173,7 +175,7 @@ type InteractionResolver = {
   reject: (code: number, message: string) => void;
 };
 
-export class AxiomAcpClient extends EventEmitter {
+export class AxiomAcpClient extends NotificationEmitter {
   readonly process: AcpProcess;
   readonly state = new AxiomStateStore();
   private readonly interactions = new Map<string, InteractionResolver>();
@@ -190,6 +192,7 @@ export class AxiomAcpClient extends EventEmitter {
   private fullResyncRequired = false;
   private initialized = false;
   private supportsMessageRevision = false;
+  private supportsRevisionAttachments = false;
   private supportsCommandInvocation = false;
   private supportsSessionContinuation = false;
   private supportsMcp = false;
@@ -209,6 +212,7 @@ export class AxiomAcpClient extends EventEmitter {
   private supportsBillingReportOptions = false;
   private supportsBalancePlans = false;
   private supportsAttachments = false;
+  private supportsExclusion = false;
   private desktopBootstrap: DesktopBootstrapResponse | null = null;
   private closing = false;
   private accountingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -217,13 +221,14 @@ export class AxiomAcpClient extends EventEmitter {
   constructor(options: SidecarProcessOptions) {
     super();
     this.process = new AcpProcess(options);
+    this.process.on("listenerFailure", (failure: ProtocolError) => this.publish("listenerFailure", failure));
     this.process.on("notification", (notification: RpcNotification) => this.onNotification(notification));
     this.process.on("request", (request: IncomingRequest) => this.onRequest(request));
     this.process.on("diagnostic", (diagnostic: string) => this.state.setDiagnostic(diagnostic));
     this.process.on("exit", (error: Error) => this.state.setConnected(false, error.message));
     // `state` is a shared immutable view; `change` names the sessions that may
     // differ from the previous emission so transports can skip the rest.
-    this.state.on("change", (state: ClientState, change: StateChange) => { if (!state.connected) this.securityWarmups.clear(); this.emit("state", state, change); this.scheduleAccountingRecovery(state); });
+    this.state.on("change", (state: ClientState, change: StateChange) => { if (!state.connected) this.securityWarmups.clear(); this.publish("state", state, change); this.scheduleAccountingRecovery(state); });
   }
 
   private scheduleAccountingRecovery(state: ClientState): void {
@@ -289,6 +294,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsCommandInvocation = (meta?.features?.commandInvocation ?? 0) >= 1;
     this.supportsSessionContinuation = (meta?.features?.sessionContinuation ?? 0) >= 1;
     this.supportsMessageRevision = (meta?.features?.messageRevision ?? 0) >= 1;
+    this.supportsRevisionAttachments = (meta?.features?.messageRevision ?? 0) >= 2;
     this.supportsMcp = (meta?.features?.desktopMcp ?? 0) >= 1;
     this.supportsLocalPayload = (meta?.features?.localPayload ?? 0) >= 1;
     this.supportsLegacyPayloadImport = (meta?.features?.localPayload ?? 0) >= 2;
@@ -304,6 +310,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.supportsCreditBilling = (meta?.features?.billing ?? 0) >= 7;
     this.supportsBillingReportOptions = (meta?.features?.billing ?? 0) >= 8;
     this.supportsBalancePlans = (meta?.features?.billing ?? 0) >= 9;
+    this.supportsExclusion = (meta?.features?.excludePreviousAttachments ?? 0) >= 1;
     this.supportsAttachments = (meta?.features?.attachments ?? 0) >= 2;
     this.initialized = true;
     this.state.setConnected(true);
@@ -403,6 +410,9 @@ export class AxiomAcpClient extends EventEmitter {
     const timeoutMs = request.action.kind === "connect" ? 0 : undefined;
     const result = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", request, timeoutMs);
     this.assertAccountContext(accountContext);
+    if (request.action.kind === "list_tools" || request.action.kind === "get_prompt") {
+      return result;
+    }
     this.state.setDesktopMcp(result, request.threadId);
     if (request.action.kind !== "list") {
       await Promise.all(Object.keys(this.state.snapshot().sessions).filter((id) => id !== request.threadId).map(async (threadId) => {
@@ -475,7 +485,7 @@ export class AxiomAcpClient extends EventEmitter {
     return result;
   }
 
-  async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number }, attachments: PromptAttachment[] = [], mcpRevision?: number): Promise<PromptResult> {
+  async prompt(threadId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = this.state.snapshot().sessions[threadId]?.desktopAgent?.revision ?? 0, revision?: { userItemId: string; expectedRevision: number; replaceAttachments?: boolean }, attachments: PromptAttachment[] = [], mcpRevision?: number, excludePreviousAttachments = false): Promise<PromptResult> {
     if (!this.supportsCommandInvocation && text.trimStart().startsWith("/")) {
       throw new ProtocolError("Restart AstreaAI before sending literal text beginning with a slash.");
     }
@@ -483,13 +493,17 @@ export class AxiomAcpClient extends EventEmitter {
       || !Number.isSafeInteger(revision.expectedRevision) || revision.expectedRevision < 0)) {
       throw new ProtocolError("Restart AstreaAI before editing or regenerating messages.");
     }
+    if (revision?.replaceAttachments && !this.supportsRevisionAttachments) {
+      throw new ProtocolError("Restart AstreaAI before changing attachments while editing a message.");
+    }
     if (this.state.snapshot().sessions[threadId]?.running || [...this.pendingPrompts].some(item => item.threadId === threadId)) {
       throw new ProtocolError(revision ? "Stop the current reply first." : "Wait for the current response or stop it first.");
     }
     if (typeof webEnabled !== "boolean") throw new ProtocolError("webEnabled must be a boolean");
     if (!Number.isSafeInteger(agentRevision) || agentRevision < 0) throw new ProtocolError("invalid Agent settings revision");
     if (mcpRevision !== undefined && (!this.supportsMcp || !Number.isSafeInteger(mcpRevision) || mcpRevision < 0)) throw new ProtocolError("invalid or unsupported MCP settings revision");
-    validatePrompt(text, attachments, Boolean(revision));
+    validatePrompt(text, attachments, Boolean(revision && !revision.replaceAttachments));
+    if (excludePreviousAttachments && !this.supportsExclusion) throw new ProtocolError("Restart AstreaAI to skip earlier files. Nothing was sent.");
     if (attachments.length && !this.supportsAttachments) throw new ProtocolError("Restart AstreaAI to enable attachments. No message was sent.");
     if (!clientItemId || clientItemId.length > 512) throw new ProtocolError("invalid client item ID");
     const accountContext = this.state.accountContextToken();
@@ -504,18 +518,26 @@ export class AxiomAcpClient extends EventEmitter {
       this.assertAccountContext(accountContext);
       if (pending.cancelled) return { stopReason: "cancelled" };
       submitted = true;
+      const revisionMeta = revision
+        ? {
+            userItemId: revision.userItemId,
+            expectedRevision: revision.expectedRevision,
+            ...(revision.replaceAttachments ? { replaceAttachments: true } : {}),
+          }
+        : undefined;
       const result = await this.process.request<PromptResult>(
         "session/prompt",
         {
           sessionId: threadId,
           prompt: [{ type: "text", text }],
-          _meta: { axiom: { clientItemId, webEnabled, agentRevision, ...(mcpRevision !== undefined ? { mcpRevision } : {}), ...(revision ? { revision } : {}), ...(attachments.length ? { attachments } : {}) } },
+          _meta: { axiom: { clientItemId, webEnabled, agentRevision, ...(excludePreviousAttachments ? { excludePreviousAttachments: true } : {}), ...(mcpRevision !== undefined ? { mcpRevision } : {}), ...(revisionMeta ? { revision: revisionMeta } : {}), ...(attachments.length ? { attachments } : {}) } },
         },
         0,
       );
       this.assertAccountContext(accountContext);
       return result;
     } catch (error) {
+      this.noteUnknownSession(threadId, error, accountContext);
       if (revision && error instanceof AcpError && typeof error.data === "string") throw new ProtocolError(error.data);
       throw error;
     } finally {
@@ -557,6 +579,9 @@ export class AxiomAcpClient extends EventEmitter {
       }, 0);
       this.assertAccountContext(context);
       return result;
+    } catch (error) {
+      this.noteUnknownSession(threadId, error, context);
+      throw error;
     } finally {
       this.pendingPrompts.delete(pending);
       if (this.state.accountContextToken() === context) {
@@ -896,7 +921,8 @@ export class AxiomAcpClient extends EventEmitter {
     });
     this.assertAccountContext(accountContext);
     this.state.setCollections(result.state);
-    await this.refreshThread(threadId);
+    if (this.state.isLoaded(threadId)) await this.refreshThread(threadId);
+    else this.state.advanceListedRevision(threadId, result.threadRevision, result.lastTimelineSequence);
     return result;
   }
 
@@ -978,7 +1004,7 @@ export class AxiomAcpClient extends EventEmitter {
   }
 
   async creditBilling(action: import("./generated/protocol.js").CreditBillingAction): Promise<import("./generated/protocol.js").CreditBillingResponse> {
-    if (!this.supportsCreditBilling) throw new ProtocolError("Restart AstreaAI with the updated native app to manage subscriptions and credits.");
+    if (!this.supportsCreditBilling) throw new ProtocolError("Restart AstreaAI with the updated native app to manage subscriptions and credits.", "unsupported");
     const { validateCreditAction } = await import("./credit-billing.js");
     validateCreditAction(action);
     if (!this.supportsBalancePlans) {
@@ -1412,7 +1438,7 @@ export class AxiomAcpClient extends EventEmitter {
     this.state.addInteraction(interaction);
     // The interaction event must follow the state that lists it.
     this.state.flush();
-    this.emit("interaction", interaction);
+    this.publish("interaction", interaction);
   }
 
   private resolveInteraction(interactionId: string, result: unknown): void {
@@ -1445,6 +1471,12 @@ export class AxiomAcpClient extends EventEmitter {
     if (this.state.accountContextToken() !== expected) {
       throw new ProtocolError("AstreaAI account changed while the request was in progress");
     }
+  }
+
+  /** Reopening a thread the native runtime does not know must load it again. */
+  private noteUnknownSession(threadId: string, error: unknown, accountContext: number): void {
+    if (error instanceof AcpError && error.code === UNKNOWN_SESSION
+      && this.state.accountContextToken() === accountContext) this.state.markUnloaded(threadId);
   }
 
   private resetClientAccountContext(): void {

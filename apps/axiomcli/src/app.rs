@@ -347,6 +347,10 @@ pub enum AppCommand {
         session_id: SessionId,
         level: ThinkingLevel,
     },
+    SetCustomInstructions {
+        session_id: SessionId,
+        instructions: String,
+    },
     RecordContextCompaction {
         session_id: SessionId,
         summary: String,
@@ -375,6 +379,7 @@ impl AppCommand {
             | Self::ChangeModel { session_id, .. }
             | Self::ChangeModelSettings { session_id, .. }
             | Self::ChangeThinkingLevel { session_id, .. }
+            | Self::SetCustomInstructions { session_id, .. }
             | Self::RecordContextCompaction { session_id, .. }
             | Self::CloseSession { session_id } => session_id,
         }
@@ -424,6 +429,12 @@ pub enum AppEvent {
     /// Native continuation control; never a user transcript message.
     PromptContinued {
         turn_id: TurnId,
+    },
+    /// Stands in for `VideoGenerated` while restoring a chat, so its file is
+    /// read only when the video is inspected. Never saved or sent.
+    #[serde(skip)]
+    SavedVideoRestored {
+        video: crate::session::SavedVideo,
     },
     TextDelta {
         turn_id: TurnId,
@@ -566,11 +577,20 @@ pub enum AppEvent {
     ThinkingLevelChanged {
         level: ThinkingLevel,
     },
+    /// User-supplied additional instructions frozen onto a thread at creation.
+    CustomInstructionsSet {
+        instructions: String,
+    },
     /// Exact provider-neutral inference state at a safe model boundary. Display
     /// clients ignore this internal checkpoint and use the semantic timeline.
     ModelHistoryCheckpoint {
         version: u32,
         messages: serde_json::Value,
+        /// Model that refused this exact history as too long. The next message
+        /// on that model compacts the history first. A later checkpoint or
+        /// compaction replaces the refused history and so clears this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rejected_by: Option<String>,
     },
     ContextCompacted {
         summary: String,
@@ -988,6 +1008,18 @@ impl Kernel {
                 }
                 vec![AppEvent::ThinkingLevelChanged { level }]
             }
+            AppCommand::SetCustomInstructions {
+                session_id,
+                instructions,
+            } => {
+                let session = self.session_mut(&session_id)?;
+                if session.lifecycle != SessionLifecycle::Ready {
+                    return Err(AxiomError::InvalidTransition(
+                        "custom instructions may be set only while the session is ready".into(),
+                    ));
+                }
+                vec![AppEvent::CustomInstructionsSet { instructions }]
+            }
             AppCommand::RecordContextCompaction {
                 session_id,
                 summary,
@@ -1389,6 +1421,11 @@ impl Runtime {
     #[must_use]
     pub fn turn_id(&self) -> TurnId {
         TurnId::from_uuid(self.services.next_uuid())
+    }
+
+    /// Called after the owning adapter drains work and retires this binding.
+    pub(crate) async fn retire_session(&self, id: &SessionId) {
+        self.kernel.lock().await.sessions.remove(id);
     }
 
     pub async fn dispatch(&self, command: AppCommand) -> Result<Vec<EventEnvelope>> {

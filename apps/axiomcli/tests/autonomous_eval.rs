@@ -111,6 +111,7 @@ async fn deterministic_agent_edits_runs_tests_and_reports_completion() {
     engine
         .run(
             TurnContext {
+                exclude_previous_attachments: false,
                 mcp: None,
                 attachments: Vec::new(),
                 session_id: session_id.clone(),
@@ -119,6 +120,7 @@ async fn deterministic_agent_edits_runs_tests_and_reports_completion() {
                 permission_profile: PermissionProfile::FullAccess,
                 web_enabled: true,
                 image_tools_available: false,
+                free_tier: false,
                 steering: None,
                 approval: None,
                 questions: None,
@@ -219,6 +221,7 @@ async fn deterministic_agent_observes_failure_repairs_and_reruns() {
     engine
         .run(
             TurnContext {
+                exclude_previous_attachments: false,
                 mcp: None,
                 attachments: Vec::new(),
                 session_id: SessionId::new(),
@@ -227,6 +230,7 @@ async fn deterministic_agent_observes_failure_repairs_and_reruns() {
                 permission_profile: PermissionProfile::FullAccess,
                 web_enabled: true,
                 image_tools_available: false,
+                free_tier: false,
                 steering: None,
                 approval: None,
                 questions: None,
@@ -290,6 +294,7 @@ async fn adversarial_out_of_root_edit_is_rejected_without_side_effect() {
     engine
         .run(
             TurnContext {
+                exclude_previous_attachments: false,
                 mcp: None,
                 attachments: Vec::new(),
                 session_id: SessionId::new(),
@@ -298,6 +303,7 @@ async fn adversarial_out_of_root_edit_is_rejected_without_side_effect() {
                 permission_profile: PermissionProfile::FullAccess,
                 web_enabled: true,
                 image_tools_available: false,
+                free_tier: false,
                 steering: None,
                 approval: None,
                 questions: None,

@@ -68,6 +68,11 @@ opening (a different credential, account or session), the store was closed, or
 more than 30 seconds passed, as during a long storage update. A result for any
 account other than the one whose store was opened is reported as unavailable.
 
+If a later account check fails, for example without a network connection, Desktop
+keeps the confirmed account, its open chats, running replies and the local proxy,
+and shows that the check failed. **Refresh account** tries again. An expired or
+revoked session, sign-out and an account change still close everything.
+
 The textbox, model picker, Web, Agent and Send controls are absent during
 preparation. Drafts remain in local state and return with the composer when the
 account is ready. Readiness does not steal focus from Settings or the sidebar.
@@ -97,6 +102,12 @@ compact column. Linked sign-in methods have their own row. **Manage account**
 opens the hosted account app; **Sign out** stays available as a separate action.
 Settings tabs keep keyboard focus inside their selected shape so the scrolling
 navigation does not clip it.
+
+**Settings → Chats → Custom instructions** saves an optional account-local
+addition (up to 8,000 characters) appended to Astrea's built-in system prompt
+for newly created chats. Existing chats keep whatever instructions they started
+with, and custom instructions never replace Astrea's runtime prompt or change
+tool, Web, or Agent permissions.
 
 **Settings → Chats → Clear all chats…** permanently deletes every chat listed
 for the signed-in account on this computer after an in-app confirmation that
@@ -159,8 +170,10 @@ temporary deposit-service failure leaves validated credit visible while an
 unfinished address remains pending. If the balance read itself fails, the screen
 shows **Balance unavailable** and the error instead of loading indefinitely or
 assuming the credit is zero. **Refresh balance** retries immediately. Automatic
-monitoring backs off after failures, up to one refresh per minute, and stops when
-you leave the screen or disconnect.
+monitoring runs for pending deposits and initial read failures. It backs off
+after failures, up to one refresh per minute, and stops on settlement,
+disconnect or leaving the screen. A successful read without a payment account
+does not start a timer.
 
 Choose **Other crypto** to open the deposit window. Pick a coin from the dropdown
 with its icon, enter the USD credit amount and create a payment. Send the exact
@@ -202,7 +215,8 @@ requests with a retry time. Already running responses finish normally. Paid cred
 remains usable and is spent first while trial capacity is full. Gift
 redemption does not clear payment-review holds. It requires a native interactive
 account and a backend with gift redemption deployed. Desktop and its bundled
-sidecar negotiate `billing@4`; older sidecars must be updated together.
+sidecar negotiate [billing capabilities](acp-compatibility.md#current-feature-versions).
+See [plan examples and credit units](billing.md#credit-values-and-plan-examples).
 
 ## Agent and Web controls
 
@@ -305,7 +319,9 @@ after Stop can start normally when no older queued message needs review.
 Normal window close, quit and explicit account changes wait for pending native
 draft/outbox writes. A failed save keeps Astrea open for retry. Text edits are
 debounced; an abrupt process kill or raw page reload before acknowledgement can
-lose an uncommitted edit.
+lose an uncommitted edit. OS termination signals (`SIGINT`, `SIGTERM`, and POSIX
+`SIGHUP`) stop native sidecar/proxy processes within a bounded timeout and exit
+cleanly without waiting on a killed renderer or failing on a closed terminal.
 
 A new window whose application never mounted has no in-memory draft writer and
 can close immediately. Once the app registers its writer, it must acknowledge
@@ -313,6 +329,19 @@ saves even after a renderer failure or reload; losing the renderer cannot bypass
 that protection.
 
 ## Images and files
+
+**Skip earlier files for this message** omits previous file uploads for a
+single send, including retries of that queued message. Earlier text, answers,
+images and summaries remain in context. Current uploads are included. The
+control resets after the message is saved to the queue.
+
+If an account changes unexpectedly before a draft saves, AstreaAI keeps the
+pending text and files under the original account and conversation. Closing
+saves inactive drafts under `pending-drafts` in the app profile using OS-backed
+encryption. If secure storage is unavailable the window stays open for retry.
+Reopening the conversation as its owner imports those edits into native
+encrypted storage and removes the recovery copy. Factory reset removes the
+profile. Anonymous drafts remain in memory.
 
 Image creation and editing are automatically available to tool-capable chat
 models when the native image service is installed and passes its verified
@@ -323,15 +352,39 @@ Ask the model to create an image or edit an uploaded or earlier generated image;
 an upload or request to describe it does not by itself request generation.
 The model uses `generate` for both operations, with up to five optional reference
 images. It refers to them as `<image1>`, `<image2>`, etc. in the order supplied
-to the tool. The image service uses ComfyUI inside the encrypted worker.
+to the tool. The image list the model sees includes each image's size and aspect
+ratio when they can be read. For edits that preserve a shot, the model can explicitly
+request the matching supported aspect ratio. Style and identity references can use a
+different composition. Omitting the ratio still produces the installed default.
+Composer keeps the selected ratio.
+
+Attachments keep their own proportions, except that a side shorter than 32 pixels is
+enlarged to 32. The provider fits each reference to the
+32-pixel model grid once, when the request is prepared: image references share the
+image pixel limit, and each video reference is limited to the area of 768 × 768.
+Workers that accept WebP receive lossless WebP for small palettes and quality 92 for
+complex images. Chat vision copies and saved originals have independent policies.
+
+When image quality modes are enabled on a paid account, both
+Composer Mode and Chat's `generate` tool default to `quality` (25-step) unless
+the user specifies otherwise (`fast` or flag-gated `ultra`); free-tier accounts
+remain on `fast` (8-step). Tool-capable models also receive a read-only
+`get_pricing` tool backed by live verified client capabilities and catalog rates
+so they can answer image, video, and chat pricing questions before generating.
+The image service uses ComfyUI inside the encrypted worker.
 With AstreaAI installed, NEAR and Tinfoil chats use that same
 attested image service while keeping their selected chat model. Image receipts
-and billing identify the AstreaAI worker; saved image provenance retains the
-originating chat model for regeneration.
-Images from chat models with the catalog's **Uncensored** tag (such as the
-abliterated DeepSeek V4.1 Flash and Qwen3.8 Uncensored) use the pinned uncensored
-LoRA at strength 0.9; other chat models use the base image model. Vision-capable
-chat models automatically receive a bounded preview of each generated or edited
+and billing identify the actual image provider. Saved image provenance retains the
+originating chat model for regeneration. The AstreaAI image LoRA is disabled
+for all chat models, including for edits and regeneration.
+
+Under **Settings → Chats**, **Skip Chutes for image generation** disables the
+optional overflow route after restarting AstreaAI. The setting persists for this
+app profile. When the route is used, verification covers the worker hardware
+and encryption key. Chutes manages the serving software and model weights.
+This setting never grants consent to outdated TEE evidence.
+
+Vision-capable chat models automatically receive a bounded preview of each generated or edited
 result, so they can inspect it before finishing without a separate tool call.
 They can use `view_image` for an image absent from their current visual context,
 including after compaction. Its row names the inspected image ID; expand it to
@@ -344,7 +397,7 @@ click closes it. Click the image to zoom in, scroll to move around the larger
 image, and click again to fit it in the viewer. Enter or Space on the image
 performs the same zoom toggle. Right-click an image in the chat or viewer to choose
 Copy image, which puts the image itself on the system clipboard, or Save image as…
-to select a destination. Generated images are attributed to AstreaAI beneath the result.
+to select a destination. The image caption identifies the provider.
 Save image also remains available beneath the result;
 each save suggests a fresh random PNG filename. Image generation and editing show a
 sampling percentage and progress bar. Queued work displays 0%. Once the worker
@@ -360,9 +413,15 @@ the native diagnostic to the chat model. The model is instructed to briefly say
 not claim that the selected chat model cannot generate images or recommend
 switching models to resolve an image-service failure.
 
-To make a video, send a message in the chat with one or two reference images from that conversation. Both are equal reference images that the prompt names `<Picture 1>` and `<Picture 2>`; neither is pinned as the first frame. For example, “Animate this image as a vertical 9:16 clip with a slow camera tilt.” You can ask for another take in chat. Use **Save MP4** beneath a finished clip to download it.
+To make a video, send a message in the chat with one or two reference images from that conversation. The prompt names the references `<Picture 1>` and `<Picture 2>` in order. By default all references have equal roles. Even a single reference leaves the opening frame open to interpretation. To start from a particular image, ask the model to use that image for the opening shot. The optional `opening_reference_id` must be one of the selected IDs. A guide influences the first frame and may be center-cropped. It cannot guarantee an exact pixel match or preserve the shot throughout the clip. A new take uses the guide recorded on the verified result. For example, “Animate this image as a vertical 9:16 clip with a slow camera tilt.” You can ask for another take in chat. Use **Save MP4** beneath a finished clip to download it.
 
 Workers with five-second presets support square (1:1), landscape (16:9), and portrait (9:16). Square is the default. The duration option is currently 5 seconds. Each completed five-second MP4 with audio costs $0.05 and contains 120 frames at 24 fps. Workers using the original preset produce a 768 × 768 clip lasting about five seconds.
+
+When a compatible controller reports a busy worker, the first image or video
+ticket can wait for a capacity change for up to two seconds. The client checks
+eligibility again before reserving. Other clients keep polling every five seconds.
+Stop requests cancellation of claimed work. Transport errors request release
+of unclaimed holds only on controllers that support the distinction.
 
 When a video request waits for a GPU, its tool row shows your place in
 the video queue. When the service can estimate the delay, the row also shows
@@ -413,7 +472,7 @@ older image history while keeping originals by ID. The model is instructed to
 inspect pixels already inline; redundant `view_image` calls acknowledge the
 existing image without adding another copy. See [configuration](configuration.md#image-generation-and-editing).
 Display, Save and generation references retain their detailed local assets.
-2K RGBA outputs may be up to 20 MiB. The Turbo sampler and LoRA policy are unchanged.
+2K RGBA outputs may be up to 20 MiB.
 
 Copy and Regenerate appear after the full response turn finishes, including any
 tool calls; an introductory message or completed tool-call segment does not
@@ -496,6 +555,9 @@ generated previews and successful `view_image` observations contribute visual
 tokens for vision-capable models. Provider-reported usage takes precedence over
 estimates for existing context. Only new material is estimated until the next
 provider report.
+If a model still refuses a request as too long, for example after a very large tool
+result, the conversation is compacted once and only that request is repeated.
+Finished tool work is kept and never run again.
 Image counts alone do not trigger compaction. The runtime
 uses one summary request whenever the conversation fits with room for summary
 output, reasoning and a safety margin. It passes historical messages and native

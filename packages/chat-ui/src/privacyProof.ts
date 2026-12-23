@@ -135,7 +135,8 @@ export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chat
       passed: group.names.every((name) => evidence.checks.some((check) => check.name === name && check.passed)),
     }));
   }
-  const gateway = evidence.attestationProtocol === "near-tdx-nvidia-gateway-v1"
+  const snp = evidence.attestationProtocol === "near-snp-nvidia-gateway-v1";
+  const gateway = snp || evidence.attestationProtocol === "near-tdx-nvidia-gateway-v1"
     || evidence.attestationProtocol === "near-tdx-nvidia-gateway-v2";
   const nearSession = gateway || evidence.attestationProtocol === "near-tdx-nvidia-v2";
   if (!nearSession && evidence.attestationProtocol !== "near-tdx-nvidia-v1") return [];
@@ -149,8 +150,8 @@ export function proofGroups(evidence: SecurityEvidence, t: ChatTranslator = chat
     {
       id: "hardware" as ProofGroupId,
       title: t("privacy.group.hardware"),
-      explanation: t("privacy.group.nearHardwareDesc"),
-      names: ["Intel TDX", "NVIDIA GPU"],
+      explanation: t(snp ? "privacy.group.nearSnpHardwareDesc" : "privacy.group.nearHardwareDesc"),
+      names: [snp ? "AMD SEV-SNP" : "Intel TDX", "NVIDIA GPU"],
     },
     {
       id: "encryptionKey" as ProofGroupId,

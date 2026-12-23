@@ -1,13 +1,17 @@
+import { agentFailureReason } from "../../shared/agent-failure";
+import { attachmentSummaries } from "@axiom/chat-ui/Attachments";
 import { Folder, PanelLeftOpen } from "lucide-react";
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
+import { clearImageBlobCache } from "@axiom/chat-ui/imageBlobCache";
 import { isChatPreparation } from "@axiom/chat-core/account";
 import type { CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { clearConversationImages } from "@axiom/chat-ui/ImageToolDetails";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnnouncementBanner, type Announcement } from "./components/AnnouncementBanner";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import { BalanceScreen } from "./components/BalanceScreen";
 import { AstreaBanner } from "./components/AstreaBanner";
-import { ChatView } from "./components/ChatView";
+import { ChatView, type ChatViewHandle } from "./components/ChatView";
 import { BackToChatButton, ComposerModeView, type MediaKind } from "./components/ComposerModeView";
 import { DeleteConfirmationDialog } from "./components/DeleteConfirmationDialog";
 import { DismissibleNotice } from "./components/DismissibleNotice";
@@ -159,6 +163,13 @@ export function App() {
     ? { ...agentControl, onManageMcp: openMcpSettings }
     : agentControl;
   const selectedModel = modelId || models[0]?.id;
+  useLayoutEffect(() => {
+    window.addEventListener("pagehide", clearConversationImages);
+    return () => {
+      window.removeEventListener("pagehide", clearConversationImages);
+      clearConversationImages();
+    };
+  }, [billingAccountId, agentState.account?.state, agentState.connected, agentState.runtimeInstanceId, connectionContext.revision]);
   const preparation = threadPreparation?.accountId === billingAccountId
     && threadPreparation?.runtimeId === agentState.runtimeInstanceId
     && threadPreparation?.connectionRevision === connectionContext.revision ? threadPreparation : null;
@@ -166,10 +177,14 @@ export function App() {
     : webAccess.error ? { source: "web", text: webAccess.error }
     : agentState.error ? { source: "agent", text: agentState.error }
     : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
+  const chatViewRef = useRef<ChatViewHandle>(null);
   const fileDrop = useChatFileDrop(
     !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
     attachmentDraft.attachmentScope + surface,
-    (files) => void attachmentDraft.addFiles(files),
+    (files) => {
+      if (surface === "thread" && chatViewRef.current) chatViewRef.current.addFiles(files);
+      else void attachmentDraft.addFiles(files);
+    },
   );
   const composer = useComposerMode({
     active: composerMode && !accountPreparing,
@@ -196,6 +211,7 @@ export function App() {
       webEnabled: webAccess.enabled,
       mcpServers: agentControl?.mcpServers,
       selectedMcpTools: agentControl?.selection.mcpTools,
+      mcpServerSelections: agentControl?.selection.mcpServerSelections,
       disabledReason: badgeBlockedReason,
       onEnsure: async () => {
         if (!activeThreadId || !window.axiomDesktop?.agent) throw new Error("No active thread");
@@ -214,6 +230,7 @@ export function App() {
         webEnabled: webAccess.enabled,
         mcpServers: agentControl?.mcpServers,
         selectedMcpTools: agentControl?.selection.mcpTools,
+        mcpServerSelections: agentControl?.selection.mcpServerSelections,
         disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
         onEnsure: () => headerSecurity.ensure(activeThreadModelId),
         onVerify: () => headerSecurity.verify(activeThreadModelId),
@@ -228,6 +245,7 @@ export function App() {
             webEnabled: false,
             mcpServers: undefined,
             selectedMcpTools: undefined,
+            mcpServerSelections: undefined,
             disabledReason: badgeBlockedReason ?? (accountScreenOpen ? "Close settings to refresh verification" : undefined),
             onEnsure: () => headerSecurity.ensure(media.id),
             onVerify: () => headerSecurity.verify(media.id),
@@ -350,7 +368,7 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (!alive) return;
-        if (error instanceof Error && /Restart (?:AstreaAI|Astrea|Axiom) with the updated native app/.test(error.message)) {
+        if (agentFailureReason(error) === "unsupported") {
           setCreditSummaryState({ key: creditCheckKey, summary: null });
         }
       });
@@ -393,13 +411,25 @@ export function App() {
       onDismiss={() => dismissNotice(nudgeKey(shownNudge))}
     />
   ) : null;
-  const openBillingFromLimit = (screen: "balance" | "top-up") => agentState.account?.state === "valid"
-    ? () => {
-      accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setAccountScreen(screen);
-    }
-    : undefined;
-  const openPlansFromLimit = openBillingFromLimit("balance");
+  const accountValid = agentState.account?.state === "valid";
+  const openPlansFromLimit = useMemo(
+    () => (accountValid
+      ? () => {
+        accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAccountScreen("balance");
+      }
+      : undefined),
+    [accountValid],
+  );
+  const openTopUpFromLimit = useMemo(
+    () => (accountValid
+      ? () => {
+        accountScreenReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setAccountScreen("top-up");
+      }
+      : undefined),
+    [accountValid],
+  );
   const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
     composerMode,
     session: surface === "thread" ? activeSession : null,
@@ -407,15 +437,17 @@ export function App() {
       ? { text: errorNotice.text, clear: () => setUiError(null) }
       : { text: errorNotice.text, key: JSON.stringify([errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0]) },
     onSeePlans: openPlansFromLimit,
-    onTopUp: openBillingFromLimit("top-up"),
+    onTopUp: openTopUpFromLimit,
   });
   useEffect(() => {
+    clearImageBlobCache();
     setFeedbackDialog(null);
     feedbackReturnFocus.current = null;
     setComposerMounted(false);
     setComposerMode(false);
     resetLimits();
   }, [agentAccountScope, resetLimits]);
+  useEffect(() => () => { clearImageBlobCache(); }, []);
 
   const showProxy = useCallback(() => {
     setAccountScreen("proxy");
@@ -640,6 +672,7 @@ export function App() {
                   webEnabled={headerBadge.webEnabled}
                   mcpServers={headerBadge.mcpServers}
                   selectedMcpTools={headerBadge.selectedMcpTools}
+                  mcpServerSelections={headerBadge.mcpServerSelections}
                   disabledReason={headerBadge.disabledReason}
                   onEnsure={headerBadge.onEnsure}
                   onVerify={headerBadge.onVerify}
@@ -667,7 +700,7 @@ export function App() {
 
           {signInState.kind !== "closed" && !agentState.account?.preparationPhase ? (
             <div className={`mx-5 mb-2 shrink-0 ${announcement ? "mt-2" : "mt-12"}`}>
-              <SignInStatus state={signInState} onCancel={cancelNativeSignIn} onRetry={openSignIn} />
+              <SignInStatus state={signInState} onCancel={cancelNativeSignIn} onRetry={openSignIn} onLogout={logout} />
             </div>
           ) : null}
 
@@ -736,6 +769,7 @@ export function App() {
             ) : null}
             {composerMode && !accountPreparing ? null : !accountPreparing && surface === "thread" && (preparation || activeSession) ? (
               <ChatView
+                controlRef={chatViewRef}
                 preparation={preparation}
                 attachmentPreviews={conversations.attachmentPreviews}
                 onRevise={!isStreaming && agentState.account?.state === "valid" ? reviseMessage : undefined}
@@ -744,11 +778,20 @@ export function App() {
                 activeLimitId={activeLimitId}
                 onUpgrade={openPlansFromLimit}
                 agentControl={agentControlWithMcp}
-                queue={<MessageQueue coveredLimitKind={coveredLimitKind} messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
+                queue={<>
+                  {activeThreadId && activeSession?.timeline.some(item => item.kind === "user" && attachmentSummaries(item.raw).some(file => file.kind !== "image")) && <label className="mx-3 mb-2 flex items-start gap-2 text-[12px]">
+                    <input type="checkbox" className="mt-1" checked={conversations.skipFiles}
+                      onChange={event => conversations.setSkipFiles(event.target.checked)} />
+                    <span>{locale === "ja" ? "このメッセージでは以前のファイルを除外" : "Skip earlier files for this message"}
+                      <span className="block text-[var(--color-text-secondary)]">{locale === "ja"
+                        ? "以前のテキスト、画像、回答と今回の添付ファイルは含まれます。"
+                        : "Earlier text, images and answers stay in context. New uploads are included."}</span></span>
+                  </label>}
+                  <MessageQueue coveredLimitKind={coveredLimitKind} messages={messageQueue.list(activeThreadId, billingAccountId).filter((message) => message.id !== pendingUserMessage?.id || message.status !== "sending")}
                   paused={!!activeThreadId && messageQueue.isPaused(activeThreadId)}
                   canSend={agentState.connected && !!billingAccountId && !messageQueue.isStopping(activeThreadId!)}
                   onSendNow={(id) => messageQueue?.sendNow(id)} onRemove={(id) => messageQueue?.remove(id)}
-                  onResume={() => activeThreadId && messageQueue.resume(activeThreadId)} />}
+                  onResume={() => activeThreadId && messageQueue.resume(activeThreadId)} /></>}
                 webEnabled={webAccess.enabled}
                 webDisabled={!billingAccountId || !agentState.connected}
                 onWebToggle={webAccess.toggle}
@@ -825,6 +868,7 @@ export function App() {
                   : accountView}
                 signInActive={signInState.kind !== "closed" && !agentState.account?.preparationPhase}
                 onSignIn={openSignIn}
+                onLogout={logout}
                 onRefreshAccount={refreshAccount}
                 onOpenSettings={trigger => {
                   accountScreenReturnFocus.current = trigger;
@@ -906,6 +950,20 @@ export function App() {
             unavailableReason: !agentState.connected || !billingAccountId ? "Sign in and connect to clear your chats." : undefined,
             onClear: deleteAllThreads,
           }}
+          customInstructions={{
+            value: agentState.preferences?.customInstructions ?? "",
+            unavailableReason: !agentState.connected || !billingAccountId
+              ? copy.customInstructionsUnavailable
+              : typeof window.axiomDesktop?.agent.setCustomInstructions !== "function"
+                ? "Restart AstreaAI to save custom instructions."
+                : undefined,
+            onSave: async (instructions) => {
+              const save = window.axiomDesktop?.agent.setCustomInstructions;
+              if (!save) throw new Error("Restart AstreaAI to save custom instructions.");
+              const response = await save(instructions);
+              return response.preferences.customInstructions ?? "";
+            },
+          }}
           runtimeInstanceId={agentState.runtimeInstanceId}
           onClose={closeAccountScreen}
           connected={agentState.connected}
@@ -927,6 +985,7 @@ export function App() {
           billing={agentState.billing}
           onRefreshBilling={refreshBilling}
           onLogin={openSignIn}
+          onLogout={logout}
         />
       ) : null}
       {accountScreen === "proxy" ? (

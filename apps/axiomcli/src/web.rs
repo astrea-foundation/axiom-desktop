@@ -386,7 +386,7 @@ impl SafeFetcher {
                 .content_length()
                 .is_some_and(|length| length > self.max_bytes as u64)
             {
-                return Err(AxiomError::Tool("fetch body exceeds size limit".into()));
+                return Err(AxiomError::FetchTooLarge);
             }
             let content_type = response
                 .headers()
@@ -406,18 +406,15 @@ impl SafeFetcher {
             }
             let mut stream = response.bytes_stream();
             let mut bytes = Vec::new();
-            let mut truncated = false;
             while let Some(chunk) = tokio::select! {
                 () = cancellation.cancelled() => return Err(AxiomError::Cancelled),
                 chunk = stream.next() => chunk,
             } {
                 let chunk = chunk.map_err(|error| AxiomError::Tool(error.to_string()))?;
-                let remaining = self.max_bytes.saturating_sub(bytes.len());
-                bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                if chunk.len() > remaining {
-                    truncated = true;
-                    break;
+                if chunk.len() > self.max_bytes.saturating_sub(bytes.len()) {
+                    return Err(AxiomError::FetchTooLarge);
                 }
+                bytes.extend_from_slice(&chunk);
             }
             let text = String::from_utf8_lossy(&bytes);
             let content = if content_type
@@ -428,11 +425,14 @@ impl SafeFetcher {
             } else {
                 text.into_owned()
             };
+            if content.len() > self.max_bytes {
+                return Err(AxiomError::FetchTooLarge);
+            }
             return Ok(FetchResult {
                 final_url: url,
                 content_type,
                 content,
-                truncated,
+                truncated: false,
                 provenance: "direct local fetch (untrusted content)".into(),
             });
         }
@@ -469,10 +469,14 @@ async fn validate_public_destination(url: &Url) -> Result<Vec<SocketAddr>> {
     let port = url
         .port_or_known_default()
         .ok_or_else(|| AxiomError::Tool("URL has no usable port".into()))?;
-    let addresses: Vec<_> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|error| AxiomError::Tool(format!("DNS lookup failed: {error}")))?
-        .collect();
+    let addresses: Vec<_> = match url.host() {
+        Some(url::Host::Ipv4(ip)) => vec![SocketAddr::new(ip.into(), port)],
+        Some(url::Host::Ipv6(ip)) => vec![SocketAddr::new(ip.into(), port)],
+        _ => tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|error| AxiomError::Tool(format!("DNS lookup failed: {error}")))?
+            .collect(),
+    };
     validate_resolved_addresses(&addresses)?;
     Ok(addresses)
 }
@@ -533,33 +537,34 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
 }
 
 fn strip_html(input: &str) -> String {
-    let mut output = String::with_capacity(input.len().min(64 * 1024));
-    let mut in_tag = false;
-    let mut last_was_space = false;
-    for character in input.chars() {
-        match character {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                if !last_was_space {
-                    output.push(' ');
-                    last_was_space = true;
+    let document = scraper::Html::parse_document(input);
+    let mut output = String::new();
+    let mut nodes = document.tree.root().traverse();
+    while let Some(edge) = nodes.next() {
+        let ego_tree::iter::Edge::Open(node) = edge else {
+            continue;
+        };
+        if let Some(element) = node.value().as_element()
+            && (matches!(
+                element.name(),
+                "script" | "style" | "template" | "head" | "noscript"
+            ) || element.attr("hidden").is_some())
+        {
+            for edge in nodes.by_ref() {
+                if matches!(edge, ego_tree::iter::Edge::Close(end) if end == node) {
+                    break;
                 }
             }
-            _ if in_tag => {}
-            _ if character.is_whitespace() => {
-                if !last_was_space {
+        } else if let Some(text) = node.value().as_text() {
+            for word in text.split_whitespace() {
+                if !output.is_empty() {
                     output.push(' ');
-                    last_was_space = true;
                 }
-            }
-            _ => {
-                output.push(character);
-                last_was_space = false;
+                output.push_str(word);
             }
         }
     }
-    output.trim().to_owned()
+    output
 }
 
 #[cfg(test)]
@@ -676,6 +681,55 @@ mod tests {
         }
     }
 
+    struct BodyFixture {
+        bytes: usize,
+        declared: bool,
+    }
+    #[async_trait]
+    impl FetchTransport for BodyFixture {
+        async fn get(
+            &self,
+            _: &Url,
+            _: Duration,
+            _: &CancellationToken,
+        ) -> Result<reqwest::Response> {
+            let mut response = axum::http::Response::builder().status(200);
+            if self.declared {
+                response = response.header("content-length", self.bytes);
+            }
+            let bytes = vec![b'a'; self.bytes];
+            let body = if self.declared {
+                reqwest::Body::from(bytes)
+            } else {
+                reqwest::Body::wrap_stream(futures::stream::iter([Ok::<_, std::io::Error>(bytes)]))
+            };
+            Ok(response.body(body).unwrap().into())
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_byte_limit_is_identical_for_both_transfer_modes() {
+        let fetcher = SafeFetcher::new(Duration::from_secs(1), 1024);
+        for declared in [true, false] {
+            for bytes in [1024, 1025] {
+                let result = fetcher
+                    .fetch_using(
+                        "https://example.org",
+                        CancellationToken::new(),
+                        &DenyDynamicEffects,
+                        &BodyFixture { bytes, declared },
+                        true,
+                    )
+                    .await;
+                if bytes == 1024 {
+                    assert_eq!(result.unwrap().content.len(), 1024);
+                } else {
+                    assert!(matches!(result, Err(AxiomError::FetchTooLarge)));
+                }
+            }
+        }
+    }
+
     struct RedirectApproval {
         requests: std::sync::Mutex<Vec<String>>,
         allow: bool,
@@ -761,6 +815,12 @@ mod tests {
 
     #[test]
     fn html_is_reduced_to_bounded_plain_text() {
+        assert_eq!(
+            strip_html(
+                "<style>body{}</style><script>hidden()</script><p>2 < 3 &amp; 5 &gt; 4</p><p hidden>secret</p><div"
+            ),
+            "2 < 3 & 5 > 4"
+        );
         assert_eq!(
             strip_html("<h1>Hello</h1><p>cherry tree</p>"),
             "Hello cherry tree"

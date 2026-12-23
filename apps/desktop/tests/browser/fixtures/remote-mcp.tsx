@@ -8,18 +8,18 @@ import { TeeVerificationBadge } from "../../../src/renderer/src/components/TeeVe
 import { securityEvidence } from "../../../../../fixtures/desktop-security.mts";
 import "../../../src/renderer/src/index.css";
 
-const remote: DesktopMcpServer = { name:"project_tracker", displayName:"Project tracker", command:"", args:[], remote:{url:"https://mcp.example.com/mcp",auth:"oauth"},enabled:true,environmentKeys:[],credentialId:"fixture-grant",status:"tested",tools:[
-  {name:"mcp__project_tracker__search_issues",description:"Find issues in your projects.",schemaHash:"search"},
-  {name:"mcp__project_tracker__create_issue",description:"Create an issue in a project.",schemaHash:"create"},
+const remote: DesktopMcpServer = { name:"project_tracker", displayName:"Project tracker", command:"", args:[], remote:{url:"https://mcp.example.com/mcp",auth:"oauth"},enabled:true,environmentKeys:[],credentialId:"fixture-grant",status:"tested",toolCount:2,tools:[
+  {name:"mcp__project_tracker__search_issues",remoteName:"search_issues",description:"Find issues in your projects.",schemaHash:"search"},
+  {name:"mcp__project_tracker__create_issue",remoteName:"create_issue",description:"Create an issue in a project.",schemaHash:"create"},
 ] };
-const local: DesktopMcpServer = { name:"local_files",displayName:"Local files",command:"/usr/local/bin/files-mcp",args:[],enabled:true,environmentKeys:[],status:"tested",tools:[
-  {name:"mcp__local_files__read_file",description:"Read a file on this computer.",schemaHash:"read"},
+const local: DesktopMcpServer = { name:"local_files",displayName:"Local files",command:"/usr/local/bin/files-mcp",args:[],enabled:true,environmentKeys:[],status:"tested",toolCount:1,tools:[
+  {name:"mcp__local_files__read_file",remoteName:"read_file",description:"Read a file on this computer.",schemaHash:"read"},
 ] };
 type TestBehavior = {
-  testFailure?: { status: "error" | "needs_auth"; error: string; clearTools?: boolean; once?: boolean } | null;
+  testFailure?: { status: "error" | "needs_auth"; error: string; diagnostics?: string; clearTools?: boolean; once?: boolean } | null;
   connectMode?: "ok" | "slow" | "fail";
 };
-let snapshot: DesktopMcpResponse = {remoteSupported:true,revision:1,servers:[remote,local],selectedTools:[]};
+let snapshot: DesktopMcpResponse = {remoteSupported:true,v3Supported:true,revision:1,servers:[remote,local],selectedTools:[]};
 let behavior: TestBehavior = {};
 let pendingConnect: { name: string; cancel: () => void } | null = null;
 const calls: DesktopMcpRequest[] = [];
@@ -41,19 +41,20 @@ function Harness() {
     }
     if(action.kind!=="list" && request.expectedRevision!==snapshot.revision) throw new Error("MCP settings changed");
     if(action.kind==="save") {
-      const {env,bearerToken,...input}=action.server;
+      const {env,bearerToken,secretHeaders,...input}=action.server;
       const previous=snapshot.servers.find(s=>s.name===input.name);
       const nextCredential = bearerToken === "" ? null : bearerToken ? "new-token" : previous?.credentialId ?? null;
+      const nextSecretHeaderKeys = secretHeaders !== undefined ? Object.keys(secretHeaders) : previous?.secretHeaderKeys ?? [];
       const needsAuth = !!input.remote?.auth && input.remote.auth !== "none" && !nextCredential;
-      const saved:DesktopMcpServer={...input,command:input.command??"",args:input.args??[],enabled:input.enabled,environmentKeys:Object.keys(env??{}),credentialId:nextCredential,tools:[],status:needsAuth?"needs_auth":"untested",error:null};
+      const saved:DesktopMcpServer={...input,command:input.command??"",args:input.args??[],enabled:input.enabled,environmentKeys:Object.keys(env??{}),secretHeaderKeys:nextSecretHeaderKeys,credentialId:nextCredential,tools:[],toolCount:0,status:needsAuth?"needs_auth":"untested",error:null,diagnostics:null};
       snapshot={...snapshot,revision:snapshot.revision+1,servers:[...snapshot.servers.filter(s=>s.name!==saved.name),saved]};
     } else if(action.kind==="import") {
       let nextServers=[...snapshot.servers];
       for(const entry of action.servers) {
-        const {env,bearerToken,...input}=entry;
+        const {env,bearerToken,secretHeaders,...input}=entry;
         const nextCredential = bearerToken ? "new-token" : null;
         const needsAuth = !!input.remote?.auth && input.remote.auth !== "none" && !nextCredential;
-        const saved:DesktopMcpServer={...input,command:input.command??"",args:input.args??[],enabled:false,environmentKeys:Object.keys(env??{}),credentialId:nextCredential,tools:[],status:needsAuth?"needs_auth":"untested",error:null};
+        const saved:DesktopMcpServer={...input,command:input.command??"",args:input.args??[],enabled:false,environmentKeys:Object.keys(env??{}),secretHeaderKeys:Object.keys(secretHeaders??{}),credentialId:nextCredential,tools:[],toolCount:0,status:needsAuth?"needs_auth":"untested",error:null,diagnostics:null};
         nextServers=[...nextServers.filter(s=>s.name!==saved.name),saved];
       }
       snapshot={...snapshot,revision:snapshot.revision+1,servers:nextServers};
@@ -61,11 +62,11 @@ function Harness() {
       const failure = behavior.testFailure;
       if(failure) {
         if(failure.once !== false) behavior = { ...behavior, testFailure: null };
-        snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.map(s=>s.name===action.name?{...s,status:failure.status,error:failure.error,tools:failure.clearTools===false?s.tools:[]}:s)};
+        snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.map(s=>s.name===action.name?{...s,status:failure.status,error:failure.error,diagnostics:failure.diagnostics??null,tools:failure.clearTools===false?s.tools:[],toolCount:failure.clearTools===false?(s.toolCount??s.tools.length):0}:s)};
       } else {
-        snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.map(s=>s.name===action.name?{...s,status:"tested",error:null,tools:[{name:`mcp__${s.name}__lookup`,description:"Look up a project.",schemaHash:"fixture"}]}:s)};
+        snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.map(s=>s.name===action.name?{...s,status:"tested",error:null,diagnostics:null,toolCount:1,tools:[{name:`mcp__${s.name}__lookup`,remoteName:"lookup",description:"Look up a project.",schemaHash:"fixture"}]}:s)};
       }
-    } else if(action.kind==="disconnect") snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.map(s=>s.name===action.name?{...s,status:"needs_auth",error:null,credentialId:null,enabled:false,tools:[]}:s)};
+    } else if(action.kind==="disconnect") snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.map(s=>s.name===action.name?{...s,status:"needs_auth",error:null,credentialId:null,enabled:false,tools:[],toolCount:0}:s)};
     else if(action.kind==="delete") snapshot={...snapshot,revision:snapshot.revision+1,servers:snapshot.servers.filter(s=>s.name!==action.name)};
     else if(action.kind==="connect") {
       if(behavior.connectMode==="slow") {
@@ -104,7 +105,7 @@ function Harness() {
         <ChatView session={session} draft="" onDraftChange={()=>{}} onSubmit={()=>{}} onStop={()=>{}} isStreaming={false}
           models={[{id:"test-model",label:"DeepSeek V4 Flash",shortLabel:"DeepSeek V4 Flash",providerId:"near",providerLabel:"NEAR",model:"test-model",supportedReasoningEfforts:[],inputPriceMicrousdPerMillionTokens:null,outputPriceMicrousdPerMillionTokens:null}]}
           selectedModelId="test-model" modelStatusLabel="" onModelChange={()=>{}} reasoningEffort="medium" onReasoningEffortChange={()=>{}} securityScope="fixture" webEnabled={false} onWebToggle={()=>{}}
-          agentControl={{scope:"fixture",selection,mcpServers:config.servers,onManageMcp:()=>setView("settings"),onApply:async next=>setSelection(next),onChooseDirectory:async()=>null}} />
+          agentControl={{scope:"fixture",selection,mcpServers:config.servers,mcpV3Supported:Boolean(config.v3Supported),onManageMcp:()=>setView("settings"),onApply:async next=>setSelection(next),onChooseDirectory:async()=>null}} />
       </>}
     </main>
   </div>;

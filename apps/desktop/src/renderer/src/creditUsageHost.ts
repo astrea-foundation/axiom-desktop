@@ -1,3 +1,4 @@
+import { agentFailureReason } from "../../shared/agent-failure";
 import { showsCreditUsage, type CreditUsageSummary } from "@axiom/chat-core/creditUsage";
 import type { UsageSummaryRequest } from "@axiom/chat-core/viewTypes";
 import type { AgentApi } from "../../preload/agent-api";
@@ -20,7 +21,7 @@ export async function desktopCreditUsage(
     if (summary.result.kind !== "summary" || !summary.result.value) return null;
     balances = summary.result.value;
   } catch (error) {
-    if (error instanceof Error && /Restart (?:AstreaAI|Astrea|Axiom) with the updated native app/.test(error.message)) return null;
+    if (agentFailureReason(error) === "unsupported") return null;
     throw error;
   }
   const response = await api.creditBilling({

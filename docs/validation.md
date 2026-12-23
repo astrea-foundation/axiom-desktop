@@ -322,18 +322,20 @@ power-loss durability or signed installer acceptance on another OS.
 
 ## Interactive qualification
 
-Image tools use only the installed AstreaAI image adapter. Its runtime fixes
-the 1:1 default, the supported ratios and the eight-step schedule, and the chat
-model's catalog `uncensored` tag selects the pinned image LoRA. Regeneration
-preserves the original model's policy after a model switch. Native checks cover
+Check the 1:1 default and supported ratios on the installed AstreaAI image
+service. Confirm that tagged and untagged chats both use the base image model
+with the image LoRA disabled. Check the Chutes hardware and key disclosure
+and verify that **Skip Chutes for image generation** survives restart and
+disables overflow. Native checks cover
 reference order, five-reference to text-only transitions, duplicate and foreign
 IDs, bounded conditioning copies, output dimensions and optional viewing.
 Broader co-resident load, encrypted multi-account qualification and signed
 installer acceptance remain release requirements. AstreaAI image
 qualification records are in [the Direct connection guide](direct-verda.md).
 
-The unified `imageGeneration@2` tool and automatic vision-model gating replace
-the earlier Images toggle. Native regression checks cover generation/edit
+Check the [negotiated features](acp-compatibility.md#current-feature-versions).
+Generation requires a successful preflight and image generation version 3 or
+higher. Viewing also requires vision. Regeneration needs version 4. Native regression checks cover generation/edit
 dispatch, conversation reference isolation, model switching, unavailable tools
 and nonvision upload rejection. Renderer checks cover toggle removal and the
 generated-image viewer. Installed app checks, cross-platform release validation
@@ -367,7 +369,7 @@ Hosted browser support also requires a newly measured gateway whose shared
 client pin includes the same routing fix; updating the browser alone does not
 update the image-provider implementation inside the gateway.
 The image worker also needs a newly measured build with the Comfy parameter
-restoration fix. Qualify alternating uncensored/base requests in one long-lived
+restoration fix. Before re-enabling the image LoRA, qualify alternating adapter/base requests in one long-lived
 engine, including 1536-square output and five ordered references; a cold-start
 image alone does not exercise adapter restoration. The isolated GPU result in
 the [local image qualification](../../axiom-inference/docs/qa/cross-provider-images-local-2026-11-05.json)
@@ -638,6 +640,42 @@ last argument, preserving Unicode and spaces. The Desktop installer also
 normalizes paths from older clients before registering the app and creating
 shortcuts. Signed native checks include that legacy update argument format.
 
+Terminal updates require a manual check on Windows 11 before release. Portable
+tests cover the path conversion and its checks. `windows-cli-launcher.test.ts`
+runs the real launchers in PowerShell 7 with script fixtures and is skipped on
+Windows, so neither covers Windows PowerShell 5.1, its code pages or a real
+installer. Use a signed older version A that already contains these launchers and
+a signed newer version B:
+
+1. Create two standard users, one with an ASCII name such as `Ana` and one with a
+   non-ASCII name such as `José 日本`. Install A for each user. In Windows
+   PowerShell, record `$PSVersionTable.PSVersion` and
+   `[Text.Encoding]::Default.CodePage`. Repeat the steps below with code page 1252
+   and with 65001 (Settings → Time & language → Language & region → Administrative
+   language settings → Use Unicode UTF-8 for worldwide language support, then
+   restart).
+2. Open Command Prompt in a project folder whose name has a space and a non-ASCII
+   character, for example `C:\Work\Prüf 日本`. Run `astreaai`, send a message, then
+   enter `/update`. Expect B to install in the same console and the same
+   conversation and folder to reopen. `astreaai --version` must report B.
+3. Reinstall A and repeat step 2 from Windows PowerShell with `astrea`, and once
+   more with `astreaai update` in place of `/update`.
+4. Repeat step 2 with the project opened through its extended path:
+   `astreaai tui --cwd "\\?\C:\Work\Prüf 日本"`.
+5. With A installed, run `astrea.exe` from the installed `bin` folder instead of
+   the launcher and enter `/update`. Expect an error in the app, which must stay
+   open and usable.
+6. With A installed, run this in a second Windows PowerShell window, then enter
+   `/update` in the first:
+   `while ($true) { Remove-Item "$env:LOCALAPPDATA\axiom\updates\*\pending-*\update-helper.exe" -ErrorAction SilentlyContinue }`.
+   Expect either an error that returns to the prompt or **Nothing was changed**
+   followed by A reopening after Enter. In both cases `astreaai --version` must
+   still report A, the earlier conversation must open, and `/update` must succeed
+   after the second window is closed.
+
+Record the Windows build, architecture, both code pages, both versions and the
+result of each step. Repeat on x64 and ARM64.
+
 VM qualification also exercises a previously persisted canonical installation
 path, rather than only passing one to a new installer. Setup normalizes that
 registry path before using Windows PowerShell's path provider. Desktop normalizes
@@ -675,7 +713,7 @@ the deposit dialog's keyboard picker, focus restoration, countdown expiry,
 automatic renewal with the updated amount/address, safe renewal retries,
 cancel-and-restart flow, the saved sent-transfer hint, continued tracking beyond
 the quote deadline and small-window layout
-on Windows and macOS previews. Keep Desktop and its bundled `billing@4` sidecar
+on Windows and macOS previews. Keep Desktop and its bundled [billing sidecar](acp-compatibility.md#current-feature-versions)
 together. Installer publishing remains separate release work.
 
 Before releasing the schema-6 conversation store, qualify execution ownership on
@@ -730,7 +768,7 @@ and browser harness results do not establish live-service or Windows qualificati
 
 The 2048² development image profile needs fresh attested GPU qualification before
 release: new and reference-based 2K generation, five full-resolution references,
-peak memory and latency with the chat model resident, base/LoRA switching, and
+peak memory and latency with the chat model resident, adapter switching if re-enabled, and
 Desktop/browser save and restoration of PNGs above 10 MiB. Offline checks do not
 establish the larger profile fits the production GPU. Coordinate the worker,
 account grant/storage migration, gateway and client updates.
@@ -771,3 +809,13 @@ intact, and silent and interactive UAC elevation check the machine destinations.
 Also test the real patched Bridge to Astrea path, including a locked-file
 abort, profile preservation and a clean retry. Keep these native checks open
 until verified with signed artifacts.
+
+## NEAR 1214 and 1017 release checks
+
+Use a clean account profile to check 1214 first, then a profile with 1017
+saved. Verify both exact labels, the Intelligent tag on 1214 only, independent
+AMD worker and Intel gateway evidence, tool and image responses and terminal
+receipts. Check withdrawal with a 1017-only catalog and an older client.
+Test changed peer sets, expired collateral and a mismatched CPU profile.
+Include both packaged native targets and the measured web gateway before
+release. Local source tests do not qualify a signed installer.

@@ -20,7 +20,11 @@ import {
   validateClientId,
   validateClientMetadataUrl,
   validateDisplayName,
+  validateHeaderName,
+  validateHeaderValue,
+  validateLocalCwd,
   validateRemoteUrl,
+  validateTimeoutSecs,
 } from "../mcpConfig";
 
 const primaryButton = "inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-cherry)] px-3 py-1.5 text-[12.5px] font-medium text-on-accent shadow-[0_1px_3px_var(--shade-button)] transition-[background-color,transform] duration-150 enabled:hover:bg-[var(--color-cherry-bright)] enabled:active:scale-[0.98] disabled:opacity-45";
@@ -35,16 +39,24 @@ type Draft = {
   name: string;
   command: string;
   args: string;
+  cwd: string;
   enabled: boolean;
   env: Array<{ key: string; value: string }>;
   replaceEnv: boolean;
   editing: boolean;
   url: string;
   auth: McpAuthentication;
+  legacySse: boolean;
+  httpHeaders: Array<{ key: string; value: string }>;
+  secretHeaders: Array<{ key: string; value: string }>;
+  replaceSecretHeaders: boolean;
   token: string;
   clearToken: boolean;
   clientId: string;
   clientMetadataUrl: string;
+  toolTimeoutSecs: string;
+  startupTimeoutSecs: string;
+  required: boolean;
 };
 
 type BusyAction = {
@@ -58,16 +70,24 @@ const emptyDraft = (): Draft => ({
   name: "",
   command: "",
   args: "[]",
+  cwd: "",
   enabled: true,
   env: [],
   replaceEnv: false,
   editing: false,
   url: "",
   auth: "oauth",
+  legacySse: false,
+  httpHeaders: [],
+  secretHeaders: [],
+  replaceSecretHeaders: false,
   token: "",
   clearToken: false,
   clientId: "",
   clientMetadataUrl: "",
+  toolTimeoutSecs: "300",
+  startupTimeoutSecs: "15",
+  required: false,
 });
 
 function safeRemoteDisplay(destination: string): string {
@@ -278,12 +298,18 @@ export function McpConnectionsPanel() {
       name: server.displayName ?? server.name,
       command: server.command,
       args: JSON.stringify(server.args, null, 2),
+      cwd: server.cwd ?? "",
       enabled: server.enabled,
       editing: true,
       url: server.remote?.url ?? "",
       auth: server.remote?.auth ?? "none",
+      legacySse: Boolean(server.remote?.legacySse),
+      httpHeaders: Object.entries(server.remote?.httpHeaders ?? {}).map(([key, value]) => ({ key, value })),
       clientId: server.remote?.clientId ?? "",
       clientMetadataUrl: server.remote?.clientMetadataUrl ?? "",
+      toolTimeoutSecs: String(server.toolTimeoutSecs ?? 300),
+      startupTimeoutSecs: String(server.startupTimeoutSecs ?? 15),
+      required: Boolean(server.required),
     });
   }
 
@@ -300,6 +326,11 @@ export function McpConnectionsPanel() {
       args: server.args,
       enabled: server.enabled,
       remote: server.remote,
+      ...(server.readOnlyTools !== undefined ? { readOnlyTools: server.readOnlyTools } : {}),
+      ...(server.toolTimeoutSecs !== undefined ? { toolTimeoutSecs: server.toolTimeoutSecs } : {}),
+      ...(server.startupTimeoutSecs !== undefined ? { startupTimeoutSecs: server.startupTimeoutSecs } : {}),
+      ...(server.required !== undefined ? { required: server.required } : {}),
+      ...(server.cwd ? { cwd: server.cwd } : {}),
     };
   }
 
@@ -312,6 +343,19 @@ export function McpConnectionsPanel() {
       let suffix = 2;
       while (!draft.editing && stateRef.current?.servers.some(server => server.name === name)) name = `${baseName}_${suffix++}`;
       const editingServer = draft.editing ? stateRef.current?.servers.find(server => server.name === draft.key) : undefined;
+      const toolTimeoutText = draft.toolTimeoutSecs.trim();
+      const startupTimeoutText = draft.startupTimeoutSecs.trim();
+      const toolTimeoutSecs = toolTimeoutText
+        ? validateTimeoutSecs(Number(toolTimeoutText), 1, 86_400, "Tool timeout")
+        : 300;
+      const startupTimeoutSecs = startupTimeoutText
+        ? validateTimeoutSecs(Number(startupTimeoutText), 1, 120, "Startup timeout")
+        : 15;
+      const sharedAdvanced = {
+        ...(toolTimeoutSecs !== 300 || draft.editing ? { toolTimeoutSecs } : {}),
+        ...(startupTimeoutSecs !== 15 || draft.editing ? { startupTimeoutSecs } : {}),
+        ...(draft.required || draft.editing ? { required: draft.required } : {}),
+      };
       let server: DesktopMcpServerInput;
       if (draft.type === "remote") {
         const url = validateRemoteUrl(draft.url);
@@ -331,6 +375,29 @@ export function McpConnectionsPanel() {
             throw new Error("Enter an API token for this connection.");
           }
         }
+        const httpHeaders: Record<string, string> = Object.create(null);
+        let httpHeaderCount = 0;
+        const seenLowerHeaders = new Set<string>();
+        for (const row of draft.httpHeaders) {
+          const headerName = validateHeaderName(row.key);
+          const lower = headerName.toLowerCase();
+          if (seenLowerHeaders.has(lower)) throw new Error(`Duplicate HTTP header "${headerName}".`);
+          seenLowerHeaders.add(lower);
+          httpHeaders[headerName] = validateHeaderValue(headerName, row.value);
+          httpHeaderCount += 1;
+        }
+        let secretHeaders: Record<string, string> | undefined;
+        if (draft.replaceSecretHeaders) {
+          const nextSecret: Record<string, string> = Object.create(null);
+          for (const row of draft.secretHeaders) {
+            const headerName = validateHeaderName(row.key);
+            const lower = headerName.toLowerCase();
+            if (seenLowerHeaders.has(lower)) throw new Error(`Duplicate HTTP header "${headerName}".`);
+            seenLowerHeaders.add(lower);
+            nextSecret[headerName] = validateHeaderValue(headerName, row.value);
+          }
+          secretHeaders = nextSecret;
+        }
         server = {
           name,
           displayName,
@@ -342,8 +409,12 @@ export function McpConnectionsPanel() {
             auth: draft.auth,
             ...(clientId ? { clientId } : {}),
             ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
+            ...(httpHeaderCount > 0 ? { httpHeaders } : {}),
+            ...(draft.legacySse ? { legacySse: true } : {}),
           },
           ...(bearerToken !== undefined ? { bearerToken } : {}),
+          ...(secretHeaders !== undefined ? { secretHeaders } : {}),
+          ...sharedAdvanced,
         };
       } else {
         if (!draft.command.trim()) throw new Error("Enter a command for this local server.");
@@ -354,7 +425,19 @@ export function McpConnectionsPanel() {
           if (!row.key || Object.hasOwn(env, row.key)) throw new Error("Environment variable names must be nonempty and unique.");
           env[row.key] = row.value;
         }
-        server = { name, displayName, command: draft.command, args, enabled: draft.enabled, remote: null, ...(draft.replaceEnv ? { env } : {}) };
+        const cwdText = draft.cwd.trim();
+        const cwd = cwdText ? validateLocalCwd(cwdText) : draft.editing && editingServer?.cwd ? "" : undefined;
+        server = {
+          name,
+          displayName,
+          command: draft.command,
+          args,
+          enabled: draft.enabled,
+          remote: null,
+          ...(draft.replaceEnv ? { env } : {}),
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...sharedAdvanced,
+        };
       }
       const remote = server.remote;
       void perform(
@@ -762,6 +845,225 @@ export function McpConnectionsPanel() {
             </>
           )}
 
+          <details className="rounded-[10px] border border-[var(--color-border)] bg-[var(--surface-tile)]/40 px-3.5 py-2.5">
+            <summary className="cursor-pointer text-[12px] font-medium text-[var(--color-text-secondary)]">
+              Advanced settings
+            </summary>
+            <div className="mt-3 space-y-3">
+              {draft.type === "remote" ? (
+                <>
+                  <label className="flex cursor-pointer items-start gap-2.5 text-[12px] text-[var(--color-text-primary)]">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={draft.legacySse}
+                      onChange={(event) => updateDraft((current) => ({ ...current, legacySse: event.target.checked }))}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-[var(--color-border-strong)]"
+                    />
+                    <span>
+                      <span className="font-medium">Prefer legacy HTTP+SSE transport</span>
+                      <span className="block text-[11.5px] text-[var(--color-text-tertiary)]">
+                        Streamable HTTP automatically falls back to same-origin legacy SSE when a server requires it. Enable this to skip Streamable HTTP probing.
+                      </span>
+                    </span>
+                  </label>
+
+                  <fieldset disabled={busy} className="space-y-2">
+                    <legend className="text-[12px] font-medium text-[var(--color-text-secondary)]">Static HTTP headers</legend>
+                    <p className="text-[11.5px] text-[var(--color-text-tertiary)]">
+                      Non-secret headers (for example tenant or routing headers). Do not put API keys or tokens here.
+                    </p>
+                    {draft.httpHeaders.map((row, index) => (
+                      <div className="flex gap-2" key={index}>
+                        <input
+                          aria-label={`Static header ${index + 1} name`}
+                          className={`${input} font-mono text-[12px]`}
+                          placeholder="X-Tenant-Id"
+                          value={row.key}
+                          onChange={(event) =>
+                            updateDraft((current) => ({
+                              ...current,
+                              httpHeaders: current.httpHeaders.map((h, i) => (i === index ? { ...h, key: event.target.value } : h)),
+                            }))
+                          }
+                        />
+                        <input
+                          aria-label={`Static header ${index + 1} value`}
+                          className={input}
+                          placeholder="Value"
+                          value={row.value}
+                          onChange={(event) =>
+                            updateDraft((current) => ({
+                              ...current,
+                              httpHeaders: current.httpHeaders.map((h, i) => (i === index ? { ...h, value: event.target.value } : h)),
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className={dangerSubtleButton}
+                          aria-label={`Remove static header ${index + 1}`}
+                          onClick={() =>
+                            updateDraft((current) => ({
+                              ...current,
+                              httpHeaders: current.httpHeaders.filter((_, i) => i !== index),
+                            }))
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      onClick={() => updateDraft((current) => ({ ...current, httpHeaders: [...current.httpHeaders, { key: "", value: "" }] }))}
+                    >
+                      Add static header
+                    </button>
+                  </fieldset>
+
+                  <fieldset disabled={busy} className="space-y-2">
+                    <legend className="text-[12px] font-medium text-[var(--color-text-secondary)]">Secret HTTP headers</legend>
+                    <p className="text-[11.5px] text-[var(--color-text-tertiary)]">
+                      Stored write-only in your system credential store (for example X-Api-Key). Adding or removing headers replaces saved secret headers.
+                    </p>
+                    {draft.secretHeaders.map((row, index) => (
+                      <div className="flex gap-2" key={index}>
+                        <input
+                          aria-label={`Secret header ${index + 1} name`}
+                          className={`${input} font-mono text-[12px]`}
+                          placeholder="X-Api-Key"
+                          value={row.key}
+                          onChange={(event) =>
+                            updateDraft((current) => ({
+                              ...current,
+                              replaceSecretHeaders: true,
+                              secretHeaders: current.secretHeaders.map((h, i) => (i === index ? { ...h, key: event.target.value } : h)),
+                            }))
+                          }
+                        />
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          aria-label={`Secret header ${index + 1} value`}
+                          className={input}
+                          placeholder="Secret value"
+                          value={row.value}
+                          onChange={(event) =>
+                            updateDraft((current) => ({
+                              ...current,
+                              replaceSecretHeaders: true,
+                              secretHeaders: current.secretHeaders.map((h, i) => (i === index ? { ...h, value: event.target.value } : h)),
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className={dangerSubtleButton}
+                          aria-label={`Remove secret header ${index + 1}`}
+                          onClick={() =>
+                            updateDraft((current) => ({
+                              ...current,
+                              replaceSecretHeaders: true,
+                              secretHeaders: current.secretHeaders.filter((_, i) => i !== index),
+                            }))
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={secondaryButton}
+                        onClick={() => updateDraft((current) => ({
+                          ...current,
+                          replaceSecretHeaders: true,
+                          secretHeaders: [...current.secretHeaders, { key: "", value: "" }],
+                        }))}
+                      >
+                        Add secret header
+                      </button>
+                      {draft.editing && editingServer?.secretHeaderKeys?.length ? (
+                        <button
+                          type="button"
+                          className={subtleButton}
+                          onClick={() => updateDraft((current) => ({ ...current, replaceSecretHeaders: true, secretHeaders: [] }))}
+                        >
+                          Clear stored secret headers
+                        </button>
+                      ) : null}
+                    </div>
+                    {draft.replaceSecretHeaders ? (
+                      <p role="status" className="text-[11.5px] text-[var(--color-text-secondary)]">
+                        {draft.secretHeaders.length ? "Saved secret headers will be replaced." : "Saved secret headers will be cleared."}
+                      </p>
+                    ) : null}
+                  </fieldset>
+                </>
+              ) : (
+                <label className="block">
+                  <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">Working directory (optional)</span>
+                  <input
+                    disabled={busy}
+                    className={`${input} mt-1 font-mono text-[12px]`}
+                    placeholder="/path/to/workspace"
+                    value={draft.cwd}
+                    onChange={(event) => updateDraft((current) => ({ ...current, cwd: event.target.value }))}
+                  />
+                  <span className="mt-1 block text-[11.5px] text-[var(--color-text-tertiary)]">
+                    Must be an absolute directory path. Leave blank to use AstreaAI’s default launch directory.
+                  </span>
+                </label>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">Tool timeout (seconds)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={86400}
+                    disabled={busy}
+                    className={`${input} mt-1 tabular-nums`}
+                    value={draft.toolTimeoutSecs}
+                    onChange={(event) => updateDraft((current) => ({ ...current, toolTimeoutSecs: event.target.value }))}
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">Startup timeout (seconds)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    disabled={busy}
+                    className={`${input} mt-1 tabular-nums`}
+                    value={draft.startupTimeoutSecs}
+                    onChange={(event) => updateDraft((current) => ({ ...current, startupTimeoutSecs: event.target.value }))}
+                  />
+                </label>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 text-[12px] text-[var(--color-text-primary)]">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={draft.required}
+                  onChange={(event) => updateDraft((current) => ({ ...current, required: event.target.checked }))}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-[var(--color-border-strong)]"
+                />
+                <span>
+                  <span className="font-medium">Required connection</span>
+                  <span className="block text-[11.5px] text-[var(--color-text-tertiary)]">
+                    Abort turns that select this server if it fails to start. When unchecked, other selected servers continue normally.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </details>
+
           <label className="flex w-fit cursor-pointer items-center gap-2.5 text-[13px] font-medium text-[var(--color-text-primary)]">
             <McpSwitch
               checked={draft.enabled}
@@ -897,6 +1199,8 @@ export function McpConnectionsPanel() {
           const isDeleting = busyAction?.kind === "delete" && busyAction.name === server.name;
           const needsBearerToken = server.remote?.auth === "bearer" && (!server.credentialId || server.status === "needs_auth");
           const needsOAuthSignIn = server.remote?.auth === "oauth" && (!server.credentialId || server.status === "needs_auth");
+          const totalTools = server.toolCount ?? server.tools.length;
+          const readOnlySet = new Set(server.readOnlyTools ?? []);
           const confirmingDelete = confirmRemove === server.name;
 
           return (
@@ -918,6 +1222,26 @@ export function McpConnectionsPanel() {
                     {server.remote ? (
                       <span className="inline-flex items-center rounded-md bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] text-[var(--color-text-tertiary)]">
                         {authLabel(server.remote.auth)}
+                      </span>
+                    ) : null}
+                    {server.transportUsed === "legacy_sse" ? (
+                      <span className="inline-flex items-center rounded-md bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] text-[var(--color-text-tertiary)]">
+                        Legacy SSE
+                      </span>
+                    ) : null}
+                    {server.supportsResources ? (
+                      <span className="inline-flex items-center rounded-md bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] text-[var(--color-text-tertiary)]">
+                        Resources
+                      </span>
+                    ) : null}
+                    {server.prompts?.length ? (
+                      <span className="inline-flex items-center rounded-md bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] text-[var(--color-text-tertiary)]">
+                        {server.prompts.length} {server.prompts.length === 1 ? "prompt" : "prompts"}
+                      </span>
+                    ) : null}
+                    {server.required ? (
+                      <span className="inline-flex items-center rounded-md bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] text-[var(--color-text-tertiary)]">
+                        Required
                       </span>
                     ) : null}
                   </div>
@@ -944,14 +1268,14 @@ export function McpConnectionsPanel() {
               </div>
 
               <div className="mt-3 space-y-2.5 px-4">
-                <div className="flex items-center gap-2 text-[12px]">
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
                   {server.status === "tested" ? (
                     <>
                       <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-[var(--color-success-glow)] text-[var(--color-success)]">
                         <Check size={11} strokeWidth={2.5} aria-hidden="true" />
                       </span>
                       <span className="font-medium text-[var(--color-text-primary)]">
-                        Ready with {server.tools.length} {server.tools.length === 1 ? "tool" : "tools"}
+                        Ready with {totalTools} {totalTools === 1 ? "tool" : "tools"}
                       </span>
                     </>
                   ) : server.status === "needs_auth" ? (
@@ -976,6 +1300,11 @@ export function McpConnectionsPanel() {
                       <span className="text-[var(--color-text-secondary)]">Not tested</span>
                     </>
                   )}
+                  {server.catalogStale ? (
+                    <span className="rounded-full bg-warning-soft px-2 py-0.5 text-[11px] font-medium text-warning-strong">
+                      Tools changed — re-test to update
+                    </span>
+                  ) : null}
                 </div>
 
                 {server.error ? (
@@ -988,15 +1317,38 @@ export function McpConnectionsPanel() {
                   </p>
                 ) : null}
 
+                {server.diagnostics ? (
+                  <details className="rounded-[10px] border border-[var(--color-border)] bg-[var(--surface-track)] px-3 py-2 text-[11.5px]">
+                    <summary className="cursor-pointer font-medium text-[var(--color-text-secondary)]">
+                      Error diagnostics (redacted stderr)
+                    </summary>
+                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-4 text-[var(--color-text-secondary)]">
+                      {server.diagnostics}
+                    </pre>
+                  </details>
+                ) : null}
+
                 <p className="text-[12px] leading-5 text-[var(--color-text-tertiary)]">
                   {server.remote
                     ? "Tool inputs are shared with this service outside AstreaAI’s attested environment."
                     : "Runs with your computer’s permissions, outside the attested model environment."}
                 </p>
 
+                {server.cwd ? (
+                  <p className="text-[12px] text-[var(--color-text-tertiary)]">
+                    Working directory: <span className="break-all font-mono">{server.cwd}</span>
+                  </p>
+                ) : null}
+
                 {server.environmentKeys.length ? (
                   <p className="text-[12px] text-[var(--color-text-tertiary)]">
                     Saved variables: <span className="font-mono">{server.environmentKeys.join(", ")}</span>
+                  </p>
+                ) : null}
+
+                {server.secretHeaderKeys?.length ? (
+                  <p className="text-[12px] text-[var(--color-text-tertiary)]">
+                    Saved secret headers: <span className="font-mono">{server.secretHeaderKeys.join(", ")}</span>
                   </p>
                 ) : null}
               </div>
@@ -1099,23 +1451,60 @@ export function McpConnectionsPanel() {
                 </div>
               </div>
 
-              {server.tools.length ? (
+              {totalTools > 0 ? (
                 <details className="border-t border-[var(--color-border)] bg-[var(--surface-track)] px-4 py-2.5">
                   <summary className="flex cursor-pointer list-none items-center justify-between text-[12px] font-medium text-[var(--color-text-secondary)]">
                     <span>Inspect tools</span>
                     <span className="rounded-full bg-[var(--wash-chip)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-                      {server.tools.length}
+                      {totalTools}
                     </span>
                   </summary>
+                  {state?.v3Supported ? (
+                    <p className="mt-2 text-[11.5px] leading-4 text-[var(--color-text-tertiary)]">
+                      Mark a tool read-only only if you trust it to never modify data or trigger side effects. Server hints are never trusted automatically.
+                    </p>
+                  ) : null}
+                  {totalTools > server.tools.length ? (
+                    <p className="mt-1.5 text-[11.5px] text-[var(--color-text-tertiary)]">
+                      Showing first {server.tools.length} of {totalTools} tools. Use Agent → MCP connections → Customize tools to search all {totalTools} tools.
+                    </p>
+                  ) : null}
                   <ul className="mt-2.5 divide-y divide-[var(--color-border)]">
-                    {server.tools.map((tool) => (
-                      <li key={tool.name} className="py-2 first:pt-0 last:pb-0">
-                        <p className="break-all font-mono text-[11.5px] text-[var(--color-text-primary)]">{tool.name}</p>
-                        {tool.description ? (
-                          <p className="mt-0.5 text-[12px] leading-5 text-[var(--color-text-tertiary)]">{tool.description}</p>
-                        ) : null}
-                      </li>
-                    ))}
+                    {server.tools.map((tool) => {
+                      const remoteToolName = tool.remoteName ?? tool.name;
+                      const isReadOnly = readOnlySet.has(remoteToolName);
+                      return (
+                        <li key={tool.name} className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                          <div className="min-w-0 flex-1">
+                            <p className="break-all font-mono text-[11.5px] text-[var(--color-text-primary)]">{tool.name}</p>
+                            {tool.description ? (
+                              <p className="mt-0.5 text-[12px] leading-5 text-[var(--color-text-tertiary)]">{tool.description}</p>
+                            ) : null}
+                          </div>
+                          {state?.v3Supported ? (
+                            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--color-text-secondary)]">
+                              <input
+                                type="checkbox"
+                                disabled={busy}
+                                checked={isReadOnly}
+                                aria-label={`Trust ${remoteToolName} as read-only`}
+                                onChange={(event) => {
+                                  const nextReadOnly = event.target.checked
+                                    ? [...new Set([...(server.readOnlyTools ?? []), remoteToolName])]
+                                    : (server.readOnlyTools ?? []).filter((name) => name !== remoteToolName);
+                                  void perform(
+                                    { kind: "save", name: server.name },
+                                    { kind: "save", server: { ...serverInput(server), readOnlyTools: nextReadOnly } },
+                                  );
+                                }}
+                                className="h-3.5 w-3.5 rounded border-[var(--color-border-strong)]"
+                              />
+                              <span>Read-only</span>
+                            </label>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </details>
               ) : null}

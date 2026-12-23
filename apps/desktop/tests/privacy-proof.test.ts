@@ -244,3 +244,40 @@ test("splitStarterAction parses Create a video prompts as video pills", () => {
   assert.equal(parsed.prefix, "Create a video of ");
   assert.equal(parsed.rest, "a dog running");
 });
+
+test("NEAR gateway contracts require the correct worker hardware and separate Intel gateway bindings", () => {
+  for (const protocol of ["near-tdx-nvidia-gateway-v1", "near-tdx-nvidia-gateway-v2", "near-snp-nvidia-gateway-v1"]) {
+    const report = securityEvidence();
+    report.attestationProtocol = protocol;
+    const snp = protocol === "near-snp-nvidia-gateway-v1";
+    report.checks = report.checks.map(check => check.name === "Live TLS endpoint"
+      ? { ...check, name: "Attested worker TLS key" } : check);
+    for (const name of ["Workload manifest", "NEAR gateway (Intel TDX)", "Attested gateway TLS key", "Gateway workload manifest"])
+      report.checks.push({ name, detail: "quote-bound", passed: true });
+    if (snp) {
+      assert.equal(proofGroups(report).find(group => group.id === "hardware")?.passed, false);
+      report.checks = report.checks.map(check => check.name === "Intel TDX"
+        ? { ...check, name: "AMD SEV-SNP", detail: "verified" } : check);
+    }
+    const groups = proofGroups(report);
+    assert.equal(groups.length, 4);
+    assert.ok(groups.every(group => group.passed));
+    report.checks.pop();
+    assert.equal(proofGroups(report)[0]?.passed, false);
+  }
+});
+
+test("Chutes release authorization and preview provenance reflect only recorded checks", () => {
+  for (const release of [false, true]) {
+    const report = securityEvidence();
+    report.attestationProtocol = release ? "chutes-tdx-nvidia-release-v1" : "chutes-hardware-development-v1";
+    const provenance = release ? "Repository release authorization" : "Application provenance";
+    report.checks = ["Intel TDX", "NVIDIA GPU", "Chutes encryption key and fresh challenge", provenance]
+      .map(name => ({ name, passed: release || name !== provenance, detail: "fixture" }));
+    const groups = proofGroups(report);
+    assert.deepEqual(groups.map(group => group.passed), [true, true, release]);
+    assert.match(groups[2]!.explanation, /Chutes manages the serving software and model weights/);
+    report.checks.shift();
+    assert.equal(proofGroups(report)[0]?.passed, false);
+  }
+});

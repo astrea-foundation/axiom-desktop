@@ -48,6 +48,10 @@ an account-owned reservation and one-use grant, then sends encrypted inference
 directly to the same independently verified worker. There is no operator-signing
 fallback when account authorization, credit or price acceptance fails.
 
+Before reserving an image or video job, the native client checks that the
+prompt contains non-whitespace text and fits in 8,192 UTF-8 bytes. The
+worker and render engine enforce the same limit.
+
 Chat, vision and image requests reserve an input-byte budget sized for their
 serialized input, nested JSON escaping and signed-envelope headroom, rounded to
 whole MiB. Small requests reserve 1 MiB rather than the protocol's 144 MiB

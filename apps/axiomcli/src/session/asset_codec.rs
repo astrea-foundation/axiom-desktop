@@ -498,6 +498,7 @@ impl MediaCodec<'_> {
                             "attachments",
                             "payloadId",
                             "webEnabled",
+                            "excludePreviousAttachments",
                             "agentRevision",
                             "mcpRevision",
                             "status",
@@ -508,7 +509,7 @@ impl MediaCodec<'_> {
                     for field in ["id", "threadId", "text", "payloadId", "status", "error"] {
                         string_field(item, field, field == "id")?;
                     }
-                    for field in ["webEnabled", "preparing"] {
+                    for field in ["webEnabled", "preparing", "excludePreviousAttachments"] {
                         if item.get(field).is_some_and(|v| !v.is_boolean()) {
                             return Err(AxiomError::Storage("invalid queue flag".into()));
                         }

@@ -1,5 +1,6 @@
 import { Check, LoaderCircle, RotateCw, X } from 'lucide-react';
 import type { UpdateState } from '../../../shared/updates';
+import { UpdateError } from './UpdateError';
 
 /** Non-blocking update prompt shown once an update is verified and staged for restart. */
 export function UpdateReadyPopup({
@@ -70,9 +71,7 @@ export function UpdateReadyPopup({
           </button>
         ) : null}
       </div>
-      {detailError ? (
-        <p role="alert" className="mt-2.5 text-[12px] leading-5 text-[var(--color-danger-strong)]">{detailError}</p>
-      ) : null}
+      <UpdateError error={detailError} />
       {ready || waiting ? (
         <div className="mt-3.5 flex items-center justify-end gap-2">
           {ready ? (

@@ -104,3 +104,12 @@ test("other sign-in failures retain their reason without assuming invalid TLS or
     });
   }
 });
+
+test("native login conflicts direct the user to sign out instead of looping retry", () => {
+  const message = "invalid state transition: sign out of the current AstreaAI account before starting another native login";
+  assert.deepEqual(signInErrorPresentation(message), {
+    title: "Sign-in didn’t finish",
+    message,
+    requiresSignOut: true,
+  });
+});

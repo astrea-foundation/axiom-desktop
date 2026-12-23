@@ -21,7 +21,7 @@ export type UpdateState = UpdateIdentity & {
   autoUpdate: boolean;
   release: Release | null;
   checkedAt: number | null;
-  error: string | null;
+  error: string | { kind: 'feeds-unavailable'; dns: boolean; details: string } | null;
   download: { name: string; received: number; total: number } | null;
   firstLaunch?: boolean;
 };

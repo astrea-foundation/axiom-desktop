@@ -1,6 +1,6 @@
 [package]
 name = "axiomcli"
-version = "0.2.1"
+version = "0.2.2"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -32,7 +32,7 @@ futures = "0.3.31"
 fs2 = "0.4.3"
 getrandom = "0.4.1"
 # Desktop bundles must not depend on a build machine's Homebrew/system libgit2.
-git2 = { version = "0.21.0", features = ["vendored-libgit2"] }
+git2 = { version = "0.22.0", features = ["vendored-libgit2"] }
 globset = "0.4.20"
 ignore = "0.4.33"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
@@ -67,6 +67,8 @@ unicode-width = "0.2.2"
 url = { version = "2.5.7", features = ["serde"] }
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
 zeroize = "1.8.2"
+ego-tree = "0.11"
+scraper = { version = "0.27", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", features = ["fs", "process", "signal", "user"] }

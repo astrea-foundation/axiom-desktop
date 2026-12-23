@@ -32,6 +32,16 @@ use crate::{
     policy::{Effect, EffectAuthorizer},
 };
 
+pub(crate) fn reject_parent_components(input: &Path) -> Result<()> {
+    if input
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(AxiomError::OutsideWorkspace(input.to_path_buf()));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
@@ -255,6 +265,25 @@ impl Workspace {
         Ok(parent.join(name))
     }
 
+    /// Resolve a file that is about to be deleted. Parent folders may be links,
+    /// but the named entry itself must not be one: its content and hash describe
+    /// the target, so deleting either of them would be a guess.
+    pub(crate) fn resolve_for_delete(&self, input: impl AsRef<Path>) -> Result<PathBuf> {
+        let candidate = self.candidate(input.as_ref())?;
+        let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name()) else {
+            return Err(AxiomError::OutsideWorkspace(candidate));
+        };
+        let path = self.ensure_inside(parent.canonicalize()?)?.join(name);
+        if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            return Err(AxiomError::Tool(format!(
+                "{} is a symbolic link; apply_patch deletes regular files only and did not change the link or its target",
+                self.relative(&path).display()
+            )));
+        }
+        // Use the name as stored on disk, also on case-insensitive volumes.
+        self.resolve_existing(path)
+    }
+
     pub fn list(&self, path: impl AsRef<Path>, max_entries: usize) -> Result<Vec<PathBuf>> {
         let directory = self.resolve_existing(path)?;
         let mut entries = std::fs::read_dir(directory)?
@@ -277,6 +306,21 @@ impl Workspace {
         max_entries: usize,
         include_ignored: bool,
     ) -> Result<Vec<PathBuf>> {
+        self.glob_until(
+            pattern,
+            max_entries,
+            include_ignored,
+            &CancellationToken::new(),
+        )
+    }
+
+    pub(crate) fn glob_until(
+        &self,
+        pattern: &str,
+        max_entries: usize,
+        include_ignored: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<PathBuf>> {
         if pattern.trim().is_empty() {
             return Err(AxiomError::Tool("glob pattern cannot be empty".into()));
         }
@@ -292,6 +336,9 @@ impl Workspace {
             .ignore(!include_ignored);
         let mut paths = Vec::new();
         for entry in builder.build().filter_map(std::result::Result::ok) {
+            if cancellation.is_cancelled() {
+                return Err(AxiomError::Cancelled);
+            }
             let relative = self.relative(entry.path());
             if relative.as_os_str().is_empty()
                 || relative.starts_with(".git")
@@ -613,7 +660,7 @@ impl Workspace {
             .exclude_submodules(true)
             .disable_pathspec_match(true);
         for path in allowed {
-            options.pathspec(path);
+            options.pathspec(path)?;
         }
         // Empty pathspec means all files to libgit2, so do not call it at all
         // when no worktree files were authorized.
@@ -662,7 +709,7 @@ impl Workspace {
             .disable_pathspec_match(true)
             .ignore_submodules(true);
         for path in allowed {
-            diff_options.pathspec(path);
+            diff_options.pathspec(path)?;
         }
         let output = std::cell::RefCell::new(Vec::new());
         let truncated = std::cell::Cell::new(false);
@@ -1122,7 +1169,7 @@ impl Workspace {
                 path,
                 expected_sha256,
             } => {
-                let path = self.resolve_existing(path)?;
+                let path = self.resolve_for_delete(path)?;
                 let (old, _permissions) = read_edit_target(&path, &self.root, max_content_bytes)?;
                 let old_sha256 = digest(&old);
                 if expected_sha256 != &old_sha256 {
@@ -1226,12 +1273,7 @@ impl Workspace {
     }
 
     fn candidate(&self, input: &Path) -> Result<PathBuf> {
-        if input
-            .components()
-            .any(|component| component == Component::ParentDir)
-        {
-            return Err(AxiomError::OutsideWorkspace(input.to_path_buf()));
-        }
+        reject_parent_components(input)?;
         Ok(if input.is_absolute() {
             input.to_path_buf()
         } else {
@@ -1565,6 +1607,8 @@ pub struct BackgroundSnapshot {
 
 #[derive(Clone)]
 struct BackgroundTask {
+    session: Option<crate::app::SessionId>,
+    retired: bool,
     cancellation: CancellationToken,
     state: Arc<Mutex<BackgroundSnapshot>>,
     completion: watch::Receiver<String>,
@@ -1728,7 +1772,7 @@ impl ProcessManager {
                 status?
             } else {
                 terminate_process_group(pid, &mut child, &mut process_group).await;
-                return Err(AxiomError::Tool(format!("process timed out after {} seconds", request.timeout_secs)));
+                return Err(AxiomError::Tool(format!("process timed out after {} seconds", timeout.as_secs())));
             }
         };
         // A process leader can exit successfully after daemonizing children.
@@ -1754,6 +1798,28 @@ impl ProcessManager {
 
     pub async fn start(
         &self,
+        workspace: Workspace,
+        request: ProcessRequest,
+        parent: CancellationToken,
+        permission_profile: String,
+    ) -> Result<String> {
+        self.start_owned(None, workspace, request, parent, permission_profile)
+            .await
+    }
+
+    pub(crate) async fn retire_session(&self, id: &crate::app::SessionId) {
+        self.tasks.lock().await.retain(|_, task| {
+            if task.session.as_ref() != Some(id) {
+                return true;
+            }
+            task.retired = true;
+            task.completion.borrow().as_str() == "running"
+        });
+    }
+
+    pub(crate) async fn start_owned(
+        &self,
+        session: Option<crate::app::SessionId>,
         workspace: Workspace,
         request: ProcessRequest,
         parent: CancellationToken,
@@ -1788,6 +1854,8 @@ impl ProcessManager {
         self.tasks.lock().await.insert(
             id.clone(),
             BackgroundTask {
+                session,
+                retired: false,
                 cancellation: cancellation.clone(),
                 state: state.clone(),
                 completion,
@@ -1798,6 +1866,8 @@ impl ProcessManager {
         // even while detached background bookkeeping is still alive.
         let max_output_bytes = self.max_output_bytes;
         let process_groups = self.owner.process_groups.clone();
+        let tasks = Arc::downgrade(&self.tasks);
+        let completed_id = id.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let outcome = Self::run_inner(
@@ -1828,6 +1898,13 @@ impl ProcessManager {
                 }
             }
             let _ = completion_tx.send(snapshot.state.clone());
+            drop(snapshot);
+            if let Some(tasks) = tasks.upgrade() {
+                let mut tasks = tasks.lock().await;
+                if tasks.get(&completed_id).is_some_and(|task| task.retired) {
+                    tasks.remove(&completed_id);
+                }
+            }
         });
         Ok(id)
     }
@@ -1883,17 +1960,15 @@ impl ProcessManager {
             .map(|task| task.completion.clone())
             .ok_or_else(|| AxiomError::Tool(format!("unknown background task `{id}`")))?;
         if completion.borrow().as_str() == "running" {
-            tokio::time::timeout(
-                Duration::from_secs(timeout_secs.clamp(1, 3600)),
-                completion.changed(),
-            )
-            .await
-            .map_err(|_| {
-                AxiomError::Tool(format!(
-                    "background wait timed out after {timeout_secs} seconds"
-                ))
-            })?
-            .map_err(|_| AxiomError::Tool("background task watcher closed".into()))?;
+            let timeout_secs = timeout_secs.clamp(1, 3600);
+            tokio::time::timeout(Duration::from_secs(timeout_secs), completion.changed())
+                .await
+                .map_err(|_| {
+                    AxiomError::Tool(format!(
+                        "background wait timed out after {timeout_secs} seconds"
+                    ))
+                })?
+                .map_err(|_| AxiomError::Tool("background task watcher closed".into()))?;
         }
         self.snapshot(id).await
     }
@@ -1935,28 +2010,63 @@ async fn read_bounded(
     live: Option<Arc<Mutex<BackgroundSnapshot>>>,
     stream: OutputStream,
 ) -> Result<(String, bool)> {
-    let mut retained = Vec::new();
+    let mut text = String::new();
     let mut buffer = [0_u8; 8192];
+    let mut pending = Vec::new();
+    let mut parser = TerminalState::default();
     let mut truncated = false;
     loop {
         let read = reader.read(&mut buffer).await?;
+        if truncated {
+            if read == 0 {
+                break;
+            }
+            continue;
+        }
+        let accepted = reserve_output(&retained_bytes, max_bytes, read);
+        truncated = accepted < read;
+        pending.extend_from_slice(&buffer[..accepted]);
+        let mut used = 0;
+        let start = text.len();
+        while used < pending.len() {
+            match std::str::from_utf8(&pending[used..]) {
+                Ok(s) => {
+                    parser.feed(s, &mut text);
+                    used = pending.len();
+                }
+                Err(error) => {
+                    let end = used + error.valid_up_to();
+                    parser.feed(
+                        std::str::from_utf8(&pending[used..end]).expect("valid prefix"),
+                        &mut text,
+                    );
+                    used = end;
+                    if let Some(len) = error.error_len() {
+                        used += len;
+                    } else if truncated || read == 0 {
+                        used = pending.len();
+                    } else {
+                        break;
+                    }
+                    parser.feed("\u{fffd}", &mut text);
+                }
+            }
+        }
+        pending.drain(..used);
+        if let Some(live) = &live
+            && (text.len() > start || truncated)
+        {
+            let mut snapshot = live.lock().await;
+            match stream {
+                OutputStream::Stdout => snapshot.stdout.push_str(&text[start..]),
+                OutputStream::Stderr => snapshot.stderr.push_str(&text[start..]),
+            }
+            snapshot.truncated |= truncated;
+        }
         if read == 0 {
             break;
         }
-        let accepted = reserve_output(&retained_bytes, max_bytes, read);
-        retained.extend_from_slice(&buffer[..accepted]);
-        truncated |= accepted < read;
-        if let Some(live) = &live {
-            let chunk = sanitize_terminal(&String::from_utf8_lossy(&buffer[..accepted]));
-            let mut snapshot = live.lock().await;
-            match stream {
-                OutputStream::Stdout => snapshot.stdout.push_str(&chunk),
-                OutputStream::Stderr => snapshot.stderr.push_str(&chunk),
-            }
-            snapshot.truncated |= accepted < read;
-        }
     }
-    let text = sanitize_terminal(&String::from_utf8_lossy(&retained));
     Ok((text, truncated))
 }
 
@@ -1976,42 +2086,55 @@ fn reserve_output(retained: &AtomicUsize, maximum: usize, requested: usize) -> u
     }
 }
 
-fn sanitize_terminal(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut characters = input.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character == '\u{1b}' {
-            match characters.peek().copied() {
-                Some('[') => {
-                    characters.next();
-                    for next in characters.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
+#[derive(Default)]
+enum TerminalState {
+    #[default]
+    Text,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
+}
+
+impl TerminalState {
+    fn feed(&mut self, input: &str, output: &mut String) {
+        use TerminalState::{Csi, Escape, Osc, OscEscape, Text};
+        for character in input.chars() {
+            *self = match (&*self, character) {
+                (Text, '\x1b') => Escape,
+                (Text, c) => {
+                    if c == '\n' || c == '\t' || !c.is_control() {
+                        output.push(c);
                     }
+                    Text
                 }
-                Some(']') => {
-                    characters.next();
-                    while let Some(next) = characters.next() {
-                        if next == '\u{7}' {
-                            break;
-                        }
-                        if next == '\u{1b}' && characters.peek() == Some(&'\\') {
-                            characters.next();
-                            break;
-                        }
-                    }
+                (Escape, '[') => Csi,
+                (Escape, ']') => Osc,
+                (Escape, _) | (Csi, '@'..='~') | (Osc | OscEscape, '\x07') | (OscEscape, '\\') => {
+                    Text
                 }
-                Some(_) => {
-                    characters.next();
-                }
-                None => {}
-            }
-        } else if character == '\n' || character == '\t' || !character.is_control() {
-            output.push(character);
+                (Csi, _) => Csi,
+                (Osc | OscEscape, '\x1b') => OscEscape,
+                (Osc | OscEscape, _) => Osc,
+            };
         }
     }
-    output
+}
+
+#[tokio::test]
+async fn split_output_preserves_unicode_and_terminal_state() {
+    use tokio::io::AsyncWriteExt as _;
+    let (mut writer, reader) = tokio::io::duplex(1);
+    let bytes = "日\x1b[31m本\x1b]0;title\x1b\\語".as_bytes();
+    let send = async {
+        writer.write_all(bytes).await.unwrap();
+        drop(writer);
+    };
+    let ((), result) = tokio::join!(
+        send,
+        read_bounded(reader, 128, Arc::default(), None, OutputStream::Stdout)
+    );
+    assert_eq!(result.unwrap(), ("日本語".into(), false));
 }
 
 #[cfg_attr(
@@ -3012,6 +3135,61 @@ mod tests {
                 "outside"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn structured_patch_never_deletes_through_a_link_but_updates_through_it() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempdir().expect("root");
+        let workspace = Workspace::new(root.path()).expect("workspace");
+        std::fs::create_dir(root.path().join("real")).expect("folder");
+        std::fs::write(root.path().join("real/file.txt"), "kept\n").expect("target");
+        symlink("real/file.txt", root.path().join("link.txt")).expect("file link");
+        symlink("real", root.path().join("folder")).expect("folder link");
+        symlink("missing", root.path().join("dangling")).expect("dangling link");
+        let delete = |path: &str, content: &[u8]| StructuredPatch {
+            edits: vec![EditIntent::Delete {
+                path: PathBuf::from(path),
+                expected_sha256: digest(content),
+            }],
+        };
+
+        for link in ["link.txt", "dangling"] {
+            let error = workspace
+                .apply_structured_patch(&delete(link, b"kept\n"), 4096)
+                .expect_err("a link is not deleted through its target");
+            assert!(error.to_string().contains("symbolic link"), "{error}");
+            assert!(std::fs::symlink_metadata(root.path().join(link)).is_ok());
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("real/file.txt")).expect("target"),
+            "kept\n"
+        );
+
+        let update = StructuredPatch {
+            edits: vec![EditIntent::Update {
+                path: PathBuf::from("link.txt"),
+                expected_sha256: digest(b"kept\n"),
+                content: "updated\n".into(),
+                preserve_line_endings: true,
+            }],
+        };
+        workspace
+            .apply_structured_patch(&update, 4096)
+            .expect("an update follows the link");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("real/file.txt")).expect("target"),
+            "updated\n"
+        );
+        assert!(root.path().join("link.txt").is_symlink());
+
+        workspace
+            .apply_structured_patch(&delete("folder/file.txt", b"updated\n"), 4096)
+            .expect("a real file below a linked folder is deleted");
+        assert!(!root.path().join("real/file.txt").exists());
+        assert!(root.path().join("folder").is_symlink());
     }
 
     #[tokio::test]

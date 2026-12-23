@@ -1,3 +1,6 @@
+import type { DraftRecovery } from "../shared/draft-recovery";
+import { agentFailureReason } from "../shared/agent-failure";
+import { snapshotReader } from "./snapshot-reader";
 import { ipcRenderer } from "electron";
 import { AgentStateImages } from "./agent-state-images";
 import type { AgentComposerAssetPacket, AgentImagePacket, AgentStatePacket, AgentStateUpdate, AgentVideoPacket } from "../shared/agent-state";
@@ -50,6 +53,7 @@ import type {
   NativeLoginStartResponse,
   PendingInteraction,
   PermissionOutcome,
+  ProfilePreferencesResponse,
   PromptResult,
   RenameThreadResponse,
   SessionStartResult,
@@ -72,6 +76,11 @@ export interface AgentApi {
   // Deliberately distinct from the legacy prompt API: a hot-reloaded renderer
   // must never send through a preload/main process that ignores Web consent.
   promptWithWebConsent: (sessionId: string, text: string, clientItemId: string, webEnabled: boolean, agentRevision?: number, mcpRevision?: number) => Promise<PromptResult>;
+  preserveDraft?: (account: string, id: string, draft: DraftRecovery) => Promise<void>;
+  recoverDraft?: (account: string, id: string, remove?: boolean) => Promise<DraftRecovery | null>;
+  imageRouting?: () => Promise<boolean>;
+  setImageRouting?: (strict: boolean) => Promise<void>;
+  promptExcludingPreviousAttachments: (sessionId: string, text: string, clientItemId: string, webEnabled: boolean, agentRevision: number, attachments: PromptAttachment[], mcpRevision?: number) => Promise<PromptResult>;
   promptWithAttachments: (sessionId: string, text: string, clientItemId: string, webEnabled: boolean, agentRevision: number, attachments: PromptAttachment[], mcpRevision?: number) => Promise<PromptResult>;
   continueSession: (sessionId: string, webEnabled: boolean, agentRevision: number, mcpRevision?: number) => Promise<PromptResult>;
   getAttachments: (threadId: string, userItemId: string) => Promise<GetAttachmentsResponse>;
@@ -90,7 +99,7 @@ export interface AgentApi {
   rewriteComposerPrompt?: (request: ComposerRewriteRequest, onDelta?: (text: string) => void) => Promise<ComposerRewriteResponse>;
   generateComposerMedia?: (request: ComposerGenerateRequest, onProgress?: (progress: ComposerGenerateProgressNotification) => void) => Promise<ComposerGenerateResponse>;
   cancelComposerRequest?: (requestId: string) => Promise<void>;
-  revisePrompt: (sessionId: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean, agentRevision: number, mcpRevision?: number) => Promise<PromptResult>;
+  revisePrompt: (sessionId: string, text: string, userItemId: string, expectedRevision: number, webEnabled: boolean, agentRevision: number, mcpRevision?: number, attachments?: PromptAttachment[]) => Promise<PromptResult>;
   steer: (request: SteerTurnRequest) => Promise<SteerTurnResponse>;
   cancel: (sessionId: string) => Promise<void>;
   setConfig: (sessionId: string, configId: string, value: string) => Promise<void>;
@@ -98,6 +107,7 @@ export interface AgentApi {
   renameThread: (threadId: string, title: string) => Promise<RenameThreadResponse>;
   listModels: () => Promise<ListModelsResponse>;
   setSettings: (settings: ThreadSettingsRequest) => Promise<ThreadSettingsResult>;
+  setCustomInstructions?: (instructions: string) => Promise<ProfilePreferencesResponse>;
   accountStatus: () => Promise<AccountStatusResponse>;
   billingStatus: () => Promise<BillingStatusResponse>;
   creditBilling?: (action: CreditBillingAction, accountId: string) => Promise<CreditBillingResponse>;
@@ -140,12 +150,15 @@ export interface AgentApi {
    * changed and let the page keep untouched objects. Bridges that publish only
    * whole states omit this.
    */
+  onSnapshotError?: (callback: () => void) => () => void;
   onStateUpdate?: (callback: (update: AgentStateUpdate) => void) => () => void;
   onInteraction: (callback: (interaction: PendingInteraction) => void) => () => void;
 }
 
-function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
-  return ipcRenderer.invoke(`agent:${method}`, ...args) as Promise<T>;
+async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {
+  const result: T = await ipcRenderer.invoke(`agent:${method}`, ...args);
+  if (agentFailureReason(result)) throw result;
+  return result;
 }
 
 type CachedComposerAsset = {
@@ -253,8 +266,8 @@ const updateListeners = new Map<(update: AgentStateUpdate) => void, { whole: boo
 // local URLs; explicit draft/attachment APIs transfer their owning input bytes.
 let localState: ClientState | null = null;
 let localEpoch = 0;
-let snapshot: Promise<void> | null = null;
-function acceptState(packet: AgentStatePacket): ClientState | null {
+const snapshotErrors = new Set<() => void>();
+function acceptState(packet: AgentStatePacket, fromSnapshot = false): ClientState | null {
   const { state, update } = stateImages.ingest(packet);
   if (state) {
     const identity = (value: ClientState | null) => JSON.stringify([value?.connected, value?.runtimeInstanceId, value?.account?.state, value?.account?.account?.id]);
@@ -270,21 +283,24 @@ function acceptState(packet: AgentStatePacket): ClientState | null {
       }
     }
   }
-  if (stateImages.needsSnapshot) requestSnapshot();
+  if (!fromSnapshot && stateImages.needsSnapshot) requestSnapshot();
   return state;
 }
 // A reload or a missed packet leaves patches without their base. Ask main for
 // the whole projection; patches that arrive meanwhile wait and apply after it.
-function requestSnapshot(): void {
-  if (snapshot) return;
-  snapshot = invoke<AgentStatePacket>("state").then((packet) => { acceptState(packet); }, () => undefined)
-    .finally(() => { snapshot = null; });
-}
+const requestSnapshot = snapshotReader(async () => {
+  if (!stateImages.needsSnapshot) return;
+  acceptState(await invoke<AgentStatePacket>("state"), true);
+  if (stateImages.needsSnapshot) throw new Error("Snapshot is incomplete");
+}, () => {
+  for (const report of snapshotErrors) report();
+});
 
 ipcRenderer.on("agent:state-changed", (_event, packet: AgentStatePacket) => { acceptState(packet); });
 window.addEventListener("unload", () => { stateImages.dispose(); disposeComposerAssets(); }, { once: true });
 
 export const agentApi: AgentApi = {
+  onSnapshotError: callback => { snapshotErrors.add(callback); return () => { snapshotErrors.delete(callback); }; },
   localPayload: async (request) => {
     if (!localState?.connected || localState.account?.state !== "valid" || localState.account.account?.id !== request.accountId) {
       throw new Error("The account changed. Local data was not accessed.");
@@ -306,6 +322,16 @@ export const agentApi: AgentApi = {
   chooseWorkingDirectory: (current) => invoke("working-directory-choose", current),
   loadChat: (sessionId) => invoke("chat-load", sessionId),
   promptWithWebConsent: (sessionId, text, clientItemId, webEnabled, agentRevision = 0, mcpRevision) => invoke("prompt-with-agent-context", sessionId, text, clientItemId, webEnabled, agentRevision, mcpRevision),
+  preserveDraft: (account, id, draft) => invoke("draft-preserve", account, id, draft),
+  recoverDraft: async (account, id, remove) => {
+    const epoch = localEpoch;
+    const result = await invoke<DraftRecovery | null>("draft-recovery", account, id, remove);
+    if (epoch !== localEpoch) throw new Error("Draft owner changed.");
+    return result;
+  },
+  imageRouting: () => invoke("image-routing"),
+  setImageRouting: strict => invoke("image-routing-set", strict),
+  promptExcludingPreviousAttachments: (sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision) => invoke("prompt-excluding-previous-attachments", sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision),
   promptWithAttachments: (sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision) => invoke("prompt-with-attachments", sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision),
   continueSession: (sessionId, webEnabled, agentRevision, mcpRevision) => invoke("session-continue", sessionId, webEnabled, agentRevision, mcpRevision),
   getAttachments: (threadId, userItemId) => invoke("attachments", threadId, userItemId),
@@ -386,7 +412,10 @@ export const agentApi: AgentApi = {
     }
   },
   cancelComposerRequest: async (requestId) => { await invoke("composer-cancel", requestId); },
-  revisePrompt: (sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision) => invoke("prompt-revise", sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision),
+  revisePrompt: (sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision, attachments) =>
+    attachments === undefined
+      ? invoke("prompt-revise", sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision)
+      : invoke("prompt-revise", sessionId, text, userItemId, expectedRevision, webEnabled, agentRevision, mcpRevision, attachments),
   steer: (request) => invoke("steer", request),
   cancel: (sessionId) => invoke("cancel", sessionId),
   setConfig: (sessionId, configId, value) => invoke("set-config", sessionId, configId, value),
@@ -394,6 +423,7 @@ export const agentApi: AgentApi = {
   renameThread: (threadId, title) => invoke("thread-rename", threadId, title),
   listModels: () => invoke("models-list"),
   setSettings: (settings) => invoke("set-settings", settings),
+  setCustomInstructions: (instructions) => invoke("set-custom-instructions", instructions),
   accountStatus: () => invoke("account-status"),
   billingStatus: () => invoke("billing-status"),
   creditBilling: (action, accountId) => invoke("credit-billing", action, accountId),

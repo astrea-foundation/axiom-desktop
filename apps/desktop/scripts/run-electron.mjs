@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -46,6 +46,13 @@ if (target === "staging") {
   throw new Error("usage: run-electron.mjs <vite|electron|staging> [...arguments]");
 }
 
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on("error", (error) => {
+    if (error?.code === "EIO" || error?.code === "EPIPE") return;
+    throw error;
+  });
+}
+
 const child = spawn(command, commandArgs, {
   cwd: dirname(dirname(entry)),
   env,
@@ -54,13 +61,51 @@ const child = spawn(command, commandArgs, {
   shell: false,
 });
 
+function descendantPids(rootPid) {
+  if (process.platform === "win32" || !Number.isInteger(rootPid) || rootPid <= 0) return [];
+  const seen = new Set();
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    const pid = queue.shift();
+    let output = "";
+    try {
+      output = execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      continue;
+    }
+    for (const line of output.split(/\s+/)) {
+      const childPid = Number(line);
+      if (Number.isInteger(childPid) && childPid > 0 && !seen.has(childPid)) {
+        seen.add(childPid);
+        queue.push(childPid);
+      }
+    }
+  }
+  return [...seen];
+}
+
+function signalProcessTree(pid, signal) {
+  for (const descendant of descendantPids(pid)) {
+    try { process.kill(descendant, signal); } catch { /* already exited */ }
+  }
+  try { process.kill(pid, signal); } catch { /* already exited */ }
+}
+
+const forwardSignals = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+for (const signal of forwardSignals) {
+  process.on(signal, () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      signalProcessTree(child.pid, signal);
+    }
+  });
+}
+
 child.once("error", (error) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });
 child.once("exit", (code, signal) => {
   if (signal) {
-    console.error(`${target} exited after signal ${signal}`);
     process.exitCode = 1;
   } else {
     process.exitCode = code ?? 1;

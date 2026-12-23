@@ -84,6 +84,17 @@ function fixture(running = true) {
   return { queue, api, state, calls, pending, storage, values, errors, sync, echo, finish };
 }
 
+test("a thread known only from saved history receives nothing until it is loaded", async () => {
+  const f = fixture(false);
+  f.state.sessions.thread!.loaded = false; f.sync();
+  const id = f.queue.reserve("thread", "after opening", false);
+  assert.throws(() => f.queue.ready(id, "thread"), /not ready/);
+  assert.equal(f.calls.length, 0);
+  f.state.sessions.thread!.loaded = true; f.sync();
+  f.queue.ready(id, "thread");
+  assert.deepEqual(f.calls.map(call => call.text), ["after opening"]);
+});
+
 test("Stop publishes intent immediately, sends cancellation once, and leaves older messages paused", async () => {
   const f = fixture();
   let release!: () => void;
@@ -549,4 +560,21 @@ test("resume unpauses a failed thread queue, clears queued errors, and dispatche
   await f.finish(first);
   await f.finish(second);
   assert.deepEqual(f.queue.list("thread"), []);
+});
+
+test("earlier-file exclusion survives a queue reload and never uses the ordinary prompt channel", async () => {
+  const f = fixture();
+  const id = f.queue.reserve("thread", "skip once", false, [], undefined, true);
+  f.queue.ready(id, "thread");
+  f.queue.dispose();
+  const restored = new MessageQueue(f.storage, () => {}, () => {});
+  restored.sync(f.state, f.api);
+  assert.equal(restored.list("thread")[0]?.excludePreviousAttachments, true);
+  f.state.sessions.thread!.running = false;
+  restored.sync(f.state, f.api);
+  restored.resume("thread");
+  await settle();
+  assert.equal(f.calls.length, 0);
+  assert.match(restored.list("thread")[0]?.error ?? "", /skip earlier files/);
+  restored.dispose();
 });

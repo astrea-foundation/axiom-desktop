@@ -298,7 +298,10 @@ pub(super) async fn regenerate(
             let run = runner.regenerate_image(crate::agent::TurnContext {
                 session_id: internal_id.clone(), turn_id: turn_id.clone(), cwd: cwd.clone(),
                 permission_profile: profile, web_enabled: false, image_tools_available: true,
-                attachments: Vec::new(), steering: None, approval: None, questions: None, mcp: None,
+                free_tier: extension.is_free_tier(),
+                attachments: Vec::new(), steering: None, approval: None, questions: None,
+                exclude_previous_attachments: false,
+                mcp: None,
             }, call_id.clone(), arguments, origin_model, events_tx, work.cancellation.clone());
             tokio::pin!(run);
             let mut events_open = true;
@@ -467,7 +470,7 @@ mod tests {
             )
             .unwrap();
         store.append(&runtime.emit(id.clone(), AppEvent::ModelHistoryCheckpoint {
-            version: 1, messages: json!([{"role":"system","content":"system"},{"role":"user","content":"compacted context"}]),
+            version: 1, rejected_by: None, messages: json!([{"role":"system","content":"system"},{"role":"user","content":"compacted context"}]),
         }).await.unwrap()).unwrap();
         let model = store.load(&id).unwrap();
         assert!(

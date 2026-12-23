@@ -224,7 +224,7 @@ run from the immutable application checkout.
 
 Before generating the test image, qualification must use the normal
 installed catalog and a fresh profile without `AXIOM_MODEL`. Require NEAR's exact
-`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated` offering, its `uncensored` tag,
+`deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated` offering, its `uncensored` tag,
 and that offering as the new session's selected default. Use the Desktop chat
 frontend and bootstrap workspace for Desktop, and the CLI frontend for standalone
 CLI. After recording the actual default, use a vision-capable chat model from a

@@ -29,6 +29,18 @@ pub trait VerifiedSession: sealed::Session + Send {
         cancellation: CancellationToken,
     ) -> Result<InferenceResponse>;
 
+    /// Adapters supporting a verified key-rotation retry can return the
+    /// owned request without requiring a speculative copy on every turn.
+    async fn stream_with_recovery(
+        &mut self,
+        request: InferenceRequest,
+        events: mpsc::Sender<ProviderEvent>,
+        cancellation: CancellationToken,
+        _recovery: &mut Option<InferenceRequest>,
+    ) -> Result<InferenceResponse> {
+        self.stream(request, events, cancellation).await
+    }
+
     /// Deltas remain provisional until protocol-specific completion checks pass.
     /// Emit `ResponseVerified` after those checks; callers must also require a
     /// successful return, since cancellation or event delivery can still fail.

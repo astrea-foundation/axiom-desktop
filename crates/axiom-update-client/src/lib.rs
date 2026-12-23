@@ -11,6 +11,7 @@ use std::{
     path::Path,
     time::Duration,
 };
+use tokio::io::AsyncWriteExt as _;
 
 pub const RELEASE_API: &str = "https://ai.astrea.systems/api/releases/latest";
 pub const LEGACY_RELEASE_API: &str = "https://axiom.stream/api/releases/latest";
@@ -47,6 +48,9 @@ pub fn resolve_release_api_candidates(
 
 pub fn release_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
+        // The bundled CLI enables Hickory through dcap-qvl. Keep updates on
+        // the OS resolver even when Cargo unifies that transitive feature.
+        .no_hickory_dns()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .build()?)
@@ -87,8 +91,33 @@ pub async fn latest_release(trusted_keys: &str) -> anyhow::Result<Release> {
 pub async fn latest_release_from(urls: &[&str], trusted_keys: &str) -> anyhow::Result<Release> {
     ensure!(!urls.is_empty(), "No release feed URL configured");
     let client = release_client()?;
+    query_feeds(&client, urls, trusted_keys).await
+}
+
+/// All feeds failed before returning an inventory. Never use this for
+/// malformed, unsigned or conflicting inventories.
+#[derive(Debug)]
+pub struct FeedsUnavailable {
+    pub details: String,
+    pub dns_failure: bool,
+}
+
+impl std::fmt::Display for FeedsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Update servers unavailable.\n{}", self.details)
+    }
+}
+
+impl std::error::Error for FeedsUnavailable {}
+
+async fn query_feeds(
+    client: &reqwest::Client,
+    urls: &[&str],
+    trusted_keys: &str,
+) -> anyhow::Result<Release> {
     let mut best: Option<Release> = None;
-    let mut last_error = None;
+    let mut failures = Vec::new();
+    let mut dns_failure = false;
     for url in urls {
         let response = match client
             .get(*url)
@@ -99,12 +128,25 @@ pub async fn latest_release_from(urls: &[&str], trusted_keys: &str) -> anyhow::R
         {
             Ok(response) => response,
             Err(error) => {
-                last_error = Some(error.into());
+                // A configured feed URL may contain private paths or query parameters.
+                let host = error
+                    .url()
+                    .and_then(reqwest::Url::host_str)
+                    .unwrap_or("Release feed")
+                    .to_owned();
+                let cause = anyhow::Error::from(error.without_url());
+                // Hyper wraps resolver failures in this context, independent
+                // of the OS language. Only use it to tailor the retry advice.
+                dns_failure |= cause
+                    .chain()
+                    .any(|source| source.to_string() == "dns error");
+                failures.push(format!("{host}: {cause:#}"));
                 continue;
             }
         };
         if response.status() != reqwest::StatusCode::OK {
-            last_error = Some(anyhow::anyhow!("Release feed is unavailable"));
+            let host = response.url().host_str().unwrap_or("Release feed");
+            failures.push(format!("{host}: HTTP {}", response.status()));
             continue;
         }
         // Once a host answers 200, a truncated or oversized body is invalid
@@ -122,7 +164,13 @@ pub async fn latest_release_from(urls: &[&str], trusted_keys: &str) -> anyhow::R
         }
         best = Some(release);
     }
-    best.ok_or_else(|| last_error.unwrap_or_else(|| anyhow::anyhow!("Release feed is unavailable")))
+    best.ok_or_else(|| {
+        FeedsUnavailable {
+            details: failures.join("\n"),
+            dns_failure,
+        }
+        .into()
+    })
 }
 
 /// Check ordering and immutability between two already verified inventories.
@@ -206,25 +254,39 @@ pub async fn download_verified(
             && response.content_length().is_none_or(|n| n == file.bytes),
         "Update download is unavailable or changed"
     );
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
+    let directory = destination
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing download directory"))?
+        .to_owned();
+    let temp =
+        tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(directory)).await??;
+    let (file_handle, path) = temp.into_parts();
+    let mut output = tokio::fs::File::from_std(file_handle);
     let mut received = 0u64;
     let mut last_percent = 101;
     while let Some(chunk) = response.chunk().await? {
         received += chunk.len() as u64;
         ensure!(received <= file.bytes, "Update exceeds expected size");
-        output.write_all(&chunk)?;
+        output.write_all(&chunk).await?;
         let percent = received * 100 / file.bytes;
         if percent != last_percent {
             progress(received, file.bytes);
             last_percent = percent;
         }
     }
-    output.sync_all()?;
+    output.flush().await?;
+    output.sync_all().await?;
     drop(output);
-    verify_file(destination, file)
+    let artifact = file.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        verify_file(&path, &artifact)?;
+        Ok::<_, anyhow::Error>(path)
+    })
+    .await??;
+    // Publish only from the polling future. A cancelled verification worker
+    // drops the temporary path without ever creating the destination.
+    verified.persist_noclobber(destination)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -233,6 +295,43 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer as _, SigningKey};
     use manifest::{ReleaseSignature, canonical_json};
+
+    #[test]
+    fn refused_dns_reports_both_hosts_without_private_url_parts() {
+        struct Refused;
+        impl reqwest::dns::Resolve for Refused {
+            fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+                Box::pin(async { Err(std::io::Error::other("Query Refused").into()) })
+            }
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .dns_resolver(std::sync::Arc::new(Refused))
+                    .build()
+                    .unwrap();
+                let urls = [
+                    "https://primary.invalid/private",
+                    "https://legacy.invalid/?private",
+                ];
+                let failure = query_feeds(&client, &urls, "")
+                    .await
+                    .unwrap_err()
+                    .downcast::<FeedsUnavailable>()
+                    .unwrap();
+                assert!(failure.dns_failure);
+                let lines: Vec<_> = failure.details.lines().collect();
+                assert_eq!(lines.len(), 2);
+                assert!(lines[0].starts_with("primary.invalid: "));
+                assert!(lines[1].starts_with("legacy.invalid: "));
+                assert!(lines.iter().all(|line| line.contains("Query Refused")));
+                assert!(!failure.details.contains("private"));
+            });
+    }
 
     fn make_manifest_bytes(prefix_desktop: &str, prefix_cli: &str, cdn_host: &str) -> Vec<u8> {
         let sha = "a".repeat(64);

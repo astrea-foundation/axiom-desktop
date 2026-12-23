@@ -43,7 +43,24 @@ pub struct LocalVideo {
     pub fps: u32,
     pub source_image_ids: Vec<String>,
     pub sha256: String,
-    pub mp4: Arc<Zeroizing<Vec<u8>>>,
+    source: VideoSource,
+}
+
+/// A video from this process stays in memory. One from saved history is read
+/// again for each inspection, so opening a chat never loads its videos.
+#[derive(Clone)]
+enum VideoSource {
+    Memory(Arc<Zeroizing<Vec<u8>>>),
+    Saved(crate::session::SavedVideo),
+}
+
+impl VideoSource {
+    fn read(&self) -> Result<Arc<Zeroizing<Vec<u8>>>> {
+        match self {
+            Self::Memory(mp4) => Ok(Arc::clone(mp4)),
+            Self::Saved(video) => Ok(Arc::new(Zeroizing::new(video.read()?))),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -228,6 +245,19 @@ pub(crate) fn select_video_frames(
 impl VideoCatalog {
     pub fn add_generated(&self, video: &axiom_secure_client::GeneratedVideo) -> Result<String> {
         let raw = validate_generated_video(video)?;
+        self.add(video, VideoSource::Memory(Arc::new(Zeroizing::new(raw))))
+    }
+
+    fn add_saved(&self, video: &crate::session::SavedVideo) -> Result<String> {
+        validate_video_record(video.record())?;
+        self.add(video.record(), VideoSource::Saved(video.clone()))
+    }
+
+    fn add(
+        &self,
+        video: &axiom_secure_client::GeneratedVideo,
+        source: VideoSource,
+    ) -> Result<String> {
         let id = format!("vid_{}", video.request_id);
         let mut state = self
             .0
@@ -257,7 +287,7 @@ impl VideoCatalog {
                 fps: video.fps,
                 source_image_ids: video.source_image_ids.clone(),
                 sha256: video.sha256.clone(),
-                mp4: Arc::new(Zeroizing::new(raw)),
+                source,
             },
         );
         Ok(id)
@@ -273,9 +303,12 @@ impl VideoCatalog {
                     "video history belongs to another conversation".into(),
                 ));
             }
-            if let AppEvent::VideoGenerated { video, .. } = &envelope.event
-                && catalog.add_generated(video).is_err()
-            {
+            let added = match &envelope.event {
+                AppEvent::VideoGenerated { video, .. } => catalog.add_generated(video),
+                AppEvent::SavedVideoRestored { video } => catalog.add_saved(video),
+                _ => continue,
+            };
+            if added.is_err() {
                 tracing::warn!(%session_id, "unusable saved generated video omitted from runtime catalog");
             }
         }
@@ -373,11 +406,15 @@ impl VideoCatalog {
         }
 
         if !uncached.is_empty() {
-            let mp4 = Arc::clone(&local.mp4);
+            let source = local.source.clone();
             let blocking_cancel = cancellation.child_token();
             let worker_cancel = blocking_cancel.clone();
             let handle = tokio::task::spawn_blocking(move || {
-                crate::video_frames::extract_video_frames(&mp4, &uncached, &worker_cancel)
+                crate::video_frames::extract_video_frames(
+                    &source.read()?,
+                    &uncached,
+                    &worker_cancel,
+                )
             });
             let decoded = tokio::select! {
                 biased;
@@ -464,6 +501,7 @@ pub struct ViewVideoFramesTool;
 pub(crate) fn configure_runtime_definition(
     tool: &mut axiom_inference::ToolDefinition,
     runtime: &axiom_inference::VideoRuntimePolicy,
+    free_tier: bool,
 ) {
     if tool.function.name != "generate_video" {
         return;
@@ -471,10 +509,20 @@ pub(crate) fn configure_runtime_definition(
     tool.function.parameters["properties"]["reference_image_ids"]["maxItems"] =
         json!(runtime.max_references);
     tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(runtime.aspect_ratios());
-    let durations = runtime.available_durations();
+    let raw_durations = runtime.available_durations();
+    let paid_longer_clips = free_tier && raw_durations.iter().any(|&secs| secs > 5);
+    let durations: Vec<u32> = if free_tier {
+        raw_durations
+            .into_iter()
+            .filter(|&secs| secs <= 5)
+            .collect()
+    } else {
+        raw_durations
+    };
     if !durations.is_empty() {
         let default_duration = runtime
             .duration_seconds()
+            .map(|secs| if free_tier { secs.min(5) } else { secs })
             .filter(|secs| durations.contains(secs))
             .unwrap_or(durations[0]);
         tool.function.parameters["properties"]["duration_seconds"] = json!({
@@ -496,6 +544,11 @@ pub(crate) fn configure_runtime_definition(
                 cents % 100
             )
         })
+    };
+    let free_tier_note = if paid_longer_clips {
+        " This account is on the free tier, limited to 3s and 5s clips. Longer 8s and 10s clips unlock with a paid plan or by purchasing paid credits; if the user asks for a longer clip, let them know upgrading to a paid plan or purchasing paid credits unlocks 8s and 10s clips and offer 3s or 5s instead."
+    } else {
+        ""
     };
     let ratios = runtime.aspect_ratios();
     let format = if ratios.len() > 1 {
@@ -528,7 +581,7 @@ pub(crate) fn configure_runtime_definition(
         "768×768 video with synchronized audio (124 frames at 24 fps, about 5 seconds)".into()
     };
     tool.function.description = format!(
-        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note} The video appears automatically in the conversation.",
+        "Create one {format}. Use 1 to {} conversation-local reference images only when the user explicitly requests a video. Supply exact image IDs in reference_image_ids and refer to them in order as <Picture 1> and <Picture 2>.{price_note}{free_tier_note} The video appears automatically in the conversation.",
         runtime.max_references,
     );
 }
@@ -544,9 +597,7 @@ pub(crate) fn valid_mp4_bytes(bytes: &[u8]) -> bool {
     box_size >= 12 && box_size <= bytes.len()
 }
 
-pub(crate) fn validate_generated_video(
-    video: &axiom_secure_client::GeneratedVideo,
-) -> Result<Vec<u8>> {
+fn validate_video_record(video: &axiom_secure_client::GeneratedVideo) -> Result<()> {
     if video.request_id.len() != 32
         || !video
             .request_id
@@ -560,6 +611,13 @@ pub(crate) fn validate_generated_video(
             "verified generated MP4 video required".into(),
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn validate_generated_video(
+    video: &axiom_secure_client::GeneratedVideo,
+) -> Result<Vec<u8>> {
+    validate_video_record(video)?;
     let raw = STANDARD
         .decode(&video.data)
         .map_err(|_| AxiomError::Storage("invalid video bytes".into()))?;
@@ -770,7 +828,11 @@ impl Tool for VideoGenerationTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 8192,
-                    "description": "Motion, scene, and audio instructions. Refer to reference_image_ids in order as <Picture 1> and <Picture 2>."
+                    "description": "Describe the subject motion, camera movement, scene and audio over the shot. Refer to reference_image_ids in order as <Picture 1> and <Picture 2>. For requested dialogue, preserve quoted words and language, use stable speaker labels and mark speech, e.g. <Picture 1> (S1) says <d>[English] Good morning.</d>."
+                },
+                "opening_reference_id": {
+                    "type": "string", "pattern": "^img_[0-9a-f]{32}$",
+                    "description": "Optionally select one of reference_image_ids to guide the first frame when the shot should start from that image. Omit for equal references, including a single subject or style reference. Never assume the first image is the opening frame. The guide is center-cropped. Match its supported ratio unless the user requests reframing."
                 },
                 "reference_image_ids": {
                     "type": "array",
@@ -800,6 +862,12 @@ impl Tool for VideoGenerationTool {
         arguments: Value,
         cancellation: CancellationToken,
     ) -> Result<ToolResult> {
+        // Absent means equal references. A supplied value must be a string.
+        fn optional_id<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> std::result::Result<Option<String>, D::Error> {
+            String::deserialize(d).map(Some)
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Arguments {
@@ -808,10 +876,8 @@ impl Tool for VideoGenerationTool {
             duration_seconds: Option<u32>,
             prompt: String,
             reference_image_ids: Vec<String>,
-            // Older chats show calls with this field. A model copying one must not
-            // fail, so it is accepted and ignored: every reference stays equal.
-            #[serde(default, rename = "opening_reference_id")]
-            _legacy_opening_reference_id: Option<serde::de::IgnoredAny>,
+            #[serde(default, deserialize_with = "optional_id")]
+            opening_reference_id: Option<String>,
         }
         let args: Arguments = serde_json::from_value(arguments).map_err(|_| {
             AxiomError::Tool(
@@ -845,6 +911,12 @@ impl Tool for VideoGenerationTool {
         let available_durations = runtime.available_durations();
         let duration_seconds = match args.duration_seconds {
             Some(secs) => {
+                if context.free_tier && secs > 5 {
+                    return Err(AxiomError::Tool(
+                        "Extended video durations (8s–10s) require a paid plan or paid credits; 3s and 5s clips are available on the free tier."
+                            .into(),
+                    ));
+                }
                 if !available_durations.contains(&secs) {
                     return Err(AxiomError::Tool(
                         "The requested video duration is unavailable on this worker.".into(),
@@ -852,7 +924,9 @@ impl Tool for VideoGenerationTool {
                 }
                 Some(secs)
             }
-            None => runtime.duration_seconds(),
+            None => runtime
+                .duration_seconds()
+                .map(|secs| if context.free_tier { secs.min(5) } else { secs }),
         };
         if args.reference_image_ids.is_empty()
             || args.reference_image_ids.len() > runtime.max_references
@@ -872,6 +946,21 @@ impl Tool for VideoGenerationTool {
             }
             sources.push(context.images.resolve(id)?);
         }
+        let opening_reference_index = args
+            .opening_reference_id
+            .as_ref()
+            .map(|opening| {
+                args.reference_image_ids
+                    .iter()
+                    .position(|id| id == opening)
+                    .and_then(|idx| u32::try_from(idx).ok())
+                    .ok_or_else(|| {
+                        AxiomError::Tool(
+                            "opening_reference_id must be one of reference_image_ids.".into(),
+                        )
+                    })
+            })
+            .transpose()?;
         for tail in args.prompt.split("<Picture ").skip(1) {
             let Some((label, _)) = tail.split_once('>') else {
                 continue;
@@ -897,9 +986,7 @@ impl Tool for VideoGenerationTool {
             chat_model_id: &context.model_id,
             prompt: &args.prompt,
             references: &references,
-            // Every reference is an equal reference image. The worker can pin frame
-            // zero to one of them, but this tool deliberately does not offer that.
-            opening_reference_index: None,
+            opening_reference_index,
             seed: None,
             allow_long_queue: true,
         };
@@ -926,6 +1013,13 @@ impl Tool for VideoGenerationTool {
                 }
             }
         };
+        if video.opening_reference_id != args.opening_reference_id
+            || video.source_image_ids != args.reference_image_ids
+        {
+            return Err(AxiomError::Protocol(
+                "Video reference binding differs.".into(),
+            ));
+        }
         video_result(context, video)
     }
 }
@@ -1001,7 +1095,7 @@ pub(crate) mod tests {
                 json!(["1:1"]),
             ),
         ] {
-            configure_runtime_definition(&mut tool, &runtime);
+            configure_runtime_definition(&mut tool, &runtime, false);
             assert_eq!(
                 tool.function.parameters["properties"]
                     .get("duration_seconds")
@@ -1012,19 +1106,35 @@ pub(crate) mod tests {
                 tool.function.parameters["properties"]["aspect_ratio"]["enum"],
                 ratios
             );
-            // Every reference is just a reference image: nothing offers to pin the first frame.
-            assert!(
-                tool.function.parameters["properties"]
-                    .get("opening_reference_id")
-                    .is_none()
+            assert_eq!(
+                tool.function.parameters["properties"]["opening_reference_id"]["type"],
+                "string"
             );
-            assert!(
-                !serde_json::to_string(&tool)
-                    .unwrap()
-                    .to_lowercase()
-                    .contains("opening")
+            assert_eq!(
+                tool.function.parameters["required"],
+                json!(["prompt", "reference_image_ids"])
             );
         }
+
+        let mut v3 = axiom_inference::VideoRuntimePolicy::five_second_presets();
+        v3.durations_seconds = vec![3, 5, 8, 10];
+        v3.price_microusd_per_second = Some(10_000);
+        let mut paid_tool = tools.definitions().pop().unwrap();
+        configure_runtime_definition(&mut paid_tool, &v3, false);
+        assert_eq!(
+            paid_tool.function.parameters["properties"]["duration_seconds"]["enum"],
+            json!([3, 5, 8, 10])
+        );
+        assert!(!paid_tool.function.description.contains("free tier"));
+
+        let mut free_tool = tools.definitions().pop().unwrap();
+        configure_runtime_definition(&mut free_tool, &v3, true);
+        assert_eq!(
+            free_tool.function.parameters["properties"]["duration_seconds"]["enum"],
+            json!([3, 5])
+        );
+        assert!(free_tool.function.description.contains("free tier"));
+        assert!(free_tool.function.description.contains("8s and 10s clips"));
     }
 
     #[test]
@@ -1052,6 +1162,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let foreign = format!("img_{}", "aa".repeat(16));
         let own = context
@@ -1059,6 +1170,8 @@ pub(crate) mod tests {
             .add_generated(&crate::image_tool::tests::generated_fixture())
             .unwrap();
         for args in [
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": foreign}),
+            json!({"prompt": "animate <Picture 1>", "reference_image_ids": [own], "opening_reference_id": null}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": []}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign]}),
             json!({"prompt": "animate <Picture 1>", "reference_image_ids": [foreign, foreign]}),
@@ -1070,8 +1183,6 @@ pub(crate) mod tests {
             );
         }
         assert!(!dispatched.load(std::sync::atomic::Ordering::SeqCst));
-        // A legacy opening_reference_id copied from an older chat is accepted, so the
-        // call reaches the provider (the agent test shows it is never forwarded).
         let _ = tool
             .execute(
                 &context,
@@ -1361,6 +1472,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let video = h3_mp4_generated_fixture(0xab);
         let video_id = context.videos.add_generated(&video).unwrap();

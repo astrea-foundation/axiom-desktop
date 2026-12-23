@@ -201,3 +201,10 @@ The vault form also accepts an explicit `change-password` mode and cancellation
 callback for a host that has already unlocked and paused its runtime. Key rotation
 remains host-owned and must finish atomic encrypted storage commit before returning
 to chat. Native local storage does not adopt the web vault.
+
+Hosts should call `clearConversationImages()` when a vault locks, the account
+changes or the document closes. The call retires pending reads as well as
+cached images. A Chutes media item can set `providerId: "chutes"` to show
+attribution separately from reusable prompt text. Vault callbacks signal
+recovery with `code: "session_expired"` or `code: "unsynced_data"` on the
+thrown error. The controls and localized explanations use those codes.

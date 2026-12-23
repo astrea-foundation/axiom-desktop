@@ -27,8 +27,9 @@ invalid metadata and withdrawals do not authorize fallback. A loaded conversatio
 is withdrawn stays unavailable until the user chooses another model. New-session
 native preferences resolve against current offerings; Desktop requires an explicit
 choice when its remembered model is unavailable. The default configuration uses
-`auto` to prefer NEAR's attested, abliterated DeepSeek V4.1 Flash
-(`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`) from the validated catalog,
+`auto` to prefer NEAR's **DeepSeek 1214 Flash Uncensored**
+(`deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated`), then **DeepSeek 1017 Flash Uncensored**
+(`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`),
 then Tinfoil's DeepSeek V4.1 Flash (`deepseek-v4-1-flash`), then other Tinfoil
 offerings, then NEAR. Desktop and TUI show
 the same provider preference order. Explicit configuration and remembered model
@@ -65,21 +66,12 @@ from `astrea.systems` without the wordmark, Astrea's colored symbol) for hosts
 that need them; the picker and composer do not use it. Qwen3.8 Uncensored
 uses the Qwen family icon; Qwen names with an attached version number resolve
 to the same family artwork in the model picker and composer.
-The native image tools derive their adapter policy from the actual selected
-chat model for each turn: a model carrying the catalog's `uncensored` tag (for
-example the abliterated DeepSeek V4.1 Flash or Qwen3.8 Uncensored) requests the
-bundled uncensored image LoRA at strength **0.9**, while other models use the
-base image model. The native secure client reads the tag from its accepted catalog
-(refreshing it when absent or stale); a model missing from the catalog uses the
-base model. Locally pinned AstreaAI and staging offerings carry the tag themselves;
-the pinned AstreaAI Qwen3.8 offering is tagged Fast and Uncensored.
-Both generation and editing follow this rule, including after switching models. Tool arguments
-cannot override the policy, adapter path or multiplier. The flag and adapter
-metadata are bound to the encrypted image request and authenticated response.
-Image-only regeneration retains the original native model identity, so switching
-the chat model does not change which model's tag decides the saved image's
-adapter; that model's current tag applies, and a withdrawn model uses the base model. Historical
-images without that provenance use the current model.
+The AstreaAI image LoRA is disabled. Generation, edits and regeneration
+use the base image model, including in chats tagged `uncensored`. The
+originating model remains part of saved image provenance. See the
+[image service configuration](direct-verda.md) and
+[Desktop routing preference](desktop.md#images-and-files).
+
 Brand artwork is presentation metadata, not a model availability
 list. A previously unseen model uses the generic model icon when no brand matches.
 
@@ -93,8 +85,7 @@ drops malformed or duplicate tags individually, keeps at most 16 sorted by
 position then ID, and never quarantines a model because of its tags. The picker
 shows every tag in the same neutral style and ignores `tone`. Older backends
 that omit the field show no tag filters.
-The `uncensored` tag also selects the uncensored image adapter (see above), so
-the backend's tag assignments decide that content policy. Tags never affect
+Tags never affect
 routing, pricing, attestation, contract selection or availability.
 
 The picker lists each model once, however many providers serve it. Offerings are

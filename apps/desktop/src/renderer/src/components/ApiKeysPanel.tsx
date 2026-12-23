@@ -1,9 +1,12 @@
+import { agentFailureReason, agentFailureMessage } from "../../../shared/agent-failure";
+import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, KeyRound, Plus, RefreshCw } from "lucide-react";
 import type { ApiKeyRecord } from "@axiom/axiom-acp-client";
 import { desktopErrorMessage } from "../signInFlow";
 
 export function ApiKeysPanel({accountId, onLogin}: {accountId: string; onLogin: () => void}) {
+  const { locale } = useChatLocale();
   const [keys, setKeys] = useState<ApiKeyRecord[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
@@ -45,9 +48,10 @@ export function ApiKeysPanel({accountId, onLogin}: {accountId: string; onLogin: 
       void refresh();
     } catch (cause) {
       if (!alive.current) return;
-      const needsAuth = desktopErrorMessage(cause, "").includes("Sign in again");
+      const reason = agentFailureReason(cause);
+      const needsAuth = reason === "reauthenticate" || reason === "session_expired";
       setReauth(needsAuth);
-      setError(needsAuth ? "Sign in again before creating an API key." : desktopErrorMessage(cause, "API keys could not be loaded. Please try again."));
+      setError(agentFailureMessage(cause, "API key creation failed. Please try again.", locale));
     } finally { pending.current = false; if (alive.current) setBusy(false); }
   }
   async function revoke() {
@@ -75,7 +79,7 @@ export function ApiKeysPanel({accountId, onLogin}: {accountId: string; onLogin: 
       <div className="section-heading"><div className="key-heading">Your keys</div>
         <div className="key-actions"><button type="button" className="key-refresh" aria-label="Refresh API keys" disabled={busy} onClick={() => void refresh()}><RefreshCw size={15} /></button>
           <button ref={createButton} type="button" className="action-button" disabled={creating || secret !== null || busy} onClick={() => {setCreating(true); setError(null);}}><Plus size={14} />Create key</button></div></div>
-      {error && <Notice kind="error">{error} {reauth && <button type="button" className="quiet-link" onClick={onLogin}>Sign in again</button>}</Notice>}
+      {error && <Notice kind="error">{error} {reauth && <button type="button" className="quiet-link" onClick={onLogin}>{locale === "ja" ? "再度ログイン" : "Sign in again"}</button>}</Notice>}
       {creating && <form className="key-create-form" aria-label="Create API key" onSubmit={event => {event.preventDefault(); void create();}}>
         <label className="field"><span>Key name</span><input autoFocus required maxLength={120} autoComplete="off" placeholder="e.g. My coding tools" value={name} disabled={busy} onChange={event => setName(event.target.value)} /></label>
         <div className="key-actions"><button className="action-button" disabled={busy || !name.trim()}>{busy && <Spinner />}Create key</button><button type="button" className="text-button" disabled={busy} onClick={closeCreation}>Cancel</button></div>

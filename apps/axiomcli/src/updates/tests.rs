@@ -246,8 +246,47 @@ async fn download_rejects_corruption_truncation_and_redirects_without_credential
         file.url = format!("http://{address}/{route}");
         let result = download(&file, &dir.path().join(route), false).await;
         assert_eq!(result.is_ok(), route == "good", "{route}: {result:?}");
+        assert_eq!(dir.path().join(route).exists(), route == "good");
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn cancelled_download_never_publishes_partial_output() {
+    use axum::{Router, routing::get};
+    let app = Router::new().route(
+        "/pending",
+        get(|| async {
+            use futures::StreamExt as _;
+            let bytes =
+                futures::stream::once(async { Ok::<_, std::io::Error>(b"partial".as_slice()) })
+                    .chain(futures::stream::pending());
+            axum::body::Body::from_stream(bytes)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (release, _) = signed_fixture();
+    let mut file = release.downloads[0].clone();
+    file.url = format!("http://{address}/pending");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("installer");
+    let (progress, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let download = axiom_update_client::download_verified(&file, &path, |bytes, _| {
+            let _ = progress.send(bytes);
+        });
+        tokio::pin!(download);
+        tokio::select! {
+            result = &mut download => panic!("unexpected completion {result:?}"),
+            delta = tokio::time::timeout(std::time::Duration::from_secs(5), observed.recv()) => {
+                assert_eq!(delta.unwrap(), Some(7));
+            }
+        }
+    }
+    server.abort();
+    assert!(!path.exists());
 }
 #[tokio::test]
 async fn bounded_anonymous_transport_rejects_redirects_and_oversized_bodies() {
@@ -580,6 +619,27 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
     let _ = h_err.await;
     let _ = h_fallback.await;
 
+    // Preserve a good primary even if the legacy feed is offline.
+    let (primary, _) = serve_once(signed_json, "200 OK").await;
+    let (legacy, _) = serve_once("unavailable", "503 Service Unavailable").await;
+    let found = axiom_update_client::latest_release_from(&[&primary, &legacy], &pub_hex)
+        .await
+        .unwrap();
+    assert_eq!(found.version, release.version);
+
+    let (primary, _) = serve_once("unavailable", "503 Service Unavailable").await;
+    let (legacy, _) = serve_once("gone", "410 Gone").await;
+    let failure = axiom_update_client::latest_release_from(&[&primary, &legacy], &pub_hex)
+        .await
+        .unwrap_err()
+        .downcast::<axiom_update_client::FeedsUnavailable>()
+        .unwrap();
+    assert!(!failure.dns_failure);
+    assert_eq!(
+        failure.details,
+        "127.0.0.1: HTTP 503 Service Unavailable\n127.0.0.1: HTTP 410 Gone"
+    );
+
     // 3. Primary 200 with invalid signature MUST fail closed without consulting fallback!
     let mut forged = release.clone();
     forged.sequence += 1;
@@ -587,11 +647,10 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
         Box::leak(serde_json::to_string(&forged).unwrap().into_boxed_str());
     let (p_bad, h_bad) = serve_once(forged_json, "200 OK").await;
     let (p_good, _h_good) = serve_once(signed_json, "200 OK").await;
-    assert!(
-        axiom_update_client::latest_release_from(&[&p_bad, &p_good], &pub_hex)
-            .await
-            .is_err()
-    );
+    let invalid = axiom_update_client::latest_release_from(&[&p_bad, &p_good], &pub_hex)
+        .await
+        .unwrap_err();
+    assert!(!invalid.is::<axiom_update_client::FeedsUnavailable>());
     let _ = h_bad.await;
 
     // Exercise the same transport used by Setup, with and without saved history.
@@ -939,7 +998,10 @@ fn m20_rename_preserves_accepted_rollback_floor_and_rejects_downgrade() {
 fn m20_outcomes_and_legacy_staging_pruning_span_equivalent_caches() {
     let temp = tempfile::tempdir().unwrap();
     let (axiom_inst, astrea_inst) = make_m20_install_pair(temp.path());
-    let (release, _) = signed_fixture();
+    let (template, _) = signed_fixture();
+    let current = version_parts(env!("CARGO_PKG_VERSION")).unwrap();
+    let next = format!("{}.{}.{}", current[0], current[1], current[2] + 1);
+    let (release, _) = make_release(&template, template.sequence + 1, &next);
     let job = Job {
         installation: axiom_inst.clone(),
         release,
@@ -1028,4 +1090,78 @@ fn corrupt_legacy_accepted_history_cannot_silently_reset_the_floor() {
     let target = temp.path().join("new");
     assert!(seed_target_cache(&target, &[old], Some(&release), &keys).is_err());
     assert!(!target.join("accepted.json").exists());
+}
+
+#[test]
+fn old_update_failure_retires_at_install() {
+    let outcome: Outcome = serde_json::from_value(
+        serde_json::json!({"success":false,"version":"0.2.0","error":"offline"}),
+    )
+    .unwrap();
+    assert_eq!(
+        applicable_failure(&outcome, "0.1.9").unwrap().as_deref(),
+        Some("offline")
+    );
+    assert!(applicable_failure(&outcome, "0.2.0").unwrap().is_none());
+    assert!(applicable_failure(&outcome, "0.3.0").unwrap().is_none());
+}
+
+#[test]
+fn the_terminal_launcher_gets_an_ordinary_path_to_the_same_checked_files() {
+    for (path, ordinary) in [
+        (
+            r"\\?\C:\Users\José\日本\job.json",
+            Some(r"C:\Users\José\日本\job.json"),
+        ),
+        (
+            r"\\?\UNC\server\share\job.json",
+            Some(r"\\server\share\job.json"),
+        ),
+        (
+            r"\\?\unc\server\share\job.json",
+            Some(r"\\server\share\job.json"),
+        ),
+        (r"C:\Users\a\job.json", Some(r"C:\Users\a\job.json")),
+        (r"\\server\share\job.json", Some(r"\\server\share\job.json")),
+        // These have no drive or share form that names the same file.
+        (r"\\?\Volume{0a}\job.json", None),
+        (r"\\?\C:relative", None),
+        (r"\\?\", None),
+        (r"\\?\日本", None),
+    ] {
+        assert_eq!(
+            apply::ordinary_windows_path(path).as_deref(),
+            ordinary,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn an_update_the_terminal_launcher_cannot_use_fails_before_the_app_exits() {
+    let root = tempfile::tempdir().unwrap();
+    let pending = root.path().join("José 日本");
+    fs::create_dir(&pending).unwrap();
+    let job = pending.join("job.json");
+    let helper = pending.join(if cfg!(windows) {
+        "update-helper.exe"
+    } else {
+        "update-helper"
+    });
+    fs::write(&job, "{}").unwrap();
+    let missing = apply::launcher_handoff(&job.canonicalize().unwrap());
+    assert!(missing.is_err());
+    fs::write(&helper, "helper").unwrap();
+    let handoff = apply::launcher_handoff(&job.canonicalize().unwrap()).unwrap();
+    assert!(!handoff.starts_with(r"\\?\"));
+    assert!(same_file::is_same_file(&handoff, &job).unwrap());
+
+    let deep = pending.canonicalize().unwrap().join("a".repeat(120));
+    let deep = deep.join("b".repeat(120));
+    fs::create_dir_all(&deep).unwrap();
+    for file in [&job, &helper] {
+        fs::copy(file, deep.join(file.file_name().unwrap())).unwrap();
+    }
+    let error = apply::launcher_handoff(&deep.join("job.json")).unwrap_err();
+    assert!(error.to_string().contains("too long"), "{error}");
 }

@@ -91,12 +91,14 @@ test("groups list the default models first, then by name", () => {
   const groups = groupModels([
     offering("tinfoil-glm", "tinfoil", "glm-5-3", null, {}, "GLM 5.3"),
     offering("tinfoil-deepseek", "tinfoil", "deepseek-v4-1-flash", null, {}, "DeepSeek V4.1 Flash"),
-    offering("abliterated", "near", "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", null, {}, "DeepSeek V4.1 Flash Abliterated"),
+    offering("abliterated", "near", "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", null, {}, "DeepSeek 1017 Flash Uncensored"),
+    offering("latest", "near", "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated", null, {}, "DeepSeek 1214 Flash Uncensored"),
     offering("gpt", "tinfoil", "gpt-oss-120b", null, {}, "gpt-oss-120b"),
     offering("glm-flash", "near", "z-ai/glm-5.3-flash", null, {}, "GLM 5.3 Flash"),
   ]).sort(compareModelGroups);
   assert.deepEqual(groups.map((group) => group.offerings[0]!.label), [
-    "DeepSeek V4.1 Flash Abliterated",
+    "DeepSeek 1214 Flash Uncensored",
+    "DeepSeek 1017 Flash Uncensored",
     "DeepSeek V4.1 Flash",
     "GLM 5.3",
     "GLM 5.3 Flash",

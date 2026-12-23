@@ -25,14 +25,17 @@ import {
   type LoginMethod,
   type PendingInteraction,
   type PermissionOutcome,
+  type SetProfilePreferencesRequest,
   type ThreadSettingsRequest,
   type SteerTurnRequest,
   type UsageSummaryRequest,
 } from "@axiom/axiom-acp-client";
 import { RestartPolicy } from "./restart-policy";
+import { strictImageRouting } from "./image-routing";
 import { actionableAcpError } from "./agent-errors";
 import { resolveServiceOrigins, sidecarOrigins, trustedNativeAuthorizationUrl } from "./service-origins";
 import { localProfile } from "./local-profile";
+import { canSendToWindow } from "./process-shutdown";
 import { AgentStateTransport } from "./agent-state-transport";
 import type { AgentComposerAssetPacket } from "../shared/agent-state";
 import type { FeedbackSubmitResult } from "../shared/feedback";
@@ -51,6 +54,7 @@ function rendererTransport(contents: WebContents): AgentStateTransport {
 
 function broadcast(channel: string, value: unknown, change?: StateChange): void {
   for (const window of BrowserWindow.getAllWindows()) {
+    if (!canSendToWindow(window)) continue;
     if (channel !== AGENT_STATE_CHANNEL) { window.webContents.send(channel, value); continue; }
     // Each window receives only what differs from the state it already holds.
     const packet = rendererTransport(window.webContents).encode(value as ClientState, change);
@@ -153,6 +157,7 @@ export class AgentSidecar {
         args: ["acp", "--frontend", "desktop-chat"],
         cwd: app.getPath("home"),
         env: {
+          ...(strictImageRouting(app.getPath("userData")) ? { AXIOM_STRICT_IMAGE_ROUTING: "1" } : {}),
           ...sidecarOrigins(this.origins, !app.isPackaged && process.env.AXIOM_BASE_URL !== undefined),
           ...localProfile({ packaged: app.isPackaged, environment: process.env, home: app.getPath("home") }).sidecarEnv,
           ...(!app.isPackaged && process.platform === "darwin" ? { AXIOMCLI_USE_INSTALLED_IMAGE_RUNTIME: "1" } : {}),
@@ -170,6 +175,9 @@ export class AgentSidecar {
         this.lastState = visibleState;
         this.stateChanged(visibleState);
         broadcast(AGENT_STATE_CHANNEL, visibleState, change);
+      });
+      client.on("listenerFailure", () => {
+        console.warn("A Desktop notification listener failed. No event data was logged.");
       });
       client.on("interaction", (interaction: PendingInteraction) => {
         broadcast(AGENT_INTERACTION_CHANNEL, interaction);
@@ -278,8 +286,8 @@ export class AgentSidecar {
   }
   resolveImage(threadId: string, imageId: string) { return this.requireClient().resolveImage(threadId, imageId); }
 
-  prompt(sessionId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = 0, revision?: { userItemId: string; expectedRevision: number }, attachments: PromptAttachment[] = [], mcpRevision?: number) {
-    return this.requireClient().prompt(sessionId, text, clientItemId, webEnabled, agentRevision, revision, attachments, mcpRevision);
+  prompt(sessionId: string, text: string, clientItemId: string, webEnabled = false, agentRevision = 0, revision?: { userItemId: string; expectedRevision: number; replaceAttachments?: boolean }, attachments: PromptAttachment[] = [], mcpRevision?: number, excludePreviousAttachments = false) {
+    return this.requireClient().prompt(sessionId, text, clientItemId, webEnabled, agentRevision, revision, attachments, mcpRevision, excludePreviousAttachments);
   }
 
   steer(request: SteerTurnRequest) { return this.requireClient().steer(request); }
@@ -314,6 +322,12 @@ export class AgentSidecar {
 
   setSettings(settings: ThreadSettingsRequest) {
     return this.requireClient().setSettings(settings);
+  }
+
+  setProfilePreferences(request: SetProfilePreferencesRequest) {
+    return this.requireClient().setProfilePreferences(request).catch((error: unknown) => {
+      throw actionableAcpError(error);
+    });
   }
 
   accountStatus() {

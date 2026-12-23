@@ -74,3 +74,74 @@ test("an unlisted thread still reads its saved workspace first", async () => {
     assert.equal(client.getState().sessions[threadId]!.cwd, cwd);
   } finally { await client.close(); }
 });
+
+test("filing an unopened thread in a folder leaves it unopened, and opening it afterwards loads it", async () => {
+  const { client, threadId, log } = await restarted();
+  try {
+    const before = client.getState().catalog.find(thread => thread.threadId === threadId)!.revision;
+    const folder = (await client.createCollection("Research")).state.collections[0]!.id;
+    const moved = await client.assignThreadCollection(threadId, folder);
+    assert.ok(moved.threadRevision > before, "the native store advanced the thread");
+    const state = client.getState();
+    assert.deepEqual(state.collections.collections[0]!.threadIds, [threadId]);
+    assert.equal(state.catalog.find(thread => thread.threadId === threadId)!.revision, moved.threadRevision);
+    assert.equal(state.sessions[threadId], undefined, "organizing a thread never presents it as open");
+    assert.ok(!log.includes(">_axiom/thread/timeline"));
+
+    await client.loadChat(threadId);
+    assert.equal(client.getState().sessions[threadId]!.loaded, true);
+    assert.equal(client.getState().sessions[threadId]!.threadRevision > before, true);
+    assert.equal((await client.prompt(threadId, "sent after filing", "load-chat-2")).stopReason, "end_turn");
+    assert.equal(log.filter(entry => entry === ">session/load").length, 1);
+
+    // An open thread still reads its transcript after a move.
+    const reads = log.filter(entry => entry === ">_axiom/thread/timeline").length;
+    await client.assignThreadCollection(threadId, null);
+    assert.equal(log.filter(entry => entry === ">_axiom/thread/timeline").length, reads + 1);
+    assert.deepEqual(client.getState().collections.collections[0]!.threadIds, []);
+  } finally { await client.close(); }
+});
+
+test("history read without a load is not readiness, and a rejected prompt makes the thread loadable again", async () => {
+  const { client, threadId } = await restarted();
+  try {
+    await client.refreshThread(threadId);
+    assert.equal(client.getState().sessions[threadId]!.loaded, false);
+    await assert.rejects(client.prompt(threadId, "too early", "load-chat-3"), (error: { code?: number }) => error.code === -32014);
+    assert.equal(client.getState().sessions[threadId]!.loaded, false);
+    await client.loadChat(threadId);
+    assert.equal(client.getState().sessions[threadId]!.loaded, true);
+    client.state.markUnloaded(threadId);
+    assert.equal(client.getState().sessions[threadId]!.loaded, false);
+  } finally { await client.close(); }
+});
+
+test("a client that lost its copy of a loaded thread picks the same session up again", async () => {
+  const { client, threadId, cwd, log } = await restarted();
+  try {
+    await client.loadChat(threadId);
+    await client.setSettings({ threadId, thinkingLevel: "high" });
+    const before = client.getState().sessions[threadId]!;
+    client.state.removeSession(threadId);
+    assert.equal(client.getState().sessions[threadId], undefined);
+
+    log.length = 0;
+    await client.loadChat(threadId);
+    const after = client.getState().sessions[threadId]!;
+    assert.deepEqual(log.filter(entry => entry.startsWith(">")).sort(), [">_axiom/desktop/mcp", ">_axiom/thread/timeline", ">session/load"]);
+    assert.equal(after.loaded, true);
+    assert.deepEqual(after.timeline, before.timeline);
+    assert.deepEqual(after.settings, before.settings);
+    assert.equal(after.threadRevision, before.threadRevision, "picking a session up again adds no history");
+    assert.equal((await client.prompt(threadId, "after reopening", "load-chat-4")).stopReason, "end_turn");
+
+    // The session keeps its own workspace, and clients that need the replayed
+    // transcript still cannot open it a second time.
+    const detail = (pattern: RegExp) => (error: { data?: unknown }) => pattern.test(String(error.data));
+    await assert.rejects(client.loadSession(threadId, resolve(cwd, "..", "elsewhere")), detail(/workspace identity/));
+    await assert.rejects(client.process.request("session/load", { sessionId: threadId, cwd, mcpServers: [] }), detail(/already loaded/));
+    await assert.rejects(client.process.request("session/load", {
+      sessionId: threadId.toUpperCase(), cwd, mcpServers: [], _meta: { axiom: { skipHistoryReplay: true } },
+    }), detail(/already loaded/));
+  } finally { await client.close(); }
+});

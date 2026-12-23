@@ -158,6 +158,17 @@ impl VerifiedSession for FixtureSession {
         events: mpsc::Sender<ProviderEvent>,
         cancellation: CancellationToken,
     ) -> Result<InferenceResponse> {
+        self.stream_with_recovery(request, events, cancellation, &mut None)
+            .await
+    }
+
+    async fn stream_with_recovery(
+        &mut self,
+        request: InferenceRequest,
+        events: mpsc::Sender<ProviderEvent>,
+        cancellation: CancellationToken,
+        recovery: &mut Option<InferenceRequest>,
+    ) -> Result<InferenceResponse> {
         inference::stream(
             inference::NearInferenceContext {
                 single_copy: false,
@@ -173,6 +184,7 @@ impl VerifiedSession for FixtureSession {
             request,
             events,
             &cancellation,
+            recovery,
         )
         .await
     }

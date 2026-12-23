@@ -56,8 +56,11 @@ async function open(reducedMotion: "reduce" | "no-preference" = "no-preference",
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/*", (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
-  await page.clock.pauseAt(new Date("2026-01-01T00:00:00.001Z"));
+  // The installed clock advances until pauseAt. Freeze it before navigation
+  // without requiring the two browser round trips to fit in one millisecond.
+  const start = new Date("2026-01-01T00:00:00.001Z");
+  await page.clock.install({ time: new Date(start.getTime() - 60_000) });
+  await page.clock.pauseAt(start);
   await page.goto(origin);
   try {
     if (visible) await page.locator(".astrea-banner").waitFor({ timeout: 8_000 });

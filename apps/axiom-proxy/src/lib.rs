@@ -320,7 +320,7 @@ async fn chat_completions(
         .await
         .map_err(map_secure_error)?;
     let models = client
-        .models(cancellation.clone())
+        .models_for_inference(cancellation.clone())
         .await
         .map_err(map_secure_error)?;
     let model = models

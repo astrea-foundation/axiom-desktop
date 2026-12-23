@@ -88,11 +88,13 @@ pub(super) fn desktop_bootstrap(
                     .unwrap_or_else(|| ctx_default_model.clone()),
             ),
             thinking_level: preferences.thinking_level.to_string(),
+            custom_instructions: preferences.custom_instructions,
             updated_at: preferences.updated_at,
         },
         None => extension::ProfilePreferences {
             model: Some(ctx_default_model.clone()),
             thinking_level: ctx_default_thinking.to_string(),
+            custom_instructions: None,
             updated_at: chrono::Utc::now().to_rfc3339(),
         },
     };
@@ -264,7 +266,7 @@ pub(super) fn new_session(
                     )
                 })
         );
-        let created = respond_or_return!(
+        let mut created = respond_or_return!(
             responder,
             ctx_runtime
                 .dispatch(AppCommand::CreateSession {
@@ -276,6 +278,24 @@ pub(super) fn new_session(
                 .await
                 .map_err(agent_error)
         );
+        if let Some(instructions) = preferences
+            .as_ref()
+            .and_then(|preferences| preferences.custom_instructions.as_deref())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let snapped = respond_or_return!(
+                responder,
+                ctx_runtime
+                    .dispatch(AppCommand::SetCustomInstructions {
+                        session_id: internal_id.clone(),
+                        instructions: instructions.to_owned(),
+                    })
+                    .await
+                    .map_err(agent_error)
+            );
+            created.extend(snapped);
+        }
         if let Some(store) = &ctx_store {
             respond_or_return!(responder, store.append_all(&created).map_err(agent_error));
         }
@@ -428,11 +448,40 @@ pub(super) async fn load_session(
         let work = SessionWork::new(SessionWorkKind::Loading);
         {
             let mut registry = ctx_sessions.lock().await;
-            if registry
-                .values()
-                .any(|session| session.internal_id == internal_id)
+            if let Some((loaded_id, session)) = registry
+                .iter()
+                .find(|(_, session)| session.internal_id == internal_id)
             {
-                return responder.respond_with_internal_error("ACP session is already loaded");
+                // One process serves one client. A client that restores the
+                // authoritative timeline itself can pick its own session up
+                // again after losing its copy; the session, its history and
+                // any running turn stay exactly as they are.
+                if replay_history
+                    || *loaded_id != external_id
+                    || registry.account_switching
+                    || registry
+                        .active_work
+                        .get(&internal_id)
+                        .is_some_and(|work| matches!(work.kind, SessionWorkKind::Deletion))
+                {
+                    return responder.respond_with_internal_error("ACP session is already loaded");
+                }
+                if session.cwd != request.cwd {
+                    return responder.respond_with_internal_error(
+                        "ACP load cwd does not match the session workspace identity",
+                    );
+                }
+                let response = protocol::LoadSessionResponse::new()
+                    .modes(permission_modes(session.profile, ctx_frontend))
+                    .config_options(session_config_options(
+                        &session.model,
+                        &session.models,
+                        session.thinking,
+                        session.supported_thinking.as_deref(),
+                    ));
+                drop(registry);
+                responder.respond(response)?;
+                return send_available_commands(&connection, &external_id);
             }
             if registry.active_work.contains_key(&internal_id) {
                 return responder
@@ -780,9 +829,10 @@ async fn ensure_cli_account_store_active(
     begin_account_switch(sessions, account_work, None, None)
         .await
         .map_err(agent_error)?;
-    if let Err(error) =
-        publish_account_switch_started(connection, extension_state, auth, runner).await
-    {
+    // No account was open, so the only MCP connections are those opened at
+    // startup from the configuration. This session is about to use them.
+    runner.clear_account_sessions();
+    if let Err(error) = publish_account_opening(connection, extension_state, auth).await {
         finish_account_switch(sessions, account_work).await;
         return Err(error);
     }

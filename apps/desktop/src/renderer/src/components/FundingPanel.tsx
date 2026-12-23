@@ -1,8 +1,9 @@
+import { agentFailureReason, agentFailureMessage } from "../../../shared/agent-failure";
+import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { ArrowRight, ChevronRight, Clock3, Copy, Plus, TriangleAlert } from "lucide-react";
 import type { CryptoCurrency, CryptoOptions, CryptoPayment, CreateCryptoPaymentRequest, PaymentAccount, ZecUsdQuote } from "@axiom/axiom-acp-client";
-import { desktopErrorMessage } from "../signInFlow";
 import { DepositPanel } from "./DepositPanel";
 import { usdFromMicrousd } from "../lib/currency";
 import { CryptoIcon, cryptoName, cryptoNetwork, cryptoSymbol } from "./CryptoIcon";
@@ -110,6 +111,7 @@ export function CryptoPaymentDetails({ payment, options, now = Date.now(), sent 
 export function FundingPanel({ accountId, connected, payment, quote, onRefreshBilling, collapseDirect = false }: {
   accountId: string; connected: boolean; payment?: PaymentAccount | null; quote?: ZecUsdQuote | null; onRefreshBilling: () => Promise<void>; collapseDirect?: boolean;
 }) {
+  const { locale } = useChatLocale();
   const [options, setOptions] = useState<CryptoOptions | null>(null);
   const [open, setOpen] = useState(false);
   const [coin, setCoin] = useState("");
@@ -118,6 +120,7 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
   const [selected, setSelected] = useState<CryptoPayment | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pollFailed, setPollFailed] = useState(false);
   const [depositClosed, setDepositClosed] = useState(false);
   const [sentPayments, setSentPayments] = useState<Set<string>>(() => sentPaymentIds(accountId));
   const [renewal, setRenewal] = useState<{sourceId: string; busy: boolean; failed: boolean} | null>(null);
@@ -167,6 +170,7 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
   }, [accountId, connected]);
 
   useEffect(() => {
+    setPollFailed(false);
     if (!open || !connected || !options?.enabled) return;
     const current = generation.current;
     let stopped = false;
@@ -179,11 +183,11 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
         if (stopped || generation.current !== current) return;
         setPayments(result.payments);
         setSelected((previous) => previous ? result.payments.find((p) => p.id === previous.id) ?? previous : null);
-        setError((previous) => previous === "Status unavailable. Retrying…" ? null : previous);
+        setPollFailed(false);
         const newlyCredited = result.payments.filter((p) => p.credited_microusd > 0 && !credited.current.has(p.id));
         newlyCredited.forEach((p) => credited.current.add(p.id));
         if (newlyCredited.length) await onRefreshBilling();
-      } catch { if (!stopped && generation.current === current) setError("Status unavailable. Retrying…"); }
+      } catch { if (!stopped && generation.current === current) setPollFailed(true); }
       finally { if (!stopped && generation.current === current) { setNow(Date.now()); timer = setTimeout(() => void poll(), 5_000); } }
     };
     void poll();
@@ -268,7 +272,7 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
       setSelected(previous => previous?.id === payment.id ? result.payment : previous);
       checkoutRevision.current++; intent.current=null;
       if (result.payment.credited_microusd > 0) await onRefreshBilling();
-    } catch (failure) { if (generation.current === current) setError(desktopErrorMessage(failure,"Invoice could not be updated. Please retry.")); }
+    } catch (failure) { if (generation.current === current) setError(agentFailureMessage(failure, "Invoice could not be updated. Please retry.", locale)); }
     finally { if (generation.current === current) { pending.current=false; setBusy(false); } }
   };
   const create = async () => {
@@ -284,10 +288,11 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
       setNow(Date.now()); setSelected(result.payment); intent.current = null;
       setPayments((previous) => [result.payment, ...previous.filter((p) => p.id !== result.payment.id)]);
     } catch (failure) { if (generation.current === current) {
-      const message = desktopErrorMessage(failure, "Could not confirm payment. Retry safely.");
-      if (message.includes("5 active invoices")) intent.current = null;
+      const reason = agentFailureReason(failure);
+      const message = agentFailureMessage(failure, "Could not confirm payment. Retry safely.", locale);
+      if (reason === "invoice_capacity") intent.current = null;
       setError(message);
-      if (message.includes("Increase the amount")) { intent.current = null; refreshCryptoOptions(); }
+      if (reason === "amount_too_small") { intent.current = null; refreshCryptoOptions(); }
     } }
     finally { if (generation.current === current) { pending.current = false; setBusy(false); } }
   };
@@ -356,6 +361,7 @@ export function FundingPanel({ accountId, connected, payment, quote, onRefreshBi
             <CryptoIcon code={p.pay_currency} className="h-5 w-5" /><span className="flex-1 tabular-nums">{usdFromMicrousd(p.amount_microusd, 2)} in {cryptoSymbol(p.pay_currency)}</span><span className="text-[11px] text-[var(--color-text-tertiary)]">{sentPayments.has(p.id) && awaitingQuote(p) ? "Checking payment" : cryptoStatus(p, now)}</span>
           </button></li>)}</ul>
         </details> : null}
+        {pollFailed && !error ? <p role="alert">Status unavailable. Retrying…</p> : null}
         {error ? <p role="alert" className="mt-3 text-[12px] text-[var(--color-danger-strong)]">{error}</p> : null}
         {!connected ? <p role="status" className="mt-3 text-[12px]">Reconnecting…</p> : null}
       </CryptoDepositDialog> : null}

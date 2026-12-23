@@ -1,6 +1,7 @@
 import type { ClientState, PromptResult } from "./viewTypes";
 import { promptBytes, validatePrompt, type PromptAttachment } from "./attachmentValidation";
 import { localPayloads, type PayloadStore } from "./localPayloads";
+import { isThreadLoaded } from "./threadLoading";
 import type { ConsentStorage } from "./webConsent";
 
 export interface QueuedMessage {
@@ -256,7 +257,7 @@ export class MessageQueue {
   }
   ready(id: string, threadId: string): void {
     const item = this.items.find((item) => item.id === id && item.preparing && item.status === "sending");
-    if (!item || !this.state?.sessions[threadId]) throw new Error("The thread is not ready. Your message is saved for review.");
+    if (!item || !this.state || !isThreadLoaded(this.state.sessions[threadId])) throw new Error("The thread is not ready. Your message is saved for review.");
     const previous = { ...item };
     Object.assign(item, { threadId, preparing: false, status: "queued", mcpRevision: this.state.mcp?.revision, agentRevision: this.state.sessions[threadId]?.desktopAgent?.revision ?? 0 });
     delete item.error;
@@ -341,7 +342,7 @@ export class MessageQueue {
     if (!item || item.preparing || item.status !== "queued") return;
     const session = this.state?.sessions[item.threadId];
     const api = this.api;
-    if (!session || !this.state?.connected || !this.account || !api || this.interruptions.has(item.threadId)) return;
+    if (!session || !isThreadLoaded(session) || !this.state?.connected || !this.account || !api || this.interruptions.has(item.threadId)) return;
     if (!this.checkAgentRevision(item)) return;
     if (!session.running && !this.hasOperation(item.threadId)) { void this.dispatch(item); return; }
     this.freshSends.delete(item.id);
@@ -393,7 +394,7 @@ export class MessageQueue {
       if (seen.has(item.threadId)) continue;
       seen.add(item.threadId);
       const session = this.state.sessions[item.threadId];
-      if (item.status === "queued" && session && !session.running
+      if (item.status === "queued" && session && isThreadLoaded(session) && !session.running
         && !this.hasOperation(item.threadId)) void this.dispatch(item);
     }
   }
@@ -424,7 +425,8 @@ export class MessageQueue {
         if (generation !== this.generation) return;
       }
       if (api.persistQueue) {
-        await api.persistQueue(this.items.map((queued) => ({ ...queued })));
+        // Keep queue metadata lean: payload bytes already live durably under payloads[payloadId].
+        await api.persistQueue(this.items.map((queued) => queued.payloadId ? { ...queued, text: "", attachments: undefined } : { ...queued }));
         if (generation !== this.generation) return;
       }
       if (item.attachments?.length && !api.promptWithAttachments) throw new Error("Restart AstreaAI to enable attachments.");

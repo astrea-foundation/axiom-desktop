@@ -13,7 +13,7 @@ use axiom_pool_client::{
     attestation::VerifiedWorker,
     direct::{
         CapacityUnavailable, DirectClient, DirectConfig, ExchangeRejected, ExecutionOptions,
-        QueueStatus, UploadExpired,
+        QueueRecheck, QueueStatus, UploadExpired,
     },
 };
 use axiom_pool_protocol::{
@@ -190,6 +190,8 @@ pub const VIDEO_MODEL: &str = "direct:video-generation";
 const PROFILE: &str = "axiom-snp-nvidia-v1";
 const IMAGE_ADMISSION_WAIT: Duration = Duration::from_secs(1800);
 const VIDEO_ADMISSION_WAIT: Duration = Duration::from_secs(4200);
+/// The controller paces these polls by holding each one open.
+const QUEUE_RECHECK_DELAY: Duration = Duration::from_millis(100);
 
 fn video_error(error: anyhow::Error, cancelled: bool) -> SecureClientError {
     if cancelled {
@@ -272,11 +274,11 @@ impl MediaAdmission<'_> {
         };
         wait_for_media_capacity(self.kind, until, cancel, || async {
             self.check()?;
-            match queue().await? {
-                QueueStatus::Waiting { .. } => Err(self.kind.queued().into()),
-                QueueStatus::Ready => dispatch(Some(until)).await.map(Ok),
+            if queue().await?.turn(self.kind.queued())? {
+                dispatch(Some(until)).await.map(Ok)
+            } else {
                 // No long-queue offer. Preserve the worker's single short wait.
-                QueueStatus::Disabled => Ok(dispatch(None).await),
+                Ok(dispatch(None).await)
             }
         })
         .await?
@@ -306,6 +308,9 @@ where
         // Preparation backpressure precedes dispatch. The typed worker refusal
         // also proves the request never reached the engine. Exchange errors do not.
         let delay = match error.downcast_ref::<CapacityUnavailable>() {
+            // The controller already held this poll at the head of the queue.
+            // Only a new poll can accept the turn, so repeat it promptly.
+            Some(_) if error.is::<QueueRecheck>() => QUEUE_RECHECK_DELAY,
             Some(CapacityUnavailable::QueuedImage | CapacityUnavailable::QueuedVideo) => {
                 Duration::from_secs(5)
             }
@@ -439,8 +444,31 @@ fn macos_dev_image_config(app: &std::path::Path, relay: &url::Url) -> Result<Opt
             "the installed AstreaAI Desktop signature did not verify",
         ));
     }
-    let config = load_bundled_config(&path, relay)?;
+    let config = load_macos_dev_bundled_config(&path, relay)?;
     Ok(config.image_generation.then_some(config))
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn load_macos_dev_bundled_config(path: &std::path::Path, relay: &url::Url) -> Result<DirectConfig> {
+    match load_bundled_config(path, relay) {
+        Ok(config) => Ok(config),
+        Err(original)
+            if relay.as_str().trim_end_matches('/') == "https://api.ai.astrea.systems" =>
+        {
+            // A Developer-ID-signed pre-rebrand /Applications/Axiom.app pins the
+            // legacy production origin; bridge it to the canonical Astrea API
+            // origin in macOS debug builds only.
+            let legacy = url::Url::parse("https://api.axiom.stream").expect("static origin");
+            let mut config = load_config(path, true, &legacy).map_err(|_| original)?;
+            if let Some(account) = config.account.as_mut() {
+                account.origin = "https://api.ai.astrea.systems".into();
+            }
+            DirectClient::validate_config(&config)
+                .map_err(|_| SecureClientError::configuration("invalid direct worker pins"))?;
+            Ok(config)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn bundled_config(executable: &std::path::Path) -> Result<Option<PathBuf>> {
@@ -719,6 +747,30 @@ mod installed_bundle_tests {
         .unwrap();
         let origin = url::Url::parse("https://api.ai.astrea.systems").unwrap();
         assert!(macos_dev_image_config(&app, &origin).is_err());
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
+    fn macos_dev_bundle_bridges_signed_legacy_production_origin_only_for_astrea() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = installed_config(directory.path());
+        let mut cfg: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        cfg["account"]["origin"] = "https://api.axiom.stream".into();
+        std::fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+
+        let astrea = url::Url::parse("https://api.ai.astrea.systems").unwrap();
+        let bridged = load_macos_dev_bundled_config(&path, &astrea).unwrap();
+        assert_eq!(
+            bridged.account.as_ref().unwrap().origin,
+            "https://api.ai.astrea.systems"
+        );
+        assert!(bridged.image_generation);
+
+        let staging = url::Url::parse("https://api-staging.ai.astrea.systems").unwrap();
+        assert!(load_macos_dev_bundled_config(&path, &staging).is_err());
+        // Strict production load_config still rejects the mismatched origin.
+        assert!(load_config(&path, true, &astrea).is_err());
     }
 
     #[cfg(unix)]
@@ -1200,6 +1252,7 @@ impl DirectProvider {
                     Ok(QueueStatus::Waiting {
                         position: Some(position),
                         estimated_wait_seconds,
+                        ..
                     }) => Some(axiom_inference::VideoQueueEstimate {
                         position: *position,
                         estimated_wait_seconds: *estimated_wait_seconds,
@@ -1455,6 +1508,7 @@ impl DirectProvider {
                     Ok(QueueStatus::Waiting {
                         position: Some(position),
                         estimated_wait_seconds,
+                        ..
                     }) => Some(axiom_inference::VideoQueueEstimate {
                         position: *position,
                         estimated_wait_seconds: *estimated_wait_seconds,
@@ -2185,16 +2239,7 @@ impl Session {
         let effort = if request.thinking_mode == ThinkingMode::Disabled {
             "none"
         } else {
-            match request.reasoning_effort {
-                ReasoningEffort::Low => "low",
-                ReasoningEffort::Medium => "medium",
-                ReasoningEffort::High => "high",
-                _ => {
-                    return Err(SecureClientError::capability(
-                        "unsupported direct reasoning effort",
-                    ));
-                }
-            }
+            "medium"
         };
         let max_tokens = u64::from(request.max_output_tokens.unwrap_or(4096));
         if max_tokens > 4096 {
@@ -3357,6 +3402,7 @@ mod tests {
                         attempts.set(attempts.get() + 1);
                         if attempts.get() == 1 {
                             return Ok(QueueStatus::Waiting {
+                                recheck: false,
                                 position: None,
                                 estimated_wait_seconds: None,
                             });
@@ -3387,6 +3433,71 @@ mod tests {
                 shared.current().unwrap().verifier.minimum_policy_sequence,
                 30
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn head_of_line_recheck_polls_again_promptly_within_the_deadline() {
+        for kind in [MediaKind::Image, MediaKind::Video] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("direct.json");
+            let shared = crate::providers::direct_config::tests::media_fixture(&path, now() + 600);
+            let cfg = shared.current().unwrap();
+            let policy = TrustPolicy::default();
+            let admission = MediaAdmission {
+                kind,
+                shared: &shared,
+                cfg: &cfg,
+                policy: &policy,
+            };
+            let waiting = |recheck| QueueStatus::Waiting {
+                recheck,
+                position: Some(1),
+                estimated_wait_seconds: None,
+            };
+
+            let started = Instant::now();
+            let polls = std::cell::RefCell::new(Vec::new());
+            admission
+                .run(
+                    Some(started + IMAGE_ADMISSION_WAIT),
+                    &CancellationToken::new(),
+                    || async {
+                        let mut polls = polls.borrow_mut();
+                        polls.push(started.elapsed());
+                        Ok(match polls.len() {
+                            1 | 2 => waiting(true),
+                            3 => waiting(false),
+                            _ => QueueStatus::Ready,
+                        })
+                    },
+                    || async { Ok(()) },
+                    |_| async { Ok(()) },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                *polls.borrow(),
+                [0, 100, 200, 5200].map(Duration::from_millis)
+            );
+
+            let started = Instant::now();
+            let error = admission
+                .run::<(), (), _, _, _>(
+                    Some(started + Duration::from_secs(1)),
+                    &CancellationToken::new(),
+                    || async { Ok(waiting(true)) },
+                    || async { panic!("prepared without a turn") },
+                    |_| async { panic!("dispatched without a turn") },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(started.elapsed(), Duration::from_secs(1));
+            assert!(matches!(
+                (kind, error.downcast_ref()),
+                (MediaKind::Image, Some(CapacityUnavailable::QueuedImage))
+                    | (MediaKind::Video, Some(CapacityUnavailable::QueuedVideo))
+            ));
         }
     }
 

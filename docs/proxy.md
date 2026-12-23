@@ -42,7 +42,7 @@ session. Copy token writes the local token directly to the clipboard.
 
 Stop terminates the listener; Restart applies port changes and rotates the
 local credential. Sign-out, account/runtime changes, app shutdown and supervisor
-stdin EOF stop the hosted process. Status and evidence are bounded metadata
+stdin EOF stop the hosted process. A failed check of the same account does not. Status and evidence are bounded metadata
 for that run. The standalone executable remains usable independently.
 
 ## Request compatibility

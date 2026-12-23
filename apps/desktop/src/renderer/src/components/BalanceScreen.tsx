@@ -1,4 +1,4 @@
-import { LogIn, RefreshCw } from "lucide-react";
+import { LogIn, LogOut, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AccountStatus, BillingStatus } from "@axiom/axiom-acp-client";
 import { desktopErrorMessage } from "../signInFlow";
@@ -9,6 +9,14 @@ import { AccountScreen } from "./AccountScreen";
 import { GiftCodePanel } from "./GiftCodePanel";
 import { CreditBillingPanel } from "./CreditBillingPanel";
 
+export function pendingDeposit(payment: BillingStatus["paymentAccount"]): boolean {
+  if (!payment || payment.review_required) return false;
+  return payment.state === "pending" || payment.state === "creating" || /[1-9]/.test(payment.confirming_zatoshis)
+    || payment.deposits.some(deposit => !deposit.review_required && (deposit.state === "confirming"
+      || (payment.valuation_enabled && deposit.state === "confirmed" && deposit.valuation_status !== "credited"
+        && deposit.valuation_status !== "reversed")));
+}
+
 interface BalanceScreenProps {
   topUpFirst?: boolean;
   onClose: () => void;
@@ -17,18 +25,19 @@ interface BalanceScreenProps {
   billing: BillingStatus | null;
   onRefreshBilling: () => Promise<void>;
   onLogin: () => void;
+  onLogout?: () => void;
 }
 
-export function BalanceScreen({ topUpFirst, onClose, connected, account, billing, onRefreshBilling, onLogin }: BalanceScreenProps) {
+export function BalanceScreen({ topUpFirst, onClose, connected, account, billing, onRefreshBilling, onLogin, onLogout }: BalanceScreenProps) {
   const [billingBusy, setBillingBusy] = useState(false);
   const [billingError, setBillingError] = useState<string | null>(null);
   const [creditsActive, setCreditsActive] = useState(false);
   const generation = useRef(0);
   const content = useRef<HTMLElement>(null);
   const signedIn = account?.state === "valid";
-  const shouldPoll = !billing || !!billing.paymentAccount;
-  const pollEnabled = useRef(shouldPoll);
-  pollEnabled.current = shouldPoll;
+  const shouldPoll = pendingDeposit(billing?.paymentAccount) || (!billing && !!billingError);
+  const failures = useRef(0);
+  const [completed, setCompleted] = useState(0);
   useEffect(() => { content.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     generation.current++;
@@ -37,38 +46,6 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
     setCreditsActive(false);
     return () => { generation.current++; };
   }, [account?.account?.id, account?.state, connected]);
-
-  useEffect(() => {
-    if (!signedIn || !connected) return;
-    let stopped = false;
-    let failures = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      setBillingBusy(true);
-      try {
-        await onRefreshBilling();
-        if (!stopped) { failures = 0; setBillingError(null); setLoadedAt(Date.now()); setNow(Date.now()); }
-      } catch (error) {
-        if (!stopped) {
-          failures++;
-          // A balance read can fail before any deposit request exists. Keep
-          // its actual error visible rather than blaming deposit processing.
-          setBillingError(desktopErrorMessage(error, "Could not load your balance."));
-        }
-      } finally {
-        if (!stopped) {
-          setBillingBusy(false);
-          // Successful deposit monitoring stays responsive; outages back off
-          // to one request per minute. Never loop immediately on a rejection.
-          if (pollEnabled.current) timer = setTimeout(() => {
-            if (pollEnabled.current) void poll();
-          }, Math.min(60_000, 5_000 * 2 ** Math.min(failures, 4)));
-        }
-      }
-    };
-    void poll();
-    return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [signedIn, connected, account?.account?.id, shouldPoll, onRefreshBilling]);
 
   // Any successful read counts, as does a balance pushed by a finished reply.
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
@@ -89,13 +66,26 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
     setBillingError(null);
     try {
       await onRefreshBilling();
-      if (current === generation.current) { setLoadedAt(Date.now()); setNow(Date.now()); }
+      if (current === generation.current) { failures.current = 0; setLoadedAt(Date.now()); setNow(Date.now()); }
     } catch (error) {
-      if (current === generation.current) setBillingError(desktopErrorMessage(error, "Could not load your balance."));
+      if (current === generation.current) { failures.current++; setBillingError(desktopErrorMessage(error, "Could not load your balance.")); }
     } finally {
-      if (current === generation.current) setBillingBusy(false);
+      if (current === generation.current) { setBillingBusy(false); setCompleted(count => count + 1); }
     }
   };
+
+  const refresh = useRef(refreshBilling);
+  refresh.current = refreshBilling;
+  useEffect(() => {
+    failures.current = 0;
+    if (signedIn && connected) void refresh.current();
+  }, [signedIn, connected, account?.account?.id]);
+
+  useEffect(() => {
+    if (!signedIn || !connected || !shouldPoll || billingBusy) return;
+    const timer = setTimeout(() => void refresh.current(), Math.min(60_000, 5_000 * 2 ** Math.min(failures.current, 4)));
+    return () => clearTimeout(timer);
+  }, [signedIn, connected, account?.account?.id, shouldPoll, billingBusy, completed]);
 
   return (
     <AccountScreen title="Billing" onClose={onClose}>
@@ -148,8 +138,14 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
             </div>
           ) : (
             <div className="rounded-[13px] border border-[var(--color-border)] bg-[var(--wash-row)] p-5">
-              <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">Sign in to view your balance and payment options.</p>
-              <button type="button" disabled={!connected} onClick={onLogin} className="ax-pill ax-pill-button mt-4 disabled:opacity-40"><LogIn size={13} />Sign in</button>
+              <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">
+                {account?.state === "unavailable" && onLogout
+                  ? "Your saved sign-in couldn’t be verified. Sign out to sign in again and view your balance."
+                  : "Sign in to view your balance and payment options."}
+              </p>
+              {account?.state === "unavailable" && onLogout
+                ? <button type="button" disabled={!connected} onClick={onLogout} className="ax-pill ax-pill-button mt-4 disabled:opacity-40"><LogOut size={13} />Sign out</button>
+                : <button type="button" disabled={!connected} onClick={onLogin} className="ax-pill ax-pill-button mt-4 disabled:opacity-40"><LogIn size={13} />Sign in</button>}
             </div>
           )}
 

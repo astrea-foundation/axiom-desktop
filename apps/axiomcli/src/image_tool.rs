@@ -9,7 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use axiom_inference::{ImageContent, PromptAttachment};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use image::ImageReader;
+use image::{ImageDecoder as _, ImageReader};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -32,6 +32,7 @@ pub struct SaveImageTool;
 pub(crate) fn configure_runtime_definition(
     tool: &mut axiom_inference::ToolDefinition,
     runtime: &axiom_inference::ImageRuntimePolicy,
+    free_tier: bool,
 ) {
     if tool.function.name != "generate" {
         return;
@@ -42,34 +43,50 @@ pub(crate) fn configure_runtime_definition(
     tool.function.parameters["properties"]["aspect_ratio"]["enum"] = json!(p.aspect_ratios);
     tool.function.parameters["properties"]["aspect_ratio"]["default"] =
         json!(p.default_aspect_ratio);
+    let default_quality = if free_tier {
+        axiom_inference::ImageQuality::Fast
+    } else {
+        axiom_inference::ImageQuality::Quality
+    };
     let size = if runtime.quality_modes() {
         runtime
-            .dimensions_for_quality(&p.default_aspect_ratio, axiom_inference::ImageQuality::Fast)
+            .dimensions_for_quality(&p.default_aspect_ratio, default_quality)
             .expect("validated runtime default")
     } else {
         runtime
             .generation_dimensions(&p.default_aspect_ratio)
             .expect("validated runtime default")
     };
-    if runtime.quality_modes() {
+    let mut quality_note = "";
+    if runtime.quality_modes() && !free_tier {
         let qualities: Vec<&str> = runtime
             .available_qualities()
             .iter()
             .map(|q| q.as_str())
             .collect();
         let quality_desc = if runtime.ultra_enabled() {
-            "Image quality profile. Default to 'fast' (8-step 1280², lowest cost and fastest). Use 'quality' (25-step 1280², ~3x cost and slower) only when the user explicitly requests higher quality/detail, fine text rendering, or a complex multi-reference edit, and 'ultra' (25-step 2048²) only when explicitly asked for ultra/high-resolution output."
+            "Image quality profile. Default to 'quality' (25-step 1280², higher detail) unless the user specifies otherwise. Use 'fast' (8-step 1280², faster and lower cost) when the user explicitly requests speed, a quick draft, or lower cost, and 'ultra' (25-step 2048²) only when explicitly asked for ultra/high-resolution output."
         } else {
-            "Image quality profile. Default to 'fast' (8-step 1280², lowest cost and fastest). Use 'quality' (25-step 1280², ~3x cost and slower) only when the user explicitly requests higher quality/detail, fine text rendering, or a complex multi-reference edit."
+            "Image quality profile. Default to 'quality' (25-step 1280², higher detail) unless the user specifies otherwise. Use 'fast' (8-step 1280², faster and lower cost) when the user explicitly requests speed, a quick draft, or lower cost."
         };
         tool.function.parameters["properties"]["quality"] = json!({
             "type": "string",
             "enum": qualities,
-            "default": "fast",
+            "default": "quality",
             "description": quality_desc,
         });
-    } else if let Some(properties) = tool.function.parameters["properties"].as_object_mut() {
-        properties.remove("quality");
+        quality_note = " Default to quality='quality' unless the user specifies otherwise.";
+    } else {
+        if let Some(properties) = tool.function.parameters["properties"].as_object_mut() {
+            properties.remove("quality");
+        }
+        if runtime.quality_modes() && free_tier {
+            quality_note = if runtime.ultra_enabled() {
+                " This account is on the free tier, which uses Fast mode (8-step). Higher-detail Quality mode (25-step) and higher-resolution Ultra images unlock with a paid plan or by purchasing paid credits; if the user asks for higher quality, detail, or resolution, briefly mention that upgrading to a paid plan or purchasing paid credits unlocks those modes while offering or generating in Fast mode."
+            } else {
+                " This account is on the free tier, which uses Fast mode (8-step). Higher-detail Quality mode (25-step) unlocks with a paid plan or by purchasing paid credits; if the user asks for higher quality or detail, briefly mention that upgrading to a paid plan or purchasing paid credits unlocks Quality mode while offering or generating in Fast mode."
+            };
+        }
     }
     if p.max_references == 0 {
         tool.function.parameters["properties"]["reference_image_ids"]["description"] =
@@ -85,13 +102,14 @@ pub(crate) fn configure_runtime_definition(
         "Omit aspect_ratio to retain a reference's shape."
     };
     tool.function.description = format!(
-        "Create or change one image only when the user requests it. The native client fits the requested aspect ratio within the generation pixel budget. Available aspect ratios: {}. New images default to {} at {}×{}. Use up to {} distinct conversation-local reference_image_ids; refer to them as <image1>, <image2>, etc. in order and describe what to preserve. {} Results appear automatically. Vision-capable chat models also receive a preview as visual input after the tool responses; inspect that preview directly without calling view_image again for the new result.",
+        "Create or change one image only when the user requests it. The native client fits the requested aspect ratio within the generation pixel budget. Available aspect ratios: {}. New images default to {} at {}×{}. Use up to {} distinct conversation-local reference_image_ids; refer to them as <image1>, <image2>, etc. in order and describe what to preserve. {} For an edit preserving the framing of an existing shot, explicitly choose its aspect_ratio if supported. For style or subject references, choose the requested composition. Always honor the user's requested ratio. Results appear automatically. Vision-capable chat models also receive a preview as visual input after the tool responses; inspect that preview directly without calling view_image again for the new result.{}",
         p.aspect_ratios.join(", "),
         p.default_aspect_ratio,
         size.width,
         size.height,
         p.max_references,
-        reference_default
+        reference_default,
+        quality_note
     );
 }
 
@@ -111,6 +129,7 @@ pub struct LocalImage {
     pub position: usize,
     pub source_image_ids: Vec<String>,
     pub image: Arc<ImageContent>,
+    dimensions: Option<(u32, u32)>,
 }
 
 impl std::fmt::Debug for ImageCatalog {
@@ -119,16 +138,43 @@ impl std::fmt::Debug for ImageCatalog {
     }
 }
 
+fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // Read only the header while the upload bytes are already available.
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(if decoder.orientation().ok()?.to_exif() >= 5 {
+        (height, width)
+    } else {
+        (width, height)
+    })
+}
+
+fn aspect_ratio(width: u32, height: u32) -> String {
+    let (mut gcd, mut remainder) = (width, height);
+    while remainder != 0 {
+        (gcd, remainder) = (remainder, gcd % remainder);
+    }
+    format!("{}:{}", width / gcd, height / gcd)
+}
+
 impl ImageCatalog {
     fn insert(&self, mut asset: LocalImage) -> Result<String> {
-        asset
+        let raw = asset
             .image
-            .validate_bounded(if asset.origin == "uploaded" {
+            .validated_bytes(if asset.origin == "uploaded" {
                 axiom_inference::MAX_IMAGE_BYTES
             } else {
                 axiom_inference::MAX_GENERATED_IMAGE_BYTES
             })
             .map_err(|e| AxiomError::Protocol(e.to_string()))?;
+        asset.dimensions = image_dimensions(&raw);
         let mut images = self
             .0
             .lock()
@@ -176,6 +222,7 @@ impl ImageCatalog {
                     origin: "uploaded",
                     position: 0,
                     source_image_ids: Vec::new(),
+                    dimensions: None,
                     image: Arc::new(image.clone()),
                 })?;
             }
@@ -212,6 +259,7 @@ impl ImageCatalog {
             },
             position: 0,
             source_image_ids: image.source_image_ids.clone(),
+            dimensions: None,
             image: Arc::new(ImageContent {
                 mime_type: image.mime_type.clone(),
                 data: image.data.clone(),
@@ -370,7 +418,16 @@ impl ImageCatalog {
             .map_err(|_| AxiomError::Storage("image catalog unavailable".into()))?;
         let mut ordered = images.values().collect::<Vec<_>>();
         ordered.sort_by_key(|a| a.position);
-        Ok(serde_json::to_string(&ordered.into_iter().map(|a|json!({"image_id":a.id,"name":a.name,"origin":a.origin,"position":a.position,"source_image_ids":a.source_image_ids})).collect::<Vec<_>>())?)
+        let manifest = ordered.into_iter().map(|a| {
+            let mut entry = json!({"image_id":a.id,"name":a.name,"origin":a.origin,"position":a.position,"source_image_ids":a.source_image_ids});
+            if let Some((width, height)) = a.dimensions {
+                entry["width"] = json!(width);
+                entry["height"] = json!(height);
+                entry["aspect_ratio"] = json!(aspect_ratio(width, height));
+            }
+            entry
+        }).collect::<Vec<_>>();
+        Ok(serde_json::to_string(&manifest)?)
     }
 }
 
@@ -625,7 +682,7 @@ impl Tool for ImageGenerationTool {
         "generate"
     }
     fn description(&self) -> &'static str {
-        "Create one image with AstreaAI's encrypted image service only when the user requests image creation or changes. Provide a self-contained prompt and optional aspect_ratio such as 1:1, 16:9, 9:16, 3:2 or 4:3. The native client fits the exact aspect ratio on a 32-pixel grid within 2,359,296 pixels. New images default to 1:1 square at 1536×1536. Available aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 1:2, 2:1, 9:21 and 21:9. To edit or use references, supply up to five exact conversation-local image IDs in reference_image_ids. In the prompt refer to them as <image1>, <image2>, etc. in that array's order; describe each reference's role and what to preserve. Without an aspect_ratio, reference-based calls use the installed default size or retain the first reference's shape within the pixel budget. The result is displayed automatically. Vision-capable chat models receive a visual preview after the tool responses; inspect it directly without calling view_image again for the new result."
+        "Create one image with AstreaAI's encrypted image service only when the user requests image creation or changes. Provide a self-contained prompt and optional aspect_ratio such as 1:1, 16:9, 9:16, 3:2 or 4:3. The native client fits the exact aspect ratio on a 32-pixel grid within 2,359,296 pixels. New images default to 1:1 square at 1536×1536. Available aspect ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9, 1:2, 2:1, 9:21 and 21:9. To edit or use references, supply up to five exact conversation-local image IDs in reference_image_ids. In the prompt refer to them as <image1>, <image2>, etc. in that array's order; describe each reference's role and what to preserve. For an edit preserving the framing of an existing shot, explicitly choose its aspect_ratio if supported. For style or subject references, choose the requested composition. Always honor the user's requested ratio. Without an aspect_ratio, reference-based calls use the installed default size or retain the first reference's shape within the pixel budget. The result is displayed automatically. Vision-capable chat models receive a visual preview after the tool responses; inspect it directly without calling view_image again for the new result."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object", "properties":{
@@ -721,13 +778,28 @@ impl Tool for ImageGenerationTool {
             ));
         }
         let quality = if runtime.quality_modes() {
-            let requested = args.quality.unwrap_or(axiom_inference::ImageQuality::Fast);
-            if requested == axiom_inference::ImageQuality::Ultra && !runtime.ultra_enabled() {
-                return Err(AxiomError::Tool(
-                    "Ultra image quality is currently behind a feature flag.".into(),
-                ));
+            if context.free_tier {
+                if args
+                    .quality
+                    .is_some_and(|q| q != axiom_inference::ImageQuality::Fast)
+                {
+                    return Err(AxiomError::Tool(
+                        "Higher image quality modes require a paid plan or paid credits; Fast mode is available on the free tier."
+                            .into(),
+                    ));
+                }
+                Some(axiom_inference::ImageQuality::Fast)
+            } else {
+                let requested = args
+                    .quality
+                    .unwrap_or(axiom_inference::ImageQuality::Quality);
+                if requested == axiom_inference::ImageQuality::Ultra && !runtime.ultra_enabled() {
+                    return Err(AxiomError::Tool(
+                        "Ultra image quality is currently behind a feature flag.".into(),
+                    ));
+                }
+                Some(requested)
             }
-            Some(requested)
         } else {
             if args
                 .quality
@@ -928,7 +1000,7 @@ pub(crate) mod tests {
         runtime.image.aspect_ratios = vec!["1:1".into(), "6:5".into()];
         runtime.image.max_references = 3;
         runtime.validate().unwrap();
-        configure_runtime_definition(&mut definition, &runtime);
+        configure_runtime_definition(&mut definition, &runtime, false);
         assert_eq!(
             definition.function.parameters["properties"]["aspect_ratio"]["enum"],
             json!(["1:1", "6:5"])
@@ -944,6 +1016,165 @@ pub(crate) mod tests {
         assert!(definition.function.description.contains("1536×1536"));
         assert!(definition.function.description.contains("6:5"));
         assert!(!definition.function.description.contains("0.9"));
+    }
+
+    #[test]
+    fn quality_modes_default_to_quality_for_paid_and_fast_for_free_tier() {
+        let mut runtime = axiom_inference::ImageRuntimePolicy::default();
+        runtime.image.default_aspect_ratio = "1:1".into();
+        runtime
+            .extensions
+            .insert("image_quality_modes".into(), json!(true));
+        runtime.validate().unwrap();
+
+        let make_def = || -> axiom_inference::ToolDefinition {
+            serde_json::from_value(json!({
+                "type":"function", "function":{"name":"generate", "description":"legacy",
+                    "parameters":{"properties":{"reference_image_ids":{},"aspect_ratio":{}}}}
+            }))
+            .unwrap()
+        };
+
+        let mut paid = make_def();
+        configure_runtime_definition(&mut paid, &runtime, false);
+        assert_eq!(
+            paid.function.parameters["properties"]["quality"]["default"],
+            json!("quality")
+        );
+        assert_eq!(
+            paid.function.parameters["properties"]["quality"]["enum"],
+            json!(["fast", "quality"])
+        );
+        assert!(
+            paid.function.parameters["properties"]["quality"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Default to 'quality'")
+        );
+        assert!(
+            paid.function
+                .description
+                .contains("Default to quality='quality' unless the user specifies otherwise.")
+        );
+        assert!(paid.function.description.contains("1280×1280"));
+
+        let mut free = make_def();
+        configure_runtime_definition(&mut free, &runtime, true);
+        assert!(
+            free.function.parameters["properties"]
+                .get("quality")
+                .is_none()
+        );
+        assert!(free.function.description.contains("free tier"));
+        assert!(free.function.description.contains("Quality mode (25-step)"));
+        assert!(
+            !free
+                .function
+                .description
+                .contains("Default to quality='quality'")
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_tool_defaults_omitted_quality_to_quality_for_paid_and_fast_for_free_tier() {
+        struct QualitySpy {
+            recorded: Mutex<Vec<Option<axiom_inference::ImageQuality>>>,
+        }
+        #[async_trait]
+        impl InferenceProvider for QualitySpy {
+            fn has_image_service(&self) -> bool {
+                true
+            }
+            async fn image_capabilities(
+                &self,
+                _cancellation: CancellationToken,
+            ) -> Result<axiom_inference::ImageRuntimePolicy> {
+                let mut runtime = axiom_inference::ImageRuntimePolicy::default();
+                runtime.image.default_aspect_ratio = "1:1".into();
+                runtime
+                    .extensions
+                    .insert("image_quality_modes".into(), json!(true));
+                Ok(runtime)
+            }
+            async fn image_request_with_progress(
+                &self,
+                request: axiom_inference::ImageGenerationRequest<'_>,
+                _progress: tokio::sync::mpsc::Sender<axiom_inference::ImageGenerationProgress>,
+                _cancellation: CancellationToken,
+            ) -> Result<axiom_secure_client::GeneratedImage> {
+                self.recorded.lock().unwrap().push(request.quality);
+                Ok(generated_fixture())
+            }
+            async fn stream(
+                &self,
+                _request: axiom_inference::InferenceRequest,
+                _events: tokio::sync::mpsc::Sender<crate::provider::ProviderEvent>,
+                _cancellation: CancellationToken,
+            ) -> Result<axiom_inference::AssistantTurn> {
+                unreachable!()
+            }
+        }
+
+        let spy = Arc::new(QualitySpy {
+            recorded: Mutex::new(Vec::new()),
+        });
+        let tool = ImageGenerationTool {
+            provider: Arc::clone(&spy) as Arc<dyn InferenceProvider>,
+        };
+        let make_ctx = |free_tier: bool| ToolContext {
+            model_id: "direct:test".into(),
+            session_id: SessionId::new(),
+            cwd: std::env::temp_dir(),
+            permission_profile: PermissionProfile::Web,
+            images: ImageCatalog::default(),
+            videos: crate::video_tool::VideoCatalog::default(),
+            progress: None,
+            free_tier,
+        };
+
+        // Paid account with omitted quality -> Quality.
+        tool.execute(
+            &make_ctx(false),
+            json!({"prompt": "A mountain lake"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        // Paid account with explicit fast -> Fast.
+        tool.execute(
+            &make_ctx(false),
+            json!({"prompt": "Quick sketch", "quality": "fast"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        // Free tier with omitted quality -> Fast.
+        tool.execute(
+            &make_ctx(true),
+            json!({"prompt": "A mountain lake"}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        // Free tier with explicit quality -> rejected cleanly before worker dispatch.
+        let err = tool
+            .execute(
+                &make_ctx(true),
+                json!({"prompt": "A mountain lake", "quality": "quality"}),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("paid plan or paid credits"));
+
+        assert_eq!(
+            *spy.recorded.lock().unwrap(),
+            vec![
+                Some(axiom_inference::ImageQuality::Quality),
+                Some(axiom_inference::ImageQuality::Fast),
+                Some(axiom_inference::ImageQuality::Fast),
+            ]
+        );
     }
 
     #[test]
@@ -1227,6 +1458,7 @@ pub(crate) mod tests {
                     origin: "uploaded",
                     position: 0,
                     source_image_ids: Vec::new(),
+                    dimensions: None,
                     image: image.clone(),
                 })
                 .unwrap();
@@ -1251,6 +1483,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let generated = generated_fixture();
         let image_id = format!("img_{}", generated.request_id);
@@ -1281,6 +1514,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let source = png(64, 32);
         context
@@ -1356,6 +1590,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         let foreign = ImageCatalog::default();
         foreign
@@ -1483,7 +1718,13 @@ pub(crate) mod tests {
         assert_ne!(id(&other), first);
         assert!(other.resolve(&first).is_err());
         let source = own.resolve(&first).unwrap();
-        assert!(!own.manifest().unwrap().contains(&source.image.data));
+        let manifest = own.manifest().unwrap();
+        let row = &serde_json::from_str::<Value>(&manifest).unwrap()[0];
+        assert_eq!(row["width"], 64);
+        assert_eq!(row["height"], 64);
+        assert_eq!(row["aspect_ratio"], "1:1");
+        assert_eq!(aspect_ratio(1920, 1080), "16:9");
+        assert!(!manifest.contains(&source.image.data));
         assert!(!format!("{own:?}").contains(&source.image.data));
         assert!(own.resolve("https://example.com/image.png").is_err());
         assert!(own.resolve("/tmp/private.png").is_err());
@@ -1553,6 +1794,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         for i in 0..6 {
             context
@@ -1667,6 +1909,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         context
             .images
@@ -1744,6 +1987,7 @@ pub(crate) mod tests {
             images: ImageCatalog::default(),
             videos: crate::video_tool::VideoCatalog::default(),
             progress: None,
+            free_tier: false,
         };
         for arguments in [
             json!({"prompt":"Make it blue", "image_id":null}),
@@ -1875,6 +2119,7 @@ pub(crate) mod tests {
                 call_id: call_id.clone(),
                 events: events_tx,
             }),
+            free_tier: false,
         };
         let err = tool
             .execute(

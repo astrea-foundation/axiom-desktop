@@ -1,10 +1,13 @@
+import { agentFailureReason, agentFailureMessage } from "../../../shared/agent-failure";
+import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, CreditCard, ExternalLink, Wallet } from "lucide-react";
 import type { AutomaticTopup, BalancePlanOptions, BillingOperation, CardFundingOptions, CardFundingPayment, CreditBillingAction, CreditBillingResult, CreditSummary, CreditUsage, SavedBillingCard, SubscriptionPlan } from "@axiom/axiom-acp-client";
 import { creditAmount, hasWeeklyAllowance, inputPurchasedCredit, purchasedCreditAmount } from "@axiom/chat-core/creditBalances";
-import { desktopErrorMessage } from "../signInFlow";
 import { creditAmount as paymentAmount } from "./FundingPanel";
 import { usdFromMicrousd } from "../lib/currency";
+
+class BillingInputError extends Error {}
 
 const button = "ax-pill ax-pill-button disabled:opacity-40";
 const field = "w-full rounded-lg border border-[var(--color-border)] bg-[var(--surface-card)] px-3 py-2 text-[13px]";
@@ -42,6 +45,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
   dollarBalanceShown?: boolean;
   topUpFirst?: boolean;
 }) {
+  const { locale } = useChatLocale();
   const [summary, setSummary] = useState<CreditSummary | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [balanceOptions, setBalanceOptions] = useState<BalancePlanOptions | null>(null);
@@ -122,12 +126,12 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
       if (current === generation.current) setLoadError(null);
     } catch (e) {
       if (current === generation.current) {
-        if (e instanceof Error && /Restart (?:AstreaAI|Astrea|Axiom) with the updated native app/.test(e.message)) {
+        if (agentFailureReason(e) === "unsupported") {
           unsupportedRef.current = true; setUnsupported(true); onSummary(false);
-        } else setLoadError(desktopErrorMessage(e, "Could not load billing."));
+        } else setLoadError(agentFailureMessage(e, "Could not load billing.", locale));
       }
     } finally { if (current === generation.current) reading.current = false; }
-  }, [call, onSummary, accountId]);
+  }, [call, onSummary, accountId, locale]);
   useEffect(() => {
     const current = ++generation.current;
     pending.current = false; reading.current = false;
@@ -159,7 +163,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
       await load();
       if (current === generation.current) await onRefreshBilling();
     } catch (e) {
-      if (current === generation.current) setActionError(desktopErrorMessage(e, "Billing could not be updated. Retry to check the same operation."));
+      if (current === generation.current) setActionError(e instanceof BillingInputError ? e.message : agentFailureMessage(e, "Billing could not be updated. Retry to check the same operation.", locale));
     } finally { if (current === generation.current) { pending.current = false; setBusy(false); } }
   };
   const edit = () => { setDirty(true); setConsent(false); };
@@ -168,8 +172,8 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
     const amountValue = paymentAmount(refill), capValue = capCents(cap);
     let thresholdUnits: string;
     try { thresholdUnits = inputPurchasedCredit(threshold); }
-    catch { throw new Error("Enter a balance threshold in dollars, a $5–$1,000 refill, and a monthly cap that covers a refill (maximum $10,000)."); }
-    if (!amountValue || capValue === null || capValue < amountValue / 10_000) throw new Error("Enter a balance threshold in dollars, a $5–$1,000 refill, and a monthly cap that covers a refill (maximum $10,000).");
+    catch { throw new BillingInputError("Enter a balance threshold in dollars, a $5–$1,000 refill, and a monthly cap that covers a refill (maximum $10,000)."); }
+    if (!amountValue || capValue === null || capValue < amountValue / 10_000) throw new BillingInputError("Enter a balance threshold in dollars, a $5–$1,000 refill, and a monthly cap that covers a refill (maximum $10,000).");
     await call({kind: "configure_auto_topup", settings: {
       enabled, version: auto.version, threshold_units: thresholdUnits, amount_cents: amountValue / 10_000,
       monthly_cap_cents: capValue, payment_method_id: card || null,
@@ -180,6 +184,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
   if (typeof window === "undefined" || !window.axiomDesktop?.agent.creditBilling) return <>{cryptoContent}</>;
   if (unsupported) return <><p className="mt-4 text-[12px] text-[var(--color-text-secondary)]">Restart with the updated AstreaAI app to manage cards and subscriptions.</p>{cryptoContent}</>;
   const subscription = summary?.subscription;
+  const suspended = balanceOptions?.suspended_renewal;
   const currentSubscription = subscription && !["canceled", "expired"].includes(subscription.state) ? subscription : null;
   const fromBalance = Boolean(subscription && subscription.id === balanceOptions?.balance_subscription_id);
   const canChangePlan = !fromBalance && currentSubscription?.state === "active" && !currentSubscription.cancel_at_period_end;
@@ -214,21 +219,21 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
   }
 
   function purchaseFromBalance() {
-    if (!balanceQuote || !balanceOptions || !renewalConsent || spendable < balanceCost) return;
+    if (suspended || !balanceQuote || !balanceOptions || !renewalConsent || spendable < balanceCost) return;
     const {plan, endOn} = balanceQuote;
     void perform(async () => {
       const id = intent(accountId, `balance.${plan.key}.${plan.version}.${endOn}`);
       const receipt = await call({kind: "purchase_balance_plan", id, plan_key: plan.key,
         catalog_version: plan.version, coverage_end_on: endOn,
         renewal_consent_version: balanceOptions.renewal_consent_version, renewal_consent_accepted: true}, "balance_plan_purchase");
-      if (receipt.amount_cents !== plan.amount_cents) throw new Error("The plan purchase amount could not be verified.");
+      if (receipt.amount_cents !== plan.amount_cents) throw new BillingInputError("The plan purchase amount could not be verified.");
       retireIntent(accountId, receipt.id);
       setChosen(null);
       setBalanceQuote(null);
     }, `${plan.name} is active. Your next renewal is ${planDate(endOn)} (UTC).`);
   }
   function changeBalanceRenewal() {
-    if (!currentSubscription || renewalConfirm === null) return;
+    if (suspended || !currentSubscription || renewalConfirm === null) return;
     void perform(async () => {
       const result = await call({kind: "set_balance_plan_renewal", id: currentSubscription.id, enabled: renewalConfirm}, "balance_plan_renewal");
       setSummary(value => value?.subscription?.id === result.id ? {...value, subscription: {
@@ -242,8 +247,8 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
       <div className="mb-4 flex gap-2" role="group" aria-label="Payment method"><button className={button} aria-pressed={tab === "card"} onClick={() => setTab("card")}><CreditCard size={14} />Card</button><button className={button} aria-pressed={tab === "crypto"} onClick={() => setTab("crypto")}><Wallet size={14} />Crypto</button></div>
       {tab === "crypto" ? cryptoContent : options?.enabled ? <>
         <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); void perform(async () => {
-          const value = paymentAmount(amount); if (!value) throw new Error("Enter an amount between $5 and $1,000 with at most two decimal places.");
-          if (value < options.min_amount_microusd || value > options.max_amount_microusd) throw new Error("This amount is outside the available card payment range.");
+          const value = paymentAmount(amount); if (!value) throw new BillingInputError("Enter an amount between $5 and $1,000 with at most two decimal places.");
+          if (value < options.min_amount_microusd || value > options.max_amount_microusd) throw new BillingInputError("This amount is outside the available card payment range.");
           await call({kind: "create_card_payment", id: intent(accountId, `card.${value}`), amount_microusd: value}, "card_payment");
         }, "Complete your payment in the browser. Added credit appears after payment is confirmed."); }}>
           <label className="min-w-36 flex-1">Amount (USD)<input className={`${field} mt-1`} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label><button className={button} disabled={busy || !connected}>Continue with card <ExternalLink size={13} /></button>
@@ -281,7 +286,15 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
         </div>}
       </div>
       {summary.payment_review_required ? <p role="alert" className="text-[var(--color-warning-strong)]">Spending is paused while a payment is reviewed.</p> : null}
-      {displayPlans.length ? <section aria-label="Subscription plans"><h3 className="mb-1 font-medium">Choose your plan</h3>
+      {suspended && <section aria-label="Paused renewal" className="space-y-2 rounded-xl bg-[var(--wash-row)] p-4">
+        <h3 className="font-medium">Renewal paused</h3>
+        <p>{suspended.plan_key} · {money(suspended.amount_cents)} per month · {creditAmount(suspended.weekly_units, true)} credits per week</p>
+        <p>Paid coverage ended {planDate(suspended.paid_through_at)} (UTC). Your terms are saved. No renewal charge will be made while paused.</p>
+        <button className={button} disabled={busy || !connected} onClick={() => void perform(() => window.axiomDesktop!.agent.openAccountPortal("subscriptions"))}>
+          <ExternalLink size={13} />{suspended.can_resume ? "Resume or end plan in account" : "Manage paused plan in account"}
+        </button>
+      </section>}
+      {!suspended && displayPlans.length ? <section aria-label="Subscription plans"><h3 className="mb-1 font-medium">Choose your plan</h3>
         <p className="mb-3 text-[12px] text-[var(--color-text-secondary)]">{cardPlans.length
           ? "Billed monthly. Credits refresh every 7 days."
           : "Renews monthly from purchased credit. Credits refresh every 7 days."}</p>
@@ -336,7 +349,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
           <button className={button} disabled={busy} onClick={() => {setChosen(null); setBalanceQuote(null);}}>Cancel</button></div>
         </div> : null}
       </section> : null}
-      {summary.subscription ? <div className="space-y-2"><p>{fromBalance && currentSubscription && renewalEnd
+      {!suspended && summary.subscription ? <div className="space-y-2"><p>{fromBalance && currentSubscription && renewalEnd
         ? currentSubscription.cancel_at_period_end ? `Plan ends ${renewalEnd}. Automatic renewal is off.`
           : nextRenewal !== null && nextRenewal <= 0 ? "Your renewal is being checked."
           : `Renews on ${renewalEnd} for ${money(currentSubscription.amount_cents)} from purchased credit.`

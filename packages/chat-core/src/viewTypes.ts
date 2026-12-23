@@ -28,31 +28,81 @@ export type LoginMethod = "passkey" | "google" | "password" | "ethereum_wallet";
 export type SecurityState =
   "unverified" | "verifying" | "unattested_development" | "verified" | "degraded" | "outdated" | "failed";
 
+export type DesktopMcpServerSelection =
+  | { mode: "all" }
+  | { mode: "include"; tools: string[] }
+  | { mode: "exclude"; tools: string[] };
+
+export interface DesktopMcpPromptArgument {
+  name: string;
+  description?: string | null;
+  required?: boolean;
+}
+
+export interface DesktopMcpPrompt {
+  name: string;
+  description?: string | null;
+  arguments?: DesktopMcpPromptArgument[];
+}
+
+export interface DesktopMcpToolPage {
+  serverName: string;
+  total: number;
+  offset: number;
+  nextOffset?: number | null;
+  tools: DesktopMcpTool[];
+}
+
 export interface DesktopMcpResponse {
   remoteSupported?: boolean;
+  v3Supported?: boolean;
   revision: number;
   servers: DesktopMcpServer[];
   selectedTools: string[];
+  serverSelections?: Record<string, DesktopMcpServerSelection>;
+  toolPage?: DesktopMcpToolPage | null;
+  promptText?: string | null;
   [k: string]: unknown;
 }
 
 export interface DesktopMcpServer {
   displayName?: string | null;
-  remote?: { url: string; auth?: "none" | "bearer" | "oauth"; clientId?: string | null; clientMetadataUrl?: string | null } | null;
+  remote?: {
+    url: string;
+    auth?: "none" | "bearer" | "oauth";
+    clientId?: string | null;
+    clientMetadataUrl?: string | null;
+    httpHeaders?: Record<string, string>;
+    legacySse?: boolean;
+  } | null;
   name: string;
   command: string;
   args: string[];
   enabled: boolean;
   environmentKeys: string[];
   credentialId?: string | null;
+  secretHeaderKeys?: string[];
+  secretHeadersCredentialId?: string | null;
+  readOnlyTools?: string[];
+  toolTimeoutSecs?: number;
+  startupTimeoutSecs?: number;
+  required?: boolean;
+  cwd?: string | null;
+  toolCount?: number;
   tools: DesktopMcpTool[];
+  prompts?: DesktopMcpPrompt[];
+  supportsResources?: boolean;
+  transportUsed?: string | null;
+  catalogStale?: boolean;
   status: string;
   error?: string | null;
+  diagnostics?: string | null;
   [k: string]: unknown;
 }
 
 export interface DesktopMcpTool {
   name: string;
+  remoteName?: string | null;
   description: string;
   schemaHash: string;
   [k: string]: unknown;
@@ -107,6 +157,7 @@ export interface DesktopAgentSettings {
 export interface ProfilePreferences {
   model?: string | null;
   thinkingLevel: string;
+  customInstructions?: string | null;
   updatedAt: string;
   [k: string]: unknown;
 }
@@ -432,6 +483,8 @@ export interface ClientSessionState {
   sessionId: string;
   title: string | null;
   cwd: string;
+  /** False while only saved history or an early update is known; the runtime cannot accept prompts yet. */
+  loaded?: boolean;
   settings: ThreadSettings | null;
   security: SecurityStatus | null;
   /** Public report from the last explicit/local preflight; never response-receipt proof. */
@@ -451,7 +504,7 @@ export interface ClientSessionState {
   /** Turn whose model output is currently writing a tool call; display-only. */
   toolCallDraftTurnId?: string | null;
   desktopAgent?: DesktopAgentSettings | null;
-  desktopMcp?: Pick<DesktopMcpResponse, "revision" | "selectedTools"> | null;
+  desktopMcp?: Pick<DesktopMcpResponse, "revision" | "selectedTools" | "serverSelections"> | null;
   needsResync: boolean;
   threadRevision: number;
   lastTimelineSequence: number;

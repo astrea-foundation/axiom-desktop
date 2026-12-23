@@ -15,7 +15,7 @@ async fn compacted_model_restore_keeps_the_complete_public_transcript() {
         schema_version: 1, sequence: 100, turn_id: None,
         occurred_at: chrono::Utc::now(), correlation_id: CorrelationId::new(),
         origin: Origin::Tui, session_id: session.clone(),
-        event: AppEvent::ModelHistoryCheckpoint { version: 1,
+        event: AppEvent::ModelHistoryCheckpoint { version: 1, rejected_by: None,
             messages: serde_json::json!([{"role":"system","content":"system"},{"role":"user","content":"summary"}]) },
     }).unwrap();
     let model = store.load_recovering(&session).unwrap();

@@ -1,6 +1,7 @@
 import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import type { ClientState } from "@axiom/axiom-acp-client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { desktopMessages } from "./lib/desktopMessages";
 import { accountPresentation, signInErrorMessage, type SignInState } from "./signInFlow";
 
 export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
@@ -21,18 +22,21 @@ export function useNativeAccount(agentState: ClientState, desktopReady: boolean,
     if (!signInPending.current) setSignInState({ kind: "closed" });
     setUiError(null);
     try {
-      await api.accountStatus();
+      const { status } = await api.accountStatus();
       refreshModels();
-      setUiError(null);
+      // A failed check keeps the confirmed account and its open chats.
+      const kept = status.state === "unavailable" && (await api.getState()).account?.state === "valid";
+      setUiError(kept ? desktopMessages[locale].accountCheckFailed : null);
     } catch (error) {
       setUiError(error instanceof Error ? error.message : String(error));
     }
-  }, [agentState.connected, refreshModels, setUiError]);
+  }, [agentState.connected, locale, refreshModels, setUiError]);
 
   const logout = useCallback(() => {
     void (async () => {
       try {
         await window.axiomDesktop?.agent.logout();
+        if (!signInPending.current) setSignInState({ kind: "closed" });
         clearModels();
         setUiError(null);
       } catch (error) {

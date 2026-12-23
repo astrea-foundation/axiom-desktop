@@ -21,6 +21,11 @@ const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
 #[derive(Clone)]
 pub(super) struct AssetManager {
     backing: Backing,
+    // Bounded per-store memo of input and encoded message identities.
+    // No plaintext or permission state is cached.
+    verified_messages: Arc<Mutex<HashSet<[u8; 32]>>>,
+    #[cfg(test)]
+    pub(super) checkpoint_encodes: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     reads: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -29,7 +34,7 @@ enum Backing {
     Disk { root: PathBuf, key: Arc<StorageKey> },
     Memory(Arc<Mutex<HashMap<String, Vec<u8>>>>),
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssetRef {
     version: u8,
@@ -81,6 +86,9 @@ impl AssetManager {
     pub(super) fn memory() -> Self {
         Self {
             backing: Backing::Memory(Arc::new(Mutex::new(HashMap::new()))),
+            verified_messages: Arc::default(),
+            #[cfg(test)]
+            checkpoint_encodes: Arc::default(),
             #[cfg(test)]
             reads: Arc::default(),
         }
@@ -99,6 +107,9 @@ impl AssetManager {
         }
         Ok(Self {
             backing: Backing::Disk { root, key },
+            verified_messages: Arc::default(),
+            #[cfg(test)]
+            checkpoint_encodes: Arc::default(),
             #[cfg(test)]
             reads: Arc::default(),
         })
@@ -106,6 +117,47 @@ impl AssetManager {
     #[cfg(test)]
     pub(super) fn read_count(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(super) fn remember_message(&self, key: [u8; 32]) {
+        let mut verified = self
+            .verified_messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if verified.len() >= 8192 {
+            verified.clear();
+        }
+        verified.insert(key);
+    }
+
+    pub(super) fn reusable_message(
+        &self,
+        connection: &Connection,
+        owner: &str,
+        key: [u8; 32],
+        payload: &str,
+    ) -> Result<bool> {
+        if !self
+            .verified_messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&key)
+        {
+            return Ok(false);
+        }
+        let value: serde_json::Value = serde_json::from_str(payload)?;
+        for field in ["images", "files"] {
+            for item in value[field].as_array().into_iter().flatten() {
+                let reference: AssetRef = serde_json::from_value(item["_axiom_asset"].clone())?;
+                // Always authenticate referenced bytes. An unavailable copy
+                // takes the normal store path to restore the exact upload.
+                if !Self::authorize(connection, owner, &reference)?
+                    || !matches!(self.read_available(&reference)?, AssetLoad::Available(_))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
     pub(super) fn intern(
         &self,

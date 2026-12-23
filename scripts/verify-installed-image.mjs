@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { nativeQaFixture, prepareNativeReleaseQa } from './native-release-qa.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const defaultUpstreamModel = 'deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated';
+const defaultUpstreamModel = 'deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated';
 
 // Deliberately do not inherit provider, verifier, profile, or test overrides.
 export function installedEnvironment(source, root) {
@@ -40,7 +40,7 @@ export function installedQaSource(source, output, frontend) {
 export function requiredReleaseDefault(models) {
   const model = models.find(item => item.providerId === 'near' && item.upstreamModel === defaultUpstreamModel);
   if (!model?.tags?.some(tag => tag.id === 'uncensored')) {
-    throw new Error('Release catalog must contain NEAR DeepSeek V4.1 Flash 1017 Abliterated with its Uncensored tag');
+    throw new Error('Release catalog must contain NEAR DeepSeek 1214 Flash Uncensored with its Uncensored tag');
   }
   return model;
 }

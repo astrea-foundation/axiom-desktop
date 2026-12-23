@@ -150,11 +150,9 @@ fn capabilities(model: &mut ModelInfo) {
     model.supports_images = false;
     model.file_mime_types.clear();
     model.reasoning_replay = false;
-    model.supported_reasoning_efforts = vec![
-        ReasoningEffort::Low,
-        ReasoningEffort::Medium,
-        ReasoningEffort::High,
-    ];
+    // The worker has one chat template. Callers reconcile saved preferences
+    // against this list, so an unsupported effort becomes medium.
+    model.supported_reasoning_efforts = vec![ReasoningEffort::Medium];
     model.supported_thinking_modes = vec![ThinkingMode::ProviderDefault, ThinkingMode::Enabled];
 }
 pub(crate) struct PoolProvider {
@@ -318,6 +316,7 @@ impl Session {
             || !self.policy.is_valid_at(now())
             || !request.tools.is_empty()
             || request.thinking_mode == ThinkingMode::Disabled
+            || request.reasoning_effort != ReasoningEffort::Medium
             || request.sampling != SamplingParameters::default()
             || request.response_format != ResponseFormat::Text
         {
@@ -352,16 +351,6 @@ impl Session {
                 content: m.content,
             });
         }
-        let effort = match request.reasoning_effort {
-            ReasoningEffort::Low => "low",
-            ReasoningEffort::Medium => "medium",
-            ReasoningEffort::High => "high",
-            _ => {
-                return Err(SecureClientError::capability(
-                    "unsupported reasoning effort",
-                ));
-            }
-        };
         let max_tokens = u64::from(
             request
                 .max_output_tokens
@@ -370,7 +359,7 @@ impl Session {
         let input = Input::Chat {
             messages,
             max_tokens,
-            reasoning_effort: effort.into(),
+            reasoning_effort: ReasoningEffort::Medium.as_str().into(),
             tools: vec![],
         };
         let limits = Limits {
@@ -661,6 +650,16 @@ mod tests {
         let model = models(&config).remove(0);
         assert!(provider.supports(&model).is_ok());
         assert!(model.supports_streaming && !model.supports_tools && !model.supports_images);
+        assert_eq!(model.supported_reasoning_efforts, [ReasoningEffort::Medium]);
+        for effort in &model.supported_reasoning_efforts {
+            let input = Input::Chat {
+                messages: vec![],
+                max_tokens: 1,
+                reasoning_effort: effort.as_str().into(),
+                tools: vec![],
+            };
+            assert!(input.validate_reasoning().is_ok());
+        }
         let mut swapped = model.clone();
         swapped.provider_base_url = "https://attacker.example".into();
         assert!(provider.supports(&swapped).is_err());

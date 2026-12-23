@@ -94,6 +94,7 @@ pub(crate) async fn stream(
     request: InferenceRequest,
     events: mpsc::Sender<ProviderEvent>,
     cancellation: &CancellationToken,
+    recovery: &mut Option<InferenceRequest>,
 ) -> Result<InferenceResponse> {
     let NearInferenceContext {
         config,
@@ -106,8 +107,15 @@ pub(crate) async fn stream(
         single_copy,
         vision_cache,
     } = context;
-    let request =
-        crate::vision::prepare_near_request(model, request, vision_cache, cancellation).await?;
+    let mut originals = Vec::new();
+    let request = crate::vision::prepare_near_for_stream(
+        model,
+        request,
+        vision_cache,
+        cancellation,
+        Some(&mut originals),
+    )
+    .await?;
     preflight(model, &request)?;
     let (identity, mut relay_request, request_hash) = build_request_with_wire(
         model,
@@ -122,6 +130,7 @@ pub(crate) async fn stream(
         .provider_e2ee_context
         .as_mut()
         .expect("built context")["worker_session_id"] = worker_session_id.into();
+    *recovery = Some(restore_original_images(request, originals));
     let response = RelayClient::new(config, credential)
         .stream(&relay_request, cancellation)
         .await?;
@@ -163,6 +172,54 @@ pub(crate) async fn stream(
     let (response, verified_events) = state.finish()?;
     emit_verified_events(verified_events, &events, cancellation).await?;
     Ok(response)
+}
+
+fn restore_original_images(
+    mut request: InferenceRequest,
+    originals: Vec<axiom_inference::ImageContent>,
+) -> InferenceRequest {
+    // The wire request now owns its encrypted payload. Move the original
+    // media back into the same allocation for a possible verified retry.
+    for (slot, original) in request
+        .messages
+        .iter_mut()
+        .flat_map(|m| m.images.iter_mut())
+        .zip(originals)
+    {
+        *slot = original;
+    }
+    request
+}
+
+#[tokio::test]
+async fn rotation_reuses_request_and_preserves_original_attachments() {
+    let model = ModelInfo {
+        id: "fixture".into(),
+        provider_id: "near".into(),
+        upstream_model: "test/fixture".into(),
+        supports_images: true,
+        ..Default::default()
+    };
+    let mut message =
+        axiom_inference::ChatMessage::text(axiom_inference::ChatRole::User, "question");
+    message.images.push(crate::vision::tests::noisy_png(32, 32));
+    let mut request = InferenceRequest::streaming("fixture", vec![message], vec![]);
+    request.max_output_tokens = Some(200);
+    let pointer = request.messages[0].content.as_ptr();
+    let expected = request.clone();
+    let mut originals = vec![];
+    let prepared = crate::vision::prepare_near_for_stream(
+        &model,
+        request,
+        std::sync::Arc::default(),
+        &CancellationToken::new(),
+        Some(&mut originals),
+    )
+    .await
+    .unwrap();
+    let recovered = restore_original_images(prepared, originals);
+    assert_eq!(pointer, recovered.messages[0].content.as_ptr());
+    assert_eq!(recovered, expected);
 }
 
 fn preflight(model: &ModelInfo, request: &InferenceRequest) -> Result<()> {

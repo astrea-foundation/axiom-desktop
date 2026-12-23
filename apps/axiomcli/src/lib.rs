@@ -23,6 +23,7 @@ mod native_secrets;
 pub mod paths;
 pub mod planning;
 pub mod policy;
+pub mod pricing_tool;
 mod process_env;
 pub mod provider;
 pub mod proxy;

@@ -61,6 +61,10 @@ struct AttestationReport {
     #[serde(default)]
     intel_quote: Option<String>,
     #[serde(default)]
+    dstack_attestation: Option<String>,
+    #[serde(default)]
+    amd_collateral: Option<Value>,
+    #[serde(default)]
     intel_collateral: Option<BundledIntelCollateral>,
     #[serde(default, deserialize_with = "deserialize_json_object")]
     nvidia_payload: Option<Value>,
@@ -212,11 +216,73 @@ struct VerifiedWorker {
     key: Ed25519PublicKey,
     tls_fingerprint: [u8; 32],
     manifest: String,
-    intel: IntelEvidence,
+    cpu: WorkerCpu,
     outdated_accepted: bool,
 }
 
-/// V2 requires the group and repeats the selected worker as its first member.
+#[derive(Debug)]
+enum WorkerCpu {
+    Intel(IntelEvidence),
+    Snp(axiom_direct_verifier::near::Measurements),
+}
+
+impl WorkerCpu {
+    fn check(&self, replica: Option<usize>) -> EvidenceCheck {
+        let (id, label, status) = match self {
+            Self::Intel(intel) => ("intel_tdx", "Intel TDX", intel.status.as_str()),
+            Self::Snp(_) => ("amd_sev_snp", "AMD SEV-SNP", "verified"),
+        };
+        if let Some(i) = replica {
+            check(
+                &format!("worker_{i}_{id}"),
+                &format!("Worker {i} ({label})"),
+                status,
+            )
+        } else {
+            check(id, label, status)
+        }
+    }
+
+    fn compose_hash(&self) -> &str {
+        match self {
+            Self::Intel(intel) => &intel.compose_hash,
+            Self::Snp(snp) => &snp.compose_hash,
+        }
+    }
+
+    fn claims(&self, prefix: &str) -> Vec<EvidenceClaim> {
+        let claim = |name: &str, value: &str| EvidenceClaim {
+            name: format!("{prefix}{name}"),
+            value: value.into(),
+        };
+        let mut claims = vec![claim("workload_manifest_sha256", self.compose_hash())];
+        match self {
+            Self::Intel(intel) => claims.extend([
+                claim("intel_mr_td", &intel.mr_td),
+                claim("intel_advisory_ids", &intel.advisory_ids.join(",")),
+            ]),
+            Self::Snp(snp) => claims.extend([
+                claim("amd_measurement", &snp.measurement),
+                claim("dstack_os_image_hash", &snp.os_image_hash),
+                claim("dstack_app_id", &snp.app_id),
+            ]),
+        }
+        claims
+    }
+
+    fn check_expiry(&self, lease_expires: u64) -> Result<()> {
+        if let Self::Snp(snp) = self
+            && lease_expires > snp.expires_at
+        {
+            return Err(SecureClientError::attestation(
+                "NEAR lease exceeds AMD collateral validity",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Group protocols repeat the selected worker as their first member.
 /// Reject a missing group, substituted selection, or mixed recipient keys
 /// before making vendor requests.
 fn parse_worker_reports(
@@ -225,10 +291,15 @@ fn parse_worker_reports(
     nonce: &[u8; 32],
     model: &str,
 ) -> Result<Vec<AttestationReport>> {
+    if !super::matches_worker_profile(protocol, model) {
+        return Err(SecureClientError::attestation(
+            "NEAR worker hardware contract does not match model",
+        ));
+    }
     let group = evidence.get("worker_attestations").cloned();
     let primary: AttestationReport = serde_json::from_value(normalize_report(evidence)?)
         .map_err(|_| SecureClientError::attestation("NEAR worker evidence schema is invalid"))?;
-    let reports = if protocol == super::GATEWAY_GROUP_ATTESTATION_PROTOCOL {
+    let reports = if super::is_group_protocol(protocol) {
         let entries = group
             .and_then(|group| group.as_array().cloned())
             .ok_or_else(|| {
@@ -263,7 +334,7 @@ fn parse_worker_reports(
     } else {
         if group.is_some() {
             return Err(SecureClientError::attestation(
-                "NEAR worker group requires the v2 gateway contract",
+                "NEAR worker group requires an aggregate contract",
             ));
         }
         vec![primary]
@@ -271,6 +342,15 @@ fn parse_worker_reports(
     let key = reports[0].model_key()?;
     for report in &reports {
         validate_report_identity(report, nonce, model, "ed25519")?;
+        let snp = protocol == super::SNP_GATEWAY_ATTESTATION_PROTOCOL;
+        if snp != report.dstack_attestation.is_some()
+            || snp != report.amd_collateral.is_some()
+            || (snp && (report.intel_quote.is_some() || report.intel_collateral.is_some()))
+        {
+            return Err(SecureClientError::attestation(
+                "NEAR worker CPU evidence disagrees with contract",
+            ));
+        }
         if report.model_key()? != key {
             return Err(SecureClientError::attestation(
                 "NEAR worker group contains a different recipient key",
@@ -296,32 +376,70 @@ async fn verify_worker(
         "attestation TLS fingerprint is invalid",
     )?;
     let manifest = report.workload_manifest()?;
-    let quote = decode_quote(
-        report
-            .intel_quote
-            .as_deref()
-            .ok_or_else(|| SecureClientError::attestation("attestation omitted Intel evidence"))?,
-        config.limits.attestation_quote_bytes,
-    )?;
+    let cpu = async {
+        if let Some(envelope) = &report.dstack_attestation {
+            if envelope.len() > config.limits.attestation_quote_bytes.saturating_mul(2) {
+                return Err(SecureClientError::attestation(
+                    "NEAR dstack evidence too large",
+                ));
+            }
+            let worker = axiom_direct_verifier::near::Worker {
+                model: report.model_name.clone().unwrap_or_default(),
+                nonce: hex::encode(nonce),
+                signing_public_key: key.to_hex(),
+                tls_fingerprint: hex::encode(tls_fingerprint),
+                app_compose: manifest.clone(),
+                dstack_attestation: envelope.clone(),
+                amd_collateral: report.amd_collateral.clone().ok_or_else(|| {
+                    SecureClientError::attestation("NEAR worker omitted AMD collateral")
+                })?,
+            };
+            let measured =
+                tokio::task::spawn_blocking(move || axiom_direct_verifier::near::verify(&worker))
+                    .await
+                    .map_err(|_| SecureClientError::attestation("NEAR AMD verifier unavailable"))?
+                    .map_err(|_| {
+                        SecureClientError::attestation("NEAR AMD SEV-SNP evidence rejected")
+                    })?;
+            return Ok((WorkerCpu::Snp(measured), false));
+        }
+        let quote = decode_quote(
+            report.intel_quote.as_deref().ok_or_else(|| {
+                SecureClientError::attestation("attestation omitted Intel evidence")
+            })?,
+            config.limits.attestation_quote_bytes,
+        )?;
+        let intel = verify_intel(
+            &quote,
+            key.as_bytes(),
+            &tls_fingerprint,
+            nonce,
+            &manifest,
+            report.intel_collateral.as_ref(),
+            config,
+        )
+        .await?;
+        let outdated = accept_intel_status(&intel.status, policy, config).inspect_err(|_| {
+            tracing::warn!(status = %intel.status, advisory_ids = ?intel.advisory_ids, "NEAR Intel TDX rejected by policy");
+        })?;
+        Ok((WorkerCpu::Intel(intel), outdated))
+    };
     let payload = report
         .nvidia_payload
         .as_ref()
         .ok_or_else(|| SecureClientError::attestation("attestation omitted NVIDIA evidence"))?;
-    let (intel, ()) = tokio::select! {
+    let ((cpu, outdated_accepted), ()) = tokio::select! {
         () = cancellation.cancelled() => return Err(SecureClientError::cancelled()),
         result = async { tokio::try_join!(
-            verify_intel(&quote, key.as_bytes(), &tls_fingerprint, nonce, &manifest, report.intel_collateral.as_ref(), config),
+            cpu,
             verify_nvidia(payload, nonce, config, &policy.nvidia_anchor_sha256, signing_keys),
         ) } => result?,
     };
-    let outdated_accepted = accept_intel_status(&intel.status, policy, config).inspect_err(|_| {
-        tracing::warn!(status = %intel.status, advisory_ids = ?intel.advisory_ids, "NEAR Intel TDX rejected by policy");
-    })?;
     Ok(VerifiedWorker {
         key,
         tls_fingerprint,
         manifest,
-        intel,
+        cpu,
         outdated_accepted,
     })
 }
@@ -427,8 +545,9 @@ pub(crate) async fn verify_model(
         })
         .ok_or_else(|| SecureClientError::attestation("NEAR worker session ID is invalid"))?
         .to_owned();
-    let lease = serde_json::from_value(wire.evidence.get("lease").cloned().unwrap_or(Value::Null))
-        .map_err(|_| SecureClientError::attestation("NEAR worker session lease is invalid"))?;
+    let lease: crate::relay::dto::ProviderKeyLease =
+        serde_json::from_value(wire.evidence.get("lease").cloned().unwrap_or(Value::Null))
+            .map_err(|_| SecureClientError::attestation("NEAR worker session lease is invalid"))?;
     let gateway = parse_gateway_evidence(
         wire.evidence.get("gateway"),
         gateway_route,
@@ -480,6 +599,9 @@ pub(crate) async fn verify_model(
             "near-v3 requires NVIDIA verification",
         ));
     }
+    worker
+        .cpu
+        .check_expiry(lease.hard_expires_at_unix_seconds)?;
     let model_key = worker.key;
     let mut evidence = build_evidence(
         &model.id,
@@ -487,7 +609,7 @@ pub(crate) async fn verify_model(
         policy,
         model_key,
         &worker.tls_fingerprint,
-        &worker.intel,
+        &worker.cpu,
         worker.manifest.clone(),
     );
     if worker.outdated_accepted {
@@ -512,10 +634,10 @@ pub(crate) async fn verify_model(
             gateway_outdated_accepted,
         );
     }
-    if attestation_protocol == super::GATEWAY_GROUP_ATTESTATION_PROTOCOL {
+    if super::is_group_protocol(attestation_protocol) {
         let mut manifests = vec![serde_json::json!({
             "tls_spki_sha256": hex::encode(worker.tls_fingerprint),
-            "app_compose_sha256": worker.intel.compose_hash,
+            "app_compose_sha256": worker.cpu.compose_hash(),
             "app_compose": worker.manifest,
         })];
         for (index, report) in reports.iter().enumerate().skip(1) {
@@ -523,15 +645,16 @@ pub(crate) async fn verify_model(
             // verifier before any accepted material enters the session cache.
             let peer =
                 verify_worker(report, &nonce, policy, config, signing_keys, cancellation).await?;
+            peer.cpu.check_expiry(lease.hard_expires_at_unix_seconds)?;
             add_replica_evidence(&mut evidence, index + 1, &peer);
             manifests.push(serde_json::json!({
                 "tls_spki_sha256": hex::encode(peer.tls_fingerprint),
-                "app_compose_sha256": peer.intel.compose_hash,
+                "app_compose_sha256": peer.cpu.compose_hash(),
                 "app_compose": peer.manifest,
             }));
         }
         let manifest_bundle = serde_json::to_string_pretty(&serde_json::json!({
-            "format": super::GATEWAY_GROUP_ATTESTATION_PROTOCOL,
+            "format": attestation_protocol,
             "workers": manifests,
             "gateway": gateway.as_ref().map(|gateway| serde_json::json!({
                 "tls_spki_sha256": hex::encode(gateway.tls_fingerprint),
@@ -1002,7 +1125,7 @@ fn build_evidence(
     policy: &TrustPolicy,
     model_key: Ed25519PublicKey,
     tls_fingerprint: &[u8; 32],
-    intel: &IntelEvidence,
+    cpu: &WorkerCpu,
     workload_manifest: String,
 ) -> SecurityEvidence {
     SecurityEvidence {
@@ -1025,30 +1148,16 @@ fn build_evidence(
             check("model_binding", "Model identity", "matched"),
             check("model_key_binding", "Model encryption key", "bound"),
             check("tls_binding", "Attested worker TLS key", "quote-bound"),
-            check("intel_tdx", "Intel TDX", &intel.status),
+            cpu.check(None),
             check("nvidia_gpu", "NVIDIA GPU", "verified"),
             check("workload_manifest", "Workload manifest", "quote-bound"),
         ],
-        provider_claims: vec![
-            EvidenceClaim {
-                name: "intel_mr_td".into(),
-                value: intel.mr_td.clone(),
-            },
-            EvidenceClaim {
-                name: "workload_manifest_sha256".into(),
-                value: intel.compose_hash.clone(),
-            },
-            EvidenceClaim {
-                name: "intel_advisory_ids".into(),
-                value: intel.advisory_ids.join(","),
-            },
-        ],
+        provider_claims: cpu.claims(""),
         workload_manifest: Some(workload_manifest),
     }
 }
 
-/// Gateway evidence relayed by the backend for `near-tdx-nvidia-gateway-v1`.
-/// Its quote is verified locally with the same Intel path as the worker's.
+/// Both worker profiles require a separately verified Intel gateway.
 struct GatewayEvidence {
     key: Ed25519PublicKey,
     tls_fingerprint: [u8; 32],
@@ -1172,13 +1281,9 @@ fn add_gateway_evidence(
 
 fn add_replica_evidence(evidence: &mut SecurityEvidence, index: usize, worker: &VerifiedWorker) {
     let prefix = format!("worker_{index}");
-    let mut intel = check(
-        &format!("{prefix}_intel_tdx"),
-        &format!("Worker {index} (Intel TDX)"),
-        &worker.intel.status,
-    );
-    intel.passed = !worker.outdated_accepted;
-    evidence.checks.push(intel);
+    let mut cpu = worker.cpu.check(Some(index));
+    cpu.passed = !worker.outdated_accepted;
+    evidence.checks.push(cpu);
     evidence.checks.push(check(
         &format!("{prefix}_nvidia_gpu"),
         &format!("Worker {index} NVIDIA GPU"),
@@ -1189,20 +1294,13 @@ fn add_replica_evidence(evidence: &mut SecurityEvidence, index: usize, worker: &
         &format!("Worker {index} key, challenge, TLS and manifest"),
         "quote-bound",
     ));
-    for (name, value) in [
-        ("tls_spki_sha256", hex::encode(worker.tls_fingerprint)),
-        (
-            "workload_manifest_sha256",
-            worker.intel.compose_hash.clone(),
-        ),
-        ("intel_mr_td", worker.intel.mr_td.clone()),
-        ("intel_advisory_ids", worker.intel.advisory_ids.join(",")),
-    ] {
-        evidence.provider_claims.push(EvidenceClaim {
-            name: format!("{prefix}_{name}"),
-            value,
-        });
-    }
+    evidence.provider_claims.push(EvidenceClaim {
+        name: format!("{prefix}_tls_spki_sha256"),
+        value: hex::encode(worker.tls_fingerprint),
+    });
+    evidence
+        .provider_claims
+        .extend(worker.cpu.claims(&format!("{prefix}_")));
     if worker.outdated_accepted {
         evidence.state = SecurityState::Degraded;
         evidence.provider_claims.push(EvidenceClaim {
@@ -1454,6 +1552,8 @@ mod tests {
             tls_cert_fingerprint: None,
             model_name: Some("model/a".into()),
             intel_quote: Some("00".into()),
+            dstack_attestation: None,
+            amd_collateral: None,
             intel_collateral: None,
             nvidia_payload: Some(serde_json::json!({"nonce": "11".repeat(32)})),
             app_compose: Some("services: {}".into()),
@@ -1570,6 +1670,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn snp_contract_requires_every_peer_and_forbids_intel_worker_substitution() {
+        let model = axiom_direct_verifier::near::MODEL;
+        let parse = |value| {
+            parse_worker_reports(
+                value,
+                super::super::SNP_GATEWAY_ATTESTATION_PROTOCOL,
+                &[0x11; 32],
+                model,
+            )
+        };
+        let snp = |worker: &mut Value| {
+            worker.as_object_mut().unwrap().remove("intel_quote");
+            worker["model_name"] = Value::String(model.into());
+            worker["dstack_attestation"] = Value::String("00".into());
+            worker["amd_collateral"] = serde_json::json!({});
+        };
+        let mut wire = group_wire();
+        snp(&mut wire);
+        snp(&mut wire["worker_attestations"][0]);
+        assert!(parse(wire.clone()).is_err());
+        snp(&mut wire["worker_attestations"][1]);
+        assert_eq!(parse(wire.clone()).unwrap().len(), 2);
+        assert!(
+            parse_worker_reports(
+                wire.clone(),
+                super::super::GATEWAY_GROUP_ATTESTATION_PROTOCOL,
+                &[0x11; 32],
+                model
+            )
+            .is_err()
+        );
+        for (field, value) in [
+            ("intel_quote", serde_json::json!("00")),
+            ("amd_collateral", Value::Null),
+            ("dstack_attestation", Value::Null),
+        ] {
+            let mut mixed = wire.clone();
+            mixed["worker_attestations"][1][field] = value;
+            assert!(parse(mixed).is_err());
+        }
+        wire.as_object_mut().unwrap().remove("worker_attestations");
+        assert!(parse(wire).is_err());
+    }
+
+    #[test]
+    fn amd_claims_have_their_own_names_and_limit_the_lease() {
+        let cpu = WorkerCpu::Snp(axiom_direct_verifier::near::Measurements {
+            measurement: "ab".repeat(48),
+            os_image_hash: "cd".repeat(32),
+            app_id: "ef".repeat(20),
+            compose_hash: "02".repeat(32),
+            expires_at: 10,
+        });
+        assert!(cpu.check_expiry(10).is_ok());
+        assert!(cpu.check_expiry(11).is_err());
+        assert_eq!(cpu.check(None).label, "AMD SEV-SNP");
+        assert_eq!(cpu.check(Some(2)).label, "Worker 2 (AMD SEV-SNP)");
+        assert!(
+            cpu.claims("worker_2_")
+                .iter()
+                .all(|claim| !claim.name.contains("intel"))
+        );
+    }
+
     #[tokio::test]
     async fn an_invalid_peer_quote_cannot_be_accepted_as_a_group_member() {
         let config = SecureClientConfig::new("https://relay.example").unwrap();
@@ -1658,8 +1823,8 @@ mod tests {
             println!(
                 "worker {}: Intel {}, NVIDIA verified, manifest {}",
                 verified_count + 1,
-                worker.intel.status,
-                worker.intel.compose_hash
+                worker.cpu.check(None).status,
+                worker.cpu.compose_hash()
             );
             if verified_count == 1 {
                 let mut substituted = report.clone();

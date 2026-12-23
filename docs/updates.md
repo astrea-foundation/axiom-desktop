@@ -18,13 +18,22 @@ requested frontend.
 The TUI closes its terminal UI before downloading. On Unix it replaces itself
 with the copied helper and then the updated TUI. Windows' installed CMD/PowerShell
 launcher keeps the terminal open while the old binary exits; it runs the helper
-and resumes the same session/workspace. Update failures are recorded locally and
-shown on the next check. Restart resets all runtime-only attestation consent.
+and resumes the same session/workspace. Before the old binary exits, it checks
+that the launcher is present and that the job and helper have an ordinary path,
+without the verbatim `\\?\` prefix, that names the same checked files. The
+launcher reads the job as UTF-8 and checks it before starting the helper. If
+that check fails, nothing has been replaced and the launcher reopens the
+installed version. Update failures are recorded locally and shown on the next
+check while the failed target is newer than the installed version. Restart
+resets all runtime-only attestation consent.
 
 Installation identity comes from `axiom-install.json`. Desktop and its bundled
 CLI always update the complete Desktop package. Standalone CLI and proxy update
 as a pair. Update jobs must resolve inside their installation's private cache;
 both the job and cache directory are canonicalized before checking containment.
+Helper selection, readiness, artifact verification and installation all use
+that resolved job location. Downloads stream to a temporary sibling. The
+destination appears only after sync and final size and digest checks.
 This accounts for Windows' verbatim path namespace without accepting a job in
 a sibling directory or outside the cache. Installed CLI/ACP/proxy processes share
 an installation lock. The helper waits up to three minutes for them to close and
@@ -62,6 +71,10 @@ For the historical 0.1.12 Windows handoff failure, use the full signed
 installer or website Setup. A corrected job-path check, release of inherited
 pipe handles and handling of an exited parent are required for automatic
 handoff. Keep Store submission gated on signed Windows acceptance.
+
+Closing the native setup window requests cancellation once while the download
+is active. After installer handoff the window stays visible until installation
+finishes. A pending close exits the dispatcher after cleanup.
 
 The website's small native `AstreaSetup` executable fetches the latest stable
 inventory from the same public release API as the updater. It uses the shared
@@ -165,6 +178,15 @@ order. Conflicting heads fail closed. Connection failures and non-200 statuses
 permit fallback. A 200 response with an oversized, incomplete, malformed or
 incorrectly signed inventory stops the check. Each published step must advance the application version and sequence.
 The two development snapshots at 0.1.38 cannot update one another.
+
+Setup and the native updater use the operating system resolver for feed and
+installer requests, even when another CLI dependency enables Hickory DNS.
+If every feed fails to connect or returns a non-200 status, the updater reports
+each host and its failure in request order. The Desktop JSON stream emits
+`unavailable` with a `message` and a `dns` flag indicating whether any lookup
+failed. The command exits unsuccessfully. Desktop shows localized retry guidance and keeps
+per-host diagnostics under **Technical details**. A failed recheck preserves
+an already verified, staged update. See [update troubleshooting](troubleshooting.md#updates).
 
 Before signing Astrea, qualify the signed Axiom Bridge by testing an upgrade
 from the shipped 0.1.38 and subsequent discovery of the Astrea channel.

@@ -69,6 +69,11 @@ export interface ClientSessionState {
   sessionId: string;
   title: string | null;
   cwd: string;
+  /**
+   * The native runtime has created or loaded this session, so it accepts
+   * prompts. Saved history or an early update alone never makes it true.
+   */
+  loaded?: boolean;
   settings: ThreadSettings | null;
   security: SecurityStatus | null;
   /** Public report from the actual verified session or preflight; never terminal receipt proof. */
@@ -88,7 +93,7 @@ export interface ClientSessionState {
   /** Turn whose model output is currently writing a tool call; display-only. */
   toolCallDraftTurnId?: string | null;
   desktopAgent?: DesktopAgentSettings | null;
-  desktopMcp?: Pick<DesktopMcpResponse, "revision" | "selectedTools"> | null;
+  desktopMcp?: Pick<DesktopMcpResponse, "revision" | "selectedTools" | "serverSelections"> | null;
   needsResync: boolean;
   threadRevision: number;
   lastTimelineSequence: number;
@@ -132,6 +137,7 @@ function emptySession(sessionId: string, cwd = ""): ClientSessionState {
     sessionId,
     title: null,
     cwd,
+    loaded: false,
     settings: null,
     security: null,
     contextUsage: null,
@@ -531,7 +537,15 @@ export class AxiomStateStore extends EventEmitter {
   }
 
   private applyAccount(account: AccountStatus): boolean {
-    if (this.value.account && account.revision <= this.value.account.revision) return false;
+    const current = this.value.account;
+    if (current && account.revision <= current.revision) return false;
+    if (account.state === "unavailable" && account.retainedAccountId
+      && current?.state === "valid" && current.account?.id === account.retainedAccountId) {
+      // Only this check failed. The native store and sessions of the confirmed
+      // account are still open, so everything shown for it stays valid.
+      this.value.account = { ...current, revision: account.revision };
+      return true;
+    }
     const previousAccountId = this.value.account?.account?.id ?? null;
     const nextAccountId = account.state === "valid" ? account.account?.id ?? null : null;
     if (previousAccountId !== nextAccountId) {
@@ -576,11 +590,25 @@ export class AxiomStateStore extends EventEmitter {
     this.changed([]);
   }
 
+  /** Record a session that the native runtime has created or loaded. */
   addSession(sessionId: string, cwd: string): ClientSessionState {
     const session = (this.value.sessions[sessionId] ??= emptySession(sessionId, cwd));
     if (cwd) session.cwd = cwd;
+    session.loaded = true;
     this.changed([sessionId]);
     return session;
+  }
+
+  isLoaded(sessionId: string): boolean {
+    return this.value.sessions[sessionId]?.loaded === true;
+  }
+
+  /** The native runtime no longer knows this session; it must be loaded again. */
+  markUnloaded(sessionId: string): void {
+    const session = this.value.sessions[sessionId];
+    if (!session?.loaded) return;
+    session.loaded = false;
+    this.changed([sessionId]);
   }
 
   removeSession(sessionId: string): void {
@@ -595,6 +623,16 @@ export class AxiomStateStore extends EventEmitter {
       if (this.value.sessions[thread.threadId]) this.applyThreadSummary(thread);
     }
     this.changed();
+  }
+
+  /** Advance a listed thread's revision without opening the thread. */
+  advanceListedRevision(threadId: string, revision: number, lastTimelineSequence: number): void {
+    const listed = this.value.catalog.find((entry) => entry.threadId === threadId);
+    if (!listed || revision <= listed.revision) return;
+    this.value.catalog = this.value.catalog.map((entry) => entry === listed
+      ? { ...entry, revision, lastTimelineSequence: Math.max(entry.lastTimelineSequence, lastTimelineSequence) }
+      : entry);
+    this.changed([]);
   }
 
   applyThreadRename(thread: ThreadSummary): void {
@@ -665,11 +703,21 @@ export class AxiomStateStore extends EventEmitter {
     const touched: string[] = [];
     for (const session of Object.values(this.value.sessions)) {
       if (!session.desktopMcp) continue;
-      if (session.desktopMcp.revision !== response.revision || (resetSelections && session.desktopMcp.selectedTools.length)) touched.push(session.sessionId);
-      session.desktopMcp = { revision: response.revision, selectedTools: resetSelections ? [] : session.desktopMcp.selectedTools };
+      const hadSelections = session.desktopMcp.selectedTools.length > 0
+        || Object.keys(session.desktopMcp.serverSelections ?? {}).length > 0;
+      if (session.desktopMcp.revision !== response.revision || (resetSelections && hadSelections)) touched.push(session.sessionId);
+      session.desktopMcp = {
+        revision: response.revision,
+        selectedTools: resetSelections ? [] : session.desktopMcp.selectedTools,
+        ...(resetSelections ? {} : session.desktopMcp.serverSelections ? { serverSelections: session.desktopMcp.serverSelections } : {}),
+      };
     }
     if (threadId && this.value.sessions[threadId]) {
-      this.value.sessions[threadId].desktopMcp = { revision: response.revision, selectedTools: response.selectedTools };
+      this.value.sessions[threadId].desktopMcp = {
+        revision: response.revision,
+        selectedTools: response.selectedTools,
+        ...(response.serverSelections ? { serverSelections: response.serverSelections } : {}),
+      };
       touched.push(threadId);
     }
     this.changed(touched);

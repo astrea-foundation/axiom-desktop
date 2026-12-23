@@ -25,6 +25,7 @@ struct Ui {
     cancelled: RefCell<Arc<AtomicBool>>,
     applying: Arc<AtomicBool>,
     busy: Cell<bool>,
+    close_pending: Cell<bool>,
     installed: RefCell<Option<PathBuf>>,
 }
 
@@ -58,6 +59,7 @@ impl Ui {
                 notify(Event::Error(format!("{error}")));
             }
             applying.store(false, Ordering::Release);
+            notice.notice();
         });
     }
 
@@ -98,12 +100,16 @@ impl Ui {
                 }
                 Event::Cancelled => {
                     self.busy.set(false);
+                    self.cancel.set_enabled(true);
                     self.detail.set_text("Setup cancelled.");
                     self.action.set_text("Install AstreaAI");
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
                 }
             }
+        }
+        if self.close_pending.get() && !self.busy.get() && !self.applying.load(Ordering::Acquire) {
+            nwg::stop_thread_dispatch();
         }
     }
     fn close(&self) {
@@ -114,7 +120,10 @@ impl Ui {
                 "Wait for installation to finish before closing setup.",
             );
         } else if self.busy.get() {
-            self.cancelled.borrow().store(true, Ordering::Release);
+            if self.cancelled.borrow().swap(true, Ordering::AcqRel) {
+                return;
+            }
+            self.cancel.set_enabled(false);
             self.detail.set_text("Cancelling setup…");
         } else {
             nwg::stop_thread_dispatch();
@@ -180,12 +189,22 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
     }
     let ui = Rc::new(ui);
     let weak = Rc::downgrade(&ui);
-    let handler = nwg::full_bind_event_handler(&ui.window.handle, move |event, _, handle| {
+    let handler = nwg::full_bind_event_handler(&ui.window.handle, move |event, data, handle| {
         let Some(ui) = weak.upgrade() else {
             return;
         };
         match event {
-            nwg::Event::OnWindowClose => ui.close(),
+            nwg::Event::OnWindowClose => {
+                if let nwg::EventData::OnWindowClose(close) = data {
+                    close.close(false);
+                }
+                ui.close_pending.set(true);
+                if ui.applying.load(Ordering::Acquire) {
+                    ui.detail.set_text("Finishing installation before closing…");
+                } else {
+                    ui.close();
+                }
+            }
             nwg::Event::OnNotice if handle == ui.notice.handle => ui.events(),
             nwg::Event::OnButtonClick if handle == ui.cancel.handle => ui.close(),
             nwg::Event::OnButtonClick if handle == ui.licenses.handle => {

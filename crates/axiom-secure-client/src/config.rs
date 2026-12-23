@@ -62,6 +62,11 @@ pub struct SecureClientConfig {
 }
 
 impl SecureClientConfig {
+    /// Disable only the optional managed image route. Direct policy checks still apply.
+    pub fn disable_image_overflow(&mut self) {
+        self.image_overflow = None;
+    }
+
     pub fn new(relay_base_url: &str) -> Result<Self> {
         let relay_base_url = Url::parse(relay_base_url)
             .map_err(|_| SecureClientError::configuration("invalid relay URL"))?;
@@ -249,12 +254,12 @@ impl EndpointPolicy {
             ));
         }
         if self.reject_local_addresses {
-            if matches!(url.host_str(), Some("localhost")) {
+            if matches!(url.host(), Some(url::Host::Domain("localhost"))) {
                 return Err(SecureClientError::catalog(
                     "provider URL must not target localhost",
                 ));
             }
-            if let Ok(address) = url.host_str().unwrap_or_default().parse::<IpAddr>()
+            if let Some(address) = literal_ip(&url)
                 && !is_public_address(address)
             {
                 return Err(SecureClientError::catalog(
@@ -266,8 +271,16 @@ impl EndpointPolicy {
     }
 }
 
+pub(crate) fn literal_ip(url: &Url) -> Option<IpAddr> {
+    match url.host()? {
+        url::Host::Ipv4(ip) => Some(ip.into()),
+        url::Host::Ipv6(ip) => Some(ip.into()),
+        url::Host::Domain(_) => None,
+    }
+}
+
 pub(crate) fn is_public_address(address: IpAddr) -> bool {
-    match address {
+    match address.to_canonical() {
         IpAddr::V4(address) => {
             let octets = address.octets();
             !(address.is_private()
@@ -315,6 +328,7 @@ mod tests {
             "http://model.example/v1",
             "https://localhost/v1",
             "https://127.0.0.1/v1",
+            "https://[::1]/v1",
             "https://169.254.169.254/latest",
             "https://100.64.0.1/v1",
             "https://198.18.0.1/v1",

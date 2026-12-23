@@ -1,14 +1,16 @@
 /** @jsxRuntime automatic */
 import { useChatHost } from "./ChatHost";
 import { useChatLocale } from "./ChatLocale";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { FileText, ImageIcon, X } from "lucide-react";
 import type { PromptAttachment } from "@axiom/chat-core/viewTypes";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { useImageBlobUrl } from "./imageBlobCache";
 
 export interface AttachmentControl {
   items: PromptAttachment[];
   busy: boolean;
+  busyLabel?: string;
   onAddFiles: (files: File[]) => void;
   onRemove: (index: number) => void;
 }
@@ -18,19 +20,19 @@ export interface AttachmentSummary {
   kind: PromptAttachment["kind"];
 }
 
-function AttachmentCard({ summary, attachment, compact, onRemove, disabled }: {
+const AttachmentCard = memo(function AttachmentCard({ summary, attachment, compact, onRemove, disabled }: {
   summary: AttachmentSummary; attachment?: PromptAttachment; compact?: boolean;
   onRemove?: () => void; disabled?: boolean;
 }) {
   const { t } = useChatLocale();
   const image = attachment?.kind === "image" ? attachment.image : null;
-  const imageUrl = useMemo(() => image ? `data:${image.mimeType};base64,${image.data}` : undefined, [image]);
+  const imageUrl = useImageBlobUrl(image);
   const [preview, setPreview] = useState<{ name: string; src: string } | null>(null);
   const extension = summary.name.split(".").at(-1)?.toUpperCase();
   return <div data-attachment-card data-attachment-kind={summary.kind}
     className={`relative min-w-0 max-w-full shrink-0 overflow-hidden rounded-[14px] border border-[var(--color-border)] bg-[var(--wash-chip)] ${compact ? "w-32" : "w-44"}`}>
     <div className={`flex items-center justify-center overflow-hidden bg-[var(--surface-track)] ${compact ? "h-20" : "h-28"}`}>
-      {imageUrl ? <img src={imageUrl} alt={summary.name} draggable={false}
+      {imageUrl ? <img src={imageUrl} alt={summary.name} decoding={imageUrl.startsWith("blob:") ? "async" : undefined} draggable={false}
         className="h-full w-full object-contain" />
         : summary.kind === "image" ? <ImageIcon size={28} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
           : <FileText size={28} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />}
@@ -47,27 +49,36 @@ function AttachmentCard({ summary, attachment, compact, onRemove, disabled }: {
     {preview && preview.src === imageUrl && preview.name === summary.name
       ? <ImagePreviewDialog name={preview.name} src={preview.src} onClose={() => setPreview(null)} /> : null}
   </div>;
-}
+});
 
-export function AttachmentCards({ files, compact = false }: { files: PromptAttachment[]; compact?: boolean }) {
+export const AttachmentCards = memo(function AttachmentCards({ files, compact = false }: { files: PromptAttachment[]; compact?: boolean }) {
   const { t } = useChatLocale();
   if (!files.length) return null;
   return <div className={`mb-2 flex max-w-full flex-wrap gap-2 ${compact ? "" : "justify-end"}`} aria-label={t("attachments.label")}>
     {files.map((file, index) => <AttachmentCard key={index} summary={file} attachment={file} compact={compact} />)}
   </div>;
-}
+});
 
-export function DraftAttachments({ control }: { control: AttachmentControl }) {
+export const DraftAttachments = memo(function DraftAttachments({ control }: { control: AttachmentControl }) {
   const { t } = useChatLocale();
   if (!control.items.length && !control.busy) return null;
   return <div className="mb-2 flex max-h-56 flex-wrap gap-2 overflow-y-auto" aria-label={t("attachments.label")}>
     {control.items.map((file, index) => <AttachmentCard key={index} summary={file} attachment={file} compact
       onRemove={() => control.onRemove(index)} disabled={control.busy} />)}
-    {control.busy ? <span className="text-xs text-[var(--color-text-tertiary)]" role="status">{t("attachments.reading")}</span> : null}
+    {control.busy ? <span className="text-xs text-[var(--color-text-tertiary)]" role="status">{control.busyLabel ?? t("attachments.reading")}</span> : null}
   </div>;
+});
+
+function sameSummaries(a: AttachmentSummary[], b: AttachmentSummary[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.name !== b[i]!.name || a[i]!.kind !== b[i]!.kind) return false;
+  }
+  return true;
 }
 
-export function StoredAttachments({ threadId, userItemId, summaries, initialFiles }: {
+export const StoredAttachments = memo(function StoredAttachments({ threadId, userItemId, summaries, initialFiles }: {
   threadId: string; userItemId: string; summaries: AttachmentSummary[]; initialFiles?: PromptAttachment[];
 }) {
   const { t } = useChatLocale();
@@ -106,7 +117,12 @@ export function StoredAttachments({ threadId, userItemId, summaries, initialFile
     </details> : null)}
     {error ? <p className="text-xs text-[var(--color-text-tertiary)]">{t(error === "unavailable" ? "attachments.unavailable" : "attachments.previewUnavailable")} <button type="button" className="underline" onClick={() => setAttempt((value) => value + 1)}>{t("attachments.retryPreview")}</button></p> : null}
   </div>;
-}
+}, (prev, next) => (
+  prev.threadId === next.threadId
+  && prev.userItemId === next.userItemId
+  && prev.initialFiles === next.initialFiles
+  && sameSummaries(prev.summaries, next.summaries)
+));
 
 export function attachmentSummaries(raw: unknown): AttachmentSummary[] {
   const attachments = (raw as { metadata?: { attachments?: unknown } } | null)?.metadata?.attachments;

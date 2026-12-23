@@ -16,7 +16,7 @@ case "$payload" in
     # The legacy runtime directory remains after upgrades from releases through 0.1.20.
     rm -rf -- "$payload/bin" "$payload/licenses" "$payload/chutes" "$payload/direct"
     rm -f -- "$payload/axiom-install.json" "$payload/uninstall.sh"
-    rmdir -- "$payload"
+    rmdir -- "$payload" 2>/dev/null || true
     /usr/sbin/pkgutil --forget stream.axiom.cli
     ;;
   */versions/*)
@@ -38,10 +38,10 @@ case "$payload" in
       # Versions through 0.1.20 also installed the retired provider runtime.
       rm -rf -- "$version/bin" "$version/licenses" "$version/chutes" "$version/direct"
       rm -f -- "$version/axiom-install.json" "$version/uninstall.sh"
-      rmdir -- "$version"
+      rmdir -- "$version" 2>/dev/null || true
     done
     rm -f -- "$prefix/bin/astreaai" "$prefix/bin/astrea" "$prefix/bin/axiomcli" "$prefix/bin/astrea-proxy" "$prefix/bin/axiom-proxy" "$prefix/current"
-    rmdir -- "$prefix/bin" "$prefix/versions" "$prefix"
+    rmdir -- "$prefix/bin" "$prefix/versions" "$prefix" 2>/dev/null || true
     ;;
   *) echo 'Unknown installation root' >&2; exit 1;;
 esac

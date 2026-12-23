@@ -1,7 +1,16 @@
 import { compareVersions, parseRelease, VERSION_PATTERN, type Release } from '../../../../packages/desktop-releases/manifest.mjs';
 import { matchesUpdateTarget, type UpdateIdentity, type UpdateState } from '../shared/updates';
 
-export type NativeUpdateEvent = {event: string; lastError?: string | null; release?: unknown; installation?: {product: string; format: string}; name?: string; received?: number; total?: number; job?: string; message?: string};
+export type NativeUpdateEvent =
+  | {event: 'unavailable'; dns: boolean; message: string}
+  | {event: 'checked'; release: unknown; installation: {product: string; format: string}; lastError?: string | null}
+  | {event: 'progress'; name: string; received: number; total: number}
+  | {event: 'ready'; job: string}
+  | {event: 'installing'};
+
+class FeedsUnavailable extends Error {
+  constructor(details: string, readonly dns: boolean) { super(details); }
+}
 type Dependencies = {
   run: (args: string[], receive: (event: NativeUpdateEvent) => void, signal: AbortSignal) => Promise<void>;
   canRestart: () => boolean;
@@ -131,6 +140,9 @@ export class UpdateService {
   private async runNativeAndTrack(args: string[], signal: AbortSignal): Promise<{ checked: boolean; job: string | null }> {
     let checked = false, job: string | null = null;
     await this.dependencies.run(args, event => {
+      if (event.event === 'unavailable' && !checked && typeof event.dns === 'boolean' && typeof event.message === 'string' && event.message) {
+        throw new FeedsUnavailable(event.message, event.dns);
+      }
       if (event.event === 'checked') {
         const release = parseRelease(event.release);
         if (release.signing !== 'signed' || event.installation?.product !== 'desktop' || event.installation.format !== this.state.format) {
@@ -149,10 +161,10 @@ export class UpdateService {
         }
       } else if (event.event === 'progress') {
         const file = this.state.release?.downloads.find(file => file.name === event.name && matchesUpdateTarget(file, this.state));
-        if (!checked || !file || event.total !== file.bytes || !Number.isSafeInteger(event.received) || event.received! < 0 || event.received! > file.bytes) {
+        if (!checked || !file || event.total !== file.bytes || !Number.isSafeInteger(event.received) || event.received < 0 || event.received > file.bytes) {
           throw new Error('Invalid update progress');
         }
-        this.set({status: 'downloading', download: {name: file.name, received: event.received!, total: file.bytes}});
+        this.set({status: 'downloading', download: {name: file.name, received: event.received, total: file.bytes}});
       } else if (event.event === 'ready') {
         if (!checked || typeof event.job !== 'string' || !event.job) throw new Error('Invalid update handoff');
         job = event.job;
@@ -240,7 +252,9 @@ export class UpdateService {
         const ready = this.hasValidPreparedJob(this.state.release?.version);
         return this.set({status: ready ? 'ready' : this.state.release ? 'available' : 'idle', download: null, error: null});
       }
-      const message = error instanceof Error ? error.message : 'Could not update AstreaAI. Your installation has not been replaced.';
+      const message: UpdateState['error'] = error instanceof FeedsUnavailable
+        ? {kind: 'feeds-unavailable', dns: error.dns, details: error.message}
+        : error instanceof Error ? error.message : 'Could not update AstreaAI. Your installation has not been replaced.';
       if (wasReady && this.hasValidPreparedJob(this.state.release?.version)) {
         return this.set({status: 'ready', download: null, error: message});
       }

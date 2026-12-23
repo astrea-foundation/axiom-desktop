@@ -8,7 +8,7 @@ use crate::{AxiomError, Result};
 use super::SessionStore;
 use super::codec::storage_error;
 
-pub(crate) const SCHEMA_VERSION: i64 = 9;
+pub(crate) const SCHEMA_VERSION: i64 = 11;
 // Clean-slate account-scoped storage contract (`AXA3`). Installation-scoped
 // pre-release databases use a different application ID and are never opened.
 pub(super) const APPLICATION_ID: i64 = 0x4158_4133;
@@ -190,7 +190,56 @@ pub(super) fn initialize_schema(connection: &Connection, version: i64) -> Result
              PRAGMA user_version=9;"
         ).map_err(storage_error)?;
     }
+    if version < 11 {
+        converge_v11(connection)?;
+    }
     Ok(())
+}
+
+/// Two development builds shipped different version 10 schemas: one added the
+/// MCP catalog table, the other the custom instruction columns. Version 11
+/// adds whichever parts are missing, so version 9 and both version 10 variants
+/// end up identical. The caller's transaction makes the step all or nothing.
+fn converge_v11(connection: &Connection) -> Result<()> {
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS desktop_mcp_catalog( \
+               server_name TEXT NOT NULL, \
+               public_name TEXT NOT NULL, \
+               remote_name TEXT NOT NULL, \
+               description TEXT NOT NULL, \
+               input_schema TEXT NOT NULL, \
+               schema_hash TEXT NOT NULL, \
+               PRIMARY KEY(server_name, public_name) \
+             ); \
+             CREATE INDEX IF NOT EXISTS desktop_mcp_catalog_server ON desktop_mcp_catalog(server_name);",
+        )
+        .map_err(storage_error)?;
+    for (table, column) in CUSTOM_INSTRUCTION_COLUMNS {
+        if !column_exists(connection, table, column)? {
+            connection
+                .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT;"))
+                .map_err(storage_error)?;
+        }
+    }
+    connection
+        .execute_batch("PRAGMA user_version=11;")
+        .map_err(storage_error)
+}
+
+const CUSTOM_INSTRUCTION_COLUMNS: [(&str, &str); 2] = [
+    ("profile_preferences", "custom_instructions"),
+    ("threads", "custom_instructions"),
+];
+
+fn column_exists(connection: &Connection, table: &str, column: &str) -> Result<bool> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+            [table, column],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
 }
 
 pub(super) const SCHEMA_BASELINE: &str = include_str!("schema.sql");
@@ -200,6 +249,7 @@ pub(super) fn validate_schema(connection: &Connection) -> Result<()> {
         "threads",
         "desktop_mcp_state",
         "desktop_mcp_threads",
+        "desktop_mcp_catalog",
         "turns",
         "timeline_items",
         "prompt_attachments",
@@ -227,6 +277,13 @@ pub(super) fn validate_schema(connection: &Connection) -> Result<()> {
         if !exists {
             return Err(AxiomError::Storage(format!(
                 "local state schema v1 is missing required table `{table}`"
+            )));
+        }
+    }
+    for (table, column) in CUSTOM_INSTRUCTION_COLUMNS {
+        if !column_exists(connection, table, column)? {
+            return Err(AxiomError::Storage(format!(
+                "local state schema v1 is missing required column `{table}.{column}`"
             )));
         }
     }

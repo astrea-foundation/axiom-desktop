@@ -1,8 +1,12 @@
+import { validDraftId, type DraftRecovery } from "../../shared/draft-recovery";
+import { reconcile } from "./attachmentDraftWrites";
 import type { PayloadStore, PromptPayload } from "@axiom/chat-core/localPayloads";
 import type { QueueStore, QueuedMessage } from "@axiom/chat-core/messageQueue";
 import { legacyPromptPayload, localEnvelope, promptPayload, queueItems, type LocalEnvelope } from "../../shared/local-payload";
 
 export interface NativeLocalApi {
+  preserveDraft?(account: string, id: string, draft: DraftRecovery): Promise<void>;
+  recoverDraft?(account: string, id: string, remove?: boolean): Promise<DraftRecovery | null>;
   localPayload(request: { accountId: string; id: string; action: { kind: "get" | "remove" } | { kind: "put"; value: LocalEnvelope } | { kind: "import_legacy"; value: LocalEnvelope; preview?: boolean } }): Promise<{ value?: unknown; omittedMedia?: number | null }>;
 }
 export interface LegacyPayloadStore extends PayloadStore {
@@ -255,18 +259,58 @@ export class NativePersistence implements PayloadStore, QueueStore {
     this.migrated.add(account);
   }
 
-  async get(account: string, id: string): Promise<PromptPayload | undefined> {
+  // A cancelled close leaves the live pending edit authoritative. A new
+  // renderer restores the journal only after a successful owned native read.
+  private preserved = new Set<string>();
+  async preserveDraft(account: string, id: string, draft: DraftRecovery) {
+    const api = this.api();
+    if (!api?.preserveDraft || !api.recoverDraft) throw changedAccount();
+    await api.preserveDraft(account, id, draft);
+    this.preserved.add(JSON.stringify([account, id]));
+  }
+
+  async get(account: string, id: string, hasLiveEdit = false): Promise<PromptPayload | undefined> {
     if (account === "anonymous") return this.anonymous.get(id);
     return this.run(account, async native => {
       const value = await this.read(native, account, id);
       if (value && value.kind !== "prompt") throw new Error("Invalid saved draft.");
-      return value?.payload;
+      const api = this.api();
+      if (!api?.recoverDraft || !validDraftId(account, id) || (hasLiveEdit && this.preserved.has(JSON.stringify([account, id])))) return value?.payload;
+      const draft = await api.recoverDraft(account, id);
+      if (!draft) return value?.payload;
+      const saved = value?.payload ?? { text: "", attachments: [] };
+      let recovered: PromptPayload;
+      if (draft.kind === "files") {
+        recovered = { text: "", attachments: reconcile(draft.previous ?? [], draft.attachments, saved.attachments) };
+      } else {
+        let prefix = draft.loaded ? "" : saved.text;
+        if (draft.adoption && prefix !== draft.adoption.text && prefix !== draft.adoption.attempted) {
+          prefix = prefix ? prefix + "\n\n" + draft.adoption.text : draft.adoption.text;
+        }
+        recovered = { text: prefix + draft.text, attachments: [] };
+        // Record the resolved text before committing, so a lost write
+        // acknowledgement cannot append early keystrokes a second time.
+        if (!draft.loaded) {
+          if (!api.preserveDraft) throw changedAccount();
+          await api.preserveDraft(account, id, { kind: "text", loaded: true, text: recovered.text });
+        }
+      }
+      await this.write(native, account, id, { version: 1, kind: "prompt", payload: promptPayload(recovered) });
+      await api.recoverDraft(account, id, true);
+      return recovered;
     });
   }
   async put(account: string, id: string, payload: PromptPayload): Promise<void> {
     payload = promptPayload(payload);
     if (account === "anonymous") { this.anonymous.set(id, payload); return; }
-    await this.run(account, native => this.write(native, account, id, { version: 1, kind: "prompt", payload }));
+    await this.run(account, async native => {
+      await this.write(native, account, id, { version: 1, kind: "prompt", payload });
+      const key = JSON.stringify([account, id]);
+      if (this.preserved.has(key)) {
+        await this.api()?.recoverDraft?.(account, id, true);
+        this.preserved.delete(key);
+      }
+    });
   }
   async remove(account: string, id: string): Promise<void> {
     if (account === "anonymous") { this.anonymous.delete(id); return; }

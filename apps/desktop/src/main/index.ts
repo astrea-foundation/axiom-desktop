@@ -1,4 +1,8 @@
+import { DraftJournal } from "./draft-recovery";
+import { agentFailure } from "./agent-errors";
+import { strictImageRouting, setStrictImageRouting } from "./image-routing";
 import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload";
+import { createSignalShutdown, ignoreBrokenStdio, installSignalShutdown, sendToWindow } from "./process-shutdown";
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
 import {LocalStateLifecycle} from './local-state-lifecycle';
 import { validatePrompt } from "@axiom/axiom-acp-client";
@@ -7,7 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
+import { app, safeStorage, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, type IpcMainInvokeEvent } from "electron";
 import { createChildEnvironment, DESKTOP_SIDECAR_INHERITED_ENV } from "@axiom/axiom-acp-client";
 import type { ElicitationOutcome, FeedbackCategory, FeedbackDiagnostics, FeedbackSubmitRequest, ListThreadsRequest, LoginMethod, PermissionOutcome, ThreadSettingsRequest } from "@axiom/axiom-acp-client";
 import { AgentSidecar, resolveSidecar } from "./agent-sidecar";
@@ -30,6 +34,8 @@ import { installPageContextMenu } from "./page-context-menu";
 import { FactoryResetController, checkFactoryResetSupport, factoryResetError, factoryResetRelaunch } from "./factory-reset";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+ignoreBrokenStdio(process.stdout);
+ignoreBrokenStdio(process.stderr);
 
 const WINDOW_WIDTH = 1320;
 const WINDOW_HEIGHT = 860;
@@ -51,9 +57,11 @@ const proxy = new ProxySupervisor(async (port, accountId, token) => {
     }, ["AXIOM_API_KEY"], DESKTOP_SIDECAR_INHERITED_ENV),
   });
 }, (state) => {
-  for (const window of BrowserWindow.getAllWindows()) window.webContents.send("proxy:state-changed", state);
+  for (const window of BrowserWindow.getAllWindows()) sendToWindow(window, "proxy:state-changed", state);
 });
+const knownDraftOwners = new Set<string>();
 const sidecar = new AgentSidecar((state) => {
+  if (state.connected && state.account?.state === "valid" && state.account.account?.id) knownDraftOwners.add(state.account.account.id);
   proxy.setAccount(state.connected && state.account?.state === "valid" ? state.account.account?.id ?? null : null, state.runtimeInstanceId);
 });
 let shutdownStarted = false;
@@ -245,11 +253,33 @@ function agentHandle(channel: string, handler: AgentHandler): void {
     if (updates?.snapshot().status === 'installing' && (channel.startsWith('agent:prompt') || channel === 'proxy:start')) {
       throw new Error('AstreaAI is installing an update. Wait for it to restart.');
     }
+    if (["agent:api-key-create", "agent:credit-billing", "agent:create-crypto-payment", "agent:crypto-invoice-action"].includes(channel)) {
+      return Promise.resolve().then(() => handler(event, ...args)).catch(agentFailure);
+    }
     return handler(event, ...args);
   });
 }
 
 function installAgentIpc(): void {
+  const drafts = new DraftJournal(join(app.getPath("userData"), "pending-drafts"), safeStorage);
+  agentHandle("agent:draft-preserve", (_event, owner, key, draft) => {
+    const account = boundedString(owner, "account", 512);
+    if (!localLifecycle.busy && updates?.snapshot().status !== "installing") {
+      requireLocalPayloadAccount(account, sidecar.state());
+    } else if (!knownDraftOwners.has(account)) {
+      throw new Error("Inactive drafts can only be preserved during shutdown.");
+    }
+    return drafts.preserve(account, boundedString(key, "draft", 2048), draft);
+  });
+  agentHandle("agent:draft-recovery", async (_event, owner, key, remove) => {
+    const account = boundedString(owner, "account", 512);
+    const id = boundedString(key, "draft", 2048);
+    requireLocalPayloadAccount(account, sidecar.state());
+    if (remove === true) { await drafts.remove(account, id); return null; }
+    const draft = await drafts.read(account, id);
+    requireLocalPayloadAccount(account, sidecar.state());
+    return draft;
+  });
   agentHandle("astrea-banner:claim", () => claimAstreaBanner(app.getPath("userData")));
   agentHandle("app:factory-reset", (_event, confirmation: unknown) => factoryReset.reset(confirmation));
   agentHandle("proxy:state", () => proxy.snapshot());
@@ -261,6 +291,8 @@ function installAgentIpc(): void {
   agentHandle("proxy:copy-token", (_event, accountId: unknown, runtimeId: unknown) => {
     clipboard.writeText(proxy.copyToken(boundedString(accountId, "account ID", 128), boundedString(runtimeId, "runtime ID", 128)));
   });
+  agentHandle("agent:image-routing", () => strictImageRouting(app.getPath("userData")));
+  agentHandle("agent:image-routing-set", (_event, strict) => setStrictImageRouting(app.getPath("userData"), strict));
   agentHandle("agent:state", (event) => sidecar.rendererState(event.sender));
   agentHandle("agent:image-read", (event, context: unknown, id: unknown) =>
     sidecar.rendererImage(event.sender, boundedString(context, "image context", 128), boundedString(id, "image resource", 128)));
@@ -387,11 +419,13 @@ function installAgentIpc(): void {
       agentRevision(revision), undefined, [], mcpRevision === undefined ? undefined : agentRevision(mcpRevision),
     );
   });
-  agentHandle("agent:prompt-with-attachments", (_event, sessionId: unknown, text: unknown, clientItemId: unknown, webEnabled: unknown, revision: unknown, attachments: unknown, mcpRevision: unknown) => {
-    if (typeof webEnabled !== "boolean" || typeof text !== "string") throw new Error("Invalid prompt input");
-    validatePrompt(text, attachments);
-    return sidecar.prompt(boundedString(sessionId, "thread ID", 128), text, boundedString(clientItemId, "client item ID", 512), webEnabled, agentRevision(revision), undefined, attachments, mcpRevision === undefined ? undefined : agentRevision(mcpRevision));
-  });
+  for (const channel of ["agent:prompt-with-attachments", "agent:prompt-excluding-previous-attachments"]) {
+    agentHandle(channel, (_event, sessionId: unknown, text: unknown, clientItemId: unknown, webEnabled: unknown, revision: unknown, attachments: unknown, mcpRevision: unknown) => {
+      if (typeof webEnabled !== "boolean" || typeof text !== "string") throw new Error("Invalid prompt input");
+      validatePrompt(text, attachments);
+      return sidecar.prompt(boundedString(sessionId, "thread ID", 128), text, boundedString(clientItemId, "client item ID", 512), webEnabled, agentRevision(revision), undefined, attachments, mcpRevision === undefined ? undefined : agentRevision(mcpRevision), channel === "agent:prompt-excluding-previous-attachments");
+    });
+  }
   agentHandle("agent:session-continue", (_event, sessionId: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown) => {
     if (typeof webEnabled !== "boolean") throw new Error("webEnabled must be a boolean");
     return sidecar.continueSession(boundedString(sessionId, "thread ID", 128), webEnabled,
@@ -406,14 +440,21 @@ function installAgentIpc(): void {
     if (!/^img_[0-9a-f]{32}$/.test(id)) throw new Error("Invalid image ID");
     return sidecar.resolveImage(boundedString(threadId, "thread ID", 128), id);
   });
-  agentHandle("agent:prompt-revise", (_event, sessionId: unknown, text: unknown, userItemId: unknown, expectedRevision: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown) => {
+  agentHandle("agent:prompt-revise", (_event, sessionId: unknown, text: unknown, userItemId: unknown, expectedRevision: unknown, webEnabled: unknown, revision: unknown, mcpRevision: unknown, attachments?: unknown) => {
     if (typeof webEnabled !== "boolean") throw new Error("webEnabled must be a boolean");
     if (typeof text !== "string") throw new Error("Invalid prompt input");
-    validatePrompt(text, [], true);
+    const replaceAttachments = attachments !== undefined;
+    if (replaceAttachments) {
+      validatePrompt(text, attachments, false);
+    } else {
+      validatePrompt(text, [], true);
+    }
     return sidecar.prompt(boundedString(sessionId, "thread ID", 128), text,
       crypto.randomUUID(), webEnabled, agentRevision(revision), {
-        userItemId: boundedString(userItemId, "user message ID", 512), expectedRevision: agentRevision(expectedRevision),
-      }, [], mcpRevision === undefined ? undefined : agentRevision(mcpRevision));
+        userItemId: boundedString(userItemId, "user message ID", 512),
+        expectedRevision: agentRevision(expectedRevision),
+        ...(replaceAttachments ? { replaceAttachments: true } : {}),
+      }, replaceAttachments ? attachments : [], mcpRevision === undefined ? undefined : agentRevision(mcpRevision));
   });
   agentHandle("agent:cancel", (_event, sessionId: unknown) =>
     sidecar.cancel(boundedString(sessionId, "session ID", 128)),
@@ -485,6 +526,12 @@ function installAgentIpc(): void {
       throw new Error("desktop chat permission profile cannot be changed");
     }
     return sidecar.setSettings(settings);
+  });
+  agentHandle("agent:set-custom-instructions", (_event, value: unknown) => {
+    if (typeof value !== "string" || value.includes("\0") || value.length > 32 * 1024) {
+      throw new Error("custom instructions are invalid");
+    }
+    return sidecar.setProfilePreferences({ customInstructions: value });
   });
   agentHandle("agent:account-status", () => sidecar.accountStatus());
   agentHandle("agent:api-keys", async (_event, accountId: unknown) => {
@@ -620,9 +667,16 @@ function installAgentIpc(): void {
     ),
   );
   agentHandle("agent:delete-preview", (_event, ids: unknown) => sidecar.deletePreview(threadIds(ids)));
-  agentHandle("agent:delete-confirm", (_event, token: unknown, ids: unknown) =>
-    sidecar.deleteConfirm(boundedString(token, "confirmation token", 128), threadIds(ids)),
-  );
+  agentHandle("agent:delete-confirm", async (_event, token: unknown, ids: unknown) => {
+    const account = sidecar.state().account?.account?.id;
+    const threads = threadIds(ids);
+    const result = await sidecar.deleteConfirm(boundedString(token, "confirmation token", 128), threads);
+    if (account && result.deleted === threads.length) await Promise.all(threads.flatMap(id => [
+      drafts.remove(account, "axiom.draft.v1:" + encodeURIComponent(account) + ":" + encodeURIComponent(id)),
+      drafts.remove(account, "draft-attachments:" + id),
+    ]));
+    return result;
+  });
   agentHandle("agent:permission-resolve", (_event, interactionId: unknown, outcome: unknown) => {
     if (!outcome || typeof outcome !== "object") throw new Error("permission outcome is invalid");
     const permission = outcome as PermissionOutcome;
@@ -790,19 +844,19 @@ function createWindow(): BrowserWindow {
   });
 
   const emitMaximized = () => {
-    window.webContents.send("window:maximized-changed", window.isMaximized());
+    sendToWindow(window, "window:maximized-changed", window.isMaximized());
   };
   window.on("maximize", emitMaximized);
   window.on("unmaximize", emitMaximized);
 
   const emitFullScreen = () => {
-    window.webContents.send("window:fullscreen-changed", window.isFullScreen());
+    sendToWindow(window, "window:fullscreen-changed", window.isFullScreen());
   };
   window.on("enter-full-screen", emitFullScreen);
   window.on("leave-full-screen", emitFullScreen);
 
   const emitActive = () => {
-    window.webContents.send("window:active-changed", window.isFocused());
+    sendToWindow(window, "window:active-changed", window.isFocused());
   };
   window.on("focus", emitActive);
   window.on("blur", emitActive);
@@ -888,6 +942,18 @@ if (primaryInstance) app.on("second-instance", () => {
 });
 
 if (primaryInstance) void app.whenReady().then(async () => {
+  // Install POSIX termination handlers after Chromium's BrowserMainLoop has
+  // registered its own sigaction handlers; top-level registration gets
+  // overwritten by Chromium and turns SIGTERM/SIGINT/SIGHUP into before-quit,
+  // which would block waiting on a renderer killed by the same signal.
+  installSignalShutdown(process, createSignalShutdown({
+    onStart: () => { shutdownStarted = true; },
+    stop: async () => {
+      await localLifecycle.cancelPending();
+      await Promise.allSettled([proxy.dispose(), sidecar.stop(), updates?.dispose()]);
+    },
+    exit: (code) => { app.exit(code); },
+  }));
   const resetError = factoryResetError(process.argv);
   if (resetError !== null) {
     dialog.showErrorBox("Factory reset did not finish", `${resetError}\n\nSome data or saved credentials may remain. Resolve the problem and try again from Settings → Chats.`);
@@ -916,7 +982,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
       app.quit();
     },
     emit: (state) => {
-      for (const window of BrowserWindow.getAllWindows()) window.webContents.send("updates:state-changed", state);
+      for (const window of BrowserWindow.getAllWindows()) sendToWindow(window, "updates:state-changed", state);
     },
   }, firstLaunch, autoUpdate);
   agentHandle("updates:state", () => updates!.snapshot());

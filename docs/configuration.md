@@ -153,33 +153,55 @@ reason = "offline workspace"
 name = "documentation"
 command = "documentation-mcp"
 args = []
+cwd = "/absolute/optional/workdir"
+env_vars = ["DOCS_API_KEY"]          # forward selected host env vars explicitly
+enabled_tools = []                   # optional allowlist of remote tool names
+disabled_tools = []                  # optional denylist of remote tool names
 read_only_tools = ["lookup"]
-tool_timeout_secs = 300 # per-call absolute deadline; 1–86400 seconds
+tool_timeout_secs = 300              # per-call absolute deadline; 1–86400 seconds
+startup_timeout_secs = 15            # startup/discovery deadline; 1–120 seconds
+required = false                     # optional; when true, startup failure aborts the session
 
 [[mcp_servers]]
 name = "remote_docs"
 bearer_token_env = "REMOTE_DOCS_TOKEN" # required when auth = "bearer"; keep tokens out of TOML
+http_headers = { "X-Client" = "astrea" } # static non-secret HTTP headers
+env_http_headers = { "X-Tenant" = "DOCS_TENANT_KEY" } # secret headers resolved from host env
 read_only_tools = ["search"]
 tool_timeout_secs = 300
+startup_timeout_secs = 15
 
 [mcp_servers.remote]
 url = "https://mcp.example.com/mcp" # HTTPS, or loopback HTTP for local development
-auth = "bearer"                      # none | bearer (CLI does not launch browser OAuth)
+auth = "bearer"                      # none | bearer | oauth (use `astrea mcp login <name>` for OAuth)
+legacy_sse = false                   # optional; Streamable HTTP also auto-falls back to same-origin SSE
 ```
 
 Set `model` to an ID discovered by `astrea models` or use the model picker.
 Model availability, prices, context capacity and reasoning capabilities come
 from the authenticated catalog and are validated by the registered provider.
-MCP names and sanitized namespaces are unique; local connections require nonempty commands, while remote CLI connections omit `command`/`args`, use HTTPS (or loopback HTTP), and support `auth = "none"` or `auth = "bearer"` with `bearer_token_env` (browser OAuth connections are managed in Astrea Desktop Settings). `astrea doctor` reports configured MCP server destinations, auth modes, and whether `bearer_token_env` variables are set without exposing values or making MCP network requests. `read_only_tools` is
-an explicit trust decision about a user-configured server; a server's own
-annotation cannot grant that classification. MCP initialization/discovery retain a
-30-second deadline. Tool calls default to five minutes and use the server's
-`tool_timeout_secs`, including any progress notifications; progress does not reset
-the absolute deadline. Stop and timeout use bounded transport-specific MCP cancellation.
-A timed-out tool is never automatically replayed, even when marked read-only.
-Desktop uses its own account-scoped [MCP connections](mcp.md), managed
-through Settings and selected per conversation in the Agent dialog. It does not launch
-servers from shared CLI configuration.
+MCP names and sanitized namespaces are unique; local connections require nonempty
+commands (with optional absolute `cwd` and explicit `env_vars` forwarding),
+while remote CLI connections omit `command`/`args`, use HTTPS (or loopback
+HTTP), and support `auth = "none"`, `auth = "bearer"` with `bearer_token_env`,
+or `auth = "oauth"` with OS-keychain credentials managed via `astrea mcp login
+<name>` and `astrea mcp logout <name>`. CLI MCP configuration can also be
+managed through `astrea mcp list|add-local|add-remote|remove|test|login|logout|prompt`.
+`astrea doctor` reports configured MCP server destinations, auth modes, and
+whether `bearer_token_env` variables are set without exposing values or making
+MCP network requests. Project-level `.axiomcli/config.toml` continues to reject
+`mcp_servers`. `read_only_tools` is an explicit trust decision about a
+user-configured server; a server's own annotation cannot grant that
+classification. Startup uses `startup_timeout_secs` (default 15 seconds, 1–120),
+and optional servers (`required = false`) isolate startup failures with warnings
+while required servers abort. Tool calls default to five minutes and use the
+server's `tool_timeout_secs`, including any progress notifications; progress
+does not reset the absolute deadline. Stop and timeout use bounded
+transport-specific MCP cancellation. A timed-out tool is never automatically
+replayed, even when marked read-only. Desktop uses its own account-scoped
+[MCP connections](mcp.md), managed through Settings and selected per
+conversation in the Agent dialog. It does not launch servers from shared CLI
+configuration.
 
 | Tool profile | Behavior |
 |---|---|
@@ -188,6 +210,10 @@ servers from shared CLI configuration.
 | `observe` | Read-only local tools and explicitly trusted read-only MCP tools |
 | `confirm` | Default CLI profile; ask before each exposed tool invocation |
 | `full_access` | Exposed tools run without routine approval prompts |
+
+All five profiles include bounded project guidance by default, including
+Desktop with Agent off. The [workspace instruction budget](#workspace-instructions)
+controls that context independently of tools and Web consent.
 
 All profiles retain deny rules, input validation and the platform's actual
 process boundaries. Workspace text search, context selection, Git worktree
@@ -198,9 +224,17 @@ and session-diff reads retain normal approvals, including an explicit diff's
 first snapshot. Retained baseline content and fallback patches are checked again
 before being returned. Denied files are omitted; explicit `ask` rules require
 approval for each file even after the tool was approved.
+`apply_patch` refuses to delete a symbolic link and leaves the link and its
+target unchanged, because the expected content hash describes the target. An
+update through a link changes its target, and links in parent folders are
+followed; both stay inside the workspace.
 Declining a file approval stops the turn. URL fetching checks destination
 policy on every redirect, including redirects within one origin, before DNS
-resolution and dispatch. Each permitted hop still validates every DNS answer
+resolution and dispatch. Routine redirects are covered by the tool invocation
+even when the origin changes. An explicit destination `ask` rule still prompts
+and a denial stops the fetch. Declared and streamed bodies have the same byte
+limit. Oversized responses fail without returning partial text.
+Each permitted hop still validates every DNS answer
 as public and pins the HTTP connection to those validated addresses. See [security](threat-model.md#local-tools-and-processes).
 
 ## Desktop profile
@@ -228,12 +262,30 @@ is selected. The policy is a prompt, not a model change: hosted models keep thei
 own safety training and may still refuse. Tool availability, Web consent, and
 approval enforcement still come from the runtime.
 
+Users may also configure optional per-account **Custom instructions** (up to
+8,000 Unicode characters / 32 KiB UTF-8) in **Settings → Chats**. Native storage
+freezes the current value onto each newly created thread and appends it after
+Astrea's built-in system prompt and runtime context. The thread keeps that value
+when it is reopened, edited, regenerated, stopped or compacted. Editing or
+clearing the preference only affects subsequent new threads, and custom
+instructions cannot replace the product prompt or grant tool/permission
+authority.
+
 After authentication, `desktopAgent@1` can atomically configure a thread's
 Agent enablement, approval level and working directory while idle. This is the
 supported path for Desktop local tools; generic ACP mode/config setters cannot
 bypass it. A thread starts with its own managed directory. An existing absolute
 custom directory can be selected through the UI. Every Desktop prompt carries
 explicit Web consent independently of Agent permissions. See [Desktop](desktop.md).
+
+## Image routing
+
+Set `strict_image_routing = true` in trusted user `config.toml` or start the
+native process with `AXIOM_STRICT_IMAGE_ROUTING=1` to skip optional Chutes
+managed image overflow. Restart the native client after changing this setting.
+Direct generation still requires the configured service and its normal
+verification. This preference leaves chat models and tool permissions unchanged.
+Project configuration cannot override it.
 
 ## Workspace instructions
 
@@ -255,7 +307,7 @@ entirely.
 The merged text is bounded to 32 KiB by default, which keeps a checked-in file
 from crowding out the conversation; truncation happens on a UTF-8 character
 boundary and is disclosed in the block. Set
-`AXIOMCLI_WORKSPACE_INSTRUCTIONS_BYTES` to change the merged budget. The text
+`AXIOMCLI_WORKSPACE_INSTRUCTIONS_BYTES` to change the merged budget. Set it to `0` to skip discovery and injection. The text
 is recomposed on every native prompt refresh, like the rest of the system
 message, and is never written to the session journal.
 
@@ -307,9 +359,10 @@ The client sends concrete dimensions, including the default, so retained workers
 use the same sizes. Reference-based calls without an aspect ratio use the same
 default size. Regeneration uses the dimensions saved with the original image.
 
-Vision-capable chat models automatically receive the shared `generate`
-and `view_image` tools when the AstreaAI image adapter is installed and
-`imageGeneration@4` is negotiated. The chat provider and image
+After a successful image service preflight, tool-capable chats receive
+`generate` with [imageGeneration version 3 or higher](acp-compatibility.md#current-feature-versions).
+Only vision-capable chat models also receive `view_image`. Regeneration needs
+version 4. The image LoRA is disabled for all models. The chat provider and image
 provider may differ. There is no Images toggle. `generate` requires a `prompt`; optional
 `reference_image_ids` select up to five ordered conversation-owned images for
 editing or composition. Refer to them in the prompt as `<image1>`, `<image2>`,
@@ -508,10 +561,9 @@ Desktop service-origin pairing and development overrides are described in
 a sanitized environment, not the application's credentials; per-command additions
 are limited by native policy.
 
-The default model setting is `auto`: prefer NEAR's attested, abliterated
-DeepSeek V4.1 Flash (`deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`) when it
-appears in the validated provider catalog, then Tinfoil's DeepSeek V4.1 Flash
-(`deepseek-v4-1-flash`). Other Tinfoil offerings come next, followed by NEAR and
-then other registered providers.
+With the default `auto` setting, new sessions prefer **DeepSeek 1214 Flash Uncensored**
+on NEAR, followed by **DeepSeek 1017 Flash Uncensored** on NEAR and DeepSeek V4.1
+Flash on Tinfoil. The client considers only available, compatible catalog entries.
+Other Tinfoil offerings come next, followed by NEAR and then other registered providers.
 Configure an explicit model ID to select a particular offering. Saved selections
 take precedence; this preference cannot add an unavailable model to the catalog.

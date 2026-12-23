@@ -57,6 +57,11 @@ impl TurnSteering {
             ));
         }
         let mut state = self.state.lock().expect("steering lock");
+        if state.closed {
+            return Err(AxiomError::InvalidTransition(
+                "turn is no longer accepting steering".into(),
+            ));
+        }
         let (tx, rx) = oneshot::channel();
         if let Some(previous) = state.submissions.get_mut(&id) {
             if previous.text != text {
@@ -74,11 +79,6 @@ impl TurnSteering {
                 ));
             }
             return Ok(rx);
-        }
-        if state.closed {
-            return Err(AxiomError::InvalidTransition(
-                "turn is no longer accepting steering".into(),
-            ));
         }
         if state.pending.len() >= MAX_PENDING
             || state.bytes.saturating_add(text.len()) > MAX_TURN_INPUT_BYTES
@@ -134,19 +134,26 @@ impl TurnSteering {
         if !state.pending.is_empty() {
             return false;
         }
+        // The adapter may still be persisting events already emitted by the runner.
         state.closed = true;
         true
     }
     pub fn close(&self) {
         let mut state = self.state.lock().expect("steering lock");
         state.closed = true;
-        while let Some(input) = state.pending.pop_front() {
-            state.submissions.remove(&input.id);
-        }
+        state.pending.clear();
+        state.submissions.clear();
     }
 }
 
 pub struct SteeringGuard(pub Option<Arc<TurnSteering>>);
+impl SteeringGuard {
+    /// A successful runner has sealed admission. The adapter now drains queued
+    /// events and closes remaining waiters when it releases the turn.
+    pub fn hand_off_to_adapter(mut self) {
+        self.0 = None;
+    }
+}
 impl Drop for SteeringGuard {
     fn drop(&mut self) {
         if let Some(inbox) = &self.0 {
@@ -188,7 +195,12 @@ mod tests {
         let turn = TurnId::new();
         let inbox = TurnSteering::new(turn.clone());
         let pending = inbox.submit(&turn, "one".into(), "change".into()).unwrap();
+        let retry = inbox.submit(&turn, "one".into(), "change".into()).unwrap();
+        assert_eq!(inbox.take_pending().len(), 1);
         inbox.close();
+        inbox.acknowledge("one");
         assert!(pending.await.is_err());
+        assert!(retry.await.is_err());
+        assert!(inbox.submit(&turn, "one".into(), "change".into()).is_err());
     }
 }

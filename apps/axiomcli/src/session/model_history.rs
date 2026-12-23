@@ -1,6 +1,7 @@
 //! Versioned authoritative semantic history, independent from presentation rows.
 //! Version 1 stores typed semantic records plus exact model-message checkpoints.
 //! Runtime envelope sequence/correlation metadata is reconstructed on read.
+use super::SessionStore;
 use super::codec::{
     decode_path, encode_path, origin_from_name, origin_name, parse_time, storage_error,
 };
@@ -40,8 +41,13 @@ pub(super) fn append(
             [&id],
         )
         .map_err(storage_error)?;
-    let mut payload = encode_event(&envelope.event)?;
-    if let AppEvent::ModelHistoryCheckpoint { version, messages } = &envelope.event {
+    let mut payload;
+    if let AppEvent::ModelHistoryCheckpoint {
+        version,
+        messages,
+        rejected_by,
+    } = &envelope.event
+    {
         if *version != 1 {
             return Err(AxiomError::Storage(
                 "unsupported model checkpoint version".into(),
@@ -51,37 +57,95 @@ pub(super) fn append(
             AxiomError::Storage("model checkpoint must be a message array".into())
         })?;
         let mut references = Vec::with_capacity(messages.len());
+        payload = serde_json::json!({"kind":"model_history_checkpoint","version":version});
+        let owner = thread_owner(&id);
+        let mut lookup = transaction
+            .prepare_cached(
+                "SELECT id,payload FROM model_messages WHERE thread_id=?1 AND digest=?2",
+            )
+            .map_err(storage_error)?;
         for message in messages {
-            let digest = hex::encode(Sha256::digest(serde_json::to_string(message)?.as_bytes()));
-            let mut message = message.clone();
+            let mut hash = Sha256::new();
+            serde_json::to_writer(&mut hash, message)?;
+            let digest = hex::encode(hash.finalize());
+            let existing: Option<(i64, String)> = lookup
+                .query_row(params![id, digest], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .map_err(storage_error)?;
+            let has_media = ["images", "files"].into_iter().any(|field| {
+                message[field]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+            });
+            let identity = |stored: &str| -> serde_json::Result<[u8; 32]> {
+                // Independent, domain-separated fingerprint binds both
+                // representations rather than trusting the lookup digest.
+                let mut hash = Sha256::new();
+                hash.update(b"checkpoint-codec-v1");
+                hash.update(owner.as_bytes());
+                hash.update(stored.as_bytes());
+                serde_json::to_writer(&mut hash, message)?;
+                Ok(hash.finalize().into())
+            };
+            if let Some((reference, stored)) = &existing
+                && (!has_media && serde_json::from_str::<serde_json::Value>(stored)? == *message
+                    || has_media
+                        && assets.reusable_message(
+                            transaction,
+                            &owner,
+                            identity(stored)?,
+                            stored,
+                        )?)
+            {
+                references.push(*reference);
+                continue;
+            }
+            let mut encoded = message.clone();
+            #[cfg(test)]
+            if has_media {
+                assets
+                    .checkpoint_encodes
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             MediaCodec {
                 assets,
                 connection: transaction,
-                owner: &thread_owner(&id),
+                owner: &owner,
                 direction: Direction::Store,
             }
-            .message(&mut message)?;
-            let message = serde_json::to_string(&message)?;
-            transaction.execute("INSERT OR IGNORE INTO model_messages(thread_id,digest,payload) VALUES (?1,?2,?3)", params![id, digest, message]).map_err(storage_error)?;
-            let (reference, stored): (i64, String) = transaction
-                .query_row(
-                    "SELECT id,payload FROM model_messages WHERE thread_id=?1 AND digest=?2",
-                    params![id, digest],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(storage_error)?;
-            if stored != message {
-                return Err(AxiomError::Storage(
-                    "canonical message digest collision".into(),
-                ));
+            .message(&mut encoded)?;
+            let encoded = serde_json::to_string(&encoded)?;
+            let reference = if let Some((reference, stored)) = existing {
+                if stored != encoded {
+                    return Err(AxiomError::Storage(
+                        "canonical message digest collision".into(),
+                    ));
+                }
+                reference
+            } else {
+                transaction
+                    .query_row(
+                        "INSERT INTO model_messages(thread_id,digest,payload) VALUES (?1,?2,?3) RETURNING id",
+                        params![id, digest, encoded],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage_error)?
+            };
+            if has_media {
+                assets.remember_message(identity(&encoded)?);
             }
             references.push(reference);
         }
         payload["messages"] = serde_json::to_value(references)?;
         payload["_axiom_message_refs"] = serde_json::Value::Bool(true);
+        if let Some(model) = rejected_by {
+            payload["rejected_by"] = serde_json::Value::String(model.clone());
+        }
         // Retain exact state for earlier turn revisions. Each message/media
         // payload is stored once; checkpoints contain only local message IDs.
         transaction.execute("DELETE FROM model_history WHERE thread_id=?1 AND turn_id IS ?2 AND json_extract(payload,'$.kind')='model_history_checkpoint'", params![id, turn]).map_err(storage_error)?;
+    } else {
+        payload = encode_event(&envelope.event)?;
     }
     MediaCodec {
         assets,
@@ -116,8 +180,9 @@ pub(super) fn load(
     connection: &Connection,
     assets: &AssetManager,
     id: &SessionId,
+    store: &SessionStore,
 ) -> Result<Option<Vec<EventEnvelope>>> {
-    load_range(connection, assets, id, i64::MAX, true)
+    load_range(connection, assets, id, i64::MAX, Some(store))
 }
 
 pub(super) fn load_presentation(
@@ -125,7 +190,7 @@ pub(super) fn load_presentation(
     assets: &AssetManager,
     id: &SessionId,
 ) -> Result<Option<Vec<EventEnvelope>>> {
-    load_range(connection, assets, id, i64::MAX, false)
+    load_range(connection, assets, id, i64::MAX, None)
 }
 
 pub(super) fn before_turn(
@@ -133,28 +198,34 @@ pub(super) fn before_turn(
     assets: &AssetManager,
     id: &SessionId,
     turn: &str,
+    store: &SessionStore,
 ) -> Result<Option<Vec<EventEnvelope>>> {
     if !exists(connection, id)? {
         return Ok(None);
     }
     let boundary: i64 = connection.query_row("SELECT MIN(sequence) FROM model_history WHERE thread_id=?1 AND turn_id=?2 AND json_extract(payload,'$.kind')='prompt_accepted'", params![id.to_string(), turn], |row| row.get(0)).map_err(storage_error)?;
-    load_range(connection, assets, id, boundary, true)
+    load_range(connection, assets, id, boundary, Some(store))
 }
 
+/// `restore` selects the smaller history that a runner needs, and is the store
+/// from which its saved videos can later be read.
 fn load_range(
     connection: &Connection,
     assets: &AssetManager,
     id: &SessionId,
     before: i64,
-    selective: bool,
+    restore: Option<&SessionStore>,
 ) -> Result<Option<Vec<EventEnvelope>>> {
+    let selective = restore.is_some();
     if !exists(connection, id)? {
         return Ok(None);
     }
     // Older model bodies are overwritten by the canonical checkpoint. Read
     // their small state/lifecycle projection only, and retain historical image
-    // uploads/generations for the catalog. In particular, never deserialize old
-    // text/tool-output bodies, file attachments, or obsolete checkpoint media.
+    // uploads/generations and video records for the catalogs. Every event kind
+    // whose effect outlives a checkpoint belongs in this list. In particular,
+    // never deserialize old text/tool-output bodies, file attachments, or
+    // obsolete checkpoint media.
     // This does not trim the presentation/export journal or revision history.
     let mut statement = connection
         .prepare(
@@ -185,8 +256,9 @@ fn load_range(
             OR (NOT ?3 AND json_extract(payload,'$.kind')<>'model_history_checkpoint')
             OR json_extract(payload,'$.kind') IN (
                 'session_created','session_resumed','model_changed','thinking_level_changed','permission_profile_changed',
-                'desktop_agent_configured','session_closed',
-                'workspace_changed','image_generated','prompt_accepted','steering_applied',
+                'custom_instructions_set','desktop_agent_configured','session_closed',
+                'workspace_changed','image_generated','video_generated',
+                'prompt_accepted','prompt_continued','steering_applied',
                 'turn_started','turn_completed','turn_cancelled','error_raised',
                 'tool_started','tool_completed','context_compacted'
             )
@@ -216,7 +288,7 @@ fn load_range(
                 "unsupported authoritative model history record version".into(),
             ));
         }
-        let (event, count) = decode_event(connection, assets, id, &payload)?;
+        let (event, count) = decode_event(connection, assets, id, &payload, restore)?;
         if matches!(event, AppEvent::ModelHistoryCheckpoint { .. }) {
             checkpoint = Some((events.len(), source_sequence));
         }
@@ -327,10 +399,17 @@ fn decode_event(
     assets: &AssetManager,
     id: &SessionId,
     payload: &str,
+    restore: Option<&SessionStore>,
 ) -> Result<(AppEvent, usize)> {
     let mut value: serde_json::Value = serde_json::from_str(payload).map_err(|error| {
         AxiomError::Storage(format!("invalid authoritative model history: {error}"))
     })?;
+    if value["kind"] == "video_generated"
+        && let Some(video) =
+            restore.and_then(|store| super::SavedVideo::from_event(store, id, &value))
+    {
+        return Ok((AppEvent::SavedVideoRestored { video }, 0));
+    }
     if value
         .get("_axiom_message_refs")
         .and_then(serde_json::Value::as_bool)

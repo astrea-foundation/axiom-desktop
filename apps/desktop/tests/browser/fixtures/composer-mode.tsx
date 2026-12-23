@@ -56,6 +56,13 @@ const recordedRewrites: Array<{
   referenceByteLengths?: number[];
 }> = [];
 const recordedGenerateRefByteLengths: number[][] = [];
+const recordedGenerates: Array<{
+  kind: PromptRewriteRequest["kind"];
+  prompt: string;
+  aspectRatio: string;
+  referenceCount: number;
+}> = [];
+const recordedGenerateQualities: Array<string | undefined> = [];
 const recordedHistoryLoads: string[] = [];
 const recordedMediaLoads: string[] = [];
 const recordedEnsuredIds: string[] = [];
@@ -88,7 +95,9 @@ let setHarnessExtraModels: ((count: number) => void) | null = null;
 
 (window as unknown as Record<string, unknown>).__composerTest = {
   rewrites: () => recordedRewrites,
+  generates: () => [...recordedGenerates],
   generateRefByteLengths: () => [...recordedGenerateRefByteLengths],
+  generateQualities: () => [...recordedGenerateQualities],
   historyLoads: () => [...recordedHistoryLoads],
   mediaLoads: () => [...recordedMediaLoads],
   ensuredIds: () => [...recordedEnsuredIds],
@@ -168,6 +177,8 @@ function Harness() {
   const paginatedMode = search.has("paginated");
   const singleHistoryMode = search.has("history");
   const showcaseMode = search.has("showcase");
+  const qualityModes = search.has("qualityModes");
+  const freeTier = search.has("freeTier");
 
   const [singleHistory, setSingleHistory] = useState<MediaHistoryItem[]>(() => {
     if (showcaseMode) {
@@ -317,6 +328,9 @@ function Harness() {
             return new File([TINY_PNG_BYTES], `axiom-${item.id}.png`, { type: "image/png" });
           }}
           supportedKinds={{ image: true, video: true }}
+          imageQualityModes={qualityModes}
+          imageMicrousdPerMegapixelStep={qualityModes ? 600 : undefined}
+          freeTier={freeTier}
           priceLabels={{ image: "$0.008", video: "$0.05" }}
           onKindChange={(nextKind) => { recordedKinds.push(nextKind); }}
           limitNotice={limit ? (
@@ -338,6 +352,13 @@ function Harness() {
               (request.references ?? []).map(async (file) => (await file.arrayBuffer()).byteLength),
             );
             recordedGenerateRefByteLengths.push(refByteLengths);
+            recordedGenerates.push({
+              kind: request.kind,
+              prompt: request.prompt,
+              aspectRatio: request.aspectRatio,
+              referenceCount: (request.references ?? []).length,
+            });
+            recordedGenerateQualities.push(request.imageQuality);
             const index = generateAbortCounts.length;
             generateAbortCounts.push(false);
             options?.signal?.addEventListener("abort", () => {

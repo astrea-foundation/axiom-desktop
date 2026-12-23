@@ -302,9 +302,35 @@ fn credential_search(service: &str) -> HashMap<&'static str, String> {
     }
 }
 
+fn delete_system_credential(entry: &keyring_core::Entry) -> keyring_core::Result<()> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(keyring_core::Error::NoStorageAccess(_)) => {
+            let Some((service, account)) = entry.get_specifiers() else {
+                return Err(keyring_core::Error::NoStorageAccess(
+                    "Missing credential specifiers".into(),
+                ));
+            };
+            crate::native_secrets::delete_user_keychain_item(&service, &account)
+                .map_err(|detail| keyring_core::Error::NoStorageAccess(detail.into()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
 fn erase_matching_credentials(
     search: impl Fn(&HashMap<&str, &str>) -> keyring_core::Result<Vec<keyring_core::Entry>>,
     include: impl Fn(&str, &keyring_core::Entry) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    erase_matching_credentials_with_deleter(search, include, keyring_core::Entry::delete_credential)
+}
+
+fn erase_matching_credentials_with_deleter(
+    search: impl Fn(&HashMap<&str, &str>) -> keyring_core::Result<Vec<keyring_core::Entry>>,
+    include: impl Fn(&str, &keyring_core::Entry) -> anyhow::Result<bool>,
+    delete: impl Fn(&keyring_core::Entry) -> keyring_core::Result<()>,
 ) -> anyhow::Result<()> {
     for service in [
         auth::KEYRING_SERVICE,
@@ -322,7 +348,7 @@ fn erase_matching_credentials(
             "Could not find AstreaAI credentials. Unlock your system credential store and retry.",
         )? {
             if include(service, &entry)? {
-                match entry.delete_credential() {
+                match delete(&entry) {
                     Ok(()) | Err(keyring_core::Error::NoEntry) => {}
                     Err(_) => anyhow::bail!(
                         "Could not remove all AstreaAI credentials. Unlock your system credential store and retry."
@@ -344,37 +370,41 @@ fn erase_system_credentials(plan: &ResetPlan) -> anyhow::Result<()> {
             keyring::Entry::store_status().as_ref().map_err(|_| {
                 anyhow::anyhow!("System credential store is unavailable. Unlock it and retry.")
             })?;
-            erase_matching_credentials(keyring_core::Entry::search, |service, entry| {
-                #[cfg(target_os = "macos")]
-                if service == crate::native_secrets::KEYRING_SERVICE {
-                    return storage_credential_matches(entry, &storage_scope);
-                }
-                if service == local_storage::KEYRING_SERVICE {
-                    return storage_credential_matches(entry, &storage_scope);
-                }
-                #[cfg(windows)]
-                let user = entry
-                    .get_attributes()?
-                    .remove("username")
-                    .context("Missing credential account")?;
-                #[cfg(not(windows))]
-                let user = entry
-                    .get_specifiers()
-                    .map(|(_, user)| user)
-                    .context("Missing credential account")?;
-                if service == auth::KEYRING_SERVICE
-                    && let Some(id) = user.strip_prefix(auth::ISOLATED_ACCOUNT_PREFIX)
-                {
-                    return Ok(id
-                        .strip_prefix(&login_root)
-                        .is_some_and(|suffix| suffix.starts_with('-')));
-                }
-                Ok(if service == auth::KEYRING_SERVICE {
-                    logins.contains(&user)
-                } else {
-                    mcp.iter().any(|scope| user.starts_with(scope))
-                })
-            })
+            erase_matching_credentials_with_deleter(
+                keyring_core::Entry::search,
+                |service, entry| {
+                    #[cfg(target_os = "macos")]
+                    if service == crate::native_secrets::KEYRING_SERVICE {
+                        return storage_credential_matches(entry, &storage_scope);
+                    }
+                    if service == local_storage::KEYRING_SERVICE {
+                        return storage_credential_matches(entry, &storage_scope);
+                    }
+                    #[cfg(windows)]
+                    let user = entry
+                        .get_attributes()?
+                        .remove("username")
+                        .context("Missing credential account")?;
+                    #[cfg(not(windows))]
+                    let user = entry
+                        .get_specifiers()
+                        .map(|(_, user)| user)
+                        .context("Missing credential account")?;
+                    if service == auth::KEYRING_SERVICE
+                        && let Some(id) = user.strip_prefix(auth::ISOLATED_ACCOUNT_PREFIX)
+                    {
+                        return Ok(id
+                            .strip_prefix(&login_root)
+                            .is_some_and(|suffix| suffix.starts_with('-')));
+                    }
+                    Ok(if service == auth::KEYRING_SERVICE {
+                        logins.contains(&user)
+                    } else {
+                        mcp.iter().any(|scope| user.starts_with(scope))
+                    })
+                },
+                delete_system_credential,
+            )
         })();
         let _ = send.send(result);
     });
@@ -446,6 +476,9 @@ fn credential_scopes(plan: &ResetPlan) -> anyhow::Result<(BTreeSet<String>, BTre
         logins.insert(login);
     }
     let mut mcp = BTreeSet::new();
+    mcp.insert(crate::desktop_mcp::remote::cli_oauth_scope_prefix(
+        &plan.paths,
+    ));
     let accounts = plan.paths.data_root().join("accounts");
     if accounts.try_exists()? {
         for account in fs::read_dir(accounts)? {
