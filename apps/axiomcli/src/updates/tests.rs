@@ -619,6 +619,27 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
     let _ = h_err.await;
     let _ = h_fallback.await;
 
+    // Preserve a good primary even if the legacy feed is offline.
+    let (primary, _) = serve_once(signed_json, "200 OK").await;
+    let (legacy, _) = serve_once("unavailable", "503 Service Unavailable").await;
+    let found = axiom_update_client::latest_release_from(&[&primary, &legacy], &pub_hex)
+        .await
+        .unwrap();
+    assert_eq!(found.version, release.version);
+
+    let (primary, _) = serve_once("unavailable", "503 Service Unavailable").await;
+    let (legacy, _) = serve_once("gone", "410 Gone").await;
+    let failure = axiom_update_client::latest_release_from(&[&primary, &legacy], &pub_hex)
+        .await
+        .unwrap_err()
+        .downcast::<axiom_update_client::FeedsUnavailable>()
+        .unwrap();
+    assert!(!failure.dns_failure);
+    assert_eq!(
+        failure.details,
+        "127.0.0.1: HTTP 503 Service Unavailable\n127.0.0.1: HTTP 410 Gone"
+    );
+
     // 3. Primary 200 with invalid signature MUST fail closed without consulting fallback!
     let mut forged = release.clone();
     forged.sequence += 1;
@@ -626,11 +647,10 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
         Box::leak(serde_json::to_string(&forged).unwrap().into_boxed_str());
     let (p_bad, h_bad) = serve_once(forged_json, "200 OK").await;
     let (p_good, _h_good) = serve_once(signed_json, "200 OK").await;
-    assert!(
-        axiom_update_client::latest_release_from(&[&p_bad, &p_good], &pub_hex)
-            .await
-            .is_err()
-    );
+    let invalid = axiom_update_client::latest_release_from(&[&p_bad, &p_good], &pub_hex)
+        .await
+        .unwrap_err();
+    assert!(!invalid.is::<axiom_update_client::FeedsUnavailable>());
     let _ = h_bad.await;
 
     // Exercise the same transport used by Setup, with and without saved history.

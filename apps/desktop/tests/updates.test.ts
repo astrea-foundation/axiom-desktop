@@ -116,6 +116,30 @@ test('combined signed installers update both Mac and Windows architectures',asyn
   const linux=release.downloads.find(file=>file.platform==='linux')!;
   assert.equal(matchesUpdateTarget(linux,{...identity,arch:'arm64'}),false);
 });
+test('feed failures preserve diagnostics, allow retry and leave a staged update ready', async () => {
+  const a = setup(identity, desktopReleaseFixture(), {autoUpdate: true});
+  const run = a.dependencies.run;
+  const details = 'ai.astrea.systems: dns error: Query Refused\naxiom.stream: HTTP 503 Service Unavailable';
+  const unavailable = async (_: string[], receive: (event: NativeUpdateEvent) => void) => {
+    receive({event:'unavailable', dns:true, message:details});
+  };
+  a.dependencies.run = unavailable;
+  const failed = await a.service.check();
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.checkedAt, null);
+  assert.deepEqual(failed.error, {kind:'feeds-unavailable', dns:true, details});
+  assert.deepEqual(a.lifecycle, []);
+  a.dependencies.run = run;
+  const ready = await a.service.check();
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.error, null);
+  a.dependencies.run = unavailable;
+  const offline = await a.service.check();
+  assert.equal(offline.status, 'ready');
+  assert.equal(offline.checkedAt, ready.checkedAt);
+  assert.deepEqual(offline.error, failed.error);
+  await a.service.dispose();
+});
 test('auto-update downloads and verifies in background into ready, then reuses staged job on restart', async () => {
   let jobOnDisk = true;
   const a = setup(identity, desktopReleaseFixture(), {autoUpdate: true, jobExists: () => jobOnDisk});

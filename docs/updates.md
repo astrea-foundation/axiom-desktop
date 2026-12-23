@@ -179,6 +179,15 @@ permit fallback. A 200 response with an oversized, incomplete, malformed or
 incorrectly signed inventory stops the check. Each published step must advance the application version and sequence.
 The two development snapshots at 0.1.38 cannot update one another.
 
+Setup and the native updater use the operating system resolver for feed and
+installer requests, even when another CLI dependency enables Hickory DNS.
+If every feed fails to connect or returns a non-200 status, the updater reports
+each host and its failure in request order. The Desktop JSON stream emits
+`unavailable` with a `message` and a `dns` flag indicating whether any lookup
+failed. The command exits unsuccessfully. Desktop shows localized retry guidance and keeps
+per-host diagnostics under **Technical details**. A failed recheck preserves
+an already verified, staged update. See [update troubleshooting](troubleshooting.md#updates).
+
 Before signing Astrea, qualify the signed Axiom Bridge by testing an upgrade
 from the shipped 0.1.38 and subsequent discovery of the Astrea channel.
 Record the SHA-256 of the complete signed inventory encoded with

@@ -9,6 +9,12 @@ import tailwindcss from '@tailwindcss/vite';
 import { desktopReleaseFixture } from '../../../../fixtures/desktop-releases.mts';
 import type { UpdateState } from '../../src/shared/updates';
 
+declare global {
+  interface Window {
+    __updatesTest: { update(patch: Partial<UpdateState>): void };
+  }
+}
+
 let browser: Browser, server: ViteDevServer, origin: string;
 const captures = process.env.AXIOM_UPDATE_CAPTURE_DIR;
 const release = desktopReleaseFixture();
@@ -21,14 +27,14 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.close(); });
 
-async function open(theme = 'light', overrides: Partial<UpdateState> = {}, options: { connected?: boolean } = {}) {
+async function open(theme = 'light', overrides: Partial<UpdateState> = {}, options: { connected?: boolean; language?: string } = {}) {
   const page = await browser.newPage({viewport:{width:1120,height:800},bypassCSP:true});
   page.setDefaultTimeout(8000);
   page.setDefaultNavigationTimeout(30000);
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.addInitScript({content:'window.__name = (fn) => fn;'});
-  await page.addInitScript(({theme, initial, connected}) => {
+  await page.addInitScript(({theme, initial, connected, language}) => {
     localStorage.setItem('axiom.theme',theme);
     let state = initial;
     const listeners = new Set<(state: UpdateState) => void>();
@@ -76,7 +82,7 @@ async function open(theme = 'light', overrides: Partial<UpdateState> = {}, optio
       },
       axiomDesktop: {
         platform:'linux', setTheme:() => {},
-        systemLanguages: ['en-US'],
+        systemLanguages: [language],
         astreaBanner: { claim: async () => false },
         onBeforeLocalStateChange: () => () => {},
         isFullScreen:async () => false,onFullScreenChange:() => () => {},
@@ -119,7 +125,7 @@ async function open(theme = 'light', overrides: Partial<UpdateState> = {}, optio
         },
       },
     });
-  }, {theme, initial:{revision:1,status:'available',autoUpdate:false,currentVersion:'0.1.0',platform:'linux',arch:'x64',format:'AppImage',packaged:true,release,checkedAt:Date.now(),error:null,download:null,...overrides} as UpdateState, connected: Boolean(options.connected)});
+  }, {theme, initial:{revision:1,status:'available',autoUpdate:false,currentVersion:'0.1.0',platform:'linux',arch:'x64',format:'AppImage',packaged:true,release,checkedAt:Date.now(),error:null,download:null,...overrides} as UpdateState, connected: Boolean(options.connected), language: options.language ?? 'en-US'});
   await page.goto(origin);
   try { await (overrides.firstLaunch ? page.getByRole('region',{name:'First launch update'}) : page.getByRole('button',{name:/(?:View updates|Restart to update)$/})).waitFor(); }
   catch (error) { console.error(errors,await page.locator('body').innerText()); await page.close(); throw error; }
@@ -155,6 +161,28 @@ for (const theme of ['light','dark']) test(`Update and restart preserves visible
     assert.equal(await page.evaluate(() => (window as any).__updatesTest.cancellations()),1);
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
+});
+test('Japanese update check explains DNS failure, keeps diagnostics expandable and recovers on retry', async () => {
+  const {page, errors} = await open('light', {platform:'win', format:'exe', autoUpdate:true}, {language:'ja-JP'});
+  try {
+    await page.getByRole('button', {name:/View updates$/}).click();
+    await page.getByRole('button', {name:'アップデートを確認', exact:true}).waitFor();
+    await page.evaluate(() => window.__updatesTest.update({
+      status:'error', currentVersion:'0.2.1', release:null, checkedAt:null,
+      error: {kind:'feeds-unavailable', dns:true, details:'ai.astrea.systems: HTTP 503 Service Unavailable\naxiom.stream: dns error: Query Refused'},
+    }));
+    await page.getByText('アップデートを確認できませんでした', {exact:true}).waitFor();
+    assert.match(await page.getByRole('alert').innerText(), /DNS .*ネットワーク/);
+    assert.equal(await page.getByText(/Query Refused/).isVisible(), false);
+    assert.equal(await page.getByRole('button', {name:'アップデートして再起動'}).count(), 0);
+    await capture(page, 'ja-dns');
+    await page.getByText('技術的な詳細', {exact:true}).click();
+    await page.getByText(/ai\.astrea\.systems: HTTP 503.*axiom\.stream: dns error: Query Refused/s).waitFor();
+    await page.getByRole('button', {name:'アップデートを確認', exact:true}).click();
+    await page.getByText('最新バージョンを使用しています', {exact:true}).waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });
 test('failure remains visible and offers a retry, while missing installers cannot be applied',async()=>{
   const {page,errors}=await open('light',{status:'error',error:'Update checksum mismatch'});

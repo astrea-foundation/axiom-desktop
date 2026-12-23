@@ -243,6 +243,23 @@ other installed Astrea CLI/ACP sessions and proxies before applying; a bundled T
 also needs Desktop to close. The helper waits at most three minutes and does not
 kill those processes. Keep using the installed Windows launcher for TUI updates.
 
+If an update check reports **DNS** or **Query Refused**, the resolver could
+not look up an update server. Desktop 0.2.1 shows only the last failed feed,
+which can hide a different failure on the primary server. On Windows, compare
+both names using the system resolver in PowerShell.
+
+```powershell
+[System.Net.Dns]::GetHostAddresses('ai.astrea.systems')
+[System.Net.Dns]::GetHostAddresses('axiom.stream')
+```
+
+Try **Check for updates** on another trusted network. If the result changes,
+ask the network administrator about DNS or VPN policy for the affected host.
+You can keep using the installed version. If a newer release is available and
+the updater still cannot connect, use the full Windows installer from
+[official releases](https://github.com/astrea-foundation/axiom-releases/releases/latest).
+The small setup program needs access to the update servers.
+
 Signature, unknown-key, changed-inventory and checksum errors fail closed. Retry
 after connectivity is restored; do not bypass verification. Source builds require
 a rebuild. A release without a matching platform/package is not substituted with

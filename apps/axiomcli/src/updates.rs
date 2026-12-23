@@ -401,7 +401,13 @@ pub async fn command(arguments: Arguments) -> anyhow::Result<()> {
     let installation = discover()
         .context("Use an installed AstreaAI package to update; source builds must be rebuilt")?;
     prune_caches(&installation)?;
-    let release = latest_release().await?;
+    let release = latest_release().await.inspect_err(|error| {
+        if arguments.json
+            && let Some(unavailable) = error.downcast_ref::<axiom_update_client::FeedsUnavailable>()
+        {
+            emit(&json!({"event":"unavailable", "dns":unavailable.dns_failure, "message":unavailable.details}), true);
+        }
+    })?;
     accept_sequence(&installation, &release)?;
     let newer = version_parts(&release.version)? > version_parts(env!("CARGO_PKG_VERSION"))?;
     let previous_error = last_error(&installation);

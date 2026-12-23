@@ -1,5 +1,6 @@
 import {ArrowDownToLine, LoaderCircle} from 'lucide-react';
 import type {DesktopUpdates} from '../useDesktopUpdates';
+import { UpdateError } from './UpdateError';
 
 export function FirstLaunchUpdate({updates}: {updates: DesktopUpdates}) {
   const state = updates.state!;
@@ -20,7 +21,7 @@ export function FirstLaunchUpdate({updates}: {updates: DesktopUpdates}) {
       {progress !== null ? <div role="progressbar" aria-label="Update download" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} className="mt-5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-track)]">
         <div className="h-full rounded-full bg-[var(--color-text-secondary)] transition-[width] motion-reduce:transition-none" style={{width: `${progress}%`}} />
       </div> : null}
-      {failed ? <p role="alert" className="mt-4 text-[12px] text-[var(--color-danger-strong)]">{updates.error ?? state.error}</p> : null}
+      {failed ? <UpdateError error={updates.error ?? state.error} /> : null}
       <div className="mt-6 flex gap-3">
         {retry ? <button type="button" className="rounded-lg bg-[var(--color-cherry)] px-4 py-2 text-[13px] text-[var(--color-on-accent)]" onClick={() => void updates.install()}>Retry update</button> : null}
         {!applying ? <button type="button" className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-[13px]" onClick={() => void updates.continue?.()}>Use installed version</button> : null}
