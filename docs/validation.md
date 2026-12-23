@@ -324,9 +324,10 @@ power-loss durability or signed installer acceptance on another OS.
 
 Check the 1:1 default and supported ratios on the installed AstreaAI image
 service. Confirm that tagged and untagged chats both use the base image model
-with the image LoRA disabled. Check the Chutes hardware and key disclosure
-and verify that **Skip Chutes for image generation** survives restart and
-disables overflow. Native checks cover
+with the image LoRA disabled. Confirm that **Settings → Chats** has no
+Chutes switch and that a staging profile with a saved pilot configuration
+still uses direct image admission after restart. Check that older Chutes
+images retain the hardware and key disclosure. Native checks cover
 reference order, five-reference to text-only transitions, duplicate and foreign
 IDs, bounded conditioning copies, output dimensions and optional viewing.
 Broader co-resident load, encrypted multi-account qualification and signed

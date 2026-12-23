@@ -246,29 +246,15 @@ without relying on a neighboring checkout or a client-held signing key.
 
 ### Desktop Chutes overflow preview
 
-An unpackaged Desktop staging profile can opt into Chutes overflow with
-`AXIOM_IMAGE_OVERFLOW_CONFIG_FILE`. Use the staging account controller and
-attested gateway with the overflow pilot enabled for the same native account.
-Generate the native verifier from the reviewed gateway source under
-`verifier/` using `go build -o /absolute/path/axiom-gateway-verify ./cmd/native`.
-Set the following fields in a local JSON file using the staging gateway's
-public origin and publisher key and the installed verifier's SHA-256.
+The pilot is paused. All Desktop profiles use direct AstreaAI image
+admission, including staging profiles with an old
+`AXIOM_IMAGE_OVERFLOW_CONFIG_FILE` setting. Desktop does not forward that
+path to the sidecar and always requests [strict image routing](configuration.md#image-routing).
 
-```json
-{
-  "gateway_origin": "https://axiom-gateway-staging.axiomai.containers.tinfoil.dev",
-  "publisher_key": "<64 lowercase hex characters>",
-  "verifier": "/absolute/path/axiom-gateway-verify",
-  "verifier_sha256": "<64 lowercase hex characters>"
-}
-```
-
-Desktop asks the controller for a pilot grant before sending any prompt. It
-verifies fresh gateway evidence locally and uses the encrypted gateway image
-operation for eligible text-only jobs with explicit dimensions. A pre-reservation
-decline returns the job to direct AstreaAI admission. Desktop keeps a dispatched
-overflow attempt on its original route and accepts only an authenticated and
-settled image. AstreaAI handles image edits and sizes outside the Chutes pilot.
+Older clients may still ask the controller for a pilot grant. A declined
+grant returns them to direct admission before any prompt is sent. A job
+already dispatched to Chutes stays on that route and still requires an
+authenticated result and settlement.
 
 ## Verification and completion
 

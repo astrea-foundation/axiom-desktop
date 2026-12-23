@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpError } from "@axiom/axiom-acp-client";
@@ -8,7 +8,6 @@ import { LocalPayloadStore } from "@axiom/chat-core/localPayloads";
 import { vaultRecoveryCode } from "@axiom/chat-ui/VaultScreen";
 import { chatTranslator } from "@axiom/chat-ui/messages";
 import { DraftJournal } from "../src/main/draft-recovery";
-import { strictImageRouting, setStrictImageRouting } from "../src/main/image-routing";
 import { snapshotReader } from "../src/preload/snapshot-reader";
 import { actionableAcpError, agentFailure } from "../src/main/agent-errors";
 import { agentFailureReason, agentFailureMessage } from "../src/shared/agent-failure";
@@ -87,19 +86,6 @@ test("IndexedDB concurrent readers share an open and recover from failure and ve
     if (original) Object.defineProperty(globalThis, "indexedDB", original);
     else Reflect.deleteProperty(globalThis, "indexedDB");
   }
-});
-
-test("the image routing preference is profile-local and malformed files fail strict", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "image-routing-"));
-  t.after(() => rmSync(dir, {recursive:true, force:true}));
-  assert.equal(strictImageRouting(dir), false);
-  await setStrictImageRouting(dir, true);
-  assert.equal(strictImageRouting(dir), true);
-  await setStrictImageRouting(dir, false);
-  assert.equal(strictImageRouting(dir), false);
-  writeFileSync(join(dir, "image-routing.json"), "broken");
-  assert.equal(strictImageRouting(dir), true);
-  await assert.rejects(setStrictImageRouting(dir, "false"));
 });
 
 test("the recovery journal refuses unavailable encryption and binds ciphertext to the owner", async t => {

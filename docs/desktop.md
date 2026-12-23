@@ -378,11 +378,10 @@ and billing identify the actual image provider. Saved image provenance retains t
 originating chat model for regeneration. The AstreaAI image LoRA is disabled
 for all chat models, including for edits and regeneration.
 
-Under **Settings → Chats**, **Skip Chutes for image generation** disables the
-optional overflow route after restarting AstreaAI. The setting persists for this
-app profile. When the route is used, verification covers the worker hardware
-and encryption key. Chutes manages the serving software and model weights.
-This setting never grants consent to outdated TEE evidence.
+Desktop uses direct AstreaAI image generation while the
+[Chutes pilot is paused](direct-verda.md#desktop-chutes-overflow-preview).
+The app ignores any previously saved image routing preference. Existing
+Chutes images keep their provider labels.
 
 Vision-capable chat models automatically receive a bounded preview of each generated or edited
 result, so they can inspect it before finishing without a separate tool call.

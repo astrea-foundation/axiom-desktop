@@ -1,6 +1,5 @@
 import { DraftJournal } from "./draft-recovery";
 import { agentFailure } from "./agent-errors";
-import { strictImageRouting, setStrictImageRouting } from "./image-routing";
 import { localPayloadRequest, requireLocalPayloadAccount } from "./local-payload";
 import { createSignalShutdown, ignoreBrokenStdio, installSignalShutdown, sendToWindow } from "./process-shutdown";
 import {prepareUpdateRestart, prepareLocalState, releaseLocalState} from './update-lifecycle';
@@ -291,8 +290,6 @@ function installAgentIpc(): void {
   agentHandle("proxy:copy-token", (_event, accountId: unknown, runtimeId: unknown) => {
     clipboard.writeText(proxy.copyToken(boundedString(accountId, "account ID", 128), boundedString(runtimeId, "runtime ID", 128)));
   });
-  agentHandle("agent:image-routing", () => strictImageRouting(app.getPath("userData")));
-  agentHandle("agent:image-routing-set", (_event, strict) => setStrictImageRouting(app.getPath("userData"), strict));
   agentHandle("agent:state", (event) => sidecar.rendererState(event.sender));
   agentHandle("agent:image-read", (event, context: unknown, id: unknown) =>
     sidecar.rendererImage(event.sender, boundedString(context, "image context", 128), boundedString(id, "image resource", 128)));

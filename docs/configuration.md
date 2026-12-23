@@ -280,12 +280,12 @@ explicit Web consent independently of Agent permissions. See [Desktop](desktop.m
 
 ## Image routing
 
-Set `strict_image_routing = true` in trusted user `config.toml` or start the
-native process with `AXIOM_STRICT_IMAGE_ROUTING=1` to skip optional Chutes
-managed image overflow. Restart the native client after changing this setting.
-Direct generation still requires the configured service and its normal
-verification. This preference leaves chat models and tool permissions unchanged.
-Project configuration cannot override it.
+The Chutes image overflow pilot is paused. Desktop starts its sidecar with
+`AXIOM_STRICT_IMAGE_ROUTING=1` for every profile. The standalone CLI still
+accepts that environment variable or `strict_image_routing = true` in trusted
+user `config.toml` to exclude overflow. Project configuration cannot override
+it. Direct generation still requires the configured service and its normal
+verification.
 
 ## Workspace instructions
 
@@ -532,7 +532,7 @@ different search destination. Search queries are not inference E2EE; see
 | `AXIOM_POOL_CLIENT_CONFIG_FILE` | Installed public pool pins and offerings; never a provider credential |
 | `AXIOM_LOCAL_RELAY_CA_FILE` | Explicit CA for an HTTPS loopback API; cannot change provider trust |
 | `AXIOM_DIRECT_CLIENT_CONFIG_FILE` | Explicit installed AstreaAI worker pins, verifier and capability flags; installers otherwise use their bundled configuration. See [AstreaAI connection](direct-verda.md) |
-| `AXIOM_IMAGE_OVERFLOW_CONFIG_FILE` | Absolute path to the optional gateway trust configuration for the [Desktop overflow pilot](direct-verda.md#desktop-chutes-overflow-preview) |
+| `AXIOM_IMAGE_OVERFLOW_CONFIG_FILE` | Standalone CLI path to the optional gateway trust configuration. Desktop ignores it while the [pilot is paused](direct-verda.md#desktop-chutes-overflow-preview). |
 | `AXIOM_DESKTOP_LOCAL_PROFILE=1` | Unpackaged loopback profile with separate Electron/native storage |
 | `AXIOM_DESKTOP_LOCAL_CREDENTIALS=1` | Explicit unpackaged local-profile opt-in to the debug native credential file; both API and auth origins must be loopback |
 | `AXIOMCLI_LOCAL_DEV_CREDENTIALS=1` | Debug Unix builds only: owner-only, origin-scoped credentials under the isolated native data directory; rejected for remote origins, release builds and API-key overrides |

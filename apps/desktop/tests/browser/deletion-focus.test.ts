@@ -2613,25 +2613,20 @@ async function openAccountScreen(page: Page, name: "Settings" | "Billing") {
   await page.getByRole("region", { name, exact: true }).waitFor();
 }
 
-test("image routing is persisted through the preference bridge and clearly requires restart", async () => {
+test("Chats omits the paused Chutes pilot even with an older preload", async () => {
   const { page, errors } = await openApp();
   try {
     await page.evaluate(() => {
-      let strict = false;
-      const agent = (window as any).axiomDesktop.agent;
-      agent.imageRouting = async () => strict;
-      agent.setImageRouting = async (value: boolean) => { strict = value; };
+      Object.assign(window.axiomDesktop.agent, {
+        imageRouting: async () => false,
+        setImageRouting: async () => {},
+      });
     });
     await openAccountScreen(page, "Settings");
-    const chats = page.getByRole("tab", { name: "Chats", exact: true });
-    await chats.click();
-    const setting = page.getByRole("checkbox", { name: "Skip Chutes for image generation" });
-    await setting.check();
-    await page.getByText(/Restart AstreaAI after changing this setting/).waitFor();
-    await page.getByRole("tab", {name:"Appearance", exact:true}).click();
-    await chats.click();
-    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[role=tabpanel] input[type=checkbox]')?.checked);
-    assert.equal(await setting.isChecked(), true);
+    await page.getByRole("tab", { name: "Chats", exact: true }).click();
+    const panel = page.getByRole("tabpanel", { name: "Chats", exact: true });
+    await panel.getByRole("button", { name: "Clear all chats…", exact: true }).waitFor();
+    assert.equal(await panel.getByText(/Chutes/i).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
