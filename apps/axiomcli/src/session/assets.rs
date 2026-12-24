@@ -115,6 +115,13 @@ impl AssetManager {
         })
     }
     #[cfg(test)]
+    pub(super) fn stored_asset_count(&self) -> usize {
+        match &self.backing {
+            Backing::Memory(values) => values.lock().unwrap().len(),
+            Backing::Disk { root, .. } => fs::read_dir(root).unwrap().count(),
+        }
+    }
+    #[cfg(test)]
     pub(super) fn read_count(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }

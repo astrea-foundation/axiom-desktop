@@ -549,7 +549,7 @@ fn attachment() -> Value {
 fn payload() -> Value {
     json!({"version":1,"kind":"prompt","payload":{"text":"saved draft","attachments":[attachment()]}})
 }
-fn generated() -> axiom_secure_client::GeneratedImage {
+pub(super) fn generated() -> axiom_secure_client::GeneratedImage {
     serde_json::from_value(json!({
         "requestId":"11".repeat(16),"data":STANDARD.encode(ORIGINAL),"mimeType":"image/png","width":256,"height":256,
         "sha256":hex::encode(Sha256::digest(ORIGINAL)),"sourceImageIds":["img_parent_b","img_parent_a"],

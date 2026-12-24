@@ -97,6 +97,72 @@ fn temporary_threads_cannot_enter_the_account_journal_or_survive_an_account_swit
 }
 
 #[test]
+fn temporary_chat_clears_generated_png_and_mp4_without_using_disk_assets() {
+    let (_root, disk) = routed_store();
+    disk.activate_account("account-a").unwrap();
+    let store = disk.temporary_store().unwrap();
+    let id = SessionId::temporary();
+    let turn = TurnId::new();
+    create(&store, &id);
+    begin_turn(&store, &id, &turn, None);
+    let disk_assets = disk.lock().unwrap().assets().clone();
+    let memory_assets = store.lock().unwrap().assets().clone();
+    let append = |sequence, event| store.append(&envelope(&id, sequence, event)).unwrap();
+    let image = super::asset_tests::generated();
+    let video = crate::video_tool::tests::h3_mp4_generated_fixture(0xab);
+    for (sequence, name, generated) in [
+        (
+            4,
+            "generate",
+            AppEvent::ImageGenerated {
+                call_id: "generate".into(),
+                image: Box::new(image.clone()),
+            },
+        ),
+        (
+            7,
+            "generate_video",
+            AppEvent::VideoGenerated {
+                call_id: "generate_video".into(),
+                video: Box::new(video.clone()),
+            },
+        ),
+    ] {
+        append(
+            sequence,
+            AppEvent::ToolProposed {
+                mcp_source: None,
+                turn_id: turn.clone(),
+                call_id: name.into(),
+                name: name.into(),
+                arguments: json!({"prompt":"Synthetic media"}),
+            },
+        );
+        append(sequence + 1, generated);
+        append(
+            sequence + 2,
+            AppEvent::ToolCompleted {
+                call_id: name.into(),
+                success: true,
+            },
+        );
+    }
+    append(10, AppEvent::TurnCompleted { turn_id: turn });
+    let read_image = || store.generated_image(&id, "generate", &image.sha256);
+    let read_video = || store.generated_video(&id, "generate_video", &video.sha256);
+    assert_eq!(read_image().unwrap().data, image.data);
+    assert_eq!(read_video().unwrap().data, video.data);
+    assert_eq!(memory_assets.stored_asset_count(), 2);
+    assert_eq!(disk_assets.stored_asset_count(), 0);
+
+    assert_eq!(store.delete_sessions(std::slice::from_ref(&id)).unwrap(), 1);
+    assert!(read_image().is_err());
+    assert!(read_video().is_err());
+    assert_eq!(memory_assets.stored_asset_count(), 0);
+    assert_eq!(disk_assets.stored_asset_count(), 0);
+}
+
+#[test]
 fn title_generation_survives_activity_but_never_overwrites_a_manual_rename() {
     let store = SessionStore::in_memory().unwrap();
     let id = SessionId::new();
