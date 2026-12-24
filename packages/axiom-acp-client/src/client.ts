@@ -1,3 +1,4 @@
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
 import { NotificationEmitter } from "./notifications.js";
 import { validateCreditBalances } from "@axiom/chat-core/creditBalances";
 import type {
@@ -83,7 +84,7 @@ const EXTENSION_CAPABILITIES = {
     modelCatalog: 1,
     profilePreferences: 1,
     collections: 1,
-    desktopChat: 1,
+    desktopChat: 2,
     desktopAgent: 1,
     desktopMcp: 3,
     localPayload: 2,
@@ -141,7 +142,7 @@ export function validateDesktopExtension(meta: {
     throw new ProtocolError("AstreaAI CLI does not support the required AstreaAI Desktop extension");
   }
   for (const feature of REQUIRED_DESKTOP_FEATURES) {
-    const requiredVersion = feature === "billing" ? 4 : EXTENSION_CAPABILITIES.features[feature];
+    const requiredVersion = feature === "billing" ? 4 : feature === "desktopChat" ? 1 : EXTENSION_CAPABILITIES.features[feature];
     if ((meta?.features?.[feature] ?? 0) < requiredVersion) {
       throw new ProtocolError(`AstreaAI CLI does not support required desktop feature ${feature}@${requiredVersion}`);
     }
@@ -193,6 +194,7 @@ export class AxiomAcpClient extends NotificationEmitter {
   private initialized = false;
   private supportsMessageRevision = false;
   private supportsRevisionAttachments = false;
+  private supportsTemporaryChat = false;
   private supportsCommandInvocation = false;
   private supportsSessionContinuation = false;
   private supportsMcp = false;
@@ -291,6 +293,7 @@ export class AxiomAcpClient extends NotificationEmitter {
     // user starts a chat. Publish the handshake identity first so that event
     // cannot masquerade as a restart and invalidate an in-flight submission.
     this.state.initializeRuntime(meta?.runtimeInstanceId);
+    this.supportsTemporaryChat = (meta?.features?.desktopChat ?? 0) >= 2;
     this.supportsCommandInvocation = (meta?.features?.commandInvocation ?? 0) >= 1;
     this.supportsSessionContinuation = (meta?.features?.sessionContinuation ?? 0) >= 1;
     this.supportsMessageRevision = (meta?.features?.messageRevision ?? 0) >= 1;
@@ -361,6 +364,17 @@ export class AxiomAcpClient extends NotificationEmitter {
     return this.newSession(this.requireDesktopChatCwd());
   }
 
+  async newTemporaryChat(): Promise<SessionStartResult> {
+    if (!this.supportsTemporaryChat) throw new ProtocolError("Update the native app to use temporary chats.");
+    const cwd = this.requireDesktopChatCwd();
+    const accountContext = this.state.accountContextToken();
+    const result = await this.process.request<SessionStartResult>("session/new", {
+      cwd, mcpServers: [], _meta: { axiom: { temporary: true } },
+    });
+    if (!isTemporaryThread(result.sessionId)) throw new ProtocolError("The native app could not confirm temporary storage.");
+    return this.finishSessionStart(result.sessionId, cwd, result, accountContext);
+  }
+
   async loadChat(threadId: string): Promise<SessionStartResult> {
     this.requireDesktopChatCwd();
     const accountContext = this.state.accountContextToken();
@@ -415,7 +429,7 @@ export class AxiomAcpClient extends NotificationEmitter {
     }
     this.state.setDesktopMcp(result, request.threadId);
     if (request.action.kind !== "list") {
-      await Promise.all(Object.keys(this.state.snapshot().sessions).filter((id) => id !== request.threadId).map(async (threadId) => {
+      await Promise.all(Object.keys(this.state.snapshot().sessions).filter((id) => id !== request.threadId && !isTemporaryThread(id)).map(async (threadId) => {
         const fresh = await this.process.request<DesktopMcpResponse>("_axiom/desktop/mcp", { threadId, action: { kind: "list" } });
         this.assertAccountContext(accountContext);
         this.state.setDesktopMcp(fresh, threadId);
@@ -468,7 +482,7 @@ export class AxiomAcpClient extends NotificationEmitter {
     // The authoritative timeline and the thread's MCP selection are independent reads.
     await Promise.all([
       this.refreshThread(threadId),
-      this.supportsMcp ? this.desktopMcp({ threadId, action: { kind: "list" } }) : undefined,
+      this.supportsMcp && !isTemporaryThread(threadId) ? this.desktopMcp({ threadId, action: { kind: "list" } }) : undefined,
     ]);
     return { ...result, sessionId: threadId };
   }

@@ -63,6 +63,9 @@ pub(super) async fn manage(
             .transpose()
             .map_err(|_| agent_client_protocol::util::internal_error("invalid thread ID"))
     );
+    if thread.as_ref().is_some_and(SessionId::is_temporary) {
+        return responder.respond_with_internal_error("MCP is unavailable in temporary chats.");
+    }
     let sessions = context.sessions.clone();
     let runner = context.runner.clone();
     let lock = context.profile_settings_lock.clone();

@@ -104,6 +104,7 @@ impl SessionStore {
             .map_err(storage_error)?;
         let store = Self {
             state: Arc::new(Mutex::new(StoreState {
+                temporary: None,
                 connection: Some(opened.connection),
                 assets: Some(assets),
                 path: Some(database_path),
@@ -125,6 +126,7 @@ impl SessionStore {
     pub fn in_memory() -> Result<Self> {
         let store = Self {
             state: Arc::new(Mutex::new(StoreState {
+                temporary: None,
                 connection: Some(Connection::open_in_memory().map_err(storage_error)?),
                 assets: Some(super::assets::AssetManager::memory()),
                 path: None,
@@ -138,8 +140,40 @@ impl SessionStore {
             route: None,
             binding: None,
         };
+        store
+            .lock()?
+            .execute_batch("PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;")
+            .map_err(storage_error)?;
         store.initialize()?;
         Ok(store)
+    }
+
+    /// One RAM-only journal and asset store per active Desktop account generation.
+    /// A caller always receives a bound handle. Account switches invalidate even
+    /// handles retained by background title, media or accounting work.
+    pub(crate) fn temporary_store(&self) -> Result<Self> {
+        let mut parent = self.lock()?;
+        if self
+            .route
+            .as_ref()
+            .is_none_or(|route| route.frontend != FrontendKind::DesktopChat)
+            || parent.guard.account_id.is_none()
+            || parent.guard.path.is_none()
+        {
+            return Err(authentication_required());
+        }
+        if let Some(store) = &parent.guard.temporary {
+            return store.bind_active_account();
+        }
+        let mut store = Self::in_memory()?;
+        store.route = self.route.clone();
+        store
+            .lock_state()?
+            .account_id
+            .clone_from(&parent.guard.account_id);
+        let bound = store.bind_active_account()?;
+        parent.guard.temporary = Some(store);
+        Ok(bound)
     }
 
     /// Construct a shared store handle that starts signed out. Every clone
@@ -149,6 +183,7 @@ impl SessionStore {
     pub fn account_routed(paths: AxiomPaths, frontend: FrontendKind) -> Self {
         Self {
             state: Arc::new(Mutex::new(StoreState {
+                temporary: None,
                 connection: None,
                 assets: None,
                 path: None,
@@ -319,6 +354,10 @@ impl SessionStore {
     }
 
     pub fn active_desktop_thread_cwd(&self, thread: &SessionId) -> Result<PathBuf> {
+        if thread.is_temporary() {
+            // Agent mode is unavailable here. Never create a per-thread folder.
+            return self.active_desktop_cwd();
+        }
         self.active_desktop_cwd()?;
         let route = self.route.as_ref().ok_or_else(authentication_required)?;
         route.paths.account_desktop_thread_cwd(
@@ -337,6 +376,9 @@ pub(super) fn binding_matches(binding: Option<&StoreBinding>, state: &StoreState
 }
 
 pub(super) fn advance_store_generation(state: &mut StoreState) -> Result<()> {
+    if let Some(store) = state.temporary.take() {
+        store.deactivate_account()?;
+    }
     state.executions.clear();
     state.context_operations.clear();
     state.generation = state

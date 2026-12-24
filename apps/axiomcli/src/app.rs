@@ -63,6 +63,24 @@ macro_rules! typed_uuid {
 }
 
 typed_uuid!(SessionId);
+impl SessionId {
+    /// UUIDv8 reserves an application-defined namespace. Keep the random bits
+    /// of a v4 ID, with the storage class identifiable even after deletion.
+    #[must_use]
+    pub fn temporary() -> Self {
+        Self(
+            uuid::Builder::from_bytes(Uuid::new_v4().into_bytes())
+                .with_version(uuid::Version::Custom)
+                .into_uuid(),
+        )
+    }
+
+    #[must_use]
+    pub fn is_temporary(&self) -> bool {
+        self.0.get_version_num() == 8
+    }
+}
+
 typed_uuid!(TurnId);
 typed_uuid!(CorrelationId);
 

@@ -119,7 +119,7 @@ impl FeatureVersions {
     #[must_use]
     pub const fn all() -> Self {
         Self {
-            desktop_chat: 1,
+            desktop_chat: 2,
             desktop_agent: 1,
             desktop_mcp: 3,
             local_payload: 2,

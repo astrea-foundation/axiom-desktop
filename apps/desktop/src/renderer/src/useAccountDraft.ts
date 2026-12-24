@@ -1,3 +1,4 @@
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
 import { registerUpdateFlush, updateRestartPending } from "./updateFlush";
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import { localPayloads } from "./localPayloads";
@@ -11,6 +12,7 @@ interface Draft {
   // Before the first successful read this contains only what the user saw and typed.
   text: string;
   loaded: boolean;
+  temporary: boolean;
   revision: number;
   version: number;
   // Claimed by this account, but not visible until encrypted storage confirms it.
@@ -43,7 +45,7 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
     // A fresh connection can point to a different native runtime. Re-read
     // clean copies. Dirty edits stay associated with their original owner.
     if (!draft || (draft.revision !== connectionRevision && !draft.pending)) {
-      draft = { id, account: accountId ?? "anonymous", text: "", loaded: false, version: 0, revision: connectionRevision };
+      draft = { id, account: accountId ?? "anonymous", text: "", loaded: isTemporaryThread(thread), temporary: isTemporaryThread(thread), version: 0, revision: connectionRevision };
       drafts.current.set(id, draft);
     }
     draft.revision = connectionRevision;
@@ -140,6 +142,7 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
     const draft = draftFor(thread);
     draft.text = typeof next === "function" ? next(draft.text) : next;
     draft.version++;
+    if (draft.temporary) { changed(value => value + 1); return true; }
     draft.pending = { text: draft.text };
     clearTimeout(draft.timer);
     draft.timer = setTimeout(() => {
@@ -160,13 +163,23 @@ export function useAccountDraft(accountId: string | null, threadId: string | nul
       if (draft.text && typeof next !== "function") return false;
     }
     const text = typeof next === "function" ? next(draft.text) : next;
-    draft.pending = { text };
-    await commit(draft);
+    if (!draft.temporary) {
+      draft.pending = { text };
+      await commit(draft);
+    }
     if (updateRestartPending() || !currentOwner() || draft.version !== version) return false;
     draft.text = text;
     draft.version++;
     changed(value => value + 1);
     return true;
   }, [currentOwner, draftFor, load]);
-  return [active.text, setDraft, writeDraft, writeDraftDurable, active.loaded] as const;
+  useEffect(() => {
+    for (const [id, draft] of drafts.current) {
+      if (draft.temporary && (draft.account !== accountId || draft.revision !== connectionRevision)) drafts.current.delete(id);
+    }
+  }, [accountId, connectionRevision]);
+  const forgetTemporaryDraft = (thread: string) => {
+    if (isTemporaryThread(thread)) drafts.current.delete(key(accountId, thread));
+  };
+  return [active.text, setDraft, writeDraft, writeDraftDurable, active.loaded, forgetTemporaryDraft] as const;
 }

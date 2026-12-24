@@ -1,4 +1,6 @@
 /** @jsxRuntime automatic */
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
+import { TemporaryChatBadge } from "./TemporaryChat";
 import { useChatLocale } from "./ChatLocale";
 import {
   DndContext,
@@ -70,6 +72,7 @@ function ThreadRow({
   nested,
   menuOpen,
   onSelect,
+  onTemporaryOptions,
   onOpenMenu,
 }: {
   thread: Thread;
@@ -77,11 +80,13 @@ function ThreadRow({
   nested?: boolean;
   menuOpen: boolean;
   onSelect: () => void;
+  onTemporaryOptions?: () => void;
   onOpenMenu: (target: SidebarMenuTarget | null) => void;
 }) {
   const { t } = useChatLocale();
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `thread:${thread.id}`,
+    disabled: isTemporaryThread(thread.id),
     data: { type: "thread", threadId: thread.id },
   });
 
@@ -97,12 +102,13 @@ function ThreadRow({
         isDragging ? "opacity-40" : "",
       ].join(" ")}
     >
+      {onTemporaryOptions && <TemporaryChatBadge mode="row" onClick={onTemporaryOptions} />}
       <button
         type="button"
         onClick={onSelect}
         className="title-scroll-trigger flex h-full min-w-0 flex-1 items-center gap-2 rounded-[9px] px-2 text-left"
         {...listeners}
-        {...attributes}
+        {...(isTemporaryThread(thread.id) ? {} : attributes)}
         data-thread-id={thread.id}
         aria-label={t(thread.status === "working" ? "sidebar.threadWorking" : thread.status === "unread" ? "sidebar.threadUnread" : "sidebar.threadViewed", { title: thread.title })}
         {...contextMenuTrigger("thread", thread.id, onOpenMenu)}
@@ -547,6 +553,7 @@ function SidebarFrame({
                 active={thread.id === activeThreadId && !proxyActive}
                 menuOpen={thread.id === menuThreadId}
                 onSelect={() => onSelectThread(thread.id)}
+                onTemporaryOptions={isTemporaryThread(thread.id) ? () => onDeleteThread(thread.id) : undefined}
                 onOpenMenu={setMenu}
               />
             ))}

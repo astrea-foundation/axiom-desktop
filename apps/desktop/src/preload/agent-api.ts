@@ -69,6 +69,7 @@ export interface AgentApi {
   getState: () => Promise<ClientState>;
   desktopBootstrap: () => Promise<DesktopBootstrapResponse>;
   newChat: () => Promise<SessionStartResult>;
+  newTemporaryChat: () => Promise<SessionStartResult>;
   desktopMcp: (request: DesktopMcpRequest) => Promise<DesktopMcpResponse>;
   configureDesktopAgent: (request: ConfigureDesktopAgentRequest) => Promise<ConfigureDesktopAgentResponse>;
   chooseWorkingDirectory: (current?: string) => Promise<string | null>;
@@ -315,6 +316,7 @@ export const agentApi: AgentApi = {
   },
   desktopBootstrap: () => invoke("desktop-bootstrap"),
   newChat: () => invoke("chat-new"),
+  newTemporaryChat: () => invoke("chat-new-temporary"),
   desktopMcp: (request) => invoke("desktop-mcp", request),
   configureDesktopAgent: (request) => invoke("desktop-agent-configure", request),
   chooseWorkingDirectory: (current) => invoke("working-directory-choose", current),

@@ -65,7 +65,7 @@ pub(super) fn rename_thread(
 ) -> agent_client_protocol::Result<()> {
     let ctx_account_work = context.account_work.clone();
     let ctx_extension_state = context.extension_state.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(responder, context.thread_store(&request.thread_id));
     if !extension_enabled(&ctx_extension_state, ExtensionFeature::ThreadCatalog) {
         return responder.respond_with_error(extension_not_negotiated());
     }
@@ -107,7 +107,7 @@ pub(super) async fn get_thread_timeline(
     let ctx_extension_state = context.extension_state.clone();
     let ctx_frontend = context.frontend;
     let ctx_runner = context.runner.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(responder, context.thread_store(&request.thread_id));
     if !extension_enabled(&ctx_extension_state, ExtensionFeature::Timeline) {
         return responder.respond_with_error(extension_not_negotiated());
     }
@@ -345,7 +345,7 @@ pub(super) async fn delete_preview(
     let ctx_account_work = context.account_work.clone();
     let ctx_extension_state = context.extension_state.clone();
     let ctx_sessions = context.sessions.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(responder, context.selection_store(&request.thread_ids));
     if !extension_enabled(&ctx_extension_state, ExtensionFeature::ThreadCatalog) {
         return responder.respond_with_error(extension_not_negotiated());
     }
@@ -407,7 +407,7 @@ pub(super) async fn delete_confirm(
     let ctx_account_work = context.account_work.clone();
     let ctx_extension_state = context.extension_state.clone();
     let ctx_sessions = context.sessions.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(responder, context.selection_store(&request.thread_ids));
     if !extension_enabled(&ctx_extension_state, ExtensionFeature::ThreadCatalog) {
         return responder.respond_with_error(extension_not_negotiated());
     }
@@ -520,7 +520,8 @@ pub(super) fn get_attachments(
     if !extension_enabled(&context.extension_state, ExtensionFeature::Attachments) {
         return responder.respond_with_error(extension_not_negotiated());
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&request.thread_id))
+    else {
         return responder.respond_with_internal_error("durable thread storage is unavailable");
     };
     let account_store = respond_or_return!(

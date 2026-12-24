@@ -1,3 +1,4 @@
+import { isTemporaryThread } from "./temporaryChat";
 import type { ClientState, PromptResult } from "./viewTypes";
 import { promptBytes, validatePrompt, type PromptAttachment } from "./attachmentValidation";
 import { localPayloads, type PayloadStore } from "./localPayloads";
@@ -63,7 +64,7 @@ export class MessageQueue {
     return this.items.filter((item) => !item.preparing && item.threadId === threadId).map((item) => ({ ...item }));
   }
   preparations(accountId: string | null): QueuedMessage[] {
-    return accountId === this.account ? this.items.filter((item) => item.preparing).map((item) => ({ ...item })) : [];
+    return accountId === this.account ? this.items.filter((item) => item.preparing && !isTemporaryThread(item.threadId)).map((item) => ({ ...item })) : [];
   }
   isPaused(threadId: string): boolean { return this.paused.has(threadId); }
   isStopping(threadId: string): boolean { return this.interruptions.has(threadId); }
@@ -78,11 +79,16 @@ export class MessageQueue {
     this.items = []; this.paused.clear(); this.freshSends.clear();
     this.loading = false; this.restoring = Promise.resolve(); this.saving = Promise.resolve(); this.restoreFailed = false;
   }
-  private persist(): void {
+  private savedItems(): QueuedMessage[] {
+    return this.items.filter(item => !isTemporaryThread(item.threadId))
+      .map(item => item.payloadId ? { ...item, text: "", attachments: undefined } : { ...item });
+  }
+  private persist(changedThread: string | null): void {
+    if (isTemporaryThread(changedThread)) return;
     if (this.queueStore) {
       if (!this.account || this.restoreFailed) throw new Error("The saved queue is unavailable. Reconnect before sending.");
       const account = this.account, generation = this.generation;
-      const snapshot = this.items.map(item => item.payloadId ? { ...item, text: "", attachments: undefined } : { ...item });
+      const snapshot = this.savedItems();
       this.saving = this.saving.catch(() => undefined).then(async () => {
         if (generation !== this.generation) throw new Error("The account or connection changed. Your message remains saved for review.");
         await this.queueStore!.save(account, snapshot);
@@ -95,10 +101,10 @@ export class MessageQueue {
       return;
     }
     if (!this.storage || !this.account) throw new Error("The message queue could not be saved. No new message was sent.");
-    this.storage.setItem(key(this.account), JSON.stringify(this.items.map((item) => item.payloadId ? { ...item, text: "", attachments: undefined } : item)));
+    this.storage.setItem(key(this.account), JSON.stringify(this.savedItems()));
   }
-  private save(): boolean {
-    try { this.persist(); return true; }
+  private save(changedThread: string | null): boolean {
+    try { this.persist(changedThread); return true; }
     catch { this.reportError("The message queue could not be saved. Sending is paused; please keep AstreaAI open and try again."); return false; }
   }
 
@@ -128,7 +134,7 @@ export class MessageQueue {
           const generation = this.generation;
           const restore = (value: QueuedMessage) => {
             if (!value || typeof value !== "object" || typeof value.id !== "string" || !value.id || value.id.length > 128
-              || typeof value.threadId !== "string" || !value.threadId || value.threadId.length > 128
+              || typeof value.threadId !== "string" || isTemporaryThread(value.threadId) || !value.threadId || value.threadId.length > 128
               || (value.excludePreviousAttachments !== undefined && typeof value.excludePreviousAttachments !== "boolean")
               || typeof value.webEnabled !== "boolean" || this.items.some((item) => item.id === value.id)
               || !Number.isSafeInteger(value.agentRevision ?? 0) || (value.agentRevision ?? 0) < 0
@@ -178,7 +184,9 @@ export class MessageQueue {
     if (remaining.length !== this.items.length) {
       const removed = this.items.filter((item) => !remaining.includes(item));
       this.items = remaining;
-      if (this.save()) for (const item of removed) this.cleanup(item, account);
+      if (removed.every(item => isTemporaryThread(item.threadId)) || this.save(null)) {
+        for (const item of removed) this.cleanup(item, account);
+      }
       this.changed();
     }
     this.pump();
@@ -194,6 +202,10 @@ export class MessageQueue {
     await this.restoring;
     if (generation !== this.generation || !this.account) throw new Error("The account or connection changed. Your draft was kept.");
     validatePrompt(text, attachments);
+    if (isTemporaryThread(threadId)) {
+      if (!threadId || !this.state?.sessions[threadId]) throw new Error("Temporary chat closed.");
+      return this.reserve(threadId, text, webEnabled, attachments, undefined, excludePreviousAttachments);
+    }
     const account = this.account;
     const id = crypto.randomUUID();
     await this.payloads.put(account, id, { text, attachments });
@@ -236,7 +248,7 @@ export class MessageQueue {
       agentRevision: threadId ? this.state.sessions[threadId]?.desktopAgent?.revision ?? 0 : 0,
       preparing: true, status: "sending" };
     this.items.push(item);
-    try { this.persist(); } catch { this.items.pop(); throw new Error("The message could not be saved to the queue. Your draft was kept."); }
+    try { this.persist(threadId); } catch { this.items.pop(); throw new Error("The message could not be saved to the queue. Your draft was kept."); }
     this.changed();
     return item.id;
   }
@@ -246,22 +258,25 @@ export class MessageQueue {
     // Only a reservation still active in this connection can advance setup.
     const item = this.items.find((item) => item.id === id && item.preparing && item.status === "sending");
     if (!item) throw new Error("The account or connection changed. Your message remains saved for review.");
+    if (isTemporaryThread(item.threadId) !== isTemporaryThread(threadId)) throw new Error("Chat storage changed.");
     item.threadId = threadId;
-    this.persist(); this.changed();
+    this.persist(threadId); this.changed();
   }
   failPreparation(id: string, error: string): void {
     const item = this.items.find((item) => item.id === id && item.preparing && item.status === "sending");
     if (!item) return;
+    if (isTemporaryThread(item.threadId)) { item.preparing = false; this.paused.add(item.threadId); }
     item.status = "queued"; item.error = error;
-    this.save(); this.changed();
+    this.save(item.threadId); this.changed();
   }
   ready(id: string, threadId: string): void {
     const item = this.items.find((item) => item.id === id && item.preparing && item.status === "sending");
     if (!item || !this.state || !isThreadLoaded(this.state.sessions[threadId])) throw new Error("The thread is not ready. Your message is saved for review.");
+    if (isTemporaryThread(item.threadId) !== isTemporaryThread(threadId)) throw new Error("Chat storage changed.");
     const previous = { ...item };
     Object.assign(item, { threadId, preparing: false, status: "queued", mcpRevision: this.state.mcp?.revision, agentRevision: this.state.sessions[threadId]?.desktopAgent?.revision ?? 0 });
     delete item.error;
-    try { this.persist(); } catch (error) { Object.assign(item, previous); throw error; }
+    try { this.persist(threadId); } catch (error) { Object.assign(item, previous); throw error; }
     // New intent survives Stop's asynchronous cleanup. It does not release
     // earlier held messages, and this permission never survives reconnect.
     if (this.paused.has(threadId)) this.freshSends.add(item.id);
@@ -272,12 +287,12 @@ export class MessageQueue {
     if (!item || item.status === "sending") return;
     const previous = this.items;
     this.items = this.items.filter((item) => item.id !== id);
-    if (!this.save()) { this.items = previous; this.pause(item.threadId); }
+    if (!this.save(item.threadId)) { this.items = previous; this.pause(item.threadId); }
     else {
       const interruption = this.interruptions.get(item.threadId);
       if (interruption?.id === id) { interruption.id = null; this.paused.add(item.threadId); }
       this.freshSends.delete(id); this.cleanup(item);
-      if (this.queueStore) {
+      if (this.queueStore && !isTemporaryThread(item.threadId)) {
         const generation = this.generation;
         void this.saving.catch(() => {
           if (generation !== this.generation || this.items.some(saved => saved.id === id)) return;
@@ -295,7 +310,7 @@ export class MessageQueue {
     this.items = this.items.filter((item) => item.threadId !== threadId);
     this.paused.delete(threadId);
     this.interruptions.delete(threadId);
-    if (this.save()) for (const item of removed) this.cleanup(item);
+    if (this.save(threadId)) for (const item of removed) this.cleanup(item);
     this.changed();
   }
   pause(threadId: string): void {
@@ -305,7 +320,7 @@ export class MessageQueue {
       const item = this.items.find((item) => item.id === interruption.id);
       if (item) item.status = "queued";
       interruption.id = null;
-      this.save();
+      this.save(threadId);
     }
     this.paused.add(threadId); this.changed();
   }
@@ -317,7 +332,7 @@ export class MessageQueue {
         delete item.error;
       }
     }
-    if (!this.save()) {
+    if (!this.save(threadId)) {
       this.paused.add(threadId);
       this.changed();
       return;
@@ -347,7 +362,7 @@ export class MessageQueue {
     if (!session.running && !this.hasOperation(item.threadId)) { void this.dispatch(item); return; }
     this.freshSends.delete(item.id);
     item.status = "stopping"; delete item.error;
-    if (!this.save()) { item.status = "queued"; this.paused.add(item.threadId); this.changed(); return; }
+    if (!this.save(item.threadId)) { item.status = "queued"; this.paused.add(item.threadId); this.changed(); return; }
     const interruption = { id: item.id as string | null, ready: false };
     this.interruptions.set(item.threadId, interruption);
     this.changed();
@@ -371,7 +386,7 @@ export class MessageQueue {
       if (item) { item.status = "queued"; item.error = "Couldn’t stop the reply. Try again."; }
       else this.reportError("Couldn’t stop the reply. Try again. Sending stays paused.");
       this.interruptions.delete(threadId);
-      this.paused.add(threadId); this.save(); this.changed();
+      this.paused.add(threadId); this.save(threadId); this.changed();
     }
   }
   private hasOperation(threadId: string): boolean {
@@ -402,11 +417,11 @@ export class MessageQueue {
     if (item.agentRevision !== (this.state?.sessions[item.threadId]?.desktopAgent?.revision ?? 0)) {
       item.status = "queued";
       item.error = "Agent settings changed. Remove this queued message and send it again with the settings you want.";
-      this.paused.add(item.threadId); this.save(); this.changed(); return false;
+      this.paused.add(item.threadId); this.save(item.threadId); this.changed(); return false;
     }
     if (item.mcpRevision !== (this.state?.mcp?.revision)) {
       item.status = "queued"; item.error = "MCP settings changed. Remove this queued message and send it again with the tools you want.";
-      this.paused.add(item.threadId); this.save(); this.changed(); return false;
+      this.paused.add(item.threadId); this.save(item.threadId); this.changed(); return false;
     }
     return true;
   }
@@ -416,19 +431,20 @@ export class MessageQueue {
     const generation = this.generation;
     this.freshSends.delete(item.id);
     item.status = "sending"; delete item.error;
-    if (!this.save()) { item.status = "queued"; this.paused.add(item.threadId); this.changed(); return; }
+    if (!this.save(item.threadId)) { item.status = "queued"; this.paused.add(item.threadId); this.changed(); return; }
     this.operations.set(item.id, item.threadId);
     this.changed();
     try {
-      if (this.queueStore) {
+      if (this.queueStore && !isTemporaryThread(item.threadId)) {
         await this.flush();
         if (generation !== this.generation) return;
       }
-      if (api.persistQueue) {
+      if (api.persistQueue && !isTemporaryThread(item.threadId)) {
         // Keep queue metadata lean: payload bytes already live durably under payloads[payloadId].
-        await api.persistQueue(this.items.map((queued) => queued.payloadId ? { ...queued, text: "", attachments: undefined } : { ...queued }));
+        await api.persistQueue(this.savedItems());
         if (generation !== this.generation) return;
       }
+      if (!this.items.includes(item)) return;
       if (item.attachments?.length && !api.promptWithAttachments) throw new Error("Restart AstreaAI to enable attachments.");
       if (item.excludePreviousAttachments && !api.promptExcludingPreviousAttachments) throw new Error("Restart AstreaAI to skip earlier files. Nothing was sent.");
       const result = item.excludePreviousAttachments
@@ -458,7 +474,7 @@ export class MessageQueue {
         this.operations.delete(item.id);
         const session = this.state?.sessions[item.threadId];
         if (session?.timeline.at(-1)?.kind === "error") this.paused.add(item.threadId);
-        if (!this.save()) this.paused.add(item.threadId);
+        if (!this.save(item.threadId)) this.paused.add(item.threadId);
         this.changed(); this.pump();
       }
     }
