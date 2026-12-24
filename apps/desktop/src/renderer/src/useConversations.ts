@@ -336,7 +336,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       await api.revisePrompt(threadId, text, userItemId, activeSession.threadRevision, webAccess.enabled, activeSession.desktopAgent?.revision ?? 0, agentState.mcp?.revision, attachments);
     } catch (error) {
       const current = await api.getState();
-      if (current.account?.account?.id === owner && activeThreadIdRef.current === threadId) setUiError(error instanceof Error ? error.message : String(error));
+      if (current.account?.account?.id === owner && activeThreadIdRef.current === threadId) setUiError(desktopErrorMessage(error, "Your edit could not be sent. The original message was kept."));
       throw error;
     }
   };
@@ -354,7 +354,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       await api.continueSession(threadId, webAccess.enabled, activeSession.desktopAgent?.revision ?? 0, agentState.mcp?.revision);
     } catch (error) {
       if (connection.latest.current === contextRevision && activeThreadIdRef.current === threadId) {
-        setUiError(error instanceof Error ? error.message : "Could not continue the reply. Try again.");
+        setUiError(desktopErrorMessage(error, "Could not continue the reply. Try again."));
       }
       throw error;
     }

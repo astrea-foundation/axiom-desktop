@@ -82,7 +82,7 @@ export function desktopErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : String(error || "");
   const message = raw
     .replace(/^Error invoking remote method ['\"]?agent:[^'\"]+['\"]?:\s*/i, "")
-    .replace(/^(?:AcpError|Error):\s*/i, "")
+    .replace(/^(?:AcpError|ProtocolError|Error):\s*/i, "")
     .trim();
   return message || fallback;
 }

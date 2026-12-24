@@ -136,6 +136,8 @@ Paste targets the visible input: picker filters, transcript search, question
 answers, the masked gift-code field or the composer. Non-editable overlays never change a hidden draft.
 Automatic and explicit compaction use tool-free attested E2EE inference and
 persist successor context for resume. Failed or cancelled work remains incomplete.
+Summaries use the least thinking the model supports and retry a limited number of
+times when the model runs out of room.
 
 The footer's context percentage uses the last completed conversation request's
 reported input/output tokens and that report's model capacity. `/usage` shows the

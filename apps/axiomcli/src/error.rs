@@ -22,6 +22,9 @@ pub enum AxiomError {
     /// Free-trial capacity is full. The message is already written for the user.
     #[error("{0}")]
     TrialCapacity(String),
+    /// A conversation could not be summarized. The message is already written for the user.
+    #[error("{0}")]
+    Compaction(String),
     /// Account hit a free-tier daily or concurrency quota. The message is already written for the user.
     #[error("{0}")]
     FreeTierLimit(String),

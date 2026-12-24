@@ -565,7 +565,10 @@ system notes cannot override the summarizer's instructions; unsupported reasonin
 fields and refusal details remain available as historical text.
 When token or provider request limits require multiple requests, consecutive
 fragments are grouped into as few passes as the budgets allow. Each pass reserves
-space for the previous summary and new output. A usable recent tail is retained
+space for the previous summary and new output. Summaries use the least thinking the
+model supports, without changing the chat's own setting. If the model still runs
+out of room, AstreaAI retries with more room and then with smaller parts, up to
+four times. A usable recent tail is retained
 verbatim, and summaries persist for resume. Cancellation never marks unfinished
 compaction successful. Compaction is model-generated and is not a guarantee of
 perfect recall. The original local journal remains available independently of

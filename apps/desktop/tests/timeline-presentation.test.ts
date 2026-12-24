@@ -222,6 +222,16 @@ test("resolveTimelineErrorCode prefers metadata, then failed turn usage, then re
     "reply_failed",
   );
 
+  // Desktop's fixed summary failures, with and without the error's own prefix
+  assert.equal(
+    resolveTimelineErrorCode(item("error", "err-summary", "turn-4", "The model ran out of room while summarizing this conversation. Your original conversation and media were kept.", "failed")),
+    "summary_output_limit",
+  );
+  assert.equal(
+    resolveTimelineErrorCode(item("error", "err-summary-2", "turn-4", "The model's summary of this conversation was too long to use.", "failed")),
+    "summary_too_large",
+  );
+
   // Legacy persisted banner fallback without leaking raw text
   assert.equal(
     resolveTimelineErrorCode(item("error", "err-sync", "turn-4", "Your chats changed on another device", "failed")),
