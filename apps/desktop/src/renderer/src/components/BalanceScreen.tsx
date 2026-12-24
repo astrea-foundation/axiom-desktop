@@ -1,6 +1,6 @@
 import { LogIn, LogOut, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { AccountStatus, BillingStatus } from "@axiom/axiom-acp-client";
+import type { AccountStatus, BillingStatus, CreditSummary } from "@axiom/axiom-acp-client";
 import { desktopErrorMessage } from "../signInFlow";
 import { usdFromMicrousd } from "../lib/currency";
 import { usageFreshness } from "../usageSpend";
@@ -31,7 +31,9 @@ interface BalanceScreenProps {
 export function BalanceScreen({ topUpFirst, onClose, connected, account, billing, onRefreshBilling, onLogin, onLogout }: BalanceScreenProps) {
   const [billingBusy, setBillingBusy] = useState(false);
   const [billingError, setBillingError] = useState<string | null>(null);
-  const [creditsActive, setCreditsActive] = useState(false);
+  // Undefined until the panel below has read the account's credits.
+  const [credits, setCredits] = useState<CreditSummary | null>();
+  const creditsActive = !!credits;
   const generation = useRef(0);
   const content = useRef<HTMLElement>(null);
   const signedIn = account?.state === "valid";
@@ -43,7 +45,7 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
     generation.current++;
     setBillingError(null);
     setBillingBusy(false);
-    setCreditsActive(false);
+    setCredits(undefined);
     return () => { generation.current++; };
   }, [account?.account?.id, account?.state, connected]);
 
@@ -55,6 +57,9 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
+  const owedMicrousd = billing && !billing.paymentReviewRequired ? Math.max(0, -billing.paidMicrousd) : 0;
+  const readsCredits = typeof window !== "undefined" && !!window.axiomDesktop?.agent.creditBilling;
+  const weeklyCredits = credits ? BigInt(credits.allowance.remaining_units) : credits === null || !readsCredits ? 0n : null;
   const reservedMicrousd = billing && !billing.paymentReviewRequired && billing.postedMicrousd > billing.availableMicrousd
     ? billing.postedMicrousd - Math.max(0, billing.availableMicrousd) : 0;
 
@@ -100,7 +105,11 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
                     {billing ? usdFromMicrousd(billing.availableMicrousd, 2) : "Loading…"}
                   </div>
                   {!billing ? <div role="status" className="mt-0.5 text-[12px] text-[var(--color-text-tertiary)]">{!connected ? "Connect to load your balance." : billingError ? "Balance unavailable" : "Loading balance…"}</div> : null}
-                  {billing && billing.postedMicrousd < 0 ? <p role="status" className="mt-2 text-[12px] text-[var(--color-text-secondary)]">Top up to send another message.</p> : null}
+                  {owedMicrousd > 0 ? <div role="status" className="mt-2 space-y-1 text-[12px] text-[var(--color-text-secondary)]">
+                    <p>Owed for past usage: {owedMicrousd < 10_000 ? "Less than $0.01" : usdFromMicrousd(owedMicrousd, 2)}. Your next top-up repays this first.</p>
+                    {/* Weekly credits keep working during debt; trial and added credit wait for the top-up. */}
+                    {weeklyCredits === 0n ? <p>{credits?.allowance.resets_at ? "Top up, or wait for your weekly credits to reset, to send another message." : "Top up to send another message."}</p> : null}
+                  </div> : null}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {billing && loadedAt !== null ? <span className="text-[11px] text-[var(--color-text-tertiary)]">{usageFreshness(loadedAt, now)}</span> : null}
@@ -127,8 +136,8 @@ export function BalanceScreen({ topUpFirst, onClose, connected, account, billing
               ) : null}
               {billing?.paymentReviewRequired && !creditsActive ? <p role="alert" className="mt-4 text-[12px] text-[var(--color-warning-strong)]">Spending is paused while a deposit is reviewed. Your trial credit is unchanged.</p> : null}
               </div>
-              {account?.account?.id ? <CreditBillingPanel topUpFirst={topUpFirst} key={`billing:${account.account.id}`} accountId={account.account.id} connected={connected} onSummary={setCreditsActive} onRefreshBilling={onRefreshBilling} dollarBalanceShown={!!billing}
-                cryptoContent={<FundingPanel key={`funding:${account.account.id}`} accountId={account.account.id} payment={billing ? billing.paymentAccount ?? null : undefined} connected={connected} quote={billing?.zecUsdQuote} onRefreshBilling={onRefreshBilling} collapseDirect={typeof window !== "undefined" && !!window.axiomDesktop?.agent.creditBilling} />} /> : null}
+              {account?.account?.id ? <CreditBillingPanel topUpFirst={topUpFirst} key={`billing:${account.account.id}`} accountId={account.account.id} connected={connected} onSummary={setCredits} onRefreshBilling={onRefreshBilling} dollarBalanceShown={!!billing}
+                cryptoContent={<FundingPanel key={`funding:${account.account.id}`} accountId={account.account.id} payment={billing ? billing.paymentAccount ?? null : undefined} connected={connected} quote={billing?.zecUsdQuote} onRefreshBilling={onRefreshBilling} collapseDirect={readsCredits} />} /> : null}
 
               {account?.account?.id ? <GiftCodePanel key={`gift:${account.account.id}`} accountId={account.account.id} connected={connected} /> : null}
 

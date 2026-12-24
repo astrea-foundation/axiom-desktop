@@ -11,7 +11,8 @@ before(async () => {
   await server.listen(); origin = server.resolvedUrls!.local[0]!; browser = await chromium.launch({headless:true});
 });
 after(async () => {await browser?.close(); await server?.close();});
-async function open(clock = false, initiallyHidden = false, balanceOnly = false) {
+/** `debt` opens the whole Billing screen for an account that owes that many units of added credit. */
+async function open(clock = false, initiallyHidden = false, balanceOnly = false, debt?: {units: number; weekly: string}) {
   const page = await browser.newPage({viewport:{width:800,height:1000}});
   await page.addInitScript({content:"window.__name = fn => fn;"});
   if (clock) await page.clock.install();
@@ -24,10 +25,10 @@ async function open(clock = false, initiallyHidden = false, balanceOnly = false)
   const errors: string[] = []; page.on("pageerror", e => errors.push(e.message));
   page.on("response", response => {if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`);});
   await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  await page.addInitScript(balanceOnly => {
+  await page.addInitScript(({balanceOnly, debt}) => {
     const calls: any[] = []; const accountSections: string[] = [];
     let gate: (() => void) | null = null, held = false, subscription: any = null;
-    let balance = balanceOnly ? "1200000000" : "800000000";
+    let balance = debt ? String(-debt.units) : balanceOnly ? "1200000000" : "800000000";
     const standard = {key:"standard",name:"Standard",amount_cents:1000,weekly_units:"5000000000",version:"plans-v3"};
     let usageUnits = "0", failure: {kind: string; message: string} | null = null;
     let auto: any = {currency:"usd",scale:"100000000",available:true,enabled:false,version:"0",threshold_units:"500000000",amount_cents:1000,monthly_cap_cents:3000,payment_method_id:null,paused_reason:null,cap_month:"2026-11",used_cents:0,consent_version:"auto-topup-v2"};
@@ -41,8 +42,8 @@ async function open(clock = false, initiallyHidden = false, balanceOnly = false)
       if (failure && kind === failure.kind) throw { agentFailure: kind === "create_card_payment" ? "card_unavailable" : "unknown" };
       switch (kind) {
         case "summary": value = {format:"credits@3",enabled:true,scale:"1000000",revision:"1",policy_version:"credits-v4",reference_microusd_per_credit:1000,default_multiplier_ppm:1000000,paid_fallback:true,payment_review_required:false,
-          purchased:{currency:"usd",scale:"100000000",posted_units:account==="account-a"?balance:"100000000",held_units:"0",available_units:account==="account-a"?balance:"100000000"},trial:{posted_units:"0",held_units:"0"},
-          allowance:{limit_units:"1250000000",remaining_units:"482500000",held_units:"0",generation:null,resets_at:"2027-01-08T00:00:00Z",effective_until:"2027-01-08T00:00:00Z"},subscription,
+          purchased:{currency:"usd",scale:"100000000",posted_units:account==="account-a"?balance:"100000000",held_units:"0",available_units:account==="account-a"?(debt?"0":balance):"100000000"},trial:{posted_units:"0",held_units:"0"},
+          allowance:{limit_units:"1250000000",remaining_units:debt?.weekly ?? "482500000",held_units:"0",generation:null,resets_at:"2027-01-08T00:00:00Z",effective_until:"2027-01-08T00:00:00Z"},subscription,
           capabilities:{subscriptions:!balanceOnly,auto_topup:!balanceOnly,card:!balanceOnly,crypto:true,admin:false}}; break;
         case "card_options": value={enabled:!balanceOnly,currency:"usd",min_amount_microusd:5000000,max_amount_microusd:1000000000}; break;
         case "balance_plan_options":
@@ -89,8 +90,8 @@ async function open(clock = false, initiallyHidden = false, balanceOnly = false)
       }
       return {result:{kind,value:structuredClone(value)}};
     }}}});
-  }, balanceOnly);
-  await page.goto(origin+"tests/browser/credit-billing.fixture.html");
+  }, {balanceOnly, debt});
+  await page.goto(origin+"tests/browser/credit-billing.fixture.html"+(debt ? `?paid=${-Math.ceil(debt.units / 100)}` : ""));
   if (balanceOnly) {
     await page.getByRole("button", {name:"Choose plan"}).waitFor();
     return {page, errors};
@@ -144,6 +145,38 @@ test("native credit controls separate balances and require explicit saved-card c
     assert.equal(saved.action.settings.threshold_units,"10025000000"); assert.equal(saved.action.settings.monthly_cap_cents,300000);
     assert.equal(saved.action.settings.consent_accepted,true); assert.equal(saved.account,"account-a");
     await page.getByRole("button",{name:"Crypto",exact:true}).click(); await page.getByText("Choose a cryptocurrency",{exact:true}).waitFor();
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+});
+
+test("weekly credits stay usable while added credit is in debt, and the debt is shown", async () => {
+  const {page,errors}=await open(false,false,true,{units:9_274_200,weekly:"1250000000"});
+  try {
+    const screen=page.getByRole("region",{name:"Balance and payments",exact:true});
+    await screen.getByText("Owed for past usage: $0.09. Your next top-up repays this first.",{exact:true}).waitFor();
+    await screen.getByText("of 1,250 this week",{exact:true}).waitFor();
+    assert.equal(await screen.getByText("-$0.09",{exact:true}).count(),2,"the headline and the breakdown both show the debt");
+    // This account can still send messages with its weekly credits.
+    assert.equal(await screen.getByText(/to send another message/).count(),0);
+    await screen.getByRole("button",{name:"Choose plan"}).click();
+    const dialog=page.getByRole("dialog",{name:"Confirm subscription plan"});
+    await dialog.getByText("Add $10.10 in available credit to subscribe.",{exact:true}).waitFor();
+    assert(await dialog.getByRole("button",{name:"Pay $10.00 and subscribe"}).isDisabled());
+    if (process.env.AXIOM_UI_ARTIFACT_DIR) await page.screenshot({path:`${process.env.AXIOM_UI_ARTIFACT_DIR}/desktop-credit-debt.png`});
+    await page.setViewportSize({width:320,height:1000});
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the debt line fits a narrow screen");
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+});
+
+test("debt with no weekly credits left says how to keep chatting", async () => {
+  // Half a cent: too small for a "-$0.00" headline, still owed.
+  const {page,errors}=await open(false,false,true,{units:400_000,weekly:"0"});
+  try {
+    const screen=page.getByRole("region",{name:"Balance and payments",exact:true});
+    await screen.getByText("Owed for past usage: Less than $0.01. Your next top-up repays this first.",{exact:true}).waitFor();
+    await screen.getByText("Top up, or wait for your weekly credits to reset, to send another message.",{exact:true}).waitFor();
+    assert.equal(await screen.getByText("-$0.00",{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
 });

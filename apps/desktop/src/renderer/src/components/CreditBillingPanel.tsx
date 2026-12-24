@@ -3,7 +3,7 @@ import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, CreditCard, ExternalLink, Wallet } from "lucide-react";
 import type { AutomaticTopup, BalancePlanOptions, BillingOperation, CardFundingOptions, CardFundingPayment, CreditBillingAction, CreditBillingResult, CreditSummary, CreditUsage, SavedBillingCard, SubscriptionPlan } from "@axiom/axiom-acp-client";
-import { creditAmount, hasWeeklyAllowance, inputPurchasedCredit, purchasedCreditAmount } from "@axiom/chat-core/creditBalances";
+import { addedCredit, creditAmount, creditTowardPurchase, hasWeeklyAllowance, inputPurchasedCredit, purchasedCreditAmount, topUpNeeded } from "@axiom/chat-core/creditBalances";
 import { creditAmount as paymentAmount } from "./FundingPanel";
 import { usdFromMicrousd } from "../lib/currency";
 
@@ -40,7 +40,8 @@ function retireIntent(account: string, id: string) {
 /** Credentials and Stripe redirects are handled by the native account client. */
 export function CreditBillingPanel({ accountId, connected, cryptoContent, onSummary, onRefreshBilling, topUpFirst = false, dollarBalanceShown = false }: {
   accountId: string; connected: boolean; cryptoContent: ReactNode;
-  onSummary: (active: boolean) => void; onRefreshBilling: () => Promise<void>;
+  /** Null when the account has no credit summary, or this native app cannot read one. */
+  onSummary: (summary: CreditSummary | null) => void; onRefreshBilling: () => Promise<void>;
   /** The screen above already shows trial and added credit in dollars. */
   dollarBalanceShown?: boolean;
   topUpFirst?: boolean;
@@ -91,7 +92,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
     try {
       const s = await call({kind: "summary"}, "summary");
       if (current !== generation.current) return;
-      setSummary(s); onSummary(!!s);
+      setSummary(s); onSummary(s);
       if (s?.subscription && !["creating", "pending"].includes(s.subscription.state)) retireIntent(accountId, s.subscription.id);
       const [usageRead, optionsRead, balanceRead] = await Promise.allSettled([
         s ? call({kind: "usage"}, "usage") : null,
@@ -127,7 +128,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
     } catch (e) {
       if (current === generation.current) {
         if (agentFailureReason(e) === "unsupported") {
-          unsupportedRef.current = true; setUnsupported(true); onSummary(false);
+          unsupportedRef.current = true; setUnsupported(true); onSummary(null);
         } else setLoadError(agentFailureMessage(e, "Could not load billing.", locale));
       }
     } finally { if (current === generation.current) reading.current = false; }
@@ -195,7 +196,9 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
   const balancePlans = balanceOptions?.catalog.enabled ? balanceOptions.catalog.plans : [];
   const displayPlans = cardPlans.length ? cardPlans : balancePlans;
   const balanceEndOn = balanceOptions?.coverage_end_on;
-  const available = BigInt(summary?.purchased.available_units ?? "0");
+  const available = summary ? addedCredit(summary) : 0n;
+  const owed = summary && !summary.payment_review_required && available < 0n ? -available : 0n;
+  const towardPurchase = summary ? creditTowardPurchase(summary, balanceOptions?.completion_reserved_units) : 0n;
   const spendable = available - BigInt(balanceOptions?.completion_reserved_units ?? "0");
   const balanceCost = BigInt(balanceQuote?.plan.amount_cents ?? 0) * 1_000_000n;
   const payingFromBalance = planPayment === "balance" && balanceQuote !== null;
@@ -204,7 +207,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
     ? `${planDate(currentSubscription.paid_through_at)} (UTC)` : null;
   const nextRenewal = fromBalance && currentSubscription?.paid_through_at && !currentSubscription.cancel_at_period_end
     ? Date.parse(currentSubscription.paid_through_at) - Date.now() : null;
-  const renewalShortfall = BigInt(currentSubscription?.amount_cents ?? 0) * 1_000_000n - (spendable > 0n ? spendable : 0n);
+  const renewalCost = BigInt(currentSubscription?.amount_cents ?? 0) * 1_000_000n;
   const renewalFailure = fromBalance && !currentSubscription ? balanceOptions?.renewal_failure : null;
   const canPayNewPlanFromBalance = (!currentSubscription || pendingSubscription) && Boolean(balanceEndOn);
   const error = actionError ?? loadError;
@@ -280,7 +283,8 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
         </div>
         {/* Only when the dollar balance above could not load, so added funds are never hidden. */}
         {dollarBalanceShown ? null : <div className="rounded-2xl bg-[var(--wash-row)] p-4"><h2 className="text-[12px] text-[var(--color-text-secondary)]">Added credit</h2>
-          <p className="mt-1 text-[30px] font-semibold tabular-nums" title={purchasedCreditAmount(summary.purchased.available_units, true)}>{purchasedCreditAmount(summary.purchased.available_units)}</p>
+          <p className="mt-1 text-[30px] font-semibold tabular-nums" title={purchasedCreditAmount(available.toString(), true)}>{purchasedCreditAmount(available.toString())}</p>
+          {owed > 0n ? <p className="mt-2 text-[12px] text-[var(--color-text-secondary)]">Owed for past usage: {purchasedCreditAmount(owed.toString())}. Your next top-up repays this first.</p> : null}
           <p className="mt-2 text-[12px] text-[var(--color-text-secondary)]">At API cost.</p>
           {summary.purchased.held_units !== "0" ? <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">{purchasedCreditAmount(summary.purchased.held_units, true)} reserved for requests in progress</p> : null}
         </div>}
@@ -322,7 +326,7 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
               {spendable >= balanceCost && <div className="flex justify-between gap-2"><dt>Balance after purchase</dt><dd>{purchasedCreditAmount((available - balanceCost).toString())}</dd></div>}
             </dl>
             <p className="mt-2 text-[12px] text-[var(--color-text-secondary)]">{spendable < balanceCost
-              ? `Add ${purchasedCreditAmount((balanceCost - (spendable > 0n ? spendable : 0n)).toString(), true)} in available credit to subscribe.`
+              ? `Add ${topUpNeeded(balanceCost, towardPurchase)} in available credit to subscribe.`
               : "If you don’t have enough available credit to renew, your plan ends."}</p>
             <label className="mt-3 flex items-start gap-2">
               <input className="mt-1" type="checkbox" checked={renewalConsent} disabled={busy || spendable < balanceCost || !connected}
@@ -359,8 +363,8 @@ export function CreditBillingPanel({ accountId, connected, cryptoContent, onSumm
           ? "Your plan ended because your purchased balance was too low to renew. Add credit and choose a plan to restart."
           : renewalFailure === "payment_review" ? "Your plan ended while a payment was under review."
           : "Your plan ended before renewal could complete. Choose a plan to restart."}</p>}
-        {nextRenewal !== null && nextRenewal > 0 && nextRenewal <= 3 * 86400000 && renewalShortfall > 0n && <p className="text-[var(--color-text-secondary)]">
-          Add {purchasedCreditAmount(renewalShortfall.toString(), true)} in available credit by {renewalEnd} to renew.
+        {nextRenewal !== null && nextRenewal > 0 && nextRenewal <= 3 * 86400000 && towardPurchase < renewalCost && <p className="text-[var(--color-text-secondary)]">
+          Add {topUpNeeded(renewalCost, towardPurchase)} in available credit by {renewalEnd} to renew.
         </p>}
         {fromBalance && currentSubscription && balanceOptions?.renewal_authorized && <button className={button}
           disabled={busy || !connected} onClick={() => setRenewalConfirm(currentSubscription.cancel_at_period_end)}>

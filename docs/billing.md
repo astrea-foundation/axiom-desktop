@@ -40,6 +40,12 @@ credits. One-time card top-ups retain the account's existing spending authority.
 Eligible trial credits are separate. The spending order is weekly, eligible trial,
 then added credit (purchased dollars). The two balances are never summed.
 
+A request is charged when it finishes, so its cost can take added credit below
+zero. Billing then shows **Owed for past usage**. Weekly credits stay usable;
+trial and added credit wait until the next top-up repays the debt. The amount
+needed to subscribe or renew from added credit includes it. A debt below one
+cent shows as **Less than $0.01**.
+
 Free trials share a configurable budget across all accounts and providers over
 the preceding five hours. Once it is full, new trial-funded requests show **Free
 trials are currently at capacity** and a check-back time in the computer's own
