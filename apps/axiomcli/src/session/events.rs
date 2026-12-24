@@ -96,6 +96,11 @@ impl SessionStore {
                 "one local-state transaction cannot span multiple threads".into(),
             ));
         }
+        if first.session_id.is_temporary() && self.lock()?.guard.path.is_some() {
+            return Err(AxiomError::Storage(
+                "temporary chat cannot use disk storage".into(),
+            ));
+        }
         let client_item_id = client_item_id.map(validate_client_item_id).transpose()?;
         let preferences = preferences
             .map(|(model, thinking)| validate_model(model).map(|model| (model, thinking)))

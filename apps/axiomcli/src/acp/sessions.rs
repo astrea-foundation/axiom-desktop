@@ -189,7 +189,26 @@ pub(super) fn new_session(
             )
             .permission_profile
         };
-        let internal_id = SessionId::new();
+        let temporary = match request
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get(extension::META_KEY))
+            .and_then(|meta| meta.get("temporary"))
+        {
+            None | Some(serde_json::Value::Bool(false)) => false,
+            Some(serde_json::Value::Bool(true))
+                if ctx_frontend == FrontendKind::DesktopChat
+                    && extension_enabled(&ctx_extension_state, ExtensionFeature::TemporaryChat) =>
+            {
+                true
+            }
+            _ => return responder.respond_with_error(extension_not_negotiated()),
+        };
+        let internal_id = if temporary {
+            SessionId::temporary()
+        } else {
+            SessionId::new()
+        };
         if ctx_frontend == FrontendKind::DesktopChat {
             cwd = respond_or_return!(
                 responder,
@@ -208,6 +227,18 @@ pub(super) fn new_session(
                 .transpose()
                 .map_err(agent_error)
         );
+        let ctx_store = if temporary {
+            Some(respond_or_return!(
+                responder,
+                ctx_store
+                    .as_ref()
+                    .expect("desktop store checked")
+                    .temporary_store()
+                    .map_err(agent_error)
+            ))
+        } else {
+            ctx_store
+        };
         let preferred_model = preferences
             .as_ref()
             .and_then(|preferences| preferences.model.as_deref());
@@ -243,7 +274,8 @@ pub(super) fn new_session(
             )
             .map_err(agent_error)
         );
-        let correct_preferences = ctx_store.is_some()
+        let correct_preferences = !temporary
+            && ctx_store.is_some()
             && preferences.as_ref().is_none_or(|preferences| {
                 preferences.model.as_deref() != Some(settings.model.as_str())
                     || preferences.thinking_level != settings.thinking
@@ -402,7 +434,10 @@ pub(super) async fn load_session(
     let ctx_runner = context.runner.clone();
     let ctx_runtime = context.runtime.clone();
     let ctx_sessions = context.sessions.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(
+        responder,
+        context.thread_store(request.session_id.0.as_ref())
+    );
     let replay_history = !(ctx_frontend == FrontendKind::DesktopChat
         && extension_enabled(&ctx_extension_state, ExtensionFeature::Timeline)
         && request

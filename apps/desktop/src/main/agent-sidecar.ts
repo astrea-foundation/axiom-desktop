@@ -270,6 +270,10 @@ export class AgentSidecar {
     return this.requireClient().newChat();
   }
 
+  newTemporaryChat() {
+    return this.requireClient().newTemporaryChat();
+  }
+
   loadChat(sessionId: string) {
     return this.requireClient().loadChat(sessionId);
   }

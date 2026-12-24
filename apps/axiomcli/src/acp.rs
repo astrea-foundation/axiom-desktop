@@ -1834,6 +1834,7 @@ enum ExtensionFeature {
     Composer = 1 << 34,
     Feedback = 1 << 35,
     DesktopMcpV3 = 1 << 36,
+    TemporaryChat = 1 << 37,
 }
 
 struct ExtensionState {
@@ -1994,6 +1995,9 @@ impl ExtensionState {
         }
         if features.activity >= 2 {
             mask |= ExtensionFeature::ToolCallDrafting as u64;
+        }
+        if features.desktop_chat >= 2 {
+            mask |= ExtensionFeature::TemporaryChat as u64;
         }
         if features.desktop_chat >= 1 {
             mask |= ExtensionFeature::DesktopChat as u64;

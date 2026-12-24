@@ -1,3 +1,7 @@
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
+import { useChatLocale } from "@axiom/chat-ui/ChatLocale";
+import { clearConversationImages } from "@axiom/chat-ui/ImageToolDetails";
+import { clearImageBlobCache } from "@axiom/chat-ui/imageBlobCache";
 import { localPayloads } from "./localPayloads";
 import { flushLocalState, registerUpdateFlush, releaseLocalStateFlush } from "./updateFlush";
 import { acceptsAttachment } from "./attachments";
@@ -37,9 +41,10 @@ export function useConversations(agentState: ClientState, connection: ReturnType
   const { surface, setSurface, activeThreadId, setActiveThreadId, activeThreadIdRef,
     navigationRevision, threadPreparation, setThreadPreparation, cancelThreadPreparation } = navigation;
   const { desktopReady, models, selectedModel: currentModel, effectiveReasoningEffort: currentReasoningEffort, rememberSelection, restorePreferredSelection } = catalog;
+  const { t } = useChatLocale();
   const draftAccount = agentState.connected && agentState.account?.state === "valid" ? agentState.account.account?.id ?? null : null;
   localPayloads.setContext(draftAccount, agentState.runtimeInstanceId, connection.revision);
-  const [draft, setDraft, writeDraft, writeDraftDurable, draftReady] = useAccountDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
+  const [draft, setDraft, writeDraft, writeDraftDurable, draftReady, forgetTemporaryDraft] = useAccountDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
   const savedFiles = useAttachmentDraft(draftAccount, surface === "thread" ? activeThreadId : null, setUiError, connection.revision);
   const attachmentDraft = { ...savedFiles, attachmentsBusy: savedFiles.attachmentsBusy || !draftReady };
   useEffect(() => window.axiomDesktop?.onBeforeLocalStateChange?.(flushLocalState, releaseLocalStateFlush), []);
@@ -127,7 +132,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       const unread = !working && messageTime > (seen.get(summary.threadId) ?? messageTime);
       return {
         id: summary.threadId,
-        title: summary.title?.trim() || "New thread",
+        title: summary.title?.trim() || (isTemporaryThread(summary.threadId) ? t("temporary.title") : "New thread"),
         folderId: collectionAssignments[summary.threadId] ?? null,
         updatedAt: lastMessageAt ? relativeTime(lastMessageAt) : "No messages yet",
         lastMessageAt,
@@ -136,7 +141,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
         messages: [],
       };
     }).sort(compareThreadMessages);
-  }, [agentState.catalog, agentState.sessions, collectionAssignments, activeThreadId, surface]);
+  }, [agentState.catalog, agentState.sessions, collectionAssignments, activeThreadId, surface, t]);
 
   const folders = useMemo(() => orderFoldersByMessages(unsortedFolders, threads), [unsortedFolders, threads]);
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
@@ -150,7 +155,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     return sending ? { id: sending.id, sessionId: sending.threadId, text: sending.text, attachments: sending.attachments } : null;
   }, [agentState.connected, activeSession, activeThreadId, billingAccountId, queueRevision]);
   const agentAccountScope = JSON.stringify([billingAccountId, agentState.runtimeInstanceId]);
-  const attachmentPreviews = useMemo(() => new AttachmentPreviews(), [agentAccountScope]);
+  const attachmentPreviews = useMemo(() => new AttachmentPreviews(), [agentAccountScope, isTemporaryThread(activeThreadId) ? activeThreadId : null]);
   // Restored queued messages also hand their local bytes to the transcript.
   useMemo(() => {
     for (const message of messageQueue.current!.list(activeThreadId, billingAccountId)) {
@@ -161,7 +166,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
   useEffect(() => {
     let live = true;
     const api = window.axiomDesktop?.agent;
-    if (!billingAccountId || !agentState.connected || !api?.desktopMcp) return;
+    if (isTemporaryThread(activeThreadId) || !billingAccountId || !agentState.connected || !api?.desktopMcp) return;
     setMcpError(undefined);
     void api.desktopMcp({ threadId: surface === "thread" ? activeThreadId : undefined, action: { kind: "list" } })
       .catch((cause) => { if (live) setMcpError(cause instanceof Error ? cause.message : String(cause)); });
@@ -300,6 +305,30 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   }, [activeThreadId, activeThread, surface, desktopReady, agentState.connected, agentState.sessions, ensureThreadLoaded]);
 
+  const [startingTemporary, setStartingTemporary] = useState(false);
+  const newTemporaryChat = async () => {
+    if (requiresSignIn) { openSignIn(); return; }
+    const api = window.axiomDesktop?.agent;
+    if (startingTemporary || !api || !billingAccountId || !agentState.connected) return;
+    const revision = navigationRevision.current;
+    setStartingTemporary(true);
+    try {
+      const { sessionId } = await api.newTemporaryChat();
+      if (connection.latest.current !== connection.revision || navigationRevision.current !== revision) return;
+      if (!isTemporaryThread(sessionId)) throw new Error("Could not confirm temporary storage.");
+      cancelThreadPreparation();
+      activeThreadIdRef.current = sessionId;
+      setActiveThreadId(sessionId);
+      setSurface("thread");
+      setUiError(null);
+      setThreadLoadError(null);
+    } catch (error) {
+      if (connection.latest.current === connection.revision && navigationRevision.current === revision) {
+        setUiError(desktopErrorMessage(error, "Could not start a temporary chat."));
+      }
+    } finally { setStartingTemporary(false); }
+  };
+
   const showWelcome = useCallback(() => {
     cancelThreadPreparation();
     resetNewWeb();
@@ -398,7 +427,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     // Capture the rendered context, not a newer notification paired with stale
     // account/model controls. The live revision changes synchronously at IPC.
     const connectionRevision = connection.revision;
-    if (connection.latest.current !== connectionRevision || (!text && !attachmentDraft.attachments.length) || attachmentDraft.attachmentsBusy || savingDraft.current || !api || !agentState.connected || [...submittingDraft.current.values()].includes(scope) || agentSettingsBusy) return;
+    if (startingTemporary || connection.latest.current !== connectionRevision || (!text && !attachmentDraft.attachments.length) || attachmentDraft.attachmentsBusy || savingDraft.current || !api || !agentState.connected || [...submittingDraft.current.values()].includes(scope) || agentSettingsBusy) return;
     if (requiresSignIn) {
       openSignIn();
       return;
@@ -445,7 +474,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     writeDraft(creatingThread ? null : activeThreadId, (previous) => previous.trim() === text ? "" : previous);
     attachmentDraft.clearAttachments(files);
     const stillSelected = () => navigationRevision.current === viewRevision;
-    rememberSelection(selectedModel.id, effectiveReasoningEffort);
+    if (!isTemporaryThread(activeThreadId)) rememberSelection(selectedModel.id, effectiveReasoningEffort);
     setUiError(null);
     if (creatingThread && stillSelected()) {
       // Navigation can dismiss this view without cancelling the durable submission.
@@ -528,7 +557,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
       const current = await api.getState().catch(() => null);
       if (!submissionCurrent() || !stillSelected() || current?.account?.account?.id !== billingAccountId || current?.runtimeInstanceId !== agentState.runtimeInstanceId) return;
       try {
-        if (!files.length && await writeDraftDurable(creatingThread ? null : activeThreadId, (previous) => previous ? `${previous}\n\n${text}` : text)) {
+        if (!isTemporaryThread(activeThreadId) && !files.length && await writeDraftDurable(creatingThread ? null : activeThreadId, (previous) => previous ? `${previous}\n\n${text}` : text)) {
           messageQueue.current!.remove(submissionId);
         }
       } catch { /* Keep the durable outbox entry available for review. */ }
@@ -556,18 +585,30 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     if (activeThreadId) messageQueue.current?.stop(activeThreadId);
   }, [activeThreadId]);
 
+  const forgetThread = (id: string) => {
+    webAccess.forgetThread(id);
+    messageQueue.current?.forget(id);
+    if (isTemporaryThread(id)) {
+      forgetTemporaryDraft(id);
+      attachmentDraft.forgetTemporaryAttachments(id);
+      clearConversationImages();
+      clearImageBlobCache();
+      seenMessageTimes.current.delete(id);
+    }
+  };
+
   const deleteThread = async (id: string) => {
     const api = window.axiomDesktop?.agent;
     if (!api || threadLoads.current.isBlocked(id)) return;
     // Invalidate selection and pending loads before the first IPC await: the
     // sidecar publishes removal before deleteConfirm finishes its refresh.
     threadLoads.current.block(id);
+    if (isTemporaryThread(id)) messageQueue.current?.pause(id);
     if (activeThreadIdRef.current === id) showWelcome();
     try {
       const preview = await api.deletePreview([id]);
       await api.deleteConfirm(preview.confirmationToken, [id]);
-      webAccess.forgetThread(id);
-      messageQueue.current?.forget(id);
+      forgetThread(id);
     } catch (error) {
       threadLoads.current.unblock(id);
       setUiError(desktopErrorMessage(error, "This thread could not be deleted."));
@@ -580,19 +621,22 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     if (!api || !billingAccountId || !agentState.connected) throw new Error("Sign in and connect to clear your chats.");
     const ids = threads.map((thread) => thread.id).filter((id) => !threadLoads.current.isBlocked(id));
     if (!ids.length) return 0;
-    for (const id of ids) threadLoads.current.block(id);
+    for (const id of ids) {
+      threadLoads.current.block(id);
+      if (isTemporaryThread(id)) messageQueue.current?.pause(id);
+    }
     if (activeThreadIdRef.current && ids.includes(activeThreadIdRef.current)) showWelcome();
     let deleted = 0, settled = 0;
     try {
       // Each preview/confirm pair covers at most the native selection limit.
-      for (; settled < ids.length; settled += DELETE_BATCH_SIZE) {
-        const batch = ids.slice(settled, settled + DELETE_BATCH_SIZE);
+      ids.sort((left, right) => Number(isTemporaryThread(left)) - Number(isTemporaryThread(right)));
+      while (settled < ids.length) {
+        const batch = ids.slice(settled, settled + DELETE_BATCH_SIZE)
+          .filter(id => isTemporaryThread(id) === isTemporaryThread(ids[settled]));
         const preview = await api.deletePreview(batch);
         deleted += (await api.deleteConfirm(preview.confirmationToken, batch)).deleted;
-        for (const id of batch) {
-          webAccess.forgetThread(id);
-          messageQueue.current?.forget(id);
-        }
+        for (const id of batch) forgetThread(id);
+        settled += batch.length;
       }
       return deleted;
     } catch (error) {
@@ -602,5 +646,5 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     }
   };
 
-  return { skipFiles, setSkipFiles: (skip: boolean) => setSkipOwner(skip ? submissionOwner : null), acceptOutdatedTee, continueReply, reviewPreparation, attachmentDraft, attachmentPreviews, draft, setDraft, writeDraft, threadPreparation, pendingUserMessage, threadLoadError, deleteTarget, setDeleteTarget, renameTarget, setRenameTarget, billingAccountId, webAccess, threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming, ensureThreadLoaded, loadThread, showWelcome, reviseMessage, submitDraft, stopStream, deleteThread, deleteAllThreads, messageQueue: messageQueue.current, threadLoads: threadLoads.current };
+  return { newTemporaryChat, startingTemporary, skipFiles, setSkipFiles: (skip: boolean) => setSkipOwner(skip ? submissionOwner : null), acceptOutdatedTee, continueReply, reviewPreparation, attachmentDraft, attachmentPreviews, draft, setDraft, writeDraft, threadPreparation, pendingUserMessage, threadLoadError, deleteTarget, setDeleteTarget, renameTarget, setRenameTarget, billingAccountId, webAccess, threads, folders, activeThread, activeSession, agentAccountScope, agentControl, isStreaming, ensureThreadLoaded, loadThread, showWelcome, reviseMessage, submitDraft, stopStream, deleteThread, deleteAllThreads, messageQueue: messageQueue.current, threadLoads: threadLoads.current };
 }

@@ -143,7 +143,17 @@ async fn prompt_with_invocation(
     let ctx_runner = context.runner.clone();
     let ctx_runtime = context.runtime.clone();
     let ctx_sessions = context.sessions.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(
+        responder,
+        context.thread_store(request.session_id.0.as_ref())
+    );
+    let temporary =
+        SessionId::from_str(request.session_id.0.as_ref()).is_ok_and(|id| id.is_temporary());
+    if temporary && invocation == PromptInvocation::Command {
+        return responder.respond_with_internal_error(
+            "Application commands are unavailable in temporary chats.",
+        );
+    }
     let ctx_supports_elicitation = context.supports_elicitation.clone();
     let mut prompt_metadata = respond_or_return!(
         responder,
@@ -162,7 +172,8 @@ async fn prompt_with_invocation(
         .unwrap_or(0);
     let mcp_revision = prompt_metadata
         .as_ref()
-        .and_then(|metadata| metadata.mcp_revision);
+        .and_then(|metadata| metadata.mcp_revision)
+        .filter(|_| !temporary);
     if mcp_revision.is_some() && (ctx_frontend != FrontendKind::DesktopChat || ctx_store.is_none())
     {
         return responder.respond_with_error(

@@ -12,7 +12,12 @@ import type { ClientState, DesktopMcpRequest, DesktopMcpResponse, ApiKeyRecord, 
 // sidecar, or provider request. The bridge below operates only on fake threads.
 declare global {
   interface Window {
-    __deletionTest: { setTimeline(items: ClientTimelineItem[], running?: boolean): void };
+    __deletionTest: {
+      calls: { method: string }[];
+      holdSetup(stage: string): void;
+      releaseSetup(stage: string, error?: string): void;
+      setTimeline(items: ClientTimelineItem[], running?: boolean): void;
+    };
   }
 }
 
@@ -63,10 +68,12 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
   // Synthetic native persistence lives in the test process, survives renderer
   // reloads, and never writes draft/outbox data into browser storage.
   const nativePayloads = new Map<string, any>();
+  const payloadRequests: LocalPayloadRequest[] = [];
   if (recoverLegacy) nativePayloads.set(JSON.stringify(["test-account", "axiom.draft.v1:test-account:new"]), {
     version: 1, kind: "prompt", payload: { text: "Keep this authored account draft", attachments: [] },
   });
   await page.exposeFunction("__nativeLocalPayload", (request: LocalPayloadRequest) => {
+    payloadRequests.push(request);
     const key = JSON.stringify([request.accountId, request.id]);
     if (request.action.kind === "get") return { value: structuredClone(nativePayloads.get(key)) };
     if (request.action.kind === "import_legacy") {
@@ -207,6 +214,14 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         calls.push({ method: "collapseFolder", id });
         state.collections.collections.find((folder) => folder.id === id)!.collapsed = collapsed;
         emit();
+      },
+      newTemporaryChat: async () => {
+        await waitForSetup("temporary");
+        const id = "61b86fea-aaaa-8123-9dd2-68621da3f59c";
+        state.sessions[id] = session(id);
+        state.sessions[id]!.title = "Temporary chat";
+        emit();
+        return { sessionId: id };
       },
       newChat: async () => {
         calls.push({ method: "new" });
@@ -441,10 +456,51 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
     await page.close();
     throw error;
   }
-  return { page, errors, nativeDialogs, nativePayloads };
+  return { page, errors, nativeDialogs, nativePayloads, payloadRequests };
 }
 
 describe("desktop renderer browser checks", { concurrency: 2 }, () => {
+test("temporary chats keep drafts, files and the outbox away from native storage", async () => {
+  const { page, errors, nativePayloads, payloadRequests } = await openApp("darwin");
+  try {
+    const field = page.locator("textarea[data-chat-input]");
+    await field.fill("Saved draft");
+    await page.evaluate(() => window.__deletionTest.holdSetup("temporary"));
+    await page.getByRole("button", { name: "New temporary chat" }).click();
+    await page.locator(".stage-frame[inert]").waitFor();
+    await page.keyboard.type("Too early");
+    assert.equal(await field.inputValue(), "Saved draft");
+    await page.evaluate(() => window.__deletionTest.releaseSetup("temporary"));
+    await page.getByText(/This chat stays in memory/).waitFor();
+    assert.equal(await field.inputValue(), "");
+    await field.fill("Temporary message");
+    await page.locator('input[type=file]').first().setInputFiles({ name: "secret.txt", mimeType: "text/plain", buffer: Buffer.from("private") });
+    await page.getByText("secret.txt").first().waitFor();
+    await page.waitForTimeout(350);
+    // Observe the full request stream so a write followed by a remove cannot pass.
+    const persisted = () => JSON.stringify({ payloadRequests, values: [...nativePayloads] });
+    assert.doesNotMatch(persisted(), /Temporary message|61b86fea|secret\.txt|cHJpdmF0ZQ==/);
+    await field.press("Enter");
+    await page.waitForFunction(() => window.__deletionTest.calls.some(call => call.method === "attachments"));
+    await field.fill("Another private thought");
+    await page.evaluate(() => window.axiomDesktop?.close());
+    await page.getByRole("button", { name: "New thread", exact: true }).click();
+    assert.equal(await field.inputValue(), "Saved draft");
+    await page.locator('[data-thread-id^="61b86fea"]').click();
+    assert.equal(await field.inputValue(), "Another private thought");
+    await page.locator("header").getByRole("button", { name: "Temporary chat options" }).click();
+    await page.getByRole("button", { name: "Keep chatting" }).click();
+    await page.locator(".thread-row").getByRole("button", { name: "Temporary chat options" }).click();
+    await page.getByRole("button", { name: "Clear chat" }).click();
+    await page.locator('[data-thread-id^="61b86fea"]').waitFor({ state: "detached" });
+    await page.waitForTimeout(350);
+    assert.doesNotMatch(persisted(), /Temporary message|private thought|61b86fea|secret\.txt|cHJpdmF0ZQ==/);
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /Temporary message|private thought|61b86fea|secret\.txt/);
+    assert.match(persisted(), /Saved draft/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("a free generation limit has one set of actions and returns on the next denied attempt", async () => {
   const { page, errors } = await openApp("darwin");
   try {

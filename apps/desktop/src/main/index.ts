@@ -401,6 +401,7 @@ function installAgentIpc(): void {
   });
   agentHandle("agent:desktop-bootstrap", () => sidecar.desktopBootstrap());
   agentHandle("agent:chat-new", () => sidecar.newChat());
+  agentHandle("agent:chat-new-temporary", () => sidecar.newTemporaryChat());
   agentHandle("agent:chat-load", (_event, sessionId: unknown) =>
     sidecar.loadChat(boundedString(sessionId, "session ID", 128)),
   );

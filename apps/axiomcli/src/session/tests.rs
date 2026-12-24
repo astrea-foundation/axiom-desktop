@@ -63,6 +63,40 @@ fn routed_store() -> (tempfile::TempDir, SessionStore) {
 }
 
 #[test]
+fn temporary_threads_cannot_enter_the_account_journal_or_survive_an_account_switch() {
+    let (_root, store) = routed_store();
+    assert!(store.temporary_store().is_err());
+    store.activate_account("account-a").unwrap();
+    let temporary = store.temporary_store().unwrap();
+    let id = SessionId::temporary();
+    create(&temporary, &id);
+    assert!(temporary.thread_summary(&id).is_ok());
+
+    let event = envelope(
+        &id,
+        1,
+        AppEvent::SessionCreated {
+            cwd: PathBuf::from("/tmp/axiom-state-test"),
+            origin: Origin::Test,
+            profile: PermissionProfile::Confirm,
+        },
+    );
+    assert!(store.append(&event).is_err());
+    assert!(store.thread_summary(&id).is_err());
+
+    store.activate_account("account-b").unwrap();
+    assert!(!temporary.is_active());
+    store.activate_account("account-a").unwrap();
+    assert!(
+        store
+            .temporary_store()
+            .unwrap()
+            .thread_summary(&id)
+            .is_err()
+    );
+}
+
+#[test]
 fn title_generation_survives_activity_but_never_overwrites_a_manual_rename() {
     let store = SessionStore::in_memory().unwrap();
     let id = SessionId::new();

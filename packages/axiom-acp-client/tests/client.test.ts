@@ -2,7 +2,7 @@ import "./verify-state-views.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, writeFile, rename, realpath } from "node:fs/promises";
+import { mkdtemp, readdir, rm, mkdir, writeFile, rename, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -964,6 +964,82 @@ test("authoritative tool replacement preserves input, output, and terminal statu
   assert.deepEqual(tool?.input, { query: "Axiom" });
   assert.equal(tool?.status, "failed");
   assert.deepEqual(tool?.content, [{ type: "text", text: "bounded durable output" }]);
+});
+
+test("temporary chats require native support and reject a saved session response", async t => {
+  for (const desktopChat of [1, 2]) {
+    const client = new AxiomAcpClient({ command: process.execPath, args: ["-e", "process.stdin.resume()"] });
+    t.after(() => client.close());
+    const starts: unknown[] = [];
+    t.mock.method(client.process, "request", async (method: string, params: unknown) => {
+      if (method === "initialize") return { protocolVersion: 1, agentCapabilities: { _meta: { axiom: {
+        protocolVersion: "0.2", runtimeInstanceId: "fixture",
+        features: { desktopChat, threadCatalog: 1, timeline: 2, modelCatalog: 1, profilePreferences: 1,
+          collections: 1, account: 2, billing: 9, securityEvidence: 4, webConsent: 1 },
+      } } } };
+      if (method === "_axiom/desktop/bootstrap") return {
+        frontend: "desktop-chat", permissionProfile: "web", chatCwd: "/fixture", newThreadSettings: { thinkingLevel: "medium" },
+      };
+      if (method === "session/new") {
+        starts.push(params);
+        return { sessionId: "61b86fea-aaaa-4123-9dd2-68621da3f59c" };
+      }
+      throw new Error(`Unexpected request ${method}`);
+    });
+    await client.initialize();
+    await client.bootstrapDesktop();
+    await assert.rejects(client.newTemporaryChat(), desktopChat === 1 ? /Update the native app/ : /confirm temporary storage/);
+    assert.deepEqual(starts, desktopChat === 1 ? [] : [
+      { cwd: "/fixture", mcpServers: [], _meta: { axiom: { temporary: true } } },
+    ]);
+    assert.deepEqual(client.getState().sessions, {});
+  }
+});
+
+test("temporary Desktop chats use the RAM journal, clear individually and disappear on restart", async () => {
+  const root = await mkdtemp(resolve(tmpdir(), "axiom-temporary-"));
+  const options = { command: binary, args: ["acp", "--frontend", "desktop-chat"], env: {
+    AXIOMCLI_TEST_RUNNER: "echo", XDG_CONFIG_HOME: resolve(root, "config"), XDG_DATA_HOME: resolve(root, "data"),
+  } };
+  let client = new AxiomAcpClient(options);
+  try {
+    await client.initialize();
+    const { chatCwd } = await client.bootstrapDesktop();
+    const saved = (await client.newChat()).sessionId;
+    await client.prompt(saved, "keep me", "saved-message");
+    const { sessionId } = await client.newTemporaryChat();
+    const second = (await client.newTemporaryChat()).sessionId;
+    assert.equal(sessionId[14], "8");
+    assert.deepEqual(await readdir(chatCwd!), [saved]);
+    const file = { name: "private.txt", kind: "file", file: { name: "private.txt", mimeType: "text/plain", data: Buffer.from("memory only").toString("base64") } } as const;
+    await client.prompt(sessionId, "temporary question", "temporary-message", false, 0, undefined, [file]);
+    const timeline = client.getState().sessions[sessionId]!.timeline;
+    const user = timeline.find(row => row.clientItemId === "temporary-message")!;
+    assert.equal(user.text, "temporary question");
+    assert.ok(timeline.some(row => row.kind === "assistant"));
+    assert.deepEqual((await client.getAttachments(sessionId, user.id)).attachments, [file]);
+    await client.renameThread(sessionId, "RAM only");
+    assert.equal((await client.refreshThread(sessionId)).thread.title, "RAM only");
+    await assert.rejects(client.configureDesktopAgent({threadId: sessionId, expectedRevision: 0, enabled: true, permission: "approve_commands"}));
+    assert.deepEqual((await client.listThreads()).threads.map(t => t.threadId), [saved]);
+    await assert.rejects(client.deletePreview([saved, sessionId]));
+    const preview = await client.deletePreview([sessionId]);
+    await client.deleteConfirm(preview.confirmationToken, [sessionId]);
+    assert.equal(client.getState().sessions[sessionId], undefined);
+    await assert.rejects(client.refreshThread(sessionId));
+    await client.prompt(second, "gone on restart", "another");
+    await client.close();
+    client = new AxiomAcpClient(options);
+    await client.initialize();
+    await client.bootstrapDesktop();
+    assert.deepEqual((await client.listThreads()).threads.map(t => t.threadId), [saved]);
+    await assert.rejects(client.loadChat(second));
+    await client.loadChat(saved);
+    assert.ok(client.getState().sessions[saved]?.timeline.some(row => row.text === "keep me"));
+  } finally {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("desktop Agent settings own per-thread workspaces and persist permissions across restart", async () => {
