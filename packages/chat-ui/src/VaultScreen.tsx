@@ -125,7 +125,7 @@ export function VaultScreen(props: VaultScreenProps) {
   };
   const newPassword = mode === 'setup' || mode === 'change-password';
   const setup = mode === 'setup';
-  const title = code ? t('vault.saveCode') : setup ? t(props.setupFor === 'chat' ? 'vault.saveChat' : 'vault.setupTitle')
+  const title = code ? t('vault.saveCode') : setup ? t('vault.setupTitle')
     : mode === 'unlock' ? t('vault.unlockTitle') : mode === 'recover' ? t('vault.recoverTitle')
     : mode === 'change-password' ? t('vault.changeTitle') : t('vault.resetTitle');
   const description = code ? t('vault.codeHelp') : mode === 'setup' ? t('vault.setupDescription')

@@ -83,9 +83,10 @@ has no new password requirement. Encryption and reset authorization belong to
 the browser vault adapter and Platform backend, never these forms.
 
 Web hosts can put a temporary-chat notice and action below the composer with
-`composerFooter` in either chat view. The optional `setupFor` prop on
-`VaultScreen` distinguishes saving the current conversation from setting up
-future history. Closing the overlay cancels pending setup. Setup offers a
+`composerFooter` in either chat view. The action and setup heading both use
+`vault.setupTitle` (**Set up history**) before and after the first message.
+The optional `setupFor` prop on `VaultScreen` tells the recovery step whether
+the current chat will sync. Closing the overlay cancels pending setup. Setup offers a
 single **I saved my code** confirmation after copy, download or reveal.
 A download alone cannot confirm a backup. Recovery and key rotation keep
 their separate acknowledgment. Unlock places destructive reset under
