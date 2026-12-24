@@ -567,7 +567,6 @@ export function App() {
           onOpenComposer={() => switchComposerMode(true)}
           onCollapse={() => setSidebarOpen(false)}
           onNewChat={showWelcome}
-          onNewTemporaryChat={catalog.desktopReady && billingAccountId ? () => void conversations.newTemporaryChat() : undefined}
           onOpenProxy={(trigger) => {
             accountScreenReturnFocus.current = trigger;
             setAccountScreen("proxy");
@@ -655,9 +654,6 @@ export function App() {
             {composerMode ? <BackToChatButton onClick={() => switchComposerMode(false)} className="no-drag mr-2" />
               : !sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} data-sidebar-open className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 text-[13px] font-medium tracking-tight">
-              {!composerMode && surface === "thread" && activeThread && isTemporaryThread(activeThread.id) && (
-                <TemporaryChatBadge onClick={() => setDeleteTarget({ kind: "thread", id: activeThread.id, title: activeThread.title })} />
-              )}
               {!composerMode && !(isTemporaryThread(activeThreadId) && title === t("temporary.title")) && <OverflowTitle text={title} />}
               {!composerMode && surface === "thread" && activeThread?.folderId ? (() => {
                 const folder = folders.find((entry) => entry.id === activeThread.folderId);
@@ -685,6 +681,12 @@ export function App() {
                   onVerify={headerBadge.onVerify}
                 />
               ) : null}
+              {!composerMode && !accountPreparing && !preparation && (
+                surface === "thread" && activeThread && isTemporaryThread(activeThread.id)
+                  ? <TemporaryChatBadge mode="active" onClick={() => setDeleteTarget({ kind: "thread", id: activeThread.id, title: activeThread.title })} />
+                  : surface === "welcome" && !activeThreadId && headerBadge && catalog.desktopReady && billingAccountId
+                    && <TemporaryChatBadge mode="new" onClick={() => void conversations.newTemporaryChat()} />
+              )}
               <UpdateNotice
                 state={updates.state}
                 onOpen={(trigger) => {

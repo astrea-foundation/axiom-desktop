@@ -464,6 +464,15 @@ test("temporary chats keep drafts, files and the outbox away from native storage
   const { page, errors, nativePayloads, payloadRequests } = await openApp("darwin");
   try {
     const field = page.locator("textarea[data-chat-input]");
+    const start = page.locator('header .tee-badge + [data-temporary-chat="new"]');
+    await start.waitFor();
+    assert.equal(await start.innerText(), "");
+    assert.equal(await page.locator('[data-temporary-chat="new"]').count(), 1);
+    await page.locator('[data-thread-id="old-thread"]').click();
+    await page.locator("header .tee-badge").waitFor();
+    assert.equal(await page.locator("header [data-temporary-chat]").count(), 0);
+    await page.getByRole("button", { name: "New thread", exact: true }).click();
+    await start.waitFor();
     await field.fill("Saved draft");
     await page.evaluate(() => window.__deletionTest.holdSetup("temporary"));
     await page.getByRole("button", { name: "New temporary chat" }).click();
@@ -472,6 +481,8 @@ test("temporary chats keep drafts, files and the outbox away from native storage
     assert.equal(await field.inputValue(), "Saved draft");
     await page.evaluate(() => window.__deletionTest.releaseSetup("temporary"));
     await page.getByText(/This chat stays in memory/).waitFor();
+    const active = page.locator('header .tee-badge + [data-temporary-chat="active"]');
+    assert.equal(await active.innerText(), "Temporary");
     assert.equal(await field.inputValue(), "");
     await field.fill("Temporary message");
     await page.locator('input[type=file]').first().setInputFiles({ name: "secret.txt", mimeType: "text/plain", buffer: Buffer.from("private") });
@@ -482,6 +493,7 @@ test("temporary chats keep drafts, files and the outbox away from native storage
     assert.doesNotMatch(persisted(), /Temporary message|61b86fea|secret\.txt|cHJpdmF0ZQ==/);
     await field.press("Enter");
     await page.waitForFunction(() => window.__deletionTest.calls.some(call => call.method === "attachments"));
+    assert.equal(await active.innerText(), "Temporary");
     await field.fill("Another private thought");
     await page.evaluate(() => window.axiomDesktop?.close());
     await page.getByRole("button", { name: "New thread", exact: true }).click();
@@ -493,6 +505,7 @@ test("temporary chats keep drafts, files and the outbox away from native storage
     await page.locator(".thread-row").getByRole("button", { name: "Temporary chat options" }).click();
     await page.getByRole("button", { name: "Clear chat" }).click();
     await page.locator('[data-thread-id^="61b86fea"]').waitFor({ state: "detached" });
+    await start.waitFor();
     await page.waitForTimeout(350);
     assert.doesNotMatch(persisted(), /Temporary message|private thought|61b86fea|secret\.txt|cHJpdmF0ZQ==/);
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /Temporary message|private thought|61b86fea|secret\.txt/);
