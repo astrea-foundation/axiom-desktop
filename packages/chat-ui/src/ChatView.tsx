@@ -1,4 +1,6 @@
 /** @jsxRuntime automatic */
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
+import { TemporaryChatIntro } from "./TemporaryChat";
 import { useChatLocale } from "./ChatLocale";
 import { useChatHost } from "./ChatHost";
 import { ArrowDown, LoaderCircle, Pencil, RotateCcw, X } from "lucide-react";
@@ -591,7 +593,8 @@ export function ChatView({
         style={{ overflowAnchor: "none" }}
         {...autoScroll.handlers}
       >
-        <div ref={autoScroll.contentRef} className="mx-auto flex w-full max-w-[760px] flex-col pb-8 pt-[88px]">
+        <div ref={autoScroll.contentRef} className={`mx-auto flex w-full max-w-[760px] flex-col pb-8 pt-[88px] ${isTemporaryThread(session.sessionId) && !session.timeline.length ? "min-h-full" : ""}`}>
+          {isTemporaryThread(session.sessionId) && !session.timeline.length && !pendingUserMessage && !isStreaming && <TemporaryChatIntro />}
           <TimelineView
             key={securityScope}
             session={session}

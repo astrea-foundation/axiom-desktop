@@ -114,6 +114,22 @@ controls size the row in every engine. `ThemePicker` is the Light, Dark and Syst
 radio group, drawn as small previews of the chat; arrow keys, Home and End move
 the choice. Desktop and browser Settings both use them for Theme.
 
+**New temporary chat** (the hat and glasses beside **New thread**) starts an
+empty chat without moving the saved composer's draft. Each temporary chat has a
+hat in the sidebar and a **Temporary** button in the header. Either opens the
+lifetime explanation with **Keep chatting** and **Clear chat**. Switching threads
+keeps the chat alive. Web keeps it in this tab until reload, close or vault
+teardown. Desktop uses a RAM-only journal and assets until the native runtime
+ends, the account changes or the chat is cleared. Agent and MCP connections are
+unavailable in temporary Desktop chats. User exports and external Web searches
+still have their usual effects.
+
+Hosts create temporary threads before accepting input. The shared queue uses
+the thread ID's UUIDv8 namespace to exclude their messages and attachments from
+payload writes, queue snapshots and dispatch commits. Saved threads use UUIDv4.
+The lifetime applies to chat history. Inference still uses the usual verified
+transport and account usage accounting.
+
 Sidebar hosts may supply `aboveAccount` content immediately above the account
 menu. Its rendering, media and dismissal lifecycle belong to the host; the
 shared sidebar provides only the optional layout slot.

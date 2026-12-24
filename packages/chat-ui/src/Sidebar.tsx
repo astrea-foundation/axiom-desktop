@@ -1,4 +1,6 @@
 /** @jsxRuntime automatic */
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
+import { TemporaryChatBadge } from "./TemporaryChat";
 import { useChatLocale } from "./ChatLocale";
 import {
   DndContext,
@@ -17,6 +19,7 @@ import {
   EllipsisVertical,
   Folder,
   FolderPlus,
+  HatGlasses,
   ImagePlay,
   PanelLeftClose,
   Plus,
@@ -42,6 +45,7 @@ interface SidebarProps {
   /** Omit when the host renders the sidebar collapse button in its own top header row. */
   onCollapse?: () => void;
   onNewChat: () => void;
+  onNewTemporaryChat?: () => void;
   onOpenProxy?: AccountMenuProps["onOpenProxy"];
   onOpenFeedback?: AccountMenuProps["onOpenFeedback"];
   onSelectThread: (id: string) => void;
@@ -70,6 +74,7 @@ function ThreadRow({
   nested,
   menuOpen,
   onSelect,
+  onTemporaryOptions,
   onOpenMenu,
 }: {
   thread: Thread;
@@ -77,11 +82,13 @@ function ThreadRow({
   nested?: boolean;
   menuOpen: boolean;
   onSelect: () => void;
+  onTemporaryOptions?: () => void;
   onOpenMenu: (target: SidebarMenuTarget | null) => void;
 }) {
   const { t } = useChatLocale();
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `thread:${thread.id}`,
+    disabled: isTemporaryThread(thread.id),
     data: { type: "thread", threadId: thread.id },
   });
 
@@ -97,12 +104,13 @@ function ThreadRow({
         isDragging ? "opacity-40" : "",
       ].join(" ")}
     >
+      {onTemporaryOptions && <TemporaryChatBadge compact onClick={onTemporaryOptions} />}
       <button
         type="button"
         onClick={onSelect}
         className="title-scroll-trigger flex h-full min-w-0 flex-1 items-center gap-2 rounded-[9px] px-2 text-left"
         {...listeners}
-        {...attributes}
+        {...(isTemporaryThread(thread.id) ? {} : attributes)}
         data-thread-id={thread.id}
         aria-label={t(thread.status === "working" ? "sidebar.threadWorking" : thread.status === "unread" ? "sidebar.threadUnread" : "sidebar.threadViewed", { title: thread.title })}
         {...contextMenuTrigger("thread", thread.id, onOpenMenu)}
@@ -235,6 +243,7 @@ export function Sidebar({
   onOpenComposer,
   onCollapse,
   onNewChat,
+  onNewTemporaryChat,
   onOpenProxy,
   onOpenFeedback,
   onSelectThread,
@@ -314,6 +323,7 @@ export function Sidebar({
         draggingThread={draggingThread}
         onCollapse={onCollapse}
         onNewChat={onNewChat}
+        onNewTemporaryChat={onNewTemporaryChat}
         onOpenProxy={onOpenProxy}
         onOpenFeedback={onOpenFeedback}
         onSelectThread={onSelectThread}
@@ -352,6 +362,7 @@ function SidebarFrame({
   draggingThread,
   onCollapse,
   onNewChat,
+  onNewTemporaryChat,
   onOpenProxy,
   onOpenFeedback,
   onSelectThread,
@@ -385,6 +396,7 @@ function SidebarFrame({
   draggingThread: Thread | undefined;
   onCollapse?: () => void;
   onNewChat: () => void;
+  onNewTemporaryChat?: () => void;
   onOpenProxy?: AccountMenuProps["onOpenProxy"];
   onOpenFeedback?: AccountMenuProps["onOpenFeedback"];
   onSelectThread: (id: string) => void;
@@ -463,6 +475,12 @@ function SidebarFrame({
               <Plus size={15} strokeWidth={2.2} className="shrink-0 text-[var(--color-text-secondary)]" aria-hidden="true" />
               <span>{t("sidebar.newThread")}</span>
             </button>
+            {onNewTemporaryChat && (
+              <button type="button" onClick={onNewTemporaryChat} title={t("temporary.new")} aria-label={t("temporary.new")}
+                className="sidebar-icon-button flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-[var(--surface-button-secondary)] text-[var(--color-text-secondary)] shadow-[0_0_0_1px_var(--color-border-strong)] transition-colors hover:bg-[var(--surface-button-secondary-hover)] hover:text-[var(--color-text-primary)]">
+                <HatGlasses size={18} aria-hidden="true" />
+              </button>
+            )}
             {!isMac && onCollapse ? (
               <button
                 type="button"
@@ -547,6 +565,7 @@ function SidebarFrame({
                 active={thread.id === activeThreadId && !proxyActive}
                 menuOpen={thread.id === menuThreadId}
                 onSelect={() => onSelectThread(thread.id)}
+                onTemporaryOptions={isTemporaryThread(thread.id) ? () => onDeleteThread(thread.id) : undefined}
                 onOpenMenu={setMenu}
               />
             ))}
