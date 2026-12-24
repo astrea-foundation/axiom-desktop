@@ -82,7 +82,16 @@ a new password/code, and destructive reset confirmation. Native local storage
 has no new password requirement. Encryption and reset authorization belong to
 the browser vault adapter and Platform backend, never these forms.
 
-Setup explains that this password protects saved web chats independently of
+Web hosts can put a temporary-chat notice and action below the composer with
+`composerFooter` in either chat view. The optional `setupFor` prop on
+`VaultScreen` distinguishes saving the current conversation from setting up
+future history. Closing the overlay cancels pending setup. Setup offers a
+single **I saved my code** confirmation after copy, download or reveal.
+A download alone cannot confirm a backup. Recovery and key rotation keep
+their separate acknowledgment. Unlock places destructive reset under
+**Can’t access your chats?**.
+
+Setup explains that the vault password protects the key for saved web chats independently of
 account sign-in, shows a live checklist for the twelve-character minimum and matching passwords and identifies
 the password/recovery-code steps. Show-password controls, password-manager field
 sections, matching feedback and Caps Lock hints help users avoid typos. Failed

@@ -41,6 +41,7 @@ interface WelcomeViewProps {
   savedMessages?: ReactNode;
   /** A usage nudge (UsageNudge) shown on the composer's top edge. */
   usageNotice?: ReactNode;
+  composerFooter?: ReactNode;
   agentControl?: AgentControlOptions;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -71,6 +72,7 @@ export function WelcomeView({
   attachments,
   savedMessages,
   usageNotice,
+  composerFooter,
   agentControl,
   draft,
   onDraftChange,
@@ -240,6 +242,7 @@ export function WelcomeView({
             reasoningEffort={reasoningEffort}
             onReasoningEffortChange={onReasoningEffortChange}
           />
+          {composerFooter}
         </div>
         </>}
       </div>

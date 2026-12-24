@@ -73,6 +73,7 @@ interface ChatViewProps {
   queue?: ReactNode;
   /** A usage nudge (UsageNudge) shown on the composer's top edge. */
   usageNotice?: ReactNode;
+  composerFooter?: ReactNode;
   /** The error already shown above the composer. */
   activeLimitId?: string;
   session: ClientSessionState | null;
@@ -113,6 +114,7 @@ export function ChatView({
   agentControl,
   queue,
   usageNotice,
+  composerFooter,
   activeLimitId,
   session,
   preparation,
@@ -732,6 +734,7 @@ export function ChatView({
             requestUsage={session?.requestUsage}
             activeTurnId={session?.activeTurnId}
           />
+          {composerFooter}
         </div>
       </div>
     </div>
