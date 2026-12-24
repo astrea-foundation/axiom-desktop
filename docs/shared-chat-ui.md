@@ -114,9 +114,10 @@ controls size the row in every engine. `ThemePicker` is the Light, Dark and Syst
 radio group, drawn as small previews of the chat; arrow keys, Home and End move
 the choice. Desktop and browser Settings both use them for Theme.
 
-**New temporary chat** (the hat and glasses beside **New thread**) starts an
-empty chat without moving the saved composer's draft. Each temporary chat has a
-hat in the sidebar and a **Temporary** button in the header. Either opens the
+Only the new chat screen offers the hat and glasses to the right of the privacy
+indicator. It starts a temporary chat and leaves the regular draft where it was.
+Saved conversations have no switch. While a temporary chat is active, the
+icon gains the **Temporary** label. The header control and sidebar row icon open the
 lifetime explanation with **Keep chatting** and **Clear chat**. Switching threads
 keeps the chat alive. Web keeps it in this tab until reload, close or vault
 teardown. Desktop uses a RAM-only journal and assets until the native runtime

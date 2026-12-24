@@ -8,17 +8,21 @@ export function useTemporaryChatLifetime() {
   return t(useChatHost().chrome ? "temporary.desktop" : "temporary.web");
 }
 
-export function TemporaryChatBadge({ onClick, compact = false }: { onClick: () => void; compact?: boolean }) {
+export function TemporaryChatBadge({ mode, onClick }: { mode: "new" | "active" | "row"; onClick: () => void }) {
   const { t } = useChatLocale();
   const lifetime = useTemporaryChatLifetime();
+  const label = t(mode === "new" ? "temporary.new" : "temporary.options");
+  const appearance = {
+    new: "w-7 rounded-full text-[var(--color-text-secondary)]",
+    active: "rounded-full bg-[var(--wash-chip)] px-2.5 text-[var(--color-text-primary)]",
+    row: "ml-0.5 w-7 rounded-lg text-[var(--color-text-secondary)]",
+  };
   return (
-    <button type="button" onClick={onClick} aria-haspopup="dialog" aria-label={t("temporary.options")}
-      title={lifetime}
-      className={`no-drag pointer-events-auto inline-flex h-7 shrink-0 items-center justify-center gap-1.5 text-[12px] font-medium transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] ${compact
-        ? "ml-0.5 w-7 rounded-lg text-[var(--color-text-secondary)]"
-        : "rounded-full bg-[var(--wash-chip)] px-2.5 text-[var(--color-text-primary)]"}`}>
-      <HatGlasses size={16} aria-hidden="true" />
-      {!compact && <span className="hidden sm:inline">{t("temporary.label")}</span>}
+    <button type="button" onClick={onClick} aria-label={label} data-temporary-chat={mode}
+      aria-haspopup={mode === "new" ? undefined : "dialog"} title={mode === "new" ? label : lifetime}
+      className={`no-drag pointer-events-auto inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap text-[12px] font-medium transition-colors hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] ${appearance[mode]}`}>
+      <HatGlasses size={mode === "new" ? 18 : 16} aria-hidden="true" />
+      {mode === "active" && <span>{t("temporary.label")}</span>}
     </button>
   );
 }
