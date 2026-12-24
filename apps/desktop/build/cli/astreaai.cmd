@@ -1,3 +1,4 @@
 @echo off
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0astreaai.ps1" %*
+rem Keep the last line at this byte. Open windows resume there.
+"%~dp0astreaai.exe" %*
 exit /b %errorlevel%

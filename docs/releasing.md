@@ -435,7 +435,7 @@ checkout. Confirm the existing Desktop and CLI versions match first:
 export AXIOM_UPDATE_PUBLIC_KEYS=''
 node scripts/build-direct-bundle.mjs --output .local/direct/bundle
 export AXIOM_DIRECT_BUNDLE=.local/direct/bundle
-cargo build --locked --release -p axiomcli -p axiom-proxy
+cargo build --locked --release -p axiomcli -p axiom-proxy -p axiom-launcher
 node apps/desktop/scripts/package-desktop.mjs --linux --x64 --unsigned
 node scripts/package-cli.mjs --linux --x64 --unsigned
 version=$(node -p "require('./apps/desktop/package.json').version")

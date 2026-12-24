@@ -28,7 +28,7 @@ foreach ($file in $app, $cli) {
         }
     } finally { $reader.Dispose() }
 }
-$versioned = @($app)
+$versioned = @($app, $cli)
 if ($Installer) {
     $Installer = (Resolve-Path -LiteralPath $Installer).Path
     $installerArch = if ($Combined) { 'universal' } else { $Arch }
@@ -53,6 +53,10 @@ foreach ($file in $versioned) {
     }
     if ($file -ceq $app -and $info.FileDescription -cne 'AstreaAI') {
         throw "Incorrect desktop file description ($($info.FileDescription)): $file"
+    }
+    # Windows shows these in firewall and permission prompts for the background service.
+    if ($file -ceq $cli -and ($info.CompanyName -cne 'Astrea Labs, Inc.' -or $info.FileDescription -cne 'AstreaAI CLI')) {
+        throw "Missing CLI publisher information ($($info.CompanyName), $($info.FileDescription)): $file"
     }
 }
 if ($Publisher) {

@@ -92,6 +92,10 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
   await writeFile(join(root,"unrelated"),"preserve");
   await writeFile(join(root,"Axiom.exe"),"historical");
   await writeFile(join(root,"Uninstall Axiom.exe"),"do not run");
+  await mkdir(join(root,"resources/launchers"),{recursive:true});
+  for (const name of ["astreaai.ps1","astrea.ps1","axiomcli.ps1","mine.ps1"]) {
+    await writeFile(join(root,"resources/launchers",name),"historical");
+  }
   for (const brand of ["Axiom","Astrea"]) {
     const payload = join(temp,brand+" payload");
     await mkdir(join(payload,"resources","bin"),{recursive:true});
@@ -160,9 +164,13 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
       assert.equal(await readFile(join(root,"resources/app.asar"),"utf8"),"patched Axiom");
       assert.ok(!(await readdir(root)).includes("Astrea.exe"));
       assert.equal(await readFile(join(root,"resources/bin/axiomcli.exe"),"utf8"),"patched Axiom");
+      assert.equal((await readdir(join(root,"resources/launchers"))).length,4);
       await rm(blocked,{recursive:true});
       await writeFile(blocked,"patched Axiom");
     }
+    // An earlier terminal update had to leave its running launcher's old file.
+    const left = join(root,"resources/launchers/astrea.exe.previous-"+"0a".repeat(16));
+    await writeFile(left,"launcher");
     const result = upgrade();
     assert.equal(result.status,0,result.stderr);
     assert.equal(await readFile(join(root,brand+".exe"),"utf8"),"patched "+brand);
@@ -182,6 +190,8 @@ test("historical upgrade leaves unrelated files intact and rolls back on a busy 
     assert.ok(!(await readdir(root,{recursive:true})).some(name=>name.includes(".previous-")));
   }
   assert.ok(!(await readdir(root)).some(name=>name.endsWith("Axiom.exe")));
+  // Old installations keep the broken PowerShell commands unless the upgrade removes them.
+  assert.deepEqual(await readdir(join(root,"resources/launchers")),["mine.ps1"]);
 });
 
 test("the historical VM check selects the actual silent installer scopes", async () => {

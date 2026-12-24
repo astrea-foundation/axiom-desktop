@@ -149,7 +149,7 @@ pub(super) fn write_attestation_export(
             if error.kind() == io::ErrorKind::AlreadyExists {
                 AxiomError::Config(format!(
                     "{} already exists; choose another filename",
-                    destination.display()
+                    crate::paths::display_path(&destination)
                 ))
             } else {
                 AxiomError::Io(error)

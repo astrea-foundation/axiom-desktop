@@ -71,9 +71,13 @@ try {
     if (platform === 'win') {
       const require = createRequire(import.meta.url);
       await require('../apps/desktop/scripts/bundle-windows-runtime.cjs')(payload, process.env.AXIOM_NATIVE_INPUT);
-      await mkdir(path.join(payload,'launchers'),{recursive:true});
-      for (const name of ['astreaai.cmd','astreaai.ps1','astrea.cmd','astrea.ps1','axiomcli.cmd','axiomcli.ps1','astrea-proxy.cmd','axiom-proxy.cmd']) await copyFile(path.join(root,'apps/desktop/build/cli',name),path.join(payload,'launchers',name));
+      const launchers = path.join(payload,'launchers');
+      await mkdir(launchers,{recursive:true});
+      for (const name of ['astreaai.exe','astrea.exe','axiomcli.exe']) await copyFile(path.join(input,'axiom-launcher.exe'),path.join(launchers,name));
+      require('./native-binary.cjs')(path.join(launchers,'astrea.exe'),platform,arch);
+      for (const name of ['astreaai.cmd','astrea.cmd','axiomcli.cmd','astrea-proxy.cmd','axiom-proxy.cmd']) await copyFile(path.join(root,'apps/desktop/build/cli',name),path.join(launchers,name));
       await copyFile(path.join(root,'apps/desktop/build/windows-cli-path.ps1'),path.join(payload,'windows-cli-path.ps1'));
+      for (const name of await readdir(payload,{recursive:true})) if (/\.(exe|dll)$/i.test(name)) require('./windows-runtime.cjs')(path.join(payload,name));
       if (!unsigned) {
         for (const folder of ['bin','launchers']) for (const name of await readdir(path.join(payload,folder))) {
           if (/\.(exe|dll|ps1)$/i.test(name)) pendingWindowsSign.push(path.join(payload,folder,name));
@@ -107,6 +111,8 @@ try {
     await writeFile(destination, header + (await readFile(archive)).toString('base64').replace(/.{1,76}/g,'$&\n'));
     await chmod(destination,0o755);
   } else if (platform === 'win') {
+    // cli-installer.nsi extracts this folder separately, and selects it by name.
+    if ((await readdir(payload,{recursive:true})).filter(name=>path.basename(name).toLowerCase() === 'launchers').length !== (arch === 'universal' ? 2 : 1)) throw new Error('The payload needs exactly one launchers folder');
     const compiler = process.env.AXIOM_NSIS ?? path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'NSIS/makensis.exe');
     const identities = [];
     for (const cpu of arch === 'universal' ? ['x64','arm64'] : ['']) {

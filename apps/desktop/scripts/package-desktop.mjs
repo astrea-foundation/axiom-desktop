@@ -30,7 +30,10 @@ if (combined) {
   for (const arch of ['x64','arm64']) await verifyNativeInput(path.join(nativeInput,arch), platform.slice(2), arch);
 } else if (platform !== '--linux') {
   mkdirSync(path.join(nativeInput,architecture.slice(2)), {recursive:true});
-  copyFileSync(path.join(nativeInput,name), path.join(nativeInput,architecture.slice(2),name));
+  for (const file of [name, ...(platform === '--win' ? ['axiom-launcher.exe'] : [])]) {
+    copyFileSync(path.join(nativeInput,file), path.join(nativeInput,architecture.slice(2),file));
+    assertArchitecture(path.join(nativeInput,architecture.slice(2),file), platform.slice(2), architecture.slice(2));
+  }
 }
 const sidecar = path.join(nativeInput, ...(combined ? [process.arch] : []), name);
 assertArchitecture(sidecar, platform.slice(2), combined ? process.arch : architecture.slice(2));

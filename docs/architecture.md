@@ -12,6 +12,7 @@ integration for clients that speak OpenAI-compatible HTTP.
 | `apps/axiomcli` | TUI, one-shot `exec`, ACP server, account authentication, tools and storage |
 | `apps/desktop` | Electron main supervises the sidecar; sandboxed renderer uses typed preload methods |
 | `apps/axiom-proxy` | Standalone authenticated loopback server and library used by `astrea desktop-proxy` |
+| `apps/axiom-launcher` | The CLI commands on Windows: runs the CLI, then the update helper and the updated CLI in the same terminal |
 | `crates/axiom-inference` | Transport-independent model, request, tool, usage and event types |
 | `crates/axiom-secure-client` | Catalog, registered providers, local attestation and authenticated E2EE |
 | `crates/axiom-openai-compat` | Pure OpenAI wire translation |

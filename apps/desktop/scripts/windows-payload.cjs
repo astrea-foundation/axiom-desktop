@@ -2,6 +2,7 @@ const {createHash} = require('node:crypto');
 const {createReadStream} = require('node:fs');
 const {readdir, writeFile} = require('node:fs/promises');
 const path = require('node:path');
+const assertWindowsRuntime = require('../../../scripts/windows-runtime.cjs');
 
 async function fingerprint(file, name) {
   const hash = createHash('sha256');
@@ -21,7 +22,10 @@ async function inventory(directory, brand, uninstaller, uninstallerIcon) {
     for (const entry of entries) {
       const name = prefix + entry.name;
       if (entry.isDirectory()) await visit(name + '/');
-      else if (entry.isFile()) files.push(await fingerprint(path.join(directory, name), name));
+      else if (entry.isFile()) {
+        if (/\.(exe|dll|node)$/i.test(name)) assertWindowsRuntime(path.join(directory, name));
+        files.push(await fingerprint(path.join(directory, name), name));
+      }
       else throw new Error('Unsupported Windows payload entry ' + name);
     }
   }

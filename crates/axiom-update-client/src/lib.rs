@@ -48,8 +48,8 @@ pub fn resolve_release_api_candidates(
 
 pub fn release_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        // The bundled CLI enables Hickory through dcap-qvl. Keep updates on
-        // the OS resolver even when Cargo unifies that transitive feature.
+        // Cargo gives every client the features any crate requests. Keep updates
+        // on the OS resolver even if a dependency enables Hickory again.
         .no_hickory_dns()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))

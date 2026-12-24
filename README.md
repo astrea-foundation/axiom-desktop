@@ -37,6 +37,7 @@ Internal Rust crates, `@axiom/*` workspace packages, repository paths, and stora
 | `apps/desktop/` | Astrea Electron presentation, native integration and sidecar supervision |
 | `apps/axiomcli/` | `astrea` (`axiomcli`) TUI, headless CLI, ACP, tools, account sessions and local storage |
 | `apps/axiom-proxy/` | `astrea-proxy` (`axiom-proxy`) authenticated loopback OpenAI-compatible server |
+| `apps/axiom-launcher/` | Installed `astreaai`, `astrea` and `axiomcli` commands on Windows, which keep the terminal open during an update |
 | `apps/axiom-setup/` | `astrea-setup` (`axiom-setup`) Windows GUI/CLI installer bootstrapper |
 | `crates/` | Shared inference, attestation/E2EE, wire translation and ACP contracts |
 | `packages/` | Typed ACP client, native branding and release-manifest validation |

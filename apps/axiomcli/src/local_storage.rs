@@ -167,7 +167,8 @@ fn migration_lease(paths: &database::StorePaths) -> Result<crate::factory_reset:
 fn initial_maintenance(
     paths: &database::StorePaths,
 ) -> Result<Option<crate::factory_reset::MaintenanceGuard>> {
-    if paths.needs_initial_maintenance()? {
+    // A new account has nothing to migrate, so it opens while Desktop or another CLI runs.
+    if paths.has_migration()? {
         Ok(Some(migration_lease(paths)?))
     } else {
         Ok(None)

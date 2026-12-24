@@ -28,6 +28,10 @@ Build the native Rust verifier from a clean committed checkout with
 checks the vendored source inventory, compiles the locked Cargo dependency graph
 and verifies the executable in a clean environment. Node, Rust and the native
 platform linker are required; the verifier has no Python or OpenSSL runtime.
+The Windows verifier also contains its C runtime, which Windows does not include.
+Build machines always have that runtime, so a self-test there cannot find a missing
+one. Packaging instead reads the DLLs that each Windows program needs and rejects a
+program whose C runtime is not installed beside it.
 Native Windows ARM64 is supported alongside x64 and both Mac architectures.
 Set `AXIOM_DIRECT_BUNDLE` to that output root when packaging. Signed production
 installers require the bundle; private issuer keys are rejected from it.

@@ -87,26 +87,11 @@ pub fn check_launcher() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The ordinary form of a verbatim Windows path, where one exists.
-#[cfg(any(windows, test))]
-pub(super) fn ordinary_windows_path(path: &str) -> Option<String> {
-    let Some(verbatim) = path.strip_prefix(r"\\?\") else {
-        return Some(path.to_owned());
-    };
-    if let Some((prefix, share)) = verbatim.split_at_checked(4)
-        && prefix.eq_ignore_ascii_case(r"UNC\")
-    {
-        return Some(format!(r"\\{share}"));
-    }
-    let drive = verbatim.as_bytes();
-    (drive.len() >= 3 && drive[0].is_ascii_alphabetic() && drive[1..3] == *br":\")
-        .then(|| verbatim.to_owned())
-}
-
-/// What the Windows launcher reads after this process exits. Its PowerShell path
-/// provider cannot join verbatim paths, so it gets the ordinary form once that is
-/// shown to name the same checked files. Any problem is an error here, while the
-/// installed version is still running and nothing has been replaced.
+/// What the Windows launcher reads after this process exits. Launchers through
+/// 0.2.2 are PowerShell scripts, and one stays open across the update that retires
+/// it. PowerShell cannot join verbatim paths, so launchers get the ordinary form
+/// once that is shown to name the same checked files. Any problem is an error here,
+/// while the installed version is still running and nothing has been replaced.
 #[cfg(any(windows, test))]
 pub(super) fn launcher_handoff(path: &Path) -> anyhow::Result<String> {
     // Windows PowerShell 5 does not open longer paths.
@@ -114,7 +99,7 @@ pub(super) fn launcher_handoff(path: &Path) -> anyhow::Result<String> {
     let ordinary = |file: &Path| {
         let ordinary = file
             .to_str()
-            .and_then(ordinary_windows_path)
+            .and_then(crate::paths::ordinary_windows_path)
             .context("The terminal launcher cannot use the update folder path")?;
         ensure!(
             ordinary.encode_utf16().count() <= MAX_PATH_UNITS,
@@ -145,7 +130,7 @@ pub fn handoff(path: &Path) -> anyhow::Result<()> {
     }
     #[cfg(windows)]
     {
-        // The installed .cmd/PowerShell launcher holds the console open while
+        // The installed launcher (apps/axiom-launcher) holds the console open while
         // the old executable exits. Its temporary helper can then replace it.
         check_launcher()?;
         let handoff = std::env::var_os(LAUNCHER_HANDOFF).context("Missing launcher handoff")?;

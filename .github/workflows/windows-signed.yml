@@ -50,7 +50,7 @@ jobs:
           save-cache: false
       - env:
           RUSTUP_TOOLCHAIN: 1.97.1
-        run: cargo build --locked --release -p axiomcli -p axiom-proxy
+        run: cargo build --locked --release -p axiomcli -p axiom-proxy -p axiom-launcher
       - name: Build the static website setup input once
         if: matrix.arch == 'x64'
         shell: pwsh

@@ -45,8 +45,10 @@ restores the current workspace and session. `astrea update --check` only checks.
 The TUI leaves fullscreen mode before downloading; Ctrl-C can cancel a download.
 Close other CLI/proxy sessions and, for a bundled CLI, Desktop when the helper
 waits for the installation lock. It times out after three minutes without killing
-them. Windows users should launch through the installed `astrea.cmd` command so
-the terminal launcher can hold the console open during replacement.
+them. On Windows, start the CLI with the installed `astreaai` or `astrea` command
+and not with `astrea.exe` from the `bin` folder. That command is a small
+[launcher](../apps/axiom-launcher/src/main.rs) that keeps the terminal open while
+the CLI is replaced.
 
 A bundled CLI updates the entire Desktop package; standalone installers update
 CLI and proxy together. OS authorization may be required for system packages.

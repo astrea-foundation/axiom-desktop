@@ -36,7 +36,10 @@ exceptions = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-deny = [{ crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "Use the patched 5.x line for RUSTSEC-2026-0620" }]
+deny = [
+  { crate = "curve25519-dalek:>=5.0.0, <5.1.0", reason = "Use the patched 5.x line for RUSTSEC-2026-0620" },
+  { crate = "hickory-resolver", reason = "Its UDP sockets listen on every network address, so Windows shows a firewall warning at sign-in. Use the OS resolver; see vendor/dcap-qvl-0.5.2/AXIOM-PROVENANCE.md" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -1,9 +1,10 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Check','Inspect','Verify','Running','Install')][string] $Action,
+    [Parameter(Mandatory)][ValidateSet('Check','Inspect','Verify','Running','Install','Shown')][string] $Action,
     [string] $FilePath,
     [string] $Destination,
     [string] $Publisher,
-    [switch] $Machine
+    [switch] $Machine,
+    [int] $ProcessId
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,6 +58,16 @@ switch ($Action) {
             -not $_.Path -or [IO.Path]::GetFullPath($_.Path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
         })
         if ($running.Count -gt 0) { 'true' } else { 'false' }
+    }
+    'Shown' {
+        # Wait for the app's window. It can also exit first, for example after
+        # handing over to a copy that was already open.
+        $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while ($process -and -not $process.HasExited -and $process.MainWindowHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 50
+            $process.Refresh()
+        }
     }
     'Install' {
         # NSIS interprets /D as the unquoted remainder, and requires it last.

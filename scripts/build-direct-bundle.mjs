@@ -34,6 +34,8 @@ try {await fs.lstat(output); throw new Error('AstreaAI output already exists');}
 const build=path.join(root,'.local/direct-build',target);
 await fs.mkdir(build,{recursive:true});
 const environment={...process.env,CARGO_TARGET_DIR:process.env.CARGO_TARGET_DIR||path.join(build,'target')};
+// Clients start the verifier alone, without the C runtime DLLs beside the CLI in bin.
+if(process.platform==='win32') environment.RUSTFLAGS=[process.env.RUSTFLAGS,'-C target-feature=+crt-static'].filter(Boolean).join(' ');
 run('rustup',['target','add',rustTarget]);
 run('cargo',['build','--target',rustTarget,'--manifest-path',path.join(source,'Cargo.toml'),'--locked','--release','--bin','axiom-direct-verify'],{env:environment});
 await fs.mkdir(path.join(output,'runtime'),{recursive:true});

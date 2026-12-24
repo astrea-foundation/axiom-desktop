@@ -498,6 +498,42 @@ fn links_are_rejected_and_dangling_restore_marker_still_blocks_open() {
 }
 
 #[test]
+fn a_new_account_opens_while_other_processes_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let paths =
+        crate::paths::AxiomPaths::from_roots(root.join("config/axiom"), root.join("data/axiom"));
+    let path = paths.data_root().join("accounts/new/desktop/state.sqlite3");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _runtime = crate::factory_reset::runtime_lease(&paths).unwrap();
+    // Desktop is open while someone signs in from a terminal.
+    let desktop = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("data/.axiom-factory-reset.lock"))
+        .unwrap();
+    fs2::FileExt::try_lock_shared(&desktop).unwrap();
+    // Both can also reach the new store at the same moment.
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                crate::session::SessionStore::open(&path).unwrap();
+            });
+        }
+    });
+    let opened =
+        open_database_with_key(&path, Arc::new(StorageKey::from_bytes([0x53; 32]))).unwrap();
+    assert!(opened.maintenance.is_none());
+    let version: i64 = opened
+        .connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, crate::session::SCHEMA_VERSION);
+}
+
+#[test]
 fn migration_requires_exclusive_runtime_lease_but_current_store_allows_other_readers() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();

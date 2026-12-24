@@ -16,9 +16,10 @@ the owning installer, checks the installed CLI version, and relaunches the
 requested frontend.
 
 The TUI closes its terminal UI before downloading. On Unix it replaces itself
-with the copied helper and then the updated TUI. Windows' installed CMD/PowerShell
-launcher keeps the terminal open while the old binary exits; it runs the helper
-and resumes the same session/workspace. Before the old binary exits, it checks
+with the copied helper and then the updated TUI. On Windows, the installed
+[launcher](../apps/axiom-launcher/src/main.rs) keeps the terminal open while the
+old binary exits; it runs the helper and resumes the same session/workspace. The
+installers move the launcher's own open file aside before replacing it. Before the old binary exits, it checks
 that the launcher is present and that the job and helper have an ordinary path,
 without the verbatim `\\?\` prefix, that names the same checked files. The
 launcher reads the job as UTF-8 and checks it before starting the helper. If
@@ -180,7 +181,7 @@ incorrectly signed inventory stops the check. Each published step must advance t
 The two development snapshots at 0.1.38 cannot update one another.
 
 Setup and the native updater use the operating system resolver for feed and
-installer requests, even when another CLI dependency enables Hickory DNS.
+installer requests, and so does every other client in the CLI, proxy and Desktop.
 If every feed fails to connect or returns a non-200 status, the updater reports
 each host and its failure in request order. The Desktop JSON stream emits
 `unavailable` with a `message` and a `dns` flag indicating whether any lookup

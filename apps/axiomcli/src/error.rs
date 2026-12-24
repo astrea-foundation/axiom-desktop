@@ -41,6 +41,12 @@ pub enum AxiomError {
     Storage(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// A new sign-in lasts minutes, so one that has already expired means that this
+    /// computer's clock is ahead.
+    #[error(
+        "Your computer's clock is wrong. Set the correct date, time and time zone, then sign in again."
+    )]
+    ClockAhead,
     #[error("Sign in again before creating an API key.")]
     ApiKeyReauthentication,
     #[error("Sign in to access billing.")]

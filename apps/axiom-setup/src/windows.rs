@@ -22,6 +22,8 @@ pub enum Event {
     Complete(PathBuf),
     Error(String),
     Cancelled,
+    Opened,
+    OpenFailed(String),
 }
 
 #[derive(Deserialize)]
@@ -316,8 +318,18 @@ pub async fn install_latest(
 }
 
 pub fn open(file: &Path) -> anyhow::Result<()> {
-    Windows::new()?.verify(file)?;
-    Command::new(file).spawn()?;
+    let windows = Windows::new()?;
+    windows.verify(file)?;
+    let app = Command::new(file).spawn()?;
+    // Windows lets the program in front pass its place to the one it starts. If
+    // Setup closes before the app's window appears, whatever was behind Setup
+    // comes to the front and AstreaAI opens underneath it. The app is already
+    // running, so a problem here only means closing earlier.
+    let _ = Windows::output(
+        windows
+            .command("Shown")
+            .args(["-ProcessId", &app.id().to_string()]),
+    );
     Ok(())
 }
 
