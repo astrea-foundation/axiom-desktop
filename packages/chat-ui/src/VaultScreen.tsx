@@ -57,6 +57,7 @@ export function VaultScreen(props: VaultScreenProps) {
   useEffect(() => () => { lifetime.current++; }, []);
   // One card that morphs between steps instead of swapping abruptly.
   const card = useRef<HTMLElement>(null), body = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const cardHeight = useRef(0), morphing = useRef(false), firstView = useRef(true);
   const view = code ? 'code' : mode;
   useLayoutEffect(() => {
@@ -91,6 +92,9 @@ export function VaultScreen(props: VaultScreenProps) {
     catch (failure) { if (scope === lifetime.current) setFailure(() => failure ?? new Error(t('vault.continueFailed'))); }
     finally { if (scope === lifetime.current) { operation.current = false; setBusy(false); } }
   };
+  useEffect(() => {
+    if (code) heading.current?.focus();
+  }, [code]);
   useEffect(() => {
     if (!busy && !code) (mode === 'recover' ? recoveryInput : passwordInput).current?.focus();
   }, [mode, code, busy]);
@@ -148,7 +152,7 @@ export function VaultScreen(props: VaultScreenProps) {
           className="ml-auto -my-2 -mr-2 grid size-10 place-items-center rounded-lg text-[var(--color-text-secondary)] hover:bg-[var(--wash-hover)]"
           onClick={() => { cancel(); props.onCancel?.(); }}><X size={18} aria-hidden="true" /></button>}
       </div>
-      <h1 id="vault-title" className="text-[30px] font-normal leading-[1.05] tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>{title}</h1>
+      <h1 id="vault-title" tabIndex={-1} ref={heading} className="outline-none text-[30px] font-normal leading-[1.05] tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>{title}</h1>
       {description && <p className="mt-3 text-[14px] leading-[1.52] text-[var(--color-text-secondary)]">{description}{setup && !code && <> <strong className="font-semibold text-[var(--color-text-primary)]">{t('vault.privacy')}</strong></>}</p>}
       {code ? <div className="mt-5 space-y-4">
         {mode !== 'setup' && <p className="text-[12px] leading-5 text-[var(--color-text-secondary)]">{t('vault.codeReplacement')}</p>}
