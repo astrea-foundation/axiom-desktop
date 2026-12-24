@@ -2786,9 +2786,15 @@ for (const platform of ["linux", "win32", "darwin"]) {
       }
       await page.keyboard.press("Escape");
       const exiting = page.locator('.account-screen-motion[data-closing="true"]');
-      assert.equal(await exiting.evaluate((element) => getComputedStyle(element).animationName), "account-screen-exit");
-      assert.equal(await page.getByRole("textbox", { name: "Search threads" }).count(), 0, "chat stays inert until exit completes");
-      await settings.waitFor({ state: "detached" });
+      // Read the animation and both input guards in one frame. A second browser
+      // round trip can outlast the 180 ms exit and sample the reopened chat.
+      assert.deepEqual(await exiting.evaluate(element => ({
+        animation: getComputedStyle(element).animationName,
+        sidebarInert: !!document.querySelector('input[placeholder="Search threads"]')?.closest('[inert][aria-hidden="true"]'),
+        chatInert: !!document.querySelector('.stage-frame[inert][aria-hidden="true"]'),
+      })), { animation: "account-screen-exit", sidebarInert: true, chatInert: true });
+      await page.locator(".account-screen-motion").waitFor({ state: "detached" });
+      await page.getByRole("textbox", { name: "Search threads" }).waitFor();
       assert.equal(await page.locator("textarea[data-chat-input]").inputValue(), "Keep my draft");
       await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Account menu");
       const calls = await page.evaluate(() => (window as any).__deletionTest.calls.map((call: any) => call.method));
