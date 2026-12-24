@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useChatLocale } from './ChatLocale';
-import { ArrowRight, X, Check, Circle, Copy, Download, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { ArrowRight, X, Check, Circle, Copy, Download, Eye, EyeOff, HatGlasses, LockKeyhole, ShieldCheck } from 'lucide-react';
 
 export function vaultRecoveryCode(error: unknown) {
   if (!error || typeof error !== 'object' || !('code' in error)) return null;
@@ -16,6 +16,8 @@ export interface VaultScreenProps {
   onCancel?(): void;
   accountLabel: string;
   onUnlock(password: string): Promise<void>;
+  /** Only offered on the unlock step. No password or recovery input is passed to the host. */
+  onContinueTemporary?(): Promise<void>;
   onRecover(code: string): Promise<void>;
   onPrepare(password: string): Promise<string>;
   onCommit(): Promise<void>;
@@ -39,7 +41,9 @@ export function VaultScreen(props: VaultScreenProps) {
   const [password, setPassword] = useState(''), [confirmation, setConfirmation] = useState('');
   const [recovery, setRecovery] = useState(''), [code, setCode] = useState('');
   const [acknowledged, setAcknowledged] = useState(false), [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false), [failure, setFailure] = useState<unknown>(null);
+  const [pending, setPending] = useState<'vault' | 'temporary' | null>(null), [failure, setFailure] = useState<unknown>(null);
+  const busy = pending !== null;
+  const { onContinueTemporary } = props;
   const recoveryCode = vaultRecoveryCode(failure);
   const error = recoveryCode === 'session_expired' ? t('vault.sessionExpired')
     : recoveryCode === 'unsynced_data' ? t('vault.unsyncedData')
@@ -87,10 +91,11 @@ export function VaultScreen(props: VaultScreenProps) {
     if (operation.current) return;
     operation.current = true;
     const scope = lifetime.current;
-    if (clearError) setError(''); setBusy(true);
+    if (clearError) setError('');
+    setPending(action === onContinueTemporary ? 'temporary' : 'vault');
     try { await action(); }
     catch (failure) { if (scope === lifetime.current) setFailure(() => failure ?? new Error(t('vault.continueFailed'))); }
-    finally { if (scope === lifetime.current) { operation.current = false; setBusy(false); } }
+    finally { if (scope === lifetime.current) { operation.current = false; setPending(null); } }
   };
   useEffect(() => {
     if (code) heading.current?.focus();
@@ -119,7 +124,7 @@ export function VaultScreen(props: VaultScreenProps) {
     lifetime.current++; props.onCancelPreparation();
     setPassword(''); setConfirmation(''); setRecovery(''); setCode(''); setPhrase('');
     operation.current = false;
-    setAcknowledged(false); setSaved(false); setAccessedCode(false); setBackupSaved(false); setDiscardConfirmed(false); setRemaining(5); setBusy(false); setError(''); setMode(props.initialMode);
+    setAcknowledged(false); setSaved(false); setAccessedCode(false); setBackupSaved(false); setDiscardConfirmed(false); setRemaining(5); setPending(null); setError(''); setMode(props.initialMode);
     setShowPassword(false); setCapsLock(false); setRecovered(false); setCopied(false); setDownloaded(false);
     if (props.initialMode === 'change-password') props.onCancel?.();
   };
@@ -153,7 +158,7 @@ export function VaultScreen(props: VaultScreenProps) {
           onClick={() => { cancel(); props.onCancel?.(); }}><X size={18} aria-hidden="true" /></button>}
       </div>
       <h1 id="vault-title" tabIndex={-1} ref={heading} className="outline-none text-[30px] font-normal leading-[1.05] tracking-[-0.03em]" style={{ fontFamily: 'var(--font-display)' }}>{title}</h1>
-      {description && <p className="mt-3 text-[14px] leading-[1.52] text-[var(--color-text-secondary)]">{description}{setup && !code && <> <strong className="font-semibold text-[var(--color-text-primary)]">{t('vault.privacy')}</strong></>}</p>}
+      {description && <p className="mt-3 text-[14px] leading-[1.52] text-[var(--color-text-secondary)]">{description}{(setup || mode === 'unlock') && !code && <> <strong className="font-semibold text-[var(--color-text-primary)]">{t('vault.privacy')}</strong></>}</p>}
       {code ? <div className="mt-5 space-y-4">
         {mode !== 'setup' && <p className="text-[12px] leading-5 text-[var(--color-text-secondary)]">{t('vault.codeReplacement')}</p>}
         <div className="grid grid-cols-2 gap-2">
@@ -223,8 +228,18 @@ export function VaultScreen(props: VaultScreenProps) {
           </>}
           {capsLock && <p role="status" className="!mt-2 text-[12px] text-[var(--color-text-secondary)]">{t('vault.capsLock')}</p>}
         </>}
-        <button type="submit" disabled={busy || (mode === 'recover' ? !recovery.trim() : !password) || (newPassword && (password.length < 12 || password !== confirmation))} className={buttonClass + ' w-full'}>{busy ? mode === 'unlock' ? t('vault.unlocking') : mode === 'recover' ? t('vault.checkingCode') : t('vault.creatingCode') : mode === 'unlock' ? t('vault.unlock') : mode === 'recover' ? t('vault.recover') : setup ? t('vault.getCode') : t('vault.continue')}</button>
+        <button type="submit" disabled={busy || (mode === 'recover' ? !recovery.trim() : !password) || (newPassword && (password.length < 12 || password !== confirmation))} className={buttonClass + ' w-full'}>{pending === 'vault' ? mode === 'unlock' ? t('vault.unlocking') : mode === 'recover' ? t('vault.checkingCode') : t('vault.creatingCode') : mode === 'unlock' ? t('vault.unlock') : mode === 'recover' ? t('vault.recover') : setup ? t('vault.getCode') : t('vault.continue')}</button>
       </form>}
+      {mode === 'unlock' && onContinueTemporary && <>
+        <div className="my-3 flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)]">
+          <span className="h-px flex-1 bg-[var(--color-border)]" />{t('vault.or')}<span className="h-px flex-1 bg-[var(--color-border)]" />
+        </div>
+        <button type="button" disabled={busy} onClick={() => void perform(onContinueTemporary)}
+          className={inputClass + ' flex min-h-11 items-center justify-center gap-2 !text-[13px] font-medium hover:bg-[var(--wash-hover)] disabled:opacity-60'}>
+          <HatGlasses size={17} aria-hidden="true" />
+          {t(pending === 'temporary' ? 'privacy.checking' : 'vault.continueTemporary')}
+        </button>
+      </>}
       {setup && !code && <details className="mt-3 text-[13px] text-[var(--color-text-secondary)]">
         <summary className="cursor-pointer py-1.5">{t('vault.when')}</summary>
         <p className="mt-1 leading-5">{t('vault.remember')}</p>

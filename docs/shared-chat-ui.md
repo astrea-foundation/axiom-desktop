@@ -90,7 +90,11 @@ the current chat will sync. Closing the overlay cancels pending setup. Setup off
 single **I saved my code** confirmation after copy, download or reveal.
 A download alone cannot confirm a backup. Recovery and key rotation keep
 their separate acknowledgment. Unlock places destructive reset under
-**Can’t access your chats?**.
+**Can’t access your chats?**. Hosts can supply `onContinueTemporary` to offer
+**Continue with temporary chat** on the password unlock step. The action
+receives no credentials. The form keeps its recovery and unlock options
+available after a failed connection. For an existing vault, the composer
+offers **Unlock history** and the active conversation stays temporary.
 
 Setup explains that the vault password protects the key for saved web chats independently of
 account sign-in, shows a live checklist for the twelve-character minimum and matching passwords and identifies

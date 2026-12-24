@@ -306,6 +306,8 @@ const messages = {
   "vault.accessHelp": { en: "Try your recovery code or change your vault password in a browser that can still open your chats.", ja: "復旧コードを使うか、まだチャットを開けるブラウザーで保管庫のパスワードを変更してください。" },
   "vault.backToChat": { en: "Back to chat", ja: "チャットに戻る" },
   "vault.unlockTitle": { en: "Unlock your chats", ja: "チャットをロック解除" },
+  "vault.or": { en: "or", ja: "または" },
+  "vault.continueTemporary": { en: "Continue with temporary chat", ja: "一時チャットで続ける" },
   "vault.recoverTitle": { en: "Use your recovery code", ja: "復旧コードを使う" },
   "vault.changeTitle": { en: "Choose a new vault password", ja: "新しい保管庫のパスワードを設定" },
   "vault.resetTitle": { en: "Delete all web chats?", ja: "ウェブチャットをすべて削除しますか？" },
