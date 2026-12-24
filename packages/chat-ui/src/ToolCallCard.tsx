@@ -2,11 +2,12 @@
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
-import { imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoFrameInspectionTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId, viewedVideoFramesSummary } from "./toolPresentation";
+import { generatedMediaId, imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoFrameInspectionTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId, viewedVideoFramesSummary } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
 import { ImageRequestDetails, VideoRequestDetails, ViewedImageDetails, ViewedVideoFramesDetails } from "./ImageToolDetails";
 import { acquireGeneratedPngBlob } from "./imageBlobCache";
+import { generatedMediaFilename } from "./mediaFilename";
 import { McpSourceLabel, mcpHost } from "./McpPrivacy";
 import { useChatHost } from "./ChatHost";
 import { useChatLocale } from "./ChatLocale";
@@ -45,8 +46,9 @@ function imageBlock(value: unknown): ToolImage | null {
     ? image as ToolImage : null;
 }
 
-function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
+function GeneratedToolImage({image, saveName, onRegenerate, regenerationDisabled}: {
   image:ToolImage;
+  saveName:string;
   onRegenerate?:()=>Promise<unknown>;
   regenerationDisabled?:boolean;
 }) {
@@ -57,7 +59,6 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
   const [visible, setVisible] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [downloadName] = useState(() => `${crypto.randomUUID()}.png`);
   const [preview, setPreview] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [regenerationError, setRegenerationError] = useState("");
@@ -109,7 +110,7 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
     {source ? <button type="button" aria-label={t("tool.viewImage")} aria-haspopup="dialog" data-preserve-follow
       onClick={() => setPreview(source.url)}
       className="block w-full cursor-zoom-in overflow-hidden rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2">
-      <img src={source.url} alt={t("tool.generatedImage")} width={source.width} height={source.height} decoding="async" loading="lazy" className="h-auto w-full" />
+      <img src={source.url} alt={t("tool.generatedImage")} data-save-name={saveName} width={source.width} height={source.height} decoding="async" loading="lazy" className="h-auto w-full" />
     </button> : <div className="flex w-full items-center justify-center overflow-hidden rounded-xl bg-[var(--wash-row)] text-[var(--color-text-tertiary)]"
       style={{ aspectRatio: `${width ?? 3} / ${height ?? 2}` }} aria-label={t("tool.generatedImage")}>
       {loadError ? <div role="alert" className="text-center text-[12px]">
@@ -131,11 +132,11 @@ function GeneratedToolImage({image, onRegenerate, regenerationDisabled}: {
     </div> : null}
     {regenerationError ? <p role="alert" className="mt-1 text-[12px] text-[var(--color-danger-strong)]">{regenerationError}</p> : null}
     <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
-      <span>{image.providerId === "chutes" ? "Chutes" : "AstreaAI"}</span>{source ? <a href={source.url} download={downloadName}
-        onClick={event => { event.currentTarget.download = `${crypto.randomUUID()}.png`; }} className="hover:underline">{t("tool.saveImage")}</a> : null}
+      <span>{image.providerId === "chutes" ? "Chutes" : "AstreaAI"}</span>{source ? <a href={source.url} download={saveName}
+        className="hover:underline">{t("tool.saveImage")}</a> : null}
     </figcaption>
     {image.providerId === "chutes" && <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">{t("privacy.chutesScope")}</p>}
-    {source && preview === source.url ? <ImagePreviewDialog name={t("tool.generatedImage")} src={source.url} onClose={() => setPreview(null)} /> : null}
+    {source && preview === source.url ? <ImagePreviewDialog name={t("tool.generatedImage")} src={source.url} saveName={saveName} onClose={() => setPreview(null)} /> : null}
   </figure>;
 }
 
@@ -153,7 +154,7 @@ function isVideoFullscreen(container: HTMLElement | null, video: HTMLVideoElemen
   return Boolean((video as FullscreenVideoElement | null)?.webkitDisplayingFullscreen);
 }
 
-function GeneratedToolVideo({ video }: { video: ToolVideo }) {
+function GeneratedToolVideo({ video, saveName }: { video: ToolVideo; saveName: string }) {
   const { t } = useChatLocale();
   const { assetId, width, height } = video;
   const host = useChatHost();
@@ -163,7 +164,6 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
   const [inFullscreen, setInFullscreen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [downloadName] = useState(() => `${crypto.randomUUID()}.mp4`);
   const [loaded, setLoaded] = useState<{ identity: string; url: string; width: number; height: number } | null>(null);
 
   useEffect(() => {
@@ -273,8 +273,7 @@ function GeneratedToolVideo({ video }: { video: ToolVideo }) {
         {source ? (
           <a
             href={source.url}
-            download={downloadName}
-            onClick={(event) => { event.currentTarget.download = `${crypto.randomUUID()}.mp4`; }}
+            download={saveName}
             className="hover:underline"
           >
             {t("tool.saveMp4")}
@@ -420,9 +419,11 @@ export const ToolCallCard = memo(function ToolCallCard({ tool, threadId, respons
         </div>
       ) : null}
       {images.map((image,index)=><GeneratedToolImage key={index} image={image}
+        saveName={generatedMediaFilename("image", generatedMediaId(tool), image.mimeType)}
         regenerationDisabled={responseActive}
         onRegenerate={threadId && host.regenerateImage ? () => host.regenerateImage!(threadId, tool.callId) : undefined} />)}
-      {videos.map((video, index) => <GeneratedToolVideo key={index} video={video} />)}
+      {videos.map((video, index) => <GeneratedToolVideo key={index} video={video}
+        saveName={generatedMediaFilename("video", generatedMediaId(tool), video.mimeType)} />)}
       {hasDetails && open && !mediaDetails ? (
         <div id={detailsId} className="selectable ml-3.5 mt-1 max-h-80 overflow-auto border-l border-[var(--color-border)] pl-4 pr-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">
           {remoteHost ? <div className="mb-2 space-y-1 pt-1 text-[12px] leading-5">

@@ -5111,25 +5111,28 @@ test("image sampling switches to indeterminate delivery before verified images a
       const data = canvas.toDataURL("image/png").split(",")[1]!;
       (window as any).__deletionTest.setTimeline(["one", "two"].map(id => ({id, kind: "tool", text: "", status: "completed", tool: {
         callId: id, name: "generate_image", title: "generate_image", kind: "other", status: "completed", input: {}, locations: [],
-        content: [{type: "image", mimeType: "image/png", data}], imageProgress: {stage: "finishing", percent: 99},
+        content: [{type: "image", mimeType: "image/png", data}, {type: "text", text: id === "one"
+          ? `Created one 1024×1024 image. Image ID: img_${"0a".repeat(12)}11111111. It is displayed in this conversation.`
+          : JSON.stringify({image_id: `img_${"0a".repeat(12)}22222222`, source_image_ids: [`img_${"ff".repeat(16)}`]})}],
+        imageProgress: {stage: "finishing", percent: 99},
       }})));
     });
     const links = page.getByRole("link", {name: "Save image", exact: true});
     await links.nth(1).waitFor();
     const names = await links.evaluateAll(elements => elements.map(element => element.getAttribute("download")));
-    for (const name of names) assert.match(name!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png$/);
-    assert.notEqual(names[0], names[1]);
+    assert.deepEqual(names, ["astrea-image-11111111.png", "astrea-image-22222222.png"], "Desktop and web results are named by their image ID");
+    assert.deepEqual(await page.getByRole("img", {name: "Generated image", exact: true}).evaluateAll(images =>
+      images.map(image => (image as HTMLElement).dataset.saveName)), names, "the right-click menu offers the same names");
     assert.equal(await page.getByRole("progressbar").count(), 0);
     assert.equal(await page.getByText(/(?:Generated|Edited) image \(100%\)/).count(), 0);
     const downloaded = page.waitForEvent("download");
     await links.first().click();
     const firstName = (await downloaded).suggestedFilename();
-    assert.match(firstName, /^[0-9a-f-]{36}\.png$/);
+    assert.equal(firstName, names[0]);
     const downloadedAgain = page.waitForEvent("download");
     await links.first().click();
     const secondName = (await downloadedAgain).suggestedFilename();
-    assert.match(secondName, /^[0-9a-f-]{36}\.png$/);
-    assert.notEqual(firstName, secondName, "each save gets a fresh random filename");
+    assert.equal(secondName, firstName, "saving the same image again offers the same filename");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -5169,6 +5172,7 @@ test("generated and edited images open the local viewer with keyboard and backdr
     const image = dialog.getByRole("img", { name: "Generated image", exact: true });
     await page.waitForFunction(() => document.querySelector<HTMLImageElement>("dialog img")?.naturalWidth === 1024);
     assert.equal(await image.getAttribute("src"), source);
+    assert.equal(await dialog.getByRole("link", { name: "Save image", exact: true }).getAttribute("href"), source);
     const enlarged = await image.boundingBox();
     assert.ok(enlarged && thumbnail && enlarged.width > thumbnail.width && enlarged.height > thumbnail.height);
     await image.click(); assert.ok(await dialog.isVisible());
@@ -5215,7 +5219,7 @@ test("image tool details show the viewed image, request cards above the result, 
       };
       const base64 = async (color: string, label: string) => (await draw(color, label)).toDataURL("image/png").split(",")[1]!;
       const images: Record<string, { origin: string; name: string; mimeType: string; data: string }> = {
-        [viewed]: { origin: "uploaded", name: "cat.png", mimeType: "image/png", data: await base64("#0e7490", "Uploaded cat") },
+        [viewed]: { origin: "uploaded", name: "cat.jpg", mimeType: "image/png", data: await base64("#0e7490", "Uploaded cat") },
         [first]: { origin: "uploaded", name: "cat.png", mimeType: "image/png", data: await base64("#7c3aed", "Reference one") },
         [second]: { origin: "generated", name: "Astrea image", mimeType: "image/png", data: await base64("#db2777", "Reference two") },
       };
@@ -5248,12 +5252,13 @@ test("image tool details show the viewed image, request cards above the result, 
     const viewedImage = viewedFigure.getByRole("button", { name: `View image ${viewed}`, exact: true });
     await viewedImage.waitFor();
     await page.waitForFunction((id) => document.querySelector<HTMLImageElement>(`[data-viewed-image="${id}"] img`)?.naturalWidth === 768, viewed);
-    assert.match(await viewedFigure.innerText(), new RegExp(`${viewed}[\\s\\S]*Uploaded image: cat\\.png`));
+    assert.match(await viewedFigure.innerText(), new RegExp(`${viewed}[\\s\\S]*Uploaded image: cat\\.jpg`));
     assert.equal(await page.getByText("supplied as visual input").count(), 0, "raw tool output stays hidden");
     assert.equal(await page.getByText('"input"').count(), 0);
     await viewedImage.click();
-    const dialog = page.getByRole("dialog", { name: "Image preview: cat.png", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Image preview: cat.jpg", exact: true });
     await dialog.waitFor();
+    assert.equal(await dialog.locator("img").getAttribute("data-save-name"), "cat.png", "uploads keep their name with the stored format");
     await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
 
     await page.getByRole("button", { name: "Edited image; show details", exact: true }).click();
@@ -5268,6 +5273,8 @@ test("image tool details show the viewed image, request cards above the result, 
     assert.match(await cards.nth(0).innerText(), new RegExp(`<image1>\\s+${first}`));
     assert.match(await cards.nth(1).innerText(), new RegExp(`<image2>\\s+${second}`));
     await details.getByRole("button", { name: "View reference image 2", exact: true }).waitFor();
+    assert.deepEqual(await cards.locator("img").evaluateAll(images => images.map(image => (image as HTMLElement).dataset.saveName)),
+      ["cat.png", "astrea-image-b2b2b2b2.png"]);
     const result = page.getByRole("button", { name: "View generated image", exact: true });
     await result.waitFor();
     assert.ok(await details.evaluate((element, trigger) => Boolean(element.compareDocumentPosition(trigger!) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -5447,6 +5454,7 @@ test("image card viewer enlarges local images, fits the window, and restores key
     await dialog.waitFor();
     const close = dialog.getByRole("button", { name: "Close image preview" });
     const image = dialog.getByRole("img", { name: "landscape.png" });
+    assert.ok(await close.evaluate(element=>element===document.activeElement), "the viewer opens on Close, not Save");
     await page.waitForFunction(() => (document.querySelector<HTMLImageElement>("dialog img")?.naturalWidth ?? 0) > 1000);
     const normalized = await image.evaluate(element => ({ width: element.naturalWidth, height: element.naturalHeight, src: element.src }));
     assert.deepEqual([normalized.width, normalized.height], [1600, 900]);
@@ -5460,6 +5468,15 @@ test("image card viewer enlarges local images, fits the window, and restores key
     assert.ok(await dialog.getByRole("button",{name:"Zoom in",exact:true}).evaluate(element=>element===document.activeElement));
     await page.keyboard.press("Shift+Tab");
     assert.ok(await close.evaluate(element=>element===document.activeElement));
+    const save = dialog.getByRole("link", { name: "Save image", exact: true });
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await save.evaluate(element=>element===document.activeElement));
+    const savedUpload = page.waitForEvent("download");
+    await page.keyboard.press("Enter");
+    assert.equal((await savedUpload).suggestedFilename(), "landscape.png");
+    assert.ok(await dialog.isVisible(), "saving keeps the viewer open");
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await dialog.getByRole("button",{name:"Zoom in",exact:true}).evaluate(element=>element===document.activeElement));
     await image.click();
     assert.ok(await dialog.isVisible(), "clicking the picture keeps it open");
     await dialog.getByRole("button",{name:"Zoom out",exact:true}).waitFor();

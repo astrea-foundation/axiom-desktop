@@ -397,8 +397,12 @@ image, and click again to fit it in the viewer. Enter or Space on the image
 performs the same zoom toggle. Right-click an image in the chat or viewer to choose
 Copy image, which puts the image itself on the system clipboard, or Save image as…
 to select a destination. The image caption identifies the provider.
-Save image also remains available beneath the result;
-each save suggests a fresh random PNG filename. Image generation and editing show a
+Save image is also available in the viewer and beneath the result. An uploaded image is
+offered under its original name, with the extension of the stored copy (PNG). A
+generated image or video is offered as `astrea-image-<id>.png` or
+`astrea-video-<id>.mp4`, where the ID comes from its permanent image or video ID,
+so saving it again offers the same name. Downloads from the media composer start
+with the prompt instead of `astrea-image`. Web chat uses the same names. Image generation and editing show a
 sampling percentage and progress bar. Queued work displays 0%. Once the worker
 announces the PNG, the row changes to “Receiving image…” with an indeterminate
 bar while transfer, authenticated completion and local storage finish. This

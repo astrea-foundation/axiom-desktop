@@ -32,6 +32,7 @@ export * from "./WebConsentDialog";
 export * from "./Attachments";
 export { clearImageBlobCache } from "./imageBlobCache";
 export * from "./ImagePreviewDialog";
+export * from "./mediaFilename";
 export * from "./DismissibleNotice";
 export * from "./OutdatedTeeNotice";
 export * from "./UsageNudge";

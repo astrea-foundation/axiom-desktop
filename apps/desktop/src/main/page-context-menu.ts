@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import type { BrowserWindow, ContextMenuParams, DownloadItem, Event, Menu, MenuItemConstructorOptions, WebContents } from "electron";
 
 const imageExtensions: Record<string, string> = {
@@ -12,14 +11,15 @@ function localImageUrl(url: string): boolean {
 
 type PageContext = Pick<ContextMenuParams, "x" | "y" | "mediaType" | "hasImageContents" | "srcURL" | "isEditable" | "selectionText" | "editFlags">;
 
-export function pageContextMenu(params: PageContext, contents: Pick<WebContents, "copyImageAt" | "downloadURL">): MenuItemConstructorOptions[] {
+export function pageContextMenu(params: PageContext, contents: Pick<WebContents, "copyImageAt" | "send">): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [];
   if (params.mediaType === "image" && params.hasImageContents && localImageUrl(params.srcURL)) {
     // Chromium keeps the image in this document's session. No image bytes,
     // renderer file paths or additional network fetches cross an IPC endpoint.
     items.push(
       { label: "Copy image", click: () => contents.copyImageAt(params.x, params.y) },
-      { label: "Save image as…", click: () => contents.downloadURL(params.srcURL) },
+      // The document saves its own image so it can supply the filename.
+      { label: "Save image as…", click: () => contents.send("page:save-image") },
     );
   }
   if (params.isEditable || params.selectionText) {
@@ -46,9 +46,10 @@ export function installPageContextMenu(
     if (owner !== contents || !localImageUrl(item.getURL())) return;
     const extension = imageExtensions[item.getMimeType()];
     if (!extension) return;
-    // Both the result's Save link and the native context menu use a fresh name
-    // for each save. Electron still asks the user for the destination.
-    item.setSaveDialogOptions({ defaultPath: join(downloadsDirectory, `${randomUUID()}.${extension}`) });
+    // The page names the file, for the Save link and the context menu alike.
+    // Only its base name is used, with the extension of the actual bytes.
+    // Electron still asks the user for the destination.
+    item.setSaveDialogOptions({ defaultPath: join(downloadsDirectory, `${parse(item.getFilename()).name || "image"}.${extension}`) });
   };
   session.on("will-download", download);
   contents.once("destroyed", () => session.removeListener("will-download", download));
