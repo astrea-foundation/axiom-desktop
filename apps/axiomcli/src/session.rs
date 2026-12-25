@@ -72,6 +72,7 @@ pub struct SessionStore {
 }
 
 struct StoreState {
+    temporary: Option<SessionStore>,
     connection: Option<Connection>,
     assets: Option<assets::AssetManager>,
     path: Option<PathBuf>,

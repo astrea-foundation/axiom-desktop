@@ -290,6 +290,13 @@ test("Metadata loading cards render immediately without Generating text, hydrate
     // Clicking the tile opens the lightbox immediately and upgrades its src via onLoadHistoryReference.
     const thumbSrc = await page.locator('.cm-tile[data-status="ready"] img').first().getAttribute("src");
     assert.ok(thumbSrc);
+    await page.evaluate(() => {
+      const offered: string[] = (window as any).__offeredSaves = [];
+      new MutationObserver(() => {
+        const link = document.querySelector<HTMLAnchorElement>("dialog[open] a[download]");
+        if (link) offered.push(link.href);
+      }).observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
     await page.getByRole("button", { name: "Open image: Loading tile 1", exact: true }).click();
     const dialogImg = page.getByRole("dialog").locator("img");
     await dialogImg.waitFor();
@@ -301,6 +308,11 @@ test("Metadata loading cards render immediately without Generating text, hydrate
       },
       thumbSrc,
     );
+    const save = page.getByRole("dialog").getByRole("link", { name: "Save image", exact: true });
+    await save.waitFor();
+    assert.equal(await save.getAttribute("href"), await dialogImg.getAttribute("src"));
+    assert.match(await save.getAttribute("download") ?? "", /^loading-tile-1-.+\.png$/);
+    assert.equal(await page.evaluate(src => (window as any).__offeredSaves.includes(src), thumbSrc), false, "a thumbnail is never offered as the image");
     const revokedBeforeClose = await page.evaluate(() => (window as any).__composerTest.revokedCount());
     await page.keyboard.press("Escape");
     await page.waitForFunction(
@@ -396,7 +408,7 @@ test("Tile buttons show hover tooltips, 3-dots menu supports full-res Download a
     await downloadItem.click();
     await page.waitForFunction(() => (window as any).__downloadedAnchors.length === 1);
     const downloads = await page.evaluate(() => (window as any).__downloadedAnchors);
-    assert.equal(downloads[0].download, "two-chibi-anime-whale-maid-girls.png");
+    assert.equal(downloads[0].download, "two-chibi-anime-whale-maid-girls-hist-1.png", "the ID keeps two images from one prompt apart");
     assert.ok(downloads[0].href.startsWith("blob:"));
     assert.deepEqual(await page.evaluate(() => (window as any).__composerTest.mediaLoads()), ["hist-1"]);
 

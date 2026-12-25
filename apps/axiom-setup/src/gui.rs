@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Default)]
 struct Ui {
+    icon: nwg::Icon,
     window: nwg::Window,
     title: nwg::Label,
     detail: nwg::Label,
@@ -63,6 +64,22 @@ impl Ui {
         });
     }
 
+    /// Start the installed app, and keep Setup in front until its window appears.
+    fn open(&self, path: PathBuf) {
+        self.action.set_enabled(false);
+        self.detail.set_text("Opening AstreaAI…");
+        let (sender, receiver) = mpsc::channel();
+        *self.receiver.borrow_mut() = Some(receiver);
+        let notice = self.notice.sender();
+        std::thread::spawn(move || {
+            let _ = sender.send(match windows::open(&path) {
+                Ok(()) => Event::Opened,
+                Err(error) => Event::OpenFailed(format!("{error}")),
+            });
+            notice.notice();
+        });
+    }
+
     fn events(&self) {
         let receiver = self.receiver.borrow();
         let Some(receiver) = receiver.as_ref() else {
@@ -106,6 +123,12 @@ impl Ui {
                     self.action.set_enabled(true);
                     self.cancel.set_text("Close");
                 }
+                Event::Opened => nwg::stop_thread_dispatch(),
+                Event::OpenFailed(error) => {
+                    self.detail
+                        .set_text(&format!("Couldn’t open AstreaAI. {error}"));
+                    self.action.set_enabled(true);
+                }
             }
         }
         if self.close_pending.get() && !self.busy.get() && !self.applying.load(Ordering::Acquire) {
@@ -135,7 +158,16 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
     nwg::init()?;
     nwg::Font::set_global_family("Segoe UI")?;
     let mut ui = Ui::default();
+    // build.rs embeds this under winresource's default identifier. The window has
+    // one icon for the title bar and the larger taskbar button, and Windows shrinks
+    // an icon better than it enlarges one.
+    nwg::Icon::builder()
+        .source_embed(Some(&nwg::EmbedResource::load(None)?))
+        .source_embed_id(1)
+        .size(Some((32, 32)))
+        .build(&mut ui.icon)?;
     nwg::Window::builder()
+        .icon(Some(&ui.icon))
         .size((520, 290))
         .center(true)
         .title("AstreaAI Setup")
@@ -217,19 +249,10 @@ pub fn run(smoke: bool) -> anyhow::Result<()> {
                 }
             }
             nwg::Event::OnButtonClick if handle == ui.action.handle => {
-                if let Some(path) = ui.installed.borrow().as_ref() {
-                    match windows::open(path) {
-                        Ok(()) => nwg::stop_thread_dispatch(),
-                        Err(error) => {
-                            nwg::modal_error_message(
-                                &ui.window.handle,
-                                "Couldn’t open AstreaAI",
-                                &format!("{error}"),
-                            );
-                        }
-                    }
-                } else {
-                    ui.start();
+                let installed = ui.installed.borrow().clone();
+                match installed {
+                    Some(path) => ui.open(path),
+                    None => ui.start(),
                 }
             }
             _ => {}

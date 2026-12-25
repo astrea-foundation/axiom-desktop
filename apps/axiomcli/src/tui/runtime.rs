@@ -573,7 +573,7 @@ pub(super) async fn restore_tui_session(
     if summary.cwd.canonicalize()? != *cwd {
         return Err(AxiomError::Storage(format!(
             "resume cwd does not match journaled workspace {}",
-            summary.cwd.display()
+            crate::paths::display_path(&summary.cwd)
         )));
     }
     let loaded = store.load_recovering(session_id)?;

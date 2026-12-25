@@ -133,13 +133,26 @@ impl BillingView {
             let _ = writeln!(body, "{receipt}");
         }
         if let Some(credits) = &self.credits {
+            // The available amount hides debt as zero; the posted one carries it.
+            let owed = credits.purchased.posted_units.strip_prefix('-');
             let _ = writeln!(
                 body,
                 "Weekly credits: {} of {}\nPurchased credit: {}",
                 credit_text(&credits.allowance.remaining_units),
                 credit_text(&credits.allowance.limit_units),
-                purchased_credit_text(&credits.purchased.available_units)
+                purchased_credit_text(if owed.is_some() {
+                    &credits.purchased.posted_units
+                } else {
+                    &credits.purchased.available_units
+                })
             );
+            if let Some(owed) = owed.filter(|_| !credits.payment_review_required) {
+                let _ = writeln!(
+                    body,
+                    "Owed for past usage: {}. Your next top-up repays this first.",
+                    purchased_credit_text(owed)
+                );
+            }
             if let Some(reset) = &credits.allowance.resets_at {
                 let _ = writeln!(body, "Weekly reset: {reset}.");
             }
@@ -238,7 +251,8 @@ fn purchased_credit_text(value: &str) -> String {
     }
     format!(
         "{}${}.{:02}",
-        if units < 0 { "-" } else { "" },
+        // A debt below one cent has no visible digits, so it never prints as "-$0.00".
+        if units <= -1_000_000 { "-" } else { "" },
         units.abs() / 100_000_000,
         (units.abs() % 100_000_000) / 1_000_000
     )
@@ -633,6 +647,42 @@ mod tests {
         view.busy = false;
         view.paste(&"A".repeat(1000));
         assert_eq!(view.code.0.len(), 64);
+    }
+
+    #[test]
+    fn added_credit_debt_is_shown_beside_weekly_credits() {
+        let mut credits: axiom_acp_extension::CreditSummary =
+            serde_json::from_value(crate::billing::credits::summary_fixture()).unwrap();
+        let body = |credits: &axiom_acp_extension::CreditSummary| {
+            BillingView {
+                credits: Some(Box::new(credits.clone())),
+                ..BillingView::default()
+            }
+            .body()
+        };
+        assert!(body(&credits).contains("Purchased credit: $0.75\n"));
+        assert!(!body(&credits).contains("Owed for past usage"));
+        credits.purchased.held_units = "0".into();
+        credits.purchased.available_units = "0".into();
+        for (posted, shown, owed) in [
+            ("-9274200", "-$0.09", "$0.09"),
+            ("-500000", "$0.00", "Less than $0.01"),
+        ] {
+            credits.purchased.posted_units = posted.into();
+            let text = body(&credits);
+            assert!(
+                text.contains(&format!("Purchased credit: {shown}\n")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!(
+                    "Owed for past usage: {owed}. Your next top-up repays this first."
+                )),
+                "{text}"
+            );
+        }
+        credits.payment_review_required = true;
+        assert!(!body(&credits).contains("Owed for past usage"));
     }
 
     #[test]

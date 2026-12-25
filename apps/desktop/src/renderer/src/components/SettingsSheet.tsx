@@ -1,5 +1,5 @@
 import { ArrowUpRight, LogIn, LogOut, RefreshCw, UserRound } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { AccountStatus } from "@axiom/axiom-acp-client";
 import { useTheme } from "../lib/theme";
 import { useInterfaceSize } from "../lib/interfaceSize";
@@ -223,7 +223,6 @@ export function SettingsSheet({
                   />
                 </div>
               ) : null}
-              <ImageRoutingSetting />
               <ClearChatsPanel {...chats ?? { count: 0, onClear: async () => 0, unavailableReason: "Chats are unavailable." }} />
               <FactoryResetPanel />
             </div> : null}
@@ -290,33 +289,4 @@ export function SettingsSheet({
           </SettingsPanel>
     </SettingsLayout>
   );
-}
-
-function ImageRoutingSetting() {
-  const { locale } = useChatLocale();
-  const ja = locale === "ja";
-  const api = window.axiomDesktop?.agent;
-  const [strict, setStrict] = useState<boolean | null>(null);
-  const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void api?.imageRouting?.().then(value => { if (active) setStrict(value); }, () => { if (active) setError(true); });
-    return () => { active = false; };
-  }, [api]);
-  if (!api?.setImageRouting || !api.imageRouting) return null;
-  return <div className="mb-5 text-[13px]">
-    <label className="flex items-center gap-2 font-medium">
-      <input type="checkbox" disabled={strict === null || busy} checked={strict === true} onChange={event => {
-        const next = event.target.checked;
-        setBusy(true); setError(false);
-        void api.setImageRouting!(next).then(() => setStrict(next), () => setError(true)).finally(() => setBusy(false));
-      }} />
-      {ja ? "画像生成に Chutes を使用しない" : "Skip Chutes for image generation"}
-    </label>
-    <p className="mt-1 text-[12px] text-[var(--color-text-secondary)]">{ja
-      ? "変更後は AstreaAI を再起動してください。オフの場合、混雑時に Chutes を使うことがあります。ハードウェアと暗号鍵を検証し、推論ソフトウェアとモデルの重みは Chutes が管理します。"
-      : "Restart AstreaAI after changing this setting. When off, images may route to Chutes during high demand. Hardware and encryption keys are verified. Chutes manages the serving software and model weights."}</p>
-    {error && <p role="alert">{ja ? "画像設定を読み書きできません。" : "Could not read or save image routing settings."}</p>}
-  </div>;
 }

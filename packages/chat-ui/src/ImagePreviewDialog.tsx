@@ -1,14 +1,17 @@
 /** @jsxRuntime automatic */
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { useChatLocale } from "./ChatLocale";
 
-export function ImagePreviewDialog({ name, src, onClose }: {
-  name: string; src: string; onClose: () => void;
+/** `saveName` is the filename offered by Save and by Desktop's right-click menu.
+ * `canSave` is false while `src` is only a smaller stand-in for the image. */
+export function ImagePreviewDialog({ name, src, saveName, canSave = true, onClose }: {
+  name: string; src: string; saveName: string; canSave?: boolean; onClose: () => void;
 }) {
   const { t } = useChatLocale();
   const dialog = useRef<HTMLDialogElement>(null);
+  const saveLink = useRef<HTMLAnchorElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const zoomButton = useRef<HTMLButtonElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -17,6 +20,8 @@ export function ImagePreviewDialog({ name, src, onClose }: {
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
+    // The dialog would otherwise focus its first control, Save.
+    closeButton.current?.focus();
     return () => element?.close();
   }, []);
 
@@ -38,9 +43,9 @@ export function ImagePreviewDialog({ name, src, onClose }: {
     onKeyDown={(event) => {
       if (event.key === "Tab") {
         event.preventDefault();
-        const buttons = [closeButton.current, zoomButton.current].filter((button): button is HTMLButtonElement => !!button);
-        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        buttons[(current + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+        const controls = [saveLink.current, closeButton.current, zoomButton.current].filter(control => control !== null);
+        const current = controls.findIndex(control => control === document.activeElement);
+        controls[(current + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
       }
     }}
     className="no-drag glass-panel-solid shadow-glass-pop m-auto h-[calc(100%_-_64px)] max-h-[900px] w-[calc(100%_-_32px)] max-w-[1200px] overflow-hidden rounded-[22px] border-0 p-0 text-[var(--color-text-primary)] backdrop:bg-[var(--surface-scrim)]"
@@ -48,7 +53,11 @@ export function ImagePreviewDialog({ name, src, onClose }: {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-4 px-5 py-3">
         <p className="min-w-0 flex-1 truncate text-sm" title={name}>{name}</p>
-        <button ref={closeButton} type="button" autoFocus aria-label={t("preview.close")} onClick={close}
+        {canSave ? <a ref={saveLink} href={src} download={saveName} aria-label={t("tool.saveImage")} title={t("tool.saveImage")}
+          className="-mr-3 shrink-0 rounded-full p-2 text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2">
+          <Download size={20} aria-hidden="true" />
+        </a> : null}
+        <button ref={closeButton} type="button" aria-label={t("preview.close")} onClick={close}
           className="shrink-0 rounded-full p-2 text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2">
           <X size={20} aria-hidden="true" />
         </button>
@@ -73,7 +82,7 @@ export function ImagePreviewDialog({ name, src, onClose }: {
             setZoom(size);
             requestAnimationFrame(() => container.scrollTo(x * size.width - container.clientWidth / 2, y * size.height - container.clientHeight / 2));
           }}>
-          <img src={src} alt={name} draggable={false} className="h-full w-full object-contain" />
+          <img src={src} alt={name} data-save-name={saveName} draggable={false} className="h-full w-full object-contain" />
         </button>
       </div>
     </div>

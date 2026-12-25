@@ -36,6 +36,29 @@ export function creditBalanceParts(value: string, exact = false, periods = 1n): 
   return { formatted, singular };
 }
 
+interface AddedCreditView { purchased: { posted_units: string; available_units: string } }
+/**
+ * Added credit after holds, or the debt when it is below zero: a finished request cost more than
+ * was left, and the next top-up repays it first. The wire field `available_units` hides debt as zero.
+ */
+export function addedCredit(summary: AddedCreditView): bigint {
+  const posted = BigInt(summary.purchased.posted_units);
+  return posted < 0n ? posted : BigInt(summary.purchased.available_units);
+}
+/**
+ * Added credit a purchase can count on. Debt adds to what is still needed; credit set aside
+ * for running requests never does.
+ */
+export function creditTowardPurchase(summary: AddedCreditView, completionReservedUnits = "0"): bigint {
+  const credit = addedCredit(summary), left = credit - BigInt(completionReservedUnits);
+  return credit < 0n ? credit : left > 0n ? left : 0n;
+}
+/** Whole cents still to add, rounded up because top-ups are entered in cents. */
+export function topUpNeeded(costUnits: bigint, creditUnits: bigint): string {
+  const short = costUnits - creditUnits;
+  return purchasedCreditAmount((short > 0n ? (short + 999_999n) / 1_000_000n * 1_000_000n : 0n).toString());
+}
+
 /** Purchased credit has a fixed USD scale, independent of subscription credits. */
 export function purchasedCreditAmount(value: string, exact = false): string {
   creditAmount(value, true);
@@ -44,7 +67,8 @@ export function purchasedCreditAmount(value: string, exact = false): string {
   const whole = new Intl.NumberFormat("en-US").format(absolute / 100_000_000n);
   const fraction = exact ? (absolute % 100_000_000n).toString().padStart(8, "0").replace(/0+$/, "").padEnd(2, "0")
     : ((absolute % 100_000_000n) / 1_000_000n).toString().padStart(2, "0");
-  return `${units < 0n ? "−" : ""}$${whole}.${fraction}`;
+  // A debt below one cent has no visible digits, so it never prints as "−$0.00".
+  return `${units < 0n && (exact || absolute >= 1_000_000n) ? "−" : ""}$${whole}.${fraction}`;
 }
 export function inputPurchasedCredit(value: string): string {
   const match = /^(0|[1-9]\d*)(?:\.(\d{1,8}))?$/.exec(value.trim());

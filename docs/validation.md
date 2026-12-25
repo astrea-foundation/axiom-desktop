@@ -304,7 +304,10 @@ newer. The regular `libsqlite3-sys` bundled version alone does not establish
 this: its SQLCipher source can select a different SQLite baseline. Retain the
 runtime version regression and dependency audit without an exception for
 RUSTSEC-2026-0459.
-The locked Hickory DNS crates use 0.26.2 for the current malformed-input fixes.
+Hickory DNS is not part of the product. `dcap-qvl 0.5.2` has a manifest-only patch
+that stops it turning Hickory on for every HTTP client, which made Windows show a
+firewall warning at sign-in. `deny.toml` bans `hickory-resolver`; see the
+[exact patch and removal condition](../vendor/dcap-qvl-0.5.2/AXIOM-PROVENANCE.md).
 The source package's permissive SQLite/LibTomCrypt licenses have a narrow
 `sqlcipher-src =420.0.0` allowance; the global license policy is unchanged.
 
@@ -324,9 +327,10 @@ power-loss durability or signed installer acceptance on another OS.
 
 Check the 1:1 default and supported ratios on the installed AstreaAI image
 service. Confirm that tagged and untagged chats both use the base image model
-with the image LoRA disabled. Check the Chutes hardware and key disclosure
-and verify that **Skip Chutes for image generation** survives restart and
-disables overflow. Native checks cover
+with the image LoRA disabled. Confirm that **Settings → Chats** has no
+Chutes switch and that a staging profile with a saved pilot configuration
+still uses direct image admission after restart. Check that older Chutes
+images retain the hardware and key disclosure. Native checks cover
 reference order, five-reference to text-only transitions, duplicate and foreign
 IDs, bounded conditioning copies, output dimensions and optional viewing.
 Broader co-resident load, encrypted multi-account qualification and signed
@@ -640,12 +644,14 @@ last argument, preserving Unicode and spaces. The Desktop installer also
 normalizes paths from older clients before registering the app and creating
 shortcuts. Signed native checks include that legacy update argument format.
 
-Terminal updates require a manual check on Windows 11 before release. Portable
-tests cover the path conversion and its checks. `windows-cli-launcher.test.ts`
-runs the real launchers in PowerShell 7 with script fixtures and is skipped on
-Windows, so neither covers Windows PowerShell 5.1, its code pages or a real
-installer. Use a signed older version A that already contains these launchers and
-a signed newer version B:
+Terminal updates require a manual check on Windows 11 before release.
+`cargo test -p axiom-launcher` runs the real launcher with stand-ins for the CLI
+and the update helper on every platform. `verify-windows-install.ps1` replaces an
+open launcher with the real installers and runs the commands in Windows PowerShell
+under the default execution policy. Neither covers a signed download or another
+code page. Use a signed older version A and a signed newer version B. Run the
+steps once with A = 0.2.2, whose launchers are PowerShell scripts, and once with a
+version A that has the native launcher:
 
 1. Create two standard users, one with an ASCII name such as `Ana` and one with a
    non-ASCII name such as `José 日本`. Install A for each user. In Windows

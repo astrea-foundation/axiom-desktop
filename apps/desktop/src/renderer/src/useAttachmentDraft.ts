@@ -1,3 +1,4 @@
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
 import { AttachmentDraftConflict, AttachmentDraftWrites } from "./attachmentDraftWrites";
 import { registerUpdateFlush, updateRestartPending } from "./updateFlush";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +9,7 @@ import { localPayloads } from "./localPayloads";
 const loadError = "Saved attachments could not be loaded. Paste the files again or reconnect to retry.";
 
 export function useAttachmentDraft(accountId: string | null, threadId: string | null, report: (error: string | null) => void, connectionRevision = 0) {
+  const temporary = isTemporaryThread(threadId);
   const account = accountId ?? "anonymous";
   const id = `draft-attachments:${threadId ?? "new"}`;
   const scope = JSON.stringify([account, id]);
@@ -44,6 +46,11 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
 
   const load = useCallback((): Promise<void> => {
     if (drafts.has(scope)) return Promise.resolve();
+    if (temporary) {
+      drafts.set(scope, []);
+      changed(value => value + 1);
+      return Promise.resolve();
+    }
     const existing = reads.current.get(context);
     if (existing) return existing;
     const read = writes.current!.retry(account, id).then(() => {
@@ -64,7 +71,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
     }).finally(() => { reads.current.delete(context); });
     reads.current.set(context, read);
     return read;
-  }, [account, context, currentOwner, drafts, id, scope, warn]);
+  }, [account, context, currentOwner, drafts, id, scope, temporary, warn]);
 
   useEffect(() => {
     void load().catch(() => warn(loadError));
@@ -75,6 +82,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
     drafts.set(scope, attachments);
     versions.current.set(scope, (versions.current.get(scope) ?? 0) + 1);
     changed(value => value + 1);
+    if (temporary) return;
     void writes.current!.write(account, id, attachments, previous).catch(error =>
       warn(error instanceof AttachmentDraftConflict ? error.message : saveError));
   };
@@ -102,6 +110,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
         added.push(await readAttachment(file));
         if (!currentOwner()) return;
       }
+      if (!drafts.has(scope)) return;
       const next = [...(drafts.get(scope) ?? saved), ...added];
       validatePrompt("", next);
       replace(next);
@@ -125,7 +134,7 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
     if (updateRestartPending() || current.current.context !== context ||
       processing.current.has(scope) || !drafts.has(scope)) return false;
     const version = versions.current.get(scope) ?? 0;
-    await writes.current!.write(account, id, attachments, drafts.get(scope));
+    if (!temporary) await writes.current!.write(account, id, attachments, drafts.get(scope));
     if (current.current.context !== context || (versions.current.get(scope) ?? 0) !== version) return false;
     drafts.set(scope, attachments);
     versions.current.set(scope, version + 1);
@@ -135,6 +144,9 @@ export function useAttachmentDraft(accountId: string | null, threadId: string | 
   const clearAttachments = (expected: PromptAttachment[]) => {
     if (drafts.get(scope) === expected) setAttachments([]);
   };
-  return { clearAttachments, setAttachmentsDurable, attachments: drafts.get(scope) ?? [], setAttachments, addFiles,
+  const forgetTemporaryAttachments = (thread: string) => {
+    if (isTemporaryThread(thread)) drafts.delete(JSON.stringify([account, `draft-attachments:${thread}`]));
+  };
+  return { forgetTemporaryAttachments, clearAttachments, setAttachmentsDurable, attachments: drafts.get(scope) ?? [], setAttachments, addFiles,
     attachmentsBusy: processing.current.has(scope) || !drafts.has(scope), attachmentScope: scope };
 }

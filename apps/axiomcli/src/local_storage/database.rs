@@ -100,14 +100,6 @@ impl StorePaths {
             || matches!(kind(&self.database)?, DatabaseKind::Encrypted))
     }
 
-    pub fn needs_initial_maintenance(&self) -> Result<bool> {
-        Ok(self.marker.exists()
-            || self.marker_staging.exists()
-            || self.previous.exists()
-            || self.candidate.exists()
-            || kind(&self.database)? != DatabaseKind::Encrypted)
-    }
-
     pub fn has_migration(&self) -> Result<bool> {
         Ok(self.marker.exists()
             || self.marker_staging.exists()

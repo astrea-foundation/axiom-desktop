@@ -55,6 +55,38 @@ SetCompressor /SOLID lzma
   ${EndIf}
 !endif
 !macroend
+; A launcher stays open while it installs an update. Windows can rename a running
+; program but not replace it, so move each one aside just before its replacement.
+!macro RetireLauncher name
+  ${If} ${FileExists} "$INSTDIR\launchers\${name}.exe"
+    GetTempFileName $0 "$INSTDIR\launchers"
+    Delete "$0"
+    Rename "$INSTDIR\launchers\${name}.exe" "$0"
+  ${EndIf}
+!macroend
+!macro InstallPayload input cpu
+  File /r /x launchers "${input}\*"
+  !insertmacro VerifyAstreaPayload ${cpu}
+  ClearErrors
+  !insertmacro RetireLauncher astreaai
+  !insertmacro RetireLauncher astrea
+  !insertmacro RetireLauncher axiomcli
+  SetOutPath "$INSTDIR\launchers"
+  File "${input}\launchers\*"
+  ; Through 0.2.2 these were on PATH, where PowerShell chooses them first and
+  ; Windows' default execution policy then blocks them.
+  Delete "$INSTDIR\launchers\astreaai.ps1"
+  Delete "$INSTDIR\launchers\astrea.ps1"
+  Delete "$INSTDIR\launchers\axiomcli.ps1"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort "Could not replace the previous CLI launchers. Retry installation."
+  ${EndIf}
+  ; One that is still running is removed by the next installation.
+  Delete "$INSTDIR\launchers\ns*.tmp"
+  ClearErrors
+  SetOutPath "$INSTDIR"
+!macroend
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "AstreaAI CLI requires 64-bit Windows (x64 or ARM64)."
@@ -65,15 +97,12 @@ Section
   SetOutPath "$INSTDIR"
 !ifdef INPUT_ARM64
   ${If} ${IsNativeARM64}
-    File /r "${INPUT_ARM64}\*"
-    !insertmacro VerifyAstreaPayload ARM64
+    !insertmacro InstallPayload "${INPUT_ARM64}" ARM64
   ${Else}
-    File /r "${INPUT_X64}\*"
-    !insertmacro VerifyAstreaPayload X64
+    !insertmacro InstallPayload "${INPUT_X64}" X64
   ${EndIf}
 !else
-  File /r "${INPUT}\*"
-  !insertmacro VerifyAstreaPayload NATIVE
+  !insertmacro InstallPayload "${INPUT}" NATIVE
 !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\AxiomCLI" "InstallDir" "$INSTDIR"

@@ -29,6 +29,10 @@ pub(super) async fn configure_desktop_agent(
         SessionId::from_str(&request.thread_id)
             .map_err(|_| agent_client_protocol::util::internal_error("invalid thread ID"))
     );
+    if internal_id.is_temporary() {
+        return responder
+            .respond_with_internal_error("Agent mode is unavailable in temporary chats.");
+    }
     let external_id = protocol::SessionId::new(request.thread_id.clone());
     let work = SessionWork::new(SessionWorkKind::Configuration);
     let account_guard = respond_or_return!(
@@ -259,7 +263,10 @@ pub(super) async fn set_session_config_option(
     let ctx_runner = context.runner.clone();
     let ctx_runtime = context.runtime.clone();
     let ctx_sessions = context.sessions.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(
+        responder,
+        context.thread_store(request.session_id.0.as_ref())
+    );
     let Some(value) = request.value.as_value_id() else {
         return responder
             .respond_with_internal_error("session config requires a selected value ID");
@@ -479,6 +486,7 @@ pub(super) async fn set_session_config_option(
                 )
             });
         match persistence {
+            Ok((_, _)) if internal_id.is_temporary() => None,
             Ok((_, stored)) => Some(extension_preferences(stored)),
             Err(error) => {
                 if let Err(rollback_error) = restore_model_selection(ctx_runner.as_ref(), &internal_id, &previous_settings, previous_history.as_deref()).await

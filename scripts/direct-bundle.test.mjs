@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import bundle from './direct-bundle.cjs';
+import assertWindowsRuntime from './windows-runtime.cjs';
 
 // Format-only packaging fixtures exercise inventory checks, never TEE acceptance.
 async function fixture(t,target='linux-x64') {
@@ -98,6 +99,40 @@ for(const native of [false,true]) test(`Windows ARM64 ${native?'prefers its nati
   }
   await bundle.copyBundles(resources,source,{platform:'win32',architecture:'arm64',signed:false});
   await bundle.inspectBundle(path.join(resources,'direct',native?'win32-arm64':'win32-x64'),native?'win32-arm64':'win32-x64');
+});
+
+// A Windows program with one section, which holds its import tables.
+function importing(name,delayed) {
+  const binary=Buffer.alloc(1024), pe=64, header=pe+24, section=header+240, start=0x1000, raw=512;
+  binary.writeUInt16LE(0x5a4d);binary.writeUInt32LE(pe,0x3c);binary.writeUInt32LE(0x4550,pe);
+  binary.writeUInt16LE(0x8664,pe+4);binary.writeUInt16LE(1,pe+6);binary.writeUInt16LE(240,pe+20);
+  binary.writeUInt16LE(0x20b,header);
+  binary.writeUInt32LE(start,header+112+8*(delayed?13:1));
+  [512,start,512,raw].forEach((value,i)=>binary.writeUInt32LE(value,section+8+4*i));
+  binary.writeUInt32LE(start+256,raw+(delayed?4:12));
+  binary.write(name+'\0',raw+256,'latin1');
+  return binary;
+}
+test('a Windows verifier must start without a separately installed C runtime',async t=>{
+  const {root,config,stamp}=await fixture(t,'win32-x64');
+  const file=path.join(root,config.verifier.binary);
+  async function use(binary) {
+    await fs.writeFile(file,binary);
+    config.verifier.binary_sha256=bundle.digest(binary);
+    await fs.writeFile(path.join(root,'native.json'),JSON.stringify(config));await stamp();
+  }
+  for(const delayed of [false,true]) {
+    await use(importing('VCRUNTIME140.dll',delayed));
+    await assert.rejects(bundle.inspectBundle(root,'win32-x64'),/needs VCRUNTIME140\.dll/);
+    await use(importing('KERNEL32.dll',delayed));
+    await bundle.inspectBundle(root,'win32-x64');
+  }
+  // The CLI's own runtime files are installed beside it.
+  const program=path.join(root,'program.exe');
+  await fs.writeFile(program,importing('VCRUNTIME140.dll'));
+  assert.throws(()=>assertWindowsRuntime(program),/program\.exe needs VCRUNTIME140\.dll/);
+  await fs.writeFile(path.join(root,'VCRUNTIME140.dll'),'');
+  assertWindowsRuntime(program);
 });
 
 test('signWindowsBundles fails closed on non-Windows hosts and missing win32-x64 bundles', async (t) => {

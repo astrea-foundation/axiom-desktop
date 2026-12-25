@@ -12,6 +12,7 @@ integration for clients that speak OpenAI-compatible HTTP.
 | `apps/axiomcli` | TUI, one-shot `exec`, ACP server, account authentication, tools and storage |
 | `apps/desktop` | Electron main supervises the sidecar; sandboxed renderer uses typed preload methods |
 | `apps/axiom-proxy` | Standalone authenticated loopback server and library used by `astrea desktop-proxy` |
+| `apps/axiom-launcher` | The CLI commands on Windows: runs the CLI, then the update helper and the updated CLI in the same terminal |
 | `crates/axiom-inference` | Transport-independent model, request, tool, usage and event types |
 | `crates/axiom-secure-client` | Catalog, registered providers, local attestation and authenticated E2EE |
 | `crates/axiom-openai-compat` | Pure OpenAI wire translation |
@@ -214,6 +215,16 @@ request errors, unauthenticated rejection bodies, transport interruptions and
 failures after generation starts do not authorize this recovery. Currently the
 Tinfoil EHBP parser exposes this code for an explicit context rejection after
 clean authenticated EOF; protocols without such proof retain the failure.
+
+Summary requests use the least thinking the offering supports, whatever the chat
+uses for its replies, because hidden thinking and the visible summary share one
+output limit. A complete authenticated reply that stopped at that limit is
+discarded and requested again. The first retry raises the limit, to at most 32 Ki
+tokens and a quarter of the context capacity. If that is not possible or not
+enough, the pass is cut into two consecutive halves. A finished summary that is
+too long to keep is shortened in one further request. One compaction recovers from
+at most four of these results. Other stop reasons are not retried. Final failures
+name a fixed category; feedback uses `summary_output_limit` or `summary_too_large`.
 
 Account databases migrate transactionally to schema 7. Each thread has a
 versioned authoritative semantic history independent of presentation rows.

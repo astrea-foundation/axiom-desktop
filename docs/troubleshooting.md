@@ -162,6 +162,34 @@ be overridden by a session grant. See [profiles](configuration.md#trusted-user-c
 Use `permissions add-project-rule --action ask|deny --effect ...` to add a
 restrictive repository rule; it cannot grant authority.
 
+## Wrong computer clock
+
+"Your computer's clock is wrong" at sign-in means that the clock is ahead of the
+real time, so every new sign-in has already expired. Set the date, time and time
+zone in the operating system and sign in again. Computers that also start Linux
+are often wrong by a few hours after switching. Versions through 0.2.2 report
+"invalid authorization metadata" instead.
+
+## Windows commands
+
+In versions through 0.2.2, `astreaai` and `astrea` fail in PowerShell with
+"running scripts is disabled on this system" unless the execution policy was
+changed. Update AstreaAI, or run `astreaai.cmd` or `astrea.cmd` until then.
+You do not need to change the execution policy.
+
+Those versions can also cause a Windows Firewall warning about `astrea.exe` from
+an unknown publisher at sign-in. AstreaAI does not accept connections from other
+computers, so you can choose **Cancel**. Sign-in continues either way.
+
+## Images and videos on Windows
+
+In versions through 0.2.2, images and videos fail on Windows computers that do not
+have Microsoft's Visual C++ runtime. The app reports "AstreaAI image workload
+verification failed" because it cannot start the program that checks the image and
+video worker. Trying again does not help. Update AstreaAI, or install the current
+[Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+for your processor.
+
 ## Search and MCP
 
 Hosted Astrea search requires a native account session, not an automation key.

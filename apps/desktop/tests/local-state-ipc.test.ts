@@ -57,6 +57,7 @@ test("preload sends a local flush ACK only after completion and releases on canc
       if (name === "electron") return { ipcRenderer: ipc, contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { api = value; } } };
       if (name === "./agent-api") return { agentApi: {} };
       if (name === "./proxy-api") return { proxyApi: {} };
+      if (name === "./save-image") return { installImageSave: () => {} };
       throw Error(name);
     },
   });

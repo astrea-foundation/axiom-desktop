@@ -12,6 +12,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AxiomError, Result};
 
+/// The ordinary form of a verbatim Windows path, where one exists.
+#[cfg(any(windows, test))]
+pub(crate) fn ordinary_windows_path(path: &str) -> Option<String> {
+    let Some(verbatim) = path.strip_prefix(r"\\?\") else {
+        return Some(path.to_owned());
+    };
+    if let Some((prefix, share)) = verbatim.split_at_checked(4)
+        && prefix.eq_ignore_ascii_case(r"UNC\")
+    {
+        return Some(format!(r"\\{share}"));
+    }
+    let drive = verbatim.as_bytes();
+    (drive.len() >= 3 && drive[0].is_ascii_alphabetic() && drive[1..3] == *br":\")
+        .then(|| verbatim.to_owned())
+}
+
+/// A path as people write it. Canonical Windows paths start with `\\?\`.
+pub(crate) fn display_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    let text = ordinary_windows_path(&text).unwrap_or(text);
+    text
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum FrontendKind {
@@ -381,6 +405,15 @@ fn ensure_regular_file_if_present(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_see_ordinary_paths() {
+        let folder = tempfile::tempdir().unwrap();
+        let canonical = folder.path().canonicalize().unwrap();
+        let shown = display_path(&canonical);
+        assert!(!shown.contains('?'), "{shown}");
+        assert_eq!(Path::new(&shown).canonicalize().unwrap(), canonical);
+    }
 
     #[test]
     fn portable_root_overrides_require_absolute_paths() {

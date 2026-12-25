@@ -12,7 +12,12 @@ import type { ClientState, DesktopMcpRequest, DesktopMcpResponse, ApiKeyRecord, 
 // sidecar, or provider request. The bridge below operates only on fake threads.
 declare global {
   interface Window {
-    __deletionTest: { setTimeline(items: ClientTimelineItem[], running?: boolean): void };
+    __deletionTest: {
+      calls: { method: string }[];
+      holdSetup(stage: string): void;
+      releaseSetup(stage: string, error?: string): void;
+      setTimeline(items: ClientTimelineItem[], running?: boolean): void;
+    };
   }
 }
 
@@ -63,10 +68,12 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
   // Synthetic native persistence lives in the test process, survives renderer
   // reloads, and never writes draft/outbox data into browser storage.
   const nativePayloads = new Map<string, any>();
+  const payloadRequests: LocalPayloadRequest[] = [];
   if (recoverLegacy) nativePayloads.set(JSON.stringify(["test-account", "axiom.draft.v1:test-account:new"]), {
     version: 1, kind: "prompt", payload: { text: "Keep this authored account draft", attachments: [] },
   });
   await page.exposeFunction("__nativeLocalPayload", (request: LocalPayloadRequest) => {
+    payloadRequests.push(request);
     const key = JSON.stringify([request.accountId, request.id]);
     if (request.action.kind === "get") return { value: structuredClone(nativePayloads.get(key)) };
     if (request.action.kind === "import_legacy") {
@@ -207,6 +214,14 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         calls.push({ method: "collapseFolder", id });
         state.collections.collections.find((folder) => folder.id === id)!.collapsed = collapsed;
         emit();
+      },
+      newTemporaryChat: async () => {
+        await waitForSetup("temporary");
+        const id = "61b86fea-aaaa-8123-9dd2-68621da3f59c";
+        state.sessions[id] = session(id);
+        state.sessions[id]!.title = "Temporary chat";
+        emit();
+        return { sessionId: id };
       },
       newChat: async () => {
         calls.push({ method: "new" });
@@ -441,10 +456,64 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
     await page.close();
     throw error;
   }
-  return { page, errors, nativeDialogs, nativePayloads };
+  return { page, errors, nativeDialogs, nativePayloads, payloadRequests };
 }
 
 describe("desktop renderer browser checks", { concurrency: 2 }, () => {
+test("temporary chats keep drafts, files and the outbox away from native storage", async () => {
+  const { page, errors, nativePayloads, payloadRequests } = await openApp("darwin");
+  try {
+    const field = page.locator("textarea[data-chat-input]");
+    const start = page.locator('header .tee-badge + [data-temporary-chat="new"]');
+    await start.waitFor();
+    assert.equal(await start.innerText(), "");
+    assert.equal(await page.locator('[data-temporary-chat="new"]').count(), 1);
+    await page.locator('[data-thread-id="old-thread"]').click();
+    await page.locator("header .tee-badge").waitFor();
+    assert.equal(await page.locator("header [data-temporary-chat]").count(), 0);
+    await page.getByRole("button", { name: "New thread", exact: true }).click();
+    await start.waitFor();
+    await field.fill("Saved draft");
+    await page.evaluate(() => window.__deletionTest.holdSetup("temporary"));
+    await page.getByRole("button", { name: "New temporary chat" }).click();
+    await page.locator(".stage-frame[inert]").waitFor();
+    await page.keyboard.type("Too early");
+    assert.equal(await field.inputValue(), "Saved draft");
+    await page.evaluate(() => window.__deletionTest.releaseSetup("temporary"));
+    await page.getByText(/This chat stays in memory/).waitFor();
+    const active = page.locator('header .tee-badge + [data-temporary-chat="active"]');
+    assert.equal(await active.innerText(), "Temporary");
+    assert.equal(await field.inputValue(), "");
+    await field.fill("Temporary message");
+    await page.locator('input[type=file]').first().setInputFiles({ name: "secret.txt", mimeType: "text/plain", buffer: Buffer.from("private") });
+    await page.getByText("secret.txt").first().waitFor();
+    await page.waitForTimeout(350);
+    // Observe the full request stream so a write followed by a remove cannot pass.
+    const persisted = () => JSON.stringify({ payloadRequests, values: [...nativePayloads] });
+    assert.doesNotMatch(persisted(), /Temporary message|61b86fea|secret\.txt|cHJpdmF0ZQ==/);
+    await field.press("Enter");
+    await page.waitForFunction(() => window.__deletionTest.calls.some(call => call.method === "attachments"));
+    assert.equal(await active.innerText(), "Temporary");
+    await field.fill("Another private thought");
+    await page.evaluate(() => window.axiomDesktop?.close());
+    await page.getByRole("button", { name: "New thread", exact: true }).click();
+    assert.equal(await field.inputValue(), "Saved draft");
+    await page.locator('[data-thread-id^="61b86fea"]').click();
+    assert.equal(await field.inputValue(), "Another private thought");
+    await page.locator("header").getByRole("button", { name: "Temporary chat options" }).click();
+    await page.getByRole("button", { name: "Keep chatting" }).click();
+    await page.locator(".thread-row").getByRole("button", { name: "Temporary chat options" }).click();
+    await page.getByRole("button", { name: "Clear chat" }).click();
+    await page.locator('[data-thread-id^="61b86fea"]').waitFor({ state: "detached" });
+    await start.waitFor();
+    await page.waitForTimeout(350);
+    assert.doesNotMatch(persisted(), /Temporary message|private thought|61b86fea|secret\.txt|cHJpdmF0ZQ==/);
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /Temporary message|private thought|61b86fea|secret\.txt/);
+    assert.match(persisted(), /Saved draft/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("a free generation limit has one set of actions and returns on the next denied attempt", async () => {
   const { page, errors } = await openApp("darwin");
   try {
@@ -2613,25 +2682,20 @@ async function openAccountScreen(page: Page, name: "Settings" | "Billing") {
   await page.getByRole("region", { name, exact: true }).waitFor();
 }
 
-test("image routing is persisted through the preference bridge and clearly requires restart", async () => {
+test("Chats omits the paused Chutes pilot even with an older preload", async () => {
   const { page, errors } = await openApp();
   try {
     await page.evaluate(() => {
-      let strict = false;
-      const agent = (window as any).axiomDesktop.agent;
-      agent.imageRouting = async () => strict;
-      agent.setImageRouting = async (value: boolean) => { strict = value; };
+      Object.assign(window.axiomDesktop.agent, {
+        imageRouting: async () => false,
+        setImageRouting: async () => {},
+      });
     });
     await openAccountScreen(page, "Settings");
-    const chats = page.getByRole("tab", { name: "Chats", exact: true });
-    await chats.click();
-    const setting = page.getByRole("checkbox", { name: "Skip Chutes for image generation" });
-    await setting.check();
-    await page.getByText(/Restart AstreaAI after changing this setting/).waitFor();
-    await page.getByRole("tab", {name:"Appearance", exact:true}).click();
-    await chats.click();
-    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[role=tabpanel] input[type=checkbox]')?.checked);
-    assert.equal(await setting.isChecked(), true);
+    await page.getByRole("tab", { name: "Chats", exact: true }).click();
+    const panel = page.getByRole("tabpanel", { name: "Chats", exact: true });
+    await panel.getByRole("button", { name: "Clear all chats…", exact: true }).waitFor();
+    assert.equal(await panel.getByText(/Chutes/i).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -2735,9 +2799,15 @@ for (const platform of ["linux", "win32", "darwin"]) {
       }
       await page.keyboard.press("Escape");
       const exiting = page.locator('.account-screen-motion[data-closing="true"]');
-      assert.equal(await exiting.evaluate((element) => getComputedStyle(element).animationName), "account-screen-exit");
-      assert.equal(await page.getByRole("textbox", { name: "Search threads" }).count(), 0, "chat stays inert until exit completes");
-      await settings.waitFor({ state: "detached" });
+      // Read the animation and both input guards in one frame. A second browser
+      // round trip can outlast the 180 ms exit and sample the reopened chat.
+      assert.deepEqual(await exiting.evaluate(element => ({
+        animation: getComputedStyle(element).animationName,
+        sidebarInert: !!document.querySelector('input[placeholder="Search threads"]')?.closest('[inert][aria-hidden="true"]'),
+        chatInert: !!document.querySelector('.stage-frame[inert][aria-hidden="true"]'),
+      })), { animation: "account-screen-exit", sidebarInert: true, chatInert: true });
+      await page.locator(".account-screen-motion").waitFor({ state: "detached" });
+      await page.getByRole("textbox", { name: "Search threads" }).waitFor();
       assert.equal(await page.locator("textarea[data-chat-input]").inputValue(), "Keep my draft");
       await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Account menu");
       const calls = await page.evaluate(() => (window as any).__deletionTest.calls.map((call: any) => call.method));
@@ -5116,25 +5186,28 @@ test("image sampling switches to indeterminate delivery before verified images a
       const data = canvas.toDataURL("image/png").split(",")[1]!;
       (window as any).__deletionTest.setTimeline(["one", "two"].map(id => ({id, kind: "tool", text: "", status: "completed", tool: {
         callId: id, name: "generate_image", title: "generate_image", kind: "other", status: "completed", input: {}, locations: [],
-        content: [{type: "image", mimeType: "image/png", data}], imageProgress: {stage: "finishing", percent: 99},
+        content: [{type: "image", mimeType: "image/png", data}, {type: "text", text: id === "one"
+          ? `Created one 1024×1024 image. Image ID: img_${"0a".repeat(12)}11111111. It is displayed in this conversation.`
+          : JSON.stringify({image_id: `img_${"0a".repeat(12)}22222222`, source_image_ids: [`img_${"ff".repeat(16)}`]})}],
+        imageProgress: {stage: "finishing", percent: 99},
       }})));
     });
     const links = page.getByRole("link", {name: "Save image", exact: true});
     await links.nth(1).waitFor();
     const names = await links.evaluateAll(elements => elements.map(element => element.getAttribute("download")));
-    for (const name of names) assert.match(name!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.png$/);
-    assert.notEqual(names[0], names[1]);
+    assert.deepEqual(names, ["astrea-image-11111111.png", "astrea-image-22222222.png"], "Desktop and web results are named by their image ID");
+    assert.deepEqual(await page.getByRole("img", {name: "Generated image", exact: true}).evaluateAll(images =>
+      images.map(image => (image as HTMLElement).dataset.saveName)), names, "the right-click menu offers the same names");
     assert.equal(await page.getByRole("progressbar").count(), 0);
     assert.equal(await page.getByText(/(?:Generated|Edited) image \(100%\)/).count(), 0);
     const downloaded = page.waitForEvent("download");
     await links.first().click();
     const firstName = (await downloaded).suggestedFilename();
-    assert.match(firstName, /^[0-9a-f-]{36}\.png$/);
+    assert.equal(firstName, names[0]);
     const downloadedAgain = page.waitForEvent("download");
     await links.first().click();
     const secondName = (await downloadedAgain).suggestedFilename();
-    assert.match(secondName, /^[0-9a-f-]{36}\.png$/);
-    assert.notEqual(firstName, secondName, "each save gets a fresh random filename");
+    assert.equal(secondName, firstName, "saving the same image again offers the same filename");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -5174,6 +5247,7 @@ test("generated and edited images open the local viewer with keyboard and backdr
     const image = dialog.getByRole("img", { name: "Generated image", exact: true });
     await page.waitForFunction(() => document.querySelector<HTMLImageElement>("dialog img")?.naturalWidth === 1024);
     assert.equal(await image.getAttribute("src"), source);
+    assert.equal(await dialog.getByRole("link", { name: "Save image", exact: true }).getAttribute("href"), source);
     const enlarged = await image.boundingBox();
     assert.ok(enlarged && thumbnail && enlarged.width > thumbnail.width && enlarged.height > thumbnail.height);
     await image.click(); assert.ok(await dialog.isVisible());
@@ -5220,7 +5294,7 @@ test("image tool details show the viewed image, request cards above the result, 
       };
       const base64 = async (color: string, label: string) => (await draw(color, label)).toDataURL("image/png").split(",")[1]!;
       const images: Record<string, { origin: string; name: string; mimeType: string; data: string }> = {
-        [viewed]: { origin: "uploaded", name: "cat.png", mimeType: "image/png", data: await base64("#0e7490", "Uploaded cat") },
+        [viewed]: { origin: "uploaded", name: "cat.jpg", mimeType: "image/png", data: await base64("#0e7490", "Uploaded cat") },
         [first]: { origin: "uploaded", name: "cat.png", mimeType: "image/png", data: await base64("#7c3aed", "Reference one") },
         [second]: { origin: "generated", name: "Astrea image", mimeType: "image/png", data: await base64("#db2777", "Reference two") },
       };
@@ -5253,12 +5327,13 @@ test("image tool details show the viewed image, request cards above the result, 
     const viewedImage = viewedFigure.getByRole("button", { name: `View image ${viewed}`, exact: true });
     await viewedImage.waitFor();
     await page.waitForFunction((id) => document.querySelector<HTMLImageElement>(`[data-viewed-image="${id}"] img`)?.naturalWidth === 768, viewed);
-    assert.match(await viewedFigure.innerText(), new RegExp(`${viewed}[\\s\\S]*Uploaded image: cat\\.png`));
+    assert.match(await viewedFigure.innerText(), new RegExp(`${viewed}[\\s\\S]*Uploaded image: cat\\.jpg`));
     assert.equal(await page.getByText("supplied as visual input").count(), 0, "raw tool output stays hidden");
     assert.equal(await page.getByText('"input"').count(), 0);
     await viewedImage.click();
-    const dialog = page.getByRole("dialog", { name: "Image preview: cat.png", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Image preview: cat.jpg", exact: true });
     await dialog.waitFor();
+    assert.equal(await dialog.locator("img").getAttribute("data-save-name"), "cat.png", "uploads keep their name with the stored format");
     await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
 
     await page.getByRole("button", { name: "Edited image; show details", exact: true }).click();
@@ -5273,6 +5348,8 @@ test("image tool details show the viewed image, request cards above the result, 
     assert.match(await cards.nth(0).innerText(), new RegExp(`<image1>\\s+${first}`));
     assert.match(await cards.nth(1).innerText(), new RegExp(`<image2>\\s+${second}`));
     await details.getByRole("button", { name: "View reference image 2", exact: true }).waitFor();
+    assert.deepEqual(await cards.locator("img").evaluateAll(images => images.map(image => (image as HTMLElement).dataset.saveName)),
+      ["cat.png", "astrea-image-b2b2b2b2.png"]);
     const result = page.getByRole("button", { name: "View generated image", exact: true });
     await result.waitFor();
     assert.ok(await details.evaluate((element, trigger) => Boolean(element.compareDocumentPosition(trigger!) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -5452,6 +5529,7 @@ test("image card viewer enlarges local images, fits the window, and restores key
     await dialog.waitFor();
     const close = dialog.getByRole("button", { name: "Close image preview" });
     const image = dialog.getByRole("img", { name: "landscape.png" });
+    assert.ok(await close.evaluate(element=>element===document.activeElement), "the viewer opens on Close, not Save");
     await page.waitForFunction(() => (document.querySelector<HTMLImageElement>("dialog img")?.naturalWidth ?? 0) > 1000);
     const normalized = await image.evaluate(element => ({ width: element.naturalWidth, height: element.naturalHeight, src: element.src }));
     assert.deepEqual([normalized.width, normalized.height], [1600, 900]);
@@ -5465,6 +5543,15 @@ test("image card viewer enlarges local images, fits the window, and restores key
     assert.ok(await dialog.getByRole("button",{name:"Zoom in",exact:true}).evaluate(element=>element===document.activeElement));
     await page.keyboard.press("Shift+Tab");
     assert.ok(await close.evaluate(element=>element===document.activeElement));
+    const save = dialog.getByRole("link", { name: "Save image", exact: true });
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await save.evaluate(element=>element===document.activeElement));
+    const savedUpload = page.waitForEvent("download");
+    await page.keyboard.press("Enter");
+    assert.equal((await savedUpload).suggestedFilename(), "landscape.png");
+    assert.ok(await dialog.isVisible(), "saving keeps the viewer open");
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await dialog.getByRole("button",{name:"Zoom in",exact:true}).evaluate(element=>element===document.activeElement));
     await image.click();
     assert.ok(await dialog.isVisible(), "clicking the picture keeps it open");
     await dialog.getByRole("button",{name:"Zoom out",exact:true}).waitFor();

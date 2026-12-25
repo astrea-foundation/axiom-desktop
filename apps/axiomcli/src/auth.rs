@@ -3374,12 +3374,16 @@ fn validate_created_authorization(
             .bytes()
             .all(|byte| byte.is_ascii_graphic())
         || created.callback_uri != callback_uri
-        || !DateTime::parse_from_rfc3339(&created.expires_at)
-            .is_ok_and(|expires_at| expires_at.with_timezone(&Utc) > Utc::now())
     {
         return Err(AxiomError::Protocol(
             "AstreaAI returned invalid authorization metadata".into(),
         ));
+    }
+    let expires_at = DateTime::parse_from_rfc3339(&created.expires_at).map_err(|_| {
+        AxiomError::Protocol("AstreaAI returned invalid authorization metadata".into())
+    })?;
+    if expires_at <= Utc::now() {
+        return Err(AxiomError::ClockAhead);
     }
     let url = Url::parse(&created.authorization_url).map_err(|_| {
         AxiomError::Protocol("AstreaAI returned an invalid authorization URL".into())
@@ -6087,6 +6091,20 @@ mod tests {
                 .is_err(),
                 "unsafe authorization URL was accepted: {unsafe_url}"
             );
+        }
+        for (expires_at, clock_ahead) in [
+            ((Utc::now() - chrono::Duration::hours(8)).to_rfc3339(), true),
+            ("soon".into(), false),
+        ] {
+            let mut created = valid.clone();
+            created.expires_at = expires_at;
+            let error = validate_created_authorization(
+                &created,
+                &auth_origin,
+                "http://127.0.0.1:32123/callback",
+            )
+            .unwrap_err();
+            assert_eq!(matches!(error, AxiomError::ClockAhead), clock_ahead);
         }
         let mut account: AccountProfile = serde_json::from_value(account_json()).expect("account");
         account.avatar_url = Some("file:///tmp/tracking-pixel".into());

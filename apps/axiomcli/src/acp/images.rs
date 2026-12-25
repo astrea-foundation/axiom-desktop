@@ -25,7 +25,8 @@ pub(super) async fn read(
     {
         return responder.respond_with_internal_error("invalid image identity");
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&request.thread_id))
+    else {
         return responder.respond_with_internal_error("image storage is unavailable");
     };
     let account = match context.account_work.register_store(store) {
@@ -82,7 +83,8 @@ pub(super) async fn resolve(
     if !crate::image_tool::valid_image_id(&request.image_id) {
         return responder.respond_with_internal_error("invalid image ID");
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&request.thread_id))
+    else {
         return responder.respond_with_internal_error("image storage is unavailable");
     };
     let account = match context.account_work.register_store(store) {
@@ -224,7 +226,8 @@ pub(super) async fn regenerate(
     {
         return responder.respond_with_internal_error("Sign in before regenerating an image.");
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&request.thread_id))
+    else {
         return responder.respond_with_internal_error("Image history is unavailable.");
     };
     let external_id = protocol::SessionId::new(request.thread_id);

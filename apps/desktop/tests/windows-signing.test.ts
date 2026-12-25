@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -84,6 +84,9 @@ test('afterPack batch-signs root DLLs, added Windows runtime and launcher files 
     mkdirSync(path.join(resources,'bin'), {recursive:true});
     writeFileSync(path.join(resources,'bin/vcruntime140.dll'),'runtime fixture');
     writeFileSync(path.join(resources,'bin/astrea.exe'),'native executable fixture');
+    mkdirSync(path.join(resources,'launchers'), {recursive:true});
+    const launchers = ['astrea.exe','astreaai.exe','axiomcli.exe'];
+    for (const name of launchers) writeFileSync(path.join(resources,'launchers',name),'launcher fixture');
     mkdirSync(path.join(resources,'installer'), {recursive:true});
     writeFileSync(path.join(resources,'installer/windows-cli-path.ps1'),'installer fixture');
     mkdirSync(path.join(resources,'direct/win32-x64/runtime'), {recursive:true});
@@ -102,7 +105,12 @@ test('afterPack batch-signs root DLLs, added Windows runtime and launcher files 
     const afterPack = require('../scripts/after-pack.cjs');
     await afterPack(context);
     assert.equal(batches.length, 1);
-    assert.deepEqual(batches[0]!.map(file=>path.basename(file)).sort(), ['astrea.exe','astrea.ps1','astreaai.ps1','axiomcli.ps1','ffmpeg.dll','vcruntime140.dll','windows-cli-path.ps1']);
+    assert.deepEqual(batches[0]!.map(file=>path.relative(directory,file).replaceAll(path.sep,'/')).sort(), [
+      'ffmpeg.dll','resources/bin/astrea.exe','resources/bin/vcruntime140.dll','resources/installer/windows-cli-path.ps1',
+      ...launchers.map(name=>`resources/launchers/${name}`),
+    ]);
+    // PowerShell prefers a .ps1 on PATH and then refuses to run it by default.
+    assert.deepEqual(readdirSync(path.join(resources,'launchers')).sort(), ['astrea.cmd','astrea.exe','astreaai.cmd','astreaai.exe','axiomcli.cmd','axiomcli.exe']);
     signer.signFiles = () => { throw new Error('signing service rejected'); };
     await assert.rejects(afterPack(context), /signing service rejected/);
     context.packager.config.forceCodeSigning=false;

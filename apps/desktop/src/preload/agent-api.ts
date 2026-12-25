@@ -69,6 +69,7 @@ export interface AgentApi {
   getState: () => Promise<ClientState>;
   desktopBootstrap: () => Promise<DesktopBootstrapResponse>;
   newChat: () => Promise<SessionStartResult>;
+  newTemporaryChat: () => Promise<SessionStartResult>;
   desktopMcp: (request: DesktopMcpRequest) => Promise<DesktopMcpResponse>;
   configureDesktopAgent: (request: ConfigureDesktopAgentRequest) => Promise<ConfigureDesktopAgentResponse>;
   chooseWorkingDirectory: (current?: string) => Promise<string | null>;
@@ -78,8 +79,6 @@ export interface AgentApi {
   promptWithWebConsent: (sessionId: string, text: string, clientItemId: string, webEnabled: boolean, agentRevision?: number, mcpRevision?: number) => Promise<PromptResult>;
   preserveDraft?: (account: string, id: string, draft: DraftRecovery) => Promise<void>;
   recoverDraft?: (account: string, id: string, remove?: boolean) => Promise<DraftRecovery | null>;
-  imageRouting?: () => Promise<boolean>;
-  setImageRouting?: (strict: boolean) => Promise<void>;
   promptExcludingPreviousAttachments: (sessionId: string, text: string, clientItemId: string, webEnabled: boolean, agentRevision: number, attachments: PromptAttachment[], mcpRevision?: number) => Promise<PromptResult>;
   promptWithAttachments: (sessionId: string, text: string, clientItemId: string, webEnabled: boolean, agentRevision: number, attachments: PromptAttachment[], mcpRevision?: number) => Promise<PromptResult>;
   continueSession: (sessionId: string, webEnabled: boolean, agentRevision: number, mcpRevision?: number) => Promise<PromptResult>;
@@ -317,6 +316,7 @@ export const agentApi: AgentApi = {
   },
   desktopBootstrap: () => invoke("desktop-bootstrap"),
   newChat: () => invoke("chat-new"),
+  newTemporaryChat: () => invoke("chat-new-temporary"),
   desktopMcp: (request) => invoke("desktop-mcp", request),
   configureDesktopAgent: (request) => invoke("desktop-agent-configure", request),
   chooseWorkingDirectory: (current) => invoke("working-directory-choose", current),
@@ -329,8 +329,6 @@ export const agentApi: AgentApi = {
     if (epoch !== localEpoch) throw new Error("Draft owner changed.");
     return result;
   },
-  imageRouting: () => invoke("image-routing"),
-  setImageRouting: strict => invoke("image-routing-set", strict),
   promptExcludingPreviousAttachments: (sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision) => invoke("prompt-excluding-previous-attachments", sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision),
   promptWithAttachments: (sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision) => invoke("prompt-with-attachments", sessionId, text, clientItemId, webEnabled, agentRevision, attachments, mcpRevision),
   continueSession: (sessionId, webEnabled, agentRevision, mcpRevision) => invoke("session-continue", sessionId, webEnabled, agentRevision, mcpRevision),

@@ -566,7 +566,10 @@ impl TuiState {
         match write_attestation_export(&directory, &filename, evidence) {
             Ok(destination) => {
                 self.close_attestation_save_picker();
-                self.status = format!("Saved attestation to {}", destination.display());
+                self.status = format!(
+                    "Saved attestation to {}",
+                    crate::paths::display_path(&destination)
+                );
                 self.status_tone = StatusTone::Success;
             }
             Err(error) => {

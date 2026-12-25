@@ -8,6 +8,7 @@ import bundleWindowsRuntime from '../apps/desktop/scripts/bundle-windows-runtime
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const version = /^version\s*=\s*"([^"]+)"/m.exec(await readFile(path.join(root, 'apps/axiomcli/Cargo.toml'), 'utf8'))[1];
+const programs = platform => ['axiomcli', 'axiom-proxy', ...(platform === 'win' ? ['axiom-launcher'] : [])];
 const revision = () => execFileSync('git', ['rev-parse', 'HEAD'], {cwd:root, encoding:'utf8'}).trim();
 async function inventory(directory, prefix = '') {
   const hashes = {};
@@ -25,7 +26,7 @@ export async function verifyNativeInput(directory, platform, arch) {
   const receipt = JSON.parse((await readFile(path.join(directory, 'build.json'), 'utf8')).replace(/^\uFEFF/, ''));
   if (receipt.version !== version || receipt.revision !== revision() || receipt.platform !== platform || receipt.arch !== arch || receipt.keys !== process.env.AXIOM_UPDATE_PUBLIC_KEYS) throw new Error('Native build receipt does not match this release');
   if (JSON.stringify(receipt.sha256) !== JSON.stringify(await inventory(directory))) throw new Error('Native build input changed');
-  for (const name of ['axiomcli', 'axiom-proxy']) {
+  for (const name of programs(platform)) {
     const binary = path.join(directory, `${name}${platform === 'win' ? '.exe' : ''}`);
     assertArchitecture(binary, platform, arch);
     await chmod(binary, 0o755);
@@ -42,7 +43,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const run = args => execFileSync(cli, args, {encoding:'utf8'}).trim();
   const reported = run(['--version']);
   if ((reported !== `astrea ${version}` && reported !== `axiomcli ${version}`) || run(['update','--trust-keys']) !== process.env.AXIOM_UPDATE_PUBLIC_KEYS) throw new Error('Native binary version or update trust mismatch');
-  for (const name of ['axiomcli','axiom-proxy']) {
+  for (const name of programs(platform)) {
     const binary = `${name}${extension}`;
     assertArchitecture(path.join(root, 'target/release', binary), platform, arch);
     await copyFile(path.join(root, 'target/release', binary), path.join(output, binary));

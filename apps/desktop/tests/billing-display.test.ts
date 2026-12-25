@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { BillingStatus, CreditBillingAction, CreditBillingResponse } from "@axiom/axiom-acp-client";
-import { hasWeeklyAllowance, type CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
+import { addedCredit, creditTowardPurchase, hasWeeklyAllowance, purchasedCreditAmount, topUpNeeded, type CreditBalanceSummary } from "@axiom/chat-core/creditBalances";
+import { usdFromMicrousd } from "@axiom/chat-ui/currency";
 import { creditUsageBreakdown, purchasedUsageBreakdown, showsCreditUsage, type CreditUsageSummary } from "@axiom/chat-core/creditUsage";
 import { usageFreshness } from "@axiom/chat-core/usageSpend";
 import { balanceLabel } from "../src/renderer/src/components/AccountMenu";
@@ -113,4 +114,31 @@ test("image generation is named in both credit breakdowns and other models keep 
   assert.deepEqual(creditUsageBreakdown(usage, "week").models.map((m) => [m.label, m.provider, m.amount]),
     [["Image generation", "axiom-direct", 3000000n], ["glm", "near", 2000000n]]);
   assert.deepEqual(purchasedUsageBreakdown(usage, "week").models.map((m) => m.label), ["Image generation"]);
+});
+
+test("added credit debt is shown and counts toward what a purchase still needs", () => {
+  const added = (posted: string, held = "0") => {
+    const left = BigInt(posted) - BigInt(held);
+    return { purchased: { currency: "usd" as const, scale: "100000000" as const, posted_units: posted, held_units: held,
+      available_units: (left > 0n ? left : 0n).toString() } };
+  };
+  const plan = 1_000_000_000n;
+  const owing = added("-9274200");
+  assert.equal(addedCredit(owing), -9_274_200n);
+  assert.equal(creditTowardPurchase(owing, "5000000"), -9_274_200n);
+  // $10.00 alone leaves $9.91 after the debt is repaid, and the plan would still be refused.
+  assert.equal(topUpNeeded(plan, creditTowardPurchase(owing)), "$10.10");
+  assert.equal(topUpNeeded(plan, creditTowardPurchase(added("234567800"))), "$7.66");
+  assert.equal(topUpNeeded(plan, creditTowardPurchase(added("1000000000"))), "$0.00");
+  // Requests in progress lower what can be spent; they are not debt.
+  assert.equal(addedCredit(added("100", "300")), 0n);
+  assert.equal(creditTowardPurchase(added("50000000"), "60000000"), 0n);
+
+  assert.equal(purchasedCreditAmount("-9274200"), "−$0.09");
+  assert.equal(purchasedCreditAmount("-500000"), "$0.00");
+  assert.equal(purchasedCreditAmount("-500000", true), "−$0.005");
+  assert.equal(usdFromMicrousd(-92_742, 2), "-$0.09");
+  assert.equal(usdFromMicrousd(-4_900, 2), "$0.00");
+  assert.equal(usdFromMicrousd(-5_000, 2), "-$0.01");
+  assert.equal(usdFromMicrousd(-1), "-$0.000001");
 });

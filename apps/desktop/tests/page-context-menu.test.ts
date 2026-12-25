@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { basename } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import type { BrowserWindow, ContextMenuParams, SaveDialogOptions } from "electron";
 import { installPageContextMenu, pageContextMenu } from "../src/main/page-context-menu";
@@ -13,11 +13,11 @@ const textContext = {
 } as ContextMenuParams;
 
 test("selected text gets native Copy and local images offer native copy and save", () => {
-  const downloads: string[] = [];
+  const sent: string[] = [];
   const copies: [number, number][] = [];
   const contents = {
     copyImageAt: (x: number, y: number) => { copies.push([x, y]); },
-    downloadURL: (url: string) => { downloads.push(url); },
+    send: (channel: string) => { sent.push(channel); },
   };
   assert.deepEqual(pageContextMenu(textContext, contents), [{ role: "copy", enabled: true }]);
   for (const url of ["blob:file:///local-image", "data:image/png;base64,cG5n"]) {
@@ -27,7 +27,7 @@ test("selected text gets native Copy and local images offer native copy and save
     Reflect.apply(items[1]!.click!, undefined, []);
   }
   assert.deepEqual(copies, [[123, 234], [123, 234]]);
-  assert.deepEqual(downloads, ["blob:file:///local-image", "data:image/png;base64,cG5n"]);
+  assert.deepEqual(sent, ["page:save-image", "page:save-image"], "the page saves its own image, with its filename");
   for (const url of ["https://example.invalid/image.png", "file:///private/image.png", "javascript:alert(1)"]) {
     assert.deepEqual(pageContextMenu({ ...textContext, mediaType: "image", hasImageContents: true, srcURL: url, selectionText: "" }, contents), []);
   }
@@ -36,27 +36,27 @@ test("selected text gets native Copy and local images offer native copy and save
   assert.deepEqual(editable.filter(item => item.role).map(item => item.role), ["cut", "copy", "paste", "selectAll"]);
 });
 
-test("local image downloads get fresh filenames and remain scoped to their owning window", () => {
+test("local image downloads keep the page's filename and remain scoped to their owning window", () => {
   const session = new EventEmitter();
-  const contents = Object.assign(new EventEmitter(), { session, copyImageAt: () => {}, downloadURL: () => {} });
+  const contents = Object.assign(new EventEmitter(), { session, copyImageAt: () => {}, send: () => {} });
   const window = { webContents: contents } as unknown as BrowserWindow;
   const popups: unknown[] = [];
   installPageContextMenu(window, "/downloads", () => ({ popup: options => { popups.push(options); } }));
   contents.emit("context-menu", {}, textContext);
   assert.deepEqual(popups, [{ window }]);
   const options: SaveDialogOptions[] = [];
-  const item = (url = "blob:file:///local-image", mime = "image/png") => ({
-    getURL: () => url, getMimeType: () => mime, setSaveDialogOptions: (value: SaveDialogOptions) => options.push(value),
+  const item = (url = "blob:file:///local-image", mime = "image/png", name = "holiday photo.png") => ({
+    getURL: () => url, getMimeType: () => mime, getFilename: () => name, setSaveDialogOptions: (value: SaveDialogOptions) => options.push(value),
   });
-  session.emit("will-download", {}, item(), contents);
-  session.emit("will-download", {}, item(), contents);
-  assert.equal(options.length, 2);
-  for (const option of options) assert.match(basename(option.defaultPath!), /^[0-9a-f-]{36}\.png$/);
-  assert.notEqual(options[0]?.defaultPath, options[1]?.defaultPath);
+  const downloads = [item(), item(), item(undefined, "image/jpeg", "holiday photo.png"), item(undefined, undefined, "../../secrets/.png"), item(undefined, undefined, "")];
+  for (const download of downloads) session.emit("will-download", {}, download, contents);
+  assert.deepEqual(options.map(option => option.defaultPath), [
+    "holiday photo.png", "holiday photo.png", "holiday photo.jpg", ".png.png", "image.png",
+  ].map(name => join("/downloads", name)));
   session.emit("will-download", {}, item(), new EventEmitter());
   session.emit("will-download", {}, item("https://example.invalid/image.png"), contents);
   session.emit("will-download", {}, item("blob:file:///text-file", "text/plain"), contents);
-  assert.equal(options.length, 2);
+  assert.equal(options.length, downloads.length);
   contents.emit("destroyed");
   assert.equal(session.listenerCount("will-download"), 0);
 });

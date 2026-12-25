@@ -72,6 +72,14 @@ test("sign-in errors remove IPC wrapping while preserving useful detail", () => 
     ),
     "catalog mismatch",
   );
+  // The text a person pasted into a report after editing a long chat.
+  assert.equal(
+    desktopErrorMessage(
+      new Error("Error invoking remote method 'agent:prompt-revise': ProtocolError: The model ran out of room while summarizing this conversation."),
+      "fallback",
+    ),
+    "The model ran out of room while summarizing this conversation.",
+  );
 });
 
 test("invalid TLS data while starting sign-in explains the stage and preserves diagnostics", () => {

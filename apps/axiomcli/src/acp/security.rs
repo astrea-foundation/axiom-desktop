@@ -252,7 +252,7 @@ pub(super) async fn compact(
     let ctx_runner = context.runner.clone();
     let ctx_runtime = context.runtime.clone();
     let ctx_sessions = context.sessions.clone();
-    let ctx_store = context.store.clone();
+    let ctx_store = respond_or_return!(responder, context.thread_store(&request.thread_id));
     if !extension_enabled(&ctx_extension_state, ExtensionFeature::Compaction) {
         return responder.respond_with_error(extension_not_negotiated());
     }

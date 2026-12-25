@@ -22,6 +22,9 @@ pub enum AxiomError {
     /// Free-trial capacity is full. The message is already written for the user.
     #[error("{0}")]
     TrialCapacity(String),
+    /// A conversation could not be summarized. The message is already written for the user.
+    #[error("{0}")]
+    Compaction(String),
     /// Account hit a free-tier daily or concurrency quota. The message is already written for the user.
     #[error("{0}")]
     FreeTierLimit(String),
@@ -41,6 +44,12 @@ pub enum AxiomError {
     Storage(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// A new sign-in lasts minutes, so one that has already expired means that this
+    /// computer's clock is ahead.
+    #[error(
+        "Your computer's clock is wrong. Set the correct date, time and time zone, then sign in again."
+    )]
+    ClockAhead,
     #[error("Sign in again before creating an API key.")]
     ApiKeyReauthentication,
     #[error("Sign in to access billing.")]

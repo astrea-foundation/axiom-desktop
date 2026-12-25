@@ -95,6 +95,11 @@ if ($Action -eq 'Upgrade') {
             Save-ProgramFile $legacy
             Save-ProgramFile (Join-Path $rootPath 'resources/bin/axiomcli.exe')
             Save-ProgramFile (Join-Path $rootPath 'Uninstall Axiom.exe')
+            # Through 0.2.2 these were on PATH, where PowerShell chooses them first and
+            # Windows' default execution policy then blocks them.
+            foreach ($name in 'astreaai','astrea','axiomcli') {
+                Save-ProgramFile (Join-Path $rootPath "resources/launchers/$name.ps1")
+            }
         }
     } catch {
         $failure = $_
@@ -108,6 +113,13 @@ if ($Action -eq 'Upgrade') {
     }
     foreach ($entry in $undo) {
         if ($entry.Saved) { Remove-Item -LiteralPath $entry.Saved -Force -ErrorAction Continue }
+    }
+    # The launcher that started a terminal update is still running, so Windows keeps
+    # its old file. Clear the ones that earlier upgrades had to leave.
+    foreach ($folder in 'bin','launchers') {
+        Get-ChildItem -LiteralPath (Join-Path $rootPath "resources/$folder") -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '\.previous-[0-9a-f]{32}$' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
     }
     exit 0
 }

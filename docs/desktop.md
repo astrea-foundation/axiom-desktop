@@ -378,11 +378,10 @@ and billing identify the actual image provider. Saved image provenance retains t
 originating chat model for regeneration. The AstreaAI image LoRA is disabled
 for all chat models, including for edits and regeneration.
 
-Under **Settings → Chats**, **Skip Chutes for image generation** disables the
-optional overflow route after restarting AstreaAI. The setting persists for this
-app profile. When the route is used, verification covers the worker hardware
-and encryption key. Chutes manages the serving software and model weights.
-This setting never grants consent to outdated TEE evidence.
+Desktop uses direct AstreaAI image generation while the
+[Chutes pilot is paused](direct-verda.md#desktop-chutes-overflow-preview).
+The app ignores any previously saved image routing preference. Existing
+Chutes images keep their provider labels.
 
 Vision-capable chat models automatically receive a bounded preview of each generated or edited
 result, so they can inspect it before finishing without a separate tool call.
@@ -398,8 +397,12 @@ image, and click again to fit it in the viewer. Enter or Space on the image
 performs the same zoom toggle. Right-click an image in the chat or viewer to choose
 Copy image, which puts the image itself on the system clipboard, or Save image as…
 to select a destination. The image caption identifies the provider.
-Save image also remains available beneath the result;
-each save suggests a fresh random PNG filename. Image generation and editing show a
+Save image is also available in the viewer and beneath the result. An uploaded image is
+offered under its original name, with the extension of the stored copy (PNG). A
+generated image or video is offered as `astrea-image-<id>.png` or
+`astrea-video-<id>.mp4`, where the ID comes from its permanent image or video ID,
+so saving it again offers the same name. Downloads from the media composer start
+with the prompt instead of `astrea-image`. Web chat uses the same names. Image generation and editing show a
 sampling percentage and progress bar. Queued work displays 0%. Once the worker
 announces the PNG, the row changes to “Receiving image…” with an indeterminate
 bar while transfer, authenticated completion and local storage finish. This
@@ -566,7 +569,10 @@ system notes cannot override the summarizer's instructions; unsupported reasonin
 fields and refusal details remain available as historical text.
 When token or provider request limits require multiple requests, consecutive
 fragments are grouped into as few passes as the budgets allow. Each pass reserves
-space for the previous summary and new output. A usable recent tail is retained
+space for the previous summary and new output. Summaries use the least thinking the
+model supports, without changing the chat's own setting. If the model still runs
+out of room, AstreaAI retries with more room and then with smaller parts, up to
+four times. A usable recent tail is retained
 verbatim, and summaries persist for resume. Cancellation never marks unfinished
 compaction successful. Compaction is model-generated and is not a guarantee of
 perfect recall. The original local journal remains available independently of

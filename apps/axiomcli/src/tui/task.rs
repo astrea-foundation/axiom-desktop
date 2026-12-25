@@ -260,7 +260,7 @@ impl TaskRunView {
             );
         }
         for path in &self.changed_paths {
-            let _ = write!(text, "\n{}", path.display());
+            let _ = write!(text, "\n{}", crate::paths::display_path(path));
         }
         if let Some(error) = &self.error {
             let _ = write!(text, "\n{error}");
@@ -311,7 +311,7 @@ impl TaskRunView {
         if !self.changed_paths.is_empty() {
             detail.push_str("\n\nCHANGED PATHS");
             for path in &self.changed_paths {
-                let _ = write!(detail, "\n{}", path.display());
+                let _ = write!(detail, "\n{}", crate::paths::display_path(path));
             }
         }
         if !self.response.trim().is_empty() {

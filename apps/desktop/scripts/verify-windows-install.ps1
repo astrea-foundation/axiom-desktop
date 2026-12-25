@@ -10,7 +10,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -eq 'true' -and -not $Publisher) { throw 'Production installation verification requires the expected publisher' }
 $Installers = (Resolve-Path $Installers).Path
-$temporary = Join-Path ([IO.Path]::GetTempPath()) ('axiom-install-check-' + [Guid]::NewGuid().ToString('N'))
+# Keep this short. An upgrade adds 42 characters to each file name while it replaces
+# the file, and Windows allows 259 in a path unless long paths are turned on.
+$temporary = Join-Path ([IO.Path]::GetTempPath()) ('axiom-check-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $temporary | Out-Null
 . "$PSScriptRoot/windows-signature.ps1"
 
@@ -71,13 +73,76 @@ function Assert-Cli([string] $file) {
     if ($LASTEXITCODE -ne 0 -or -not $env:AXIOM_UPDATE_PUBLIC_KEYS -or $keys -cne $env:AXIOM_UPDATE_PUBLIC_KEYS) { throw 'Installed update trust mismatch' }
 }
 function Assert-CliLauncher([string] $launchersDir, [string] $name) {
-    $cmd = Join-Path $launchersDir "$name.cmd"
-    $ps1 = Join-Path $launchersDir "$name.ps1"
-    if (-not (Test-Path -LiteralPath $cmd -PathType Leaf)) { throw "Missing CLI cmd launcher: $cmd" }
-    if (-not (Test-Path -LiteralPath $ps1 -PathType Leaf)) { throw "Missing CLI ps1 launcher: $ps1" }
-    $shellHost = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell.exe' }
-    $reported = & $shellHost -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ps1 --version
-    if ($LASTEXITCODE -ne 0 -or $reported -cne "astrea $Version") { throw "CLI launcher version mismatch: $ps1" }
+    # Type the bare command as a customer does, from PATH and under the execution
+    # policy of a new Windows installation. Running a launcher file directly with
+    # Bypass passed while the installed commands failed in PowerShell.
+    if (@(Get-ChildItem -LiteralPath $launchersDir -Filter '*.ps1').Count) { throw "PowerShell scripts on PATH hide the CLI commands: $launchersDir" }
+    $launcher = Join-Path $launchersDir "$name.exe"
+    & node -e "require(process.argv[1])(process.argv[2], 'win', process.argv[3])" "$PSScriptRoot/../../../scripts/native-binary.cjs" $launcher $Arch
+    if ($LASTEXITCODE -ne 0) { throw 'Installer selected the wrong launcher' }
+    if ($Publisher) { Assert-AxiomSignature -FilePath $launcher -Publisher $Publisher }
+    $savedPath = $env:PATH
+    $env:PATH = "$launchersDir;$savedPath"
+    try {
+        $reported = @{
+            PowerShell = & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command "$name --version; exit `$LASTEXITCODE"
+            'Command Prompt' = & cmd.exe /d /c "$name --version"
+            'Command Prompt, by its old file name' = & cmd.exe /d /c "$name.cmd --version"
+        }
+    } finally { $env:PATH = $savedPath }
+    foreach ($shell in $reported.Keys) {
+        if ($reported[$shell] -cne "astrea $Version") { throw "The $name command failed in ${shell}: $($reported[$shell])" }
+    }
+}
+
+# Update from an open launcher, as /update does. A stand-in for the CLI hands over the
+# update and exits, and a second copy, as the update helper, runs the real installer
+# while the launcher that it has to replace is still open.
+function Assert-TerminalUpdate([string] $programs, [string] $installer, [string] $arguments) {
+    $launchers = Join-Path $programs 'launchers'
+    $pending = Join-Path $temporary ('pending-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $pending | Out-Null
+    $source = Join-Path $pending 'stand-in.cs'
+    $helper = Join-Path $pending 'update-helper.exe'
+    $job = Join-Path $pending 'job.json'
+    Set-Content -LiteralPath $source @'
+using System;
+using System.Diagnostics;
+using System.IO;
+static class StandIn {
+    static string Setting(string name) { return Environment.GetEnvironmentVariable("AXIOM_TEST_" + name); }
+    static int Main(string[] arguments) {
+        if (arguments.Length == 0) {
+            File.WriteAllText(Environment.GetEnvironmentVariable("AXIOM_UPDATE_HANDOFF"), Setting("JOB"));
+            return 85;
+        }
+        var installer = Process.Start(new ProcessStartInfo(Setting("INSTALLER"), Setting("ARGUMENTS")) { UseShellExecute = false });
+        installer.WaitForExit();
+        return installer.ExitCode;
+    }
+}
+'@
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "`$ErrorActionPreference='Stop'; Add-Type -TypeDefinition ([IO.File]::ReadAllText('$source')) -OutputAssembly '$helper' -OutputType ConsoleApplication"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the update stand-in' }
+    # The updated CLI reports that this folder is missing instead of opening its interface.
+    $missing = Join-Path $pending 'missing folder'
+    Set-Content -LiteralPath $job (@{restart=@{frontend='tui';cwd=$missing}} | ConvertTo-Json -Compress)
+    Copy-Item -LiteralPath $helper (Join-Path $programs 'bin/astrea.exe') -Force
+    # Installations through 0.2.2 left these where PowerShell finds them first.
+    foreach ($name in 'astreaai','astrea','axiomcli') { Set-Content -LiteralPath (Join-Path $launchers "$name.ps1") 'throw' }
+    $settings = @{AXIOM_TEST_JOB=$job; AXIOM_TEST_INSTALLER=$installer; AXIOM_TEST_ARGUMENTS=$arguments}
+    foreach ($name in $settings.Keys) { Set-Item "env:$name" $settings[$name] }
+    try {
+        $output = & cmd.exe /d /c "`"$(Join-Path $launchers 'astrea.exe')`" 2>&1" | Out-String
+        $code = $LASTEXITCODE
+    } finally { foreach ($name in $settings.Keys) { Remove-Item "env:$name" } }
+    if ($output -notmatch 'working directory is unavailable') { throw "The launcher did not reopen the updated CLI ($code): $output" }
+    $left = @(Get-ChildItem -LiteralPath $launchers -File | Where-Object { $_.Extension -notin '.exe','.cmd' })
+    if ($left.Count -ne 1) { throw "Expected only the open launcher's old file: $($left.Name -join ', ')" }
+}
+function Assert-NoOldLauncher([string] $launchers) {
+    $left = @(Get-ChildItem -LiteralPath $launchers -File | Where-Object { $_.Extension -notin '.exe','.cmd' })
+    if ($left.Count) { throw "An upgrade left old launchers behind: $($left.Name -join ', ')" }
 }
 
 # Run on a disposable VM, once per scope. Use the actual 0.1.38 installer,
@@ -186,6 +251,7 @@ foreach ($product in @('Astrea','AstreaCLI')) {
         $marker = Join-Path $destination 'resources/axiom-first-launch.json'
         if ((Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).schemaVersion -ne 1) { throw 'Fresh install did not mark the first launch' }
         if (@(Get-Process -Name Astrea -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -ieq (Join-Path $destination 'Astrea.exe') }).Count -ne 0) { throw 'Silent installation launched AstreaAI' }
+        Assert-TerminalUpdate (Join-Path $destination 'resources') $installer "/S /D=$destination"
         # Upgrading an existing install must not opt an existing user into startup installation.
         Remove-Item -LiteralPath $marker
         # Verify an owned 0.2.0 Astrea.lnk Start menu shortcut is retired on upgrade to AstreaAI.lnk.
@@ -198,6 +264,9 @@ foreach ($product in @('Astrea','AstreaCLI')) {
         if (Test-Path -LiteralPath $marker) { throw 'Upgrade incorrectly marked an existing installation as fresh' }
         if (Test-Path -LiteralPath $legacyStartShortcut) { throw 'Upgrade left owned Astrea.lnk behind' }
         Assert-Cli (Join-Path $destination 'resources/bin/astrea.exe')
+        Assert-CliLauncher (Join-Path $destination 'resources/launchers') 'astreaai'
+        Assert-CliLauncher (Join-Path $destination 'resources/launchers') 'astrea'
+        Assert-NoOldLauncher (Join-Path $destination 'resources/launchers')
         $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\AstreaAI.lnk'
         if (-not (Test-Path -LiteralPath $shortcut)) { throw 'Upgrade removed the Start menu shortcut' }
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
@@ -226,16 +295,20 @@ foreach ($product in @('Astrea','AstreaCLI')) {
             & node -e "require(process.argv[1])(process.argv[2], 'win', process.argv[3])" "$PSScriptRoot/../../../scripts/native-binary.cjs" $binary $Arch
             if ($LASTEXITCODE -ne 0) { throw 'Installer selected the wrong native payload' }
             if ($Publisher) { Assert-AxiomSignature -FilePath $binary -Publisher $Publisher }
+            $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+            if ($info.CompanyName -cne 'Astrea Labs, Inc.' -or $info.ProductName -cne 'AstreaAI') { throw "Missing publisher information: $binary" }
         }
         Assert-Cli (Join-Path $destination 'bin/astrea.exe')
         Assert-CliLauncher (Join-Path $destination 'launchers') 'astreaai'
         Assert-CliLauncher (Join-Path $destination 'launchers') 'astrea'
         Copy-Item (Join-Path $destination 'bin/astrea.exe') (Join-Path $destination 'bin/axiomcli.exe')
         Copy-Item (Join-Path $destination 'bin/astrea-proxy.exe') (Join-Path $destination 'bin/axiom-proxy.exe')
+        Assert-TerminalUpdate $destination $installer "/S /D=$destination"
         Invoke-Installer $installer @('/S',"/D=$destination")
         Assert-Cli (Join-Path $destination 'bin/astrea.exe')
         Assert-CliLauncher (Join-Path $destination 'launchers') 'astreaai'
         Assert-CliLauncher (Join-Path $destination 'launchers') 'astrea'
+        Assert-NoOldLauncher (Join-Path $destination 'launchers')
         foreach ($old in @('axiomcli.exe','axiom-proxy.exe')) {
             if (Test-Path (Join-Path $destination "bin/$old")) { throw "Stale executable left behind: $old" }
         }
@@ -247,6 +320,7 @@ foreach ($product in @('Astrea','AstreaCLI')) {
     Invoke-Installer $uninstaller @('/S',"_?=$destination")
     if (Test-Path (Join-Path $destination 'bin/astrea.exe')) { throw 'CLI uninstall left its executable behind' }
     if (Test-Path (Join-Path $destination 'Astrea.exe')) { throw 'Desktop uninstall left its executable behind' }
+    if (Test-Path (Join-Path $destination 'launchers')) { throw 'Uninstall left launchers behind' }
     if (Test-Path (Join-Path $destination 'direct')) { throw 'Standalone uninstall left Direct runtime behind' }
     Write-Host "PASS installed native $product $Version on $Arch and uninstalled it"
 }

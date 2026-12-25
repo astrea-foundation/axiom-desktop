@@ -111,6 +111,13 @@ account data separately from installation files. Keep the same package format;
 use the OS uninstaller before switching installation owners to avoid duplicate
 launchers. See [troubleshooting](troubleshooting.md#updates).
 
+## Windows commands
+
+Both Windows installers add `astreaai` and `astrea` to PATH. Open a new terminal
+after installing. The commands work in PowerShell, Command Prompt and Windows
+Terminal without changing the PowerShell execution policy. If PowerShell reports
+that running scripts is disabled, see [troubleshooting](troubleshooting.md#windows-commands).
+
 ## Windows setup choices
 
 Windows website downloads offer **Setup**, which downloads and verifies the latest

@@ -133,6 +133,19 @@ export function validVideoId(value: unknown): value is string {
   return typeof value === "string" && VIDEO_ID.test(value);
 }
 
+/** The permanent ID a finished image or video was given, from its result text:
+ * Desktop writes "Image ID: img_…", web writes `"image_id":"img_…"`. */
+export function generatedMediaId(tool: ToolActivity): string | null {
+  for (const entry of tool.content) {
+    const outer = object(entry);
+    const text = (object(outer?.content) ?? outer)?.text;
+    const id = typeof text === "string"
+      ? /(?:"(?:image|video)_id":\s*"|(?:Image|Video) ID: )((?:img|vid)_[0-9a-f]{32})\b/.exec(text)?.[1] : undefined;
+    if (id) return id;
+  }
+  return null;
+}
+
 /** The conversation-local image a `view_image` call inspected, if well formed. */
 export function viewedImageId(tool: ToolActivity): string | null {
   if (toolName(tool) !== "view_image") return null;

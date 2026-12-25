@@ -108,11 +108,21 @@ examples below describe the minimum capability for each operation.
 | Version | Features |
 |---|---|
 | 0 | `videoGeneration` |
-| 1 | `desktopChat`, `desktopAgent`, `threadCatalog`, `modelCatalog`, `profilePreferences`, `collections`, `usage`, `webConsent`, `videoResources`, `steering`, `excludePreviousAttachments`, `compaction`, `commandInvocation`, `sessionContinuation`, `composer`, `feedback` |
-| 2 | `localPayload`, `timeline`, `account`, `imageResources`, `messageRevision`, `attachments`, `activity` |
+| 1 | `desktopAgent`, `threadCatalog`, `modelCatalog`, `profilePreferences`, `collections`, `usage`, `webConsent`, `videoResources`, `steering`, `excludePreviousAttachments`, `compaction`, `commandInvocation`, `sessionContinuation`, `composer`, `feedback` |
+| 2 | `desktopChat`, `localPayload`, `timeline`, `account`, `imageResources`, `messageRevision`, `attachments`, `activity` |
 | 3 | `desktopMcp` |
 | 4 | `securityEvidence`, `imageGeneration` |
 | 9 | `billing` |
+
+`desktopChat@2` adds `_meta.axiom.temporary: true` to `session/new`. Desktop
+requires this capability and a returned UUIDv8 session ID before accepting
+input for a temporary chat. Version 1 continues to support saved chats. Native
+thread operations route UUIDv8 to an account-bound SQLite memory database and
+in-memory media store. Temporary rows come from loaded sessions, stay out of
+the saved catalog, and use the shared chat directory with Agent and MCP off.
+Deletion uses the same preview, cancellation and confirmation flow, in
+separate batches for each storage class. Account change or native runtime
+exit discards the temporary store. The on-disk journal rejects UUIDv8 events.
 
 Desktop validates activity events against the negotiated schema before passing
 them to listeners. Invalid frames end the connection with a protocol error.

@@ -4,9 +4,11 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { useChatLocale } from "./ChatLocale";
 import { useChatHost, type ChatHost } from "./ChatHost";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { useImageBlobUrl } from "./imageBlobCache";
+import { generatedMediaFilename, uploadedImageFilename } from "./mediaFilename";
 import type { ImageRequestSummary, VideoRequestSummary, ViewedVideoFramesSummary } from "./toolPresentation";
 
-type ResolvedImage = { url: string; name: string; origin: string };
+type ResolvedImage = { mimeType: string; data: string; name: string; origin: string; saveName: string };
 
 const MIME = /^image\/(?:png|jpeg|webp|gif)$/;
 const ORIGIN_LABELS: Record<string, string> = { uploaded: "Uploaded image", generated: "Generated image", edited: "Edited image" };
@@ -38,7 +40,9 @@ function resolveCached(host: ChatHost, threadId: string, imageId: string): Promi
     if (image.imageId !== imageId || !MIME.test(image.mimeType) || typeof image.data !== "string") {
       throw new Error("Conversation image identity differs");
     }
-    return { url: `data:${image.mimeType};base64,${image.data}`, name: image.name, origin: image.origin };
+    return { mimeType: image.mimeType, data: image.data, name: image.name, origin: image.origin,
+      saveName: image.origin === "uploaded" && image.name ? uploadedImageFilename(image.name, image.mimeType)
+        : generatedMediaFilename("image", imageId, image.mimeType) };
   });
   cache.set(key, pending);
   pending.catch(() => { if (cache.get(key) === pending) cache.delete(key); });
@@ -79,12 +83,14 @@ function ImageSlot({ image, error, retry, alt, label, className }: {
   image: ResolvedImage | null; error: string; retry: () => void; alt: string; label: string; className: string;
 }) {
   const [preview, setPreview] = useState(false);
-  if (image) return <>
+  // Chromium drops image addresses over 2 MB, which left large images without a right-click menu.
+  const url = useImageBlobUrl(image);
+  if (image && url) return <>
     <button type="button" aria-label={label} aria-haspopup="dialog" data-preserve-follow onClick={() => setPreview(true)}
       className={`${className} block cursor-zoom-in overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2`}>
-      <img src={image.url} alt={alt} decoding="async" draggable={false} className="h-full w-full object-contain" />
+      <img src={url} alt={alt} data-save-name={image.saveName} decoding="async" draggable={false} className="h-full w-full object-contain" />
     </button>
-    {preview ? <ImagePreviewDialog name={image.origin === "uploaded" && image.name ? image.name : alt} src={image.url}
+    {preview ? <ImagePreviewDialog name={image.origin === "uploaded" && image.name ? image.name : alt} src={url} saveName={image.saveName}
       onClose={() => setPreview(false)} /> : null}
   </>;
   return <div className={`${className} flex items-center justify-center text-[var(--color-text-tertiary)]`}>

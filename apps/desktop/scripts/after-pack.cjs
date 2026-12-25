@@ -49,8 +49,11 @@ module.exports = async function afterPack(context) {
     }
   }
   if (context.electronPlatformName === 'win32') {
+    // electron-builder.yml adds the launcher programs. Keep the .cmd files for
+    // scripts that name them. Never put a .ps1 here: PowerShell would choose it and
+    // then refuse to run it under the default Windows execution policy.
     await mkdir(path.join(resources, 'launchers'), {recursive: true});
-    for (const file of ['astreaai.cmd', 'astreaai.ps1', 'astrea.cmd', 'astrea.ps1', 'axiomcli.cmd', 'axiomcli.ps1']) await copyFile(path.join(root, 'build/cli', file), path.join(resources, 'launchers', file));
+    for (const file of ['astreaai.cmd', 'astrea.cmd', 'axiomcli.cmd']) await copyFile(path.join(root, 'build/cli', file), path.join(resources, 'launchers', file));
     // The NSIS decoder bundled with electron-builder 26.15 cannot read modern
     // 7-Zip's automatic BCJ2/ARM64 filters and silently skips executable files.
     // https://github.com/electron-userland/electron-builder/issues/9983

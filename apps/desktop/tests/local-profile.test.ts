@@ -15,7 +15,7 @@ const environment = {
   UPSTREAM_PROVIDER_API_KEY: "must-not-reach-sidecar",
 };
 
-test("named hosted staging profiles isolate all storage and forward public account pins only", () => {
+test("named hosted staging profiles isolate storage and omit Chutes overflow configuration", () => {
   const staging = { AXIOM_DESKTOP_STAGING_PROFILE: "1", AXIOM_DESKTOP_STAGING_PROFILE_NAME: "astreaai-qa-20261104",
     AXIOM_BASE_URL: "https://api-staging.ai.astrea.systems", AXIOM_AUTH_URL: "https://auth-staging.ai.astrea.systems",
     AXIOM_DIRECT_CLIENT_CONFIG_FILE: join(home, "astreaai-public.json"),
@@ -28,13 +28,11 @@ test("named hosted staging profiles isolate all storage and forward public accou
     XDG_CONFIG_HOME: join(home, ".axiom-staging", "profiles", "astreaai-qa-20261104", "config"),
     XDG_DATA_HOME: join(home, ".axiom-staging", "profiles", "astreaai-qa-20261104", "data"),
     AXIOM_DIRECT_CLIENT_CONFIG_FILE: staging.AXIOM_DIRECT_CLIENT_CONFIG_FILE,
-    AXIOM_IMAGE_OVERFLOW_CONFIG_FILE: staging.AXIOM_IMAGE_OVERFLOW_CONFIG_FILE,
   });
   assert.deepEqual(localProfile({ packaged: true, environment: staging, home }), { sidecarEnv: {} });
   for (const replacement of [
     { AXIOM_DESKTOP_STAGING_PROFILE_NAME: "../existing" },
     { AXIOM_DIRECT_CLIENT_CONFIG_FILE: "relative.json" },
-    { AXIOM_IMAGE_OVERFLOW_CONFIG_FILE: "relative.json" },
     { AXIOM_BASE_URL: "https://api.ai.astrea.systems", AXIOM_AUTH_URL: "https://auth.ai.astrea.systems" },
   ]) assert.throws(() => localProfile({ packaged: false, environment: { ...staging, ...replacement }, home }));
   const defaultProfile = localProfile({ packaged: false, environment: { ...staging, AXIOM_DESKTOP_STAGING_PROFILE_NAME: undefined }, home });

@@ -82,7 +82,21 @@ a new password/code, and destructive reset confirmation. Native local storage
 has no new password requirement. Encryption and reset authorization belong to
 the browser vault adapter and Platform backend, never these forms.
 
-Setup explains that this password protects saved web chats independently of
+Web hosts can put a temporary-chat notice and action below the composer with
+`composerFooter` in either chat view. The action and setup heading both use
+`vault.setupTitle` (**Set up history**) before and after the first message.
+The optional `setupFor` prop on `VaultScreen` tells the recovery step whether
+the current chat will sync. Closing the overlay cancels pending setup. Setup offers a
+single **I saved my code** confirmation after copy, download or reveal.
+A download alone cannot confirm a backup. Recovery and key rotation keep
+their separate acknowledgment. Unlock places destructive reset under
+**Can’t access your chats?**. Hosts can supply `onContinueTemporary` to offer
+**Continue with temporary chat** on the password unlock step. The action
+receives no credentials. The form keeps its recovery and unlock options
+available after a failed connection. For an existing vault, the composer
+offers **Unlock history** and the active conversation stays temporary.
+
+Setup explains that the vault password protects the key for saved web chats independently of
 account sign-in, shows a live checklist for the twelve-character minimum and matching passwords and identifies
 the password/recovery-code steps. Show-password controls, password-manager field
 sections, matching feedback and Caps Lock hints help users avoid typos. Failed
@@ -113,6 +127,23 @@ side by side or, with `stacked`, the control below in plain block flow so tall
 controls size the row in every engine. `ThemePicker` is the Light, Dark and System
 radio group, drawn as small previews of the chat; arrow keys, Home and End move
 the choice. Desktop and browser Settings both use them for Theme.
+
+Only the new chat screen offers the hat and glasses to the right of the privacy
+indicator. It starts a temporary chat and leaves the regular draft where it was.
+Saved conversations have no switch. While a temporary chat is active, the
+icon gains the **Temporary** label. The header control and sidebar row icon open the
+lifetime explanation with **Keep chatting** and **Clear chat**. Switching threads
+keeps the chat alive. Web keeps it in this tab until reload, close or vault
+teardown. Desktop uses a RAM-only journal and assets until the native runtime
+ends, the account changes or the chat is cleared. Agent and MCP connections are
+unavailable in temporary Desktop chats. User exports and external Web searches
+still have their usual effects.
+
+Hosts create temporary threads before accepting input. The shared queue uses
+the thread ID's UUIDv8 namespace to exclude their messages and attachments from
+payload writes, queue snapshots and dispatch commits. Saved threads use UUIDv4.
+The lifetime applies to chat history. Inference still uses the usual verified
+transport and account usage accounting.
 
 Sidebar hosts may supply `aboveAccount` content immediately above the account
 menu. Its rendering, media and dismissal lifecycle belong to the host; the

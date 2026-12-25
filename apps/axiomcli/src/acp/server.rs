@@ -23,6 +23,40 @@ pub(super) struct ServerContext {
     pub(super) supports_elicitation: Arc<AtomicBool>,
 }
 
+impl ServerContext {
+    /// Select storage before registering account work. An expired or unavailable
+    /// temporary store must never fall back to the account database.
+    pub(super) fn thread_store(
+        &self,
+        id: &str,
+    ) -> agent_client_protocol::Result<Option<SessionStore>> {
+        if SessionId::from_str(id).is_ok_and(|id| id.is_temporary()) {
+            return self
+                .store
+                .as_ref()
+                .map(SessionStore::temporary_store)
+                .transpose()
+                .map_err(agent_error);
+        }
+        Ok(self.store.clone())
+    }
+
+    pub(super) fn selection_store(
+        &self,
+        ids: &[String],
+    ) -> agent_client_protocol::Result<Option<SessionStore>> {
+        let Some(first) = ids.first() else {
+            return Ok(self.store.clone());
+        };
+        let temporary = |id: &String| SessionId::from_str(id).is_ok_and(|id| id.is_temporary());
+        if ids.iter().any(|id| temporary(id) != temporary(first)) {
+            return Err(agent_client_protocol::Error::invalid_params()
+                .data("delete saved and temporary chats separately"));
+        }
+        self.thread_store(first)
+    }
+}
+
 // Keep each request typed while sharing one connection-scoped context.
 macro_rules! request_handler {
     (@call sync, $handler:path, $context:expr, $request:expr, $responder:expr, $connection:expr) => { $handler($context, $request, $responder, &$connection) };

@@ -303,7 +303,7 @@ pub(super) fn render_header(frame: &mut Frame<'_>, state: &TuiState, theme: Them
     let mut left_width = display_width(brand);
     let cwd_budget = width.saturating_sub(display_width(&security) + left_width + 5);
     if cwd_budget >= 8 {
-        let cwd = truncate_middle(&state.cwd.display().to_string(), cwd_budget);
+        let cwd = truncate_middle(&crate::paths::display_path(&state.cwd), cwd_budget);
         left_width += 3 + display_width(&cwd);
         left.push(Span::styled(" / ", Style::default().fg(theme.border)));
         left.push(Span::styled(cwd, Style::default().fg(theme.muted)));
@@ -1232,7 +1232,7 @@ pub(super) fn render_attestation_save_picker(
     ])
     .split(inner);
     let directory_text = truncate_middle(
-        &picker.directory.display().to_string(),
+        &crate::paths::display_path(&picker.directory),
         usize::from(rows[0].width).saturating_sub(display_width("Folder  ")),
     );
     frame.render_widget(

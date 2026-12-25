@@ -16,12 +16,13 @@ pub(crate) fn needs_maintenance(connection: &Connection) -> Result<bool> {
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(storage_error)?;
+    // A new store has no data to convert. The ordinary schema check rejects newer versions.
+    if version == 0 || version > SCHEMA_VERSION {
+        return Ok(false);
+    }
     if version < SCHEMA_VERSION {
         return Ok(true);
     }
-    if version > SCHEMA_VERSION {
-        return Ok(false);
-    } // ordinary schema check rejects newer versions
     connection
         .query_row(
             "SELECT purge_pending FROM asset_maintenance WHERE id=1",

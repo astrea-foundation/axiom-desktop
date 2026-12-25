@@ -1495,6 +1495,8 @@ pub(crate) mod tests {
                 .content
                 .contains("It is displayed in this conversation")
         );
+        // The chat reads this ID to name the saved file.
+        assert!(result.content.contains(&format!("Image ID: {image_id}.")));
         assert!(result.events.iter().any(|event| matches!(event,
             AppEvent::ImageGenerated { image, .. } if image.as_ref() == &generated
         )));

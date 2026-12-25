@@ -41,6 +41,7 @@ import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-cor
 import { useChatLocale } from "./ChatLocale";
 import { usdFromMicrousd } from "./currency";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { generatedMediaFilename, uploadedImageFilename } from "./mediaFilename";
 import type { ChatMessageKey } from "./messages";
 import { ModelBrandIcon } from "./ModelBrandIcon";
 import { compareModelPreference, defaultModelRank } from "./modelPreferences";
@@ -725,7 +726,8 @@ function ReferencePicker({ kind, references, dragging, onAdd, onRemove, notice }
           <ul className="cm-reference-grid">
             {references.map((reference, index) => (
               <li key={reference.id} className="cm-reference">
-                <img src={reference.url} alt={t("composerMode.referenceLabel", { index: index + 1 })} draggable={false} />
+                <img src={reference.url} alt={t("composerMode.referenceLabel", { index: index + 1 })}
+                  data-save-name={uploadedImageFilename(reference.file.name, reference.file.type)} draggable={false} />
                 <span className="cm-reference-index" aria-hidden="true">{index + 1}</span>
                 <button type="button" className="cm-reference-remove" onClick={() => onRemove(reference.id)}
                   aria-label={t("composerMode.removeReference", { index: index + 1 })} title={t("composerMode.removeReference", { index: index + 1 })}>
@@ -836,7 +838,7 @@ function HistoryTile({
             <TileVideo src={item.url} poster={item.posterUrl} label={item.prompt} />
           ) : (
             <button type="button" className="cm-tile-open" onClick={() => onOpen(item)} aria-label={t("composerMode.openImage", { prompt: item.prompt })}>
-              <img src={item.url} alt="" draggable={false} />
+              <img src={item.url} alt="" data-save-name={downloadFilename(item)} draggable={false} />
             </button>
           )
         ) : item.status === "loading" ? (
@@ -1145,20 +1147,13 @@ function ComposerClearHistoryDialog({
 }
 
 function downloadFilename(item: MediaHistoryItem, mimeType?: string): string {
-  const ext = mimeType === "video/mp4"
-    ? "mp4"
-    : mimeType === "image/jpeg"
-      ? "jpg"
-      : mimeType === "image/png"
-        ? "png"
-        : item.kind === "video" ? "mp4" : "png";
   const slug = item.prompt
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-  const base = slug || `astrea-${item.kind}-${item.id.slice(-8)}`;
-  return `${base}.${ext}`;
+    .replace(/^-/, "")
+    .slice(0, 40)
+    .replace(/-$/, "");
+  return generatedMediaFilename(item.kind, item.id, mimeType, slug || undefined);
 }
 
 function HistoryMoreFooter({
@@ -1355,7 +1350,7 @@ export function ComposerModeView({
     for (const url of downloadUrlsRef.current.values()) URL.revokeObjectURL(url);
     downloadUrlsRef.current.clear();
   }, []);
-  const [previewFull, setPreviewFull] = useState<{ id: string; url: string } | null>(null);
+  const [previewFull, setPreviewFull] = useState<{ id: string; url: string; mimeType: string } | null>(null);
   const onLoadHistoryReferenceRef = useRef(onLoadHistoryReference);
   onLoadHistoryReferenceRef.current = onLoadHistoryReference;
   const hasFullReferenceLoader = Boolean(onLoadHistoryReference);
@@ -1383,7 +1378,7 @@ export function ComposerModeView({
         return;
       }
       createdUrl = url;
-      setPreviewFull({ id: itemId, url });
+      setPreviewFull({ id: itemId, url, mimeType: resolved.type });
     }).catch(() => {});
     return () => {
       cancelled = true;
@@ -2245,6 +2240,8 @@ export function ComposerModeView({
         <ImagePreviewDialog
           name={preview.prompt}
           src={previewFull?.id === preview.id ? previewFull.url : preview.url}
+          saveName={downloadFilename(preview, previewFull?.id === preview.id ? previewFull.mimeType : undefined)}
+          canSave={!hasFullReferenceLoader || previewFull?.id === preview.id}
           onClose={() => { setPreviewFull(null); setPreview(null); }}
         />
       ) : null}

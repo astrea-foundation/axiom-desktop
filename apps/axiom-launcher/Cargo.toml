@@ -1,0 +1,25 @@
+[package]
+name = "axiom-launcher"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The astreaai and astrea commands on Windows"
+build = "build.rs"
+
+[dependencies]
+anyhow = "1.0.100"
+ctrlc = "3.5.4"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+tempfile = "3.23.0"
+
+[build-dependencies]
+winresource = "0.1.31"
+
+[[test]]
+name = "launcher"
+harness = false
+
+[lints]
+workspace = true

@@ -8,10 +8,11 @@ members = [
     "crates/axiom-installation",
     "crates/axiom-update-client",
     "apps/axiom-setup",
+    "apps/axiom-launcher",
     "crates/axiom-openai-compat",
     "crates/axiom-secure-client",
 ]
-exclude = ["vendor/axiom-direct-verifier", "vendor/agent-client-protocol-2.0.0", "vendor/axiom-pool-protocol", "vendor/axiom-pool-client", "vendor/openssl-sys-0.9.118"]
+exclude = ["vendor/axiom-direct-verifier", "vendor/agent-client-protocol-2.0.0", "vendor/axiom-pool-protocol", "vendor/axiom-pool-client", "vendor/openssl-sys-0.9.118", "vendor/dcap-qvl-0.5.2"]
 default-members = [
     "apps/axiomcli",
     "apps/axiom-proxy",
@@ -20,6 +21,7 @@ default-members = [
     "crates/axiom-installation",
     "crates/axiom-update-client",
     "apps/axiom-setup",
+    "apps/axiom-launcher",
     "crates/axiom-openai-compat",
     "crates/axiom-secure-client",
 ]
@@ -46,6 +48,11 @@ agent-client-protocol = { path = "vendor/agent-client-protocol-2.0.0" }
 # crate changes only its source dependency to patched, supported OpenSSL 4.0.3.
 # See vendor/openssl-sys-0.9.118/AXIOM-PROVENANCE.md for the exact manifest diff.
 openssl-sys = { path = "vendor/openssl-sys-0.9.118" }
+# The published crate turns on reqwest's Hickory DNS resolver, which Cargo then
+# applies to every client in the app. Hickory listens on UDP ports for all network
+# addresses, so Windows shows a firewall warning at sign-in. This verified crate
+# only drops that feature; see vendor/dcap-qvl-0.5.2/AXIOM-PROVENANCE.md.
+dcap-qvl = { path = "vendor/dcap-qvl-0.5.2" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

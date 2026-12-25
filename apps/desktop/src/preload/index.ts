@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { agentApi, type AgentApi } from "./agent-api";
 import { proxyApi } from "./proxy-api";
+import { installImageSave } from "./save-image";
 import type { ProxyApi } from "../shared/proxy";
 import type { UpdatesApi } from "../shared/updates";
 import type { InterfaceSizeApi } from "../shared/interface-size";
@@ -129,4 +130,5 @@ const api: DesktopApi = {
   },
 };
 
+installImageSave();
 contextBridge.exposeInMainWorld("axiomDesktop", api);

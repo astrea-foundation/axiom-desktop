@@ -63,6 +63,7 @@ async function inspectBundle(root,target,options={}) {
   const binary = path.join(root,executable);
   if (digest(await fs.readFile(binary)) !== config.verifier.binary_sha256) throw new Error('AstreaAI verifier digest mismatch');
   require('./native-binary.cjs')(binary,{darwin:'mac',win32:'win',linux:'linux'}[target.split('-')[0]],target.split('-')[1]);
+  if (target.startsWith('win32-')) require('./windows-runtime.cjs')(binary);
   if (options.signed && target.startsWith('darwin-')) {
     if (!options.teamId) throw new Error('Expected Apple team required for AstreaAI');
     for (const entry of manifest.files.filter(file=>!file.symlink && file.path.startsWith('runtime/'))) {

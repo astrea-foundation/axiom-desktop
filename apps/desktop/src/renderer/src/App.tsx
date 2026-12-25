@@ -1,3 +1,5 @@
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
+import { TemporaryChatBadge } from "@axiom/chat-ui/TemporaryChat";
 import { agentFailureReason } from "../../shared/agent-failure";
 import { attachmentSummaries } from "@axiom/chat-ui/Attachments";
 import { Folder, PanelLeftOpen } from "lucide-react";
@@ -179,7 +181,7 @@ export function App() {
     : modelCatalogError ? { source: "catalog", text: modelCatalogError } : null;
   const chatViewRef = useRef<ChatViewHandle>(null);
   const fileDrop = useChatFileDrop(
-    !composerMode && !accountScreenOpen && !accountPreparing && !preparation && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
+    !composerMode && !accountScreenOpen && !accountPreparing && !preparation && !conversations.startingTemporary && (surface === "welcome" || (surface === "thread" && !!activeSession)) && !attachmentDraft.attachmentsBusy,
     attachmentDraft.attachmentScope + surface,
     (files) => {
       if (surface === "thread" && chatViewRef.current) chatViewRef.current.addFiles(files);
@@ -629,7 +631,8 @@ export function App() {
 
       <div
         className="stage-frame relative min-w-0 flex-1"
-        inert={accountScreenOpen}
+        inert={accountScreenOpen || conversations.startingTemporary}
+        aria-busy={conversations.startingTemporary || undefined}
         aria-hidden={accountScreenOpen}
         data-notch={macNotch}
         data-controls-cutout={windowControlsCutout}
@@ -651,7 +654,7 @@ export function App() {
             {composerMode ? <BackToChatButton onClick={() => switchComposerMode(false)} className="no-drag mr-2" />
               : !sidebarOpen ? <button type="button" onClick={() => setSidebarOpen(true)} data-sidebar-open className="no-drag mr-2 rounded-md p-1.5 text-[var(--color-text-tertiary)] hover:bg-[var(--color-bg-surface-hover)]" aria-label={t("sidebar.open")}><PanelLeftOpen size={16} /></button> : null}
             <div className="flex min-w-0 flex-1 items-center gap-2 pl-1 text-[13px] font-medium tracking-tight">
-              {!composerMode ? <OverflowTitle text={title} /> : null}
+              {!composerMode && !(isTemporaryThread(activeThreadId) && title === t("temporary.title")) && <OverflowTitle text={title} />}
               {!composerMode && surface === "thread" && activeThread?.folderId ? (() => {
                 const folder = folders.find((entry) => entry.id === activeThread.folderId);
                 return folder ? (
@@ -678,6 +681,12 @@ export function App() {
                   onVerify={headerBadge.onVerify}
                 />
               ) : null}
+              {!composerMode && !accountPreparing && !preparation && (
+                surface === "thread" && activeThread && isTemporaryThread(activeThread.id)
+                  ? <TemporaryChatBadge mode="active" onClick={() => setDeleteTarget({ kind: "thread", id: activeThread.id, title: activeThread.title })} />
+                  : surface === "welcome" && !activeThreadId && headerBadge && catalog.desktopReady && billingAccountId
+                    && <TemporaryChatBadge mode="new" onClick={() => void conversations.newTemporaryChat()} />
+              )}
               <UpdateNotice
                 state={updates.state}
                 onOpen={(trigger) => {
@@ -777,7 +786,7 @@ export function App() {
                 usageNotice={limitNotice ?? usageNotice}
                 activeLimitId={activeLimitId}
                 onUpgrade={openPlansFromLimit}
-                agentControl={agentControlWithMcp}
+                agentControl={isTemporaryThread(activeThreadId) ? undefined : agentControlWithMcp}
                 queue={<>
                   {activeThreadId && activeSession?.timeline.some(item => item.kind === "user" && attachmentSummaries(item.raw).some(file => file.kind !== "image")) && <label className="mx-3 mb-2 flex items-start gap-2 text-[12px]">
                     <input type="checkbox" className="mt-1" checked={conversations.skipFiles}
@@ -898,7 +907,7 @@ export function App() {
       /> : null}
       {deleteTarget ? (
         <DeleteConfirmationDialog
-          kind={deleteTarget.kind}
+          kind={deleteTarget.kind === "thread" && isTemporaryThread(deleteTarget.id) ? "temporary" : deleteTarget.kind}
           title={deleteTarget.title}
           onCancel={() => setDeleteTarget(null)}
           onConfirm={() => {

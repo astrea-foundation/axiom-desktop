@@ -1130,7 +1130,7 @@ fn the_terminal_launcher_gets_an_ordinary_path_to_the_same_checked_files() {
         (r"\\?\日本", None),
     ] {
         assert_eq!(
-            apply::ordinary_windows_path(path).as_deref(),
+            crate::paths::ordinary_windows_path(path).as_deref(),
             ordinary,
             "{path}"
         );

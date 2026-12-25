@@ -423,6 +423,9 @@ export function requestUsageFeedbackCode(code: unknown): string | undefined {
 function classifyErrorBannerText(text: string): string | undefined {
   const lower = text.trim().toLowerCase();
   if (!lower) return undefined;
+  // Desktop reports these as fixed text; web chat sends the code itself.
+  if (lower.includes("ran out of room while summarizing")) return "summary_output_limit";
+  if (lower.includes("summary of this conversation was too long")) return "summary_too_large";
   if (lower.includes("changed on another device") || lower.includes("not synced")) return "vault_sync_conflict";
   if (lower.includes("storage full") || lower.includes("could not be saved")) return "vault_storage_full";
   if (lower.includes("insufficient balance") || lower.includes("insufficient credit")) return "insufficient_credit";

@@ -1138,6 +1138,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn video_result_states_the_id_that_names_the_saved_file() {
+        let video = generated_fixture();
+        let video_id = format!("vid_{}", video.request_id);
+        let context = ToolContext {
+            model_id: "chat".into(),
+            session_id: crate::app::SessionId::new(),
+            cwd: std::path::PathBuf::from("."),
+            permission_profile: crate::app::PermissionProfile::Web,
+            images: crate::image_tool::ImageCatalog::default(),
+            videos: VideoCatalog::default(),
+            progress: None,
+            free_tier: false,
+        };
+        let result = video_result(&context, video).unwrap();
+        assert!(result.content.contains(&format!("Video ID: {video_id}.")));
+    }
+
+    #[test]
     fn mp4_header_validation_accepts_ftyp_and_rejects_arbitrary_bytes() {
         let mut valid = vec![0, 0, 0, 20];
         valid.extend_from_slice(b"ftypisom\0\0\x02\0isom");

@@ -6,6 +6,7 @@ import { FileText, ImageIcon, X } from "lucide-react";
 import type { PromptAttachment } from "@axiom/chat-core/viewTypes";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { useImageBlobUrl } from "./imageBlobCache";
+import { uploadedImageFilename } from "./mediaFilename";
 
 export interface AttachmentControl {
   items: PromptAttachment[];
@@ -27,12 +28,13 @@ const AttachmentCard = memo(function AttachmentCard({ summary, attachment, compa
   const { t } = useChatLocale();
   const image = attachment?.kind === "image" ? attachment.image : null;
   const imageUrl = useImageBlobUrl(image);
+  const saveName = uploadedImageFilename(summary.name, image?.mimeType ?? "image/png");
   const [preview, setPreview] = useState<{ name: string; src: string } | null>(null);
   const extension = summary.name.split(".").at(-1)?.toUpperCase();
   return <div data-attachment-card data-attachment-kind={summary.kind}
     className={`relative min-w-0 max-w-full shrink-0 overflow-hidden rounded-[14px] border border-[var(--color-border)] bg-[var(--wash-chip)] ${compact ? "w-32" : "w-44"}`}>
     <div className={`flex items-center justify-center overflow-hidden bg-[var(--surface-track)] ${compact ? "h-20" : "h-28"}`}>
-      {imageUrl ? <img src={imageUrl} alt={summary.name} decoding={imageUrl.startsWith("blob:") ? "async" : undefined} draggable={false}
+      {imageUrl ? <img src={imageUrl} alt={summary.name} data-save-name={saveName} decoding={imageUrl.startsWith("blob:") ? "async" : undefined} draggable={false}
         className="h-full w-full object-contain" />
         : summary.kind === "image" ? <ImageIcon size={28} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
           : <FileText size={28} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />}
@@ -47,7 +49,7 @@ const AttachmentCard = memo(function AttachmentCard({ summary, attachment, compa
     {onRemove ? <button type="button" disabled={disabled} aria-label={t("attachments.remove", { name: summary.name })} onClick={onRemove}
       className="absolute right-1 top-1 rounded-full bg-[var(--surface-float)] p-1 text-[var(--color-text-secondary)] shadow hover:text-[var(--color-text-primary)] disabled:opacity-50"><X size={13} /></button> : null}
     {preview && preview.src === imageUrl && preview.name === summary.name
-      ? <ImagePreviewDialog name={preview.name} src={preview.src} onClose={() => setPreview(null)} /> : null}
+      ? <ImagePreviewDialog name={preview.name} src={preview.src} saveName={saveName} onClose={() => setPreview(null)} /> : null}
   </div>;
 });
 

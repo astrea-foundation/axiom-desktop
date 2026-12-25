@@ -1,4 +1,6 @@
 /** @jsxRuntime automatic */
+import { isTemporaryThread } from "@axiom/chat-core/temporaryChat";
+import { TemporaryChatIntro } from "./TemporaryChat";
 import { useChatLocale } from "./ChatLocale";
 import { useChatHost } from "./ChatHost";
 import { ArrowDown, LoaderCircle, Pencil, RotateCcw, X } from "lucide-react";
@@ -71,6 +73,7 @@ interface ChatViewProps {
   queue?: ReactNode;
   /** A usage nudge (UsageNudge) shown on the composer's top edge. */
   usageNotice?: ReactNode;
+  composerFooter?: ReactNode;
   /** The error already shown above the composer. */
   activeLimitId?: string;
   session: ClientSessionState | null;
@@ -111,6 +114,7 @@ export function ChatView({
   agentControl,
   queue,
   usageNotice,
+  composerFooter,
   activeLimitId,
   session,
   preparation,
@@ -591,7 +595,8 @@ export function ChatView({
         style={{ overflowAnchor: "none" }}
         {...autoScroll.handlers}
       >
-        <div ref={autoScroll.contentRef} className="mx-auto flex w-full max-w-[760px] flex-col pb-8 pt-[88px]">
+        <div ref={autoScroll.contentRef} className={`mx-auto flex w-full max-w-[760px] flex-col pb-8 pt-[88px] ${isTemporaryThread(session.sessionId) && !session.timeline.length ? "min-h-full" : ""}`}>
+          {isTemporaryThread(session.sessionId) && !session.timeline.length && !pendingUserMessage && !isStreaming && <TemporaryChatIntro />}
           <TimelineView
             key={securityScope}
             session={session}
@@ -729,6 +734,7 @@ export function ChatView({
             requestUsage={session?.requestUsage}
             activeTurnId={session?.activeTurnId}
           />
+          {composerFooter}
         </div>
       </div>
     </div>

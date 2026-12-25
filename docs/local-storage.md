@@ -73,7 +73,8 @@ encrypted file. The migration preserves application/schema identifiers and
 validates schema, row contents and references before replacement. Synced migration
 markers make interrupted replacement recoverable, and missing/wrong keys never
 authorize deleting the original. Other native writers must be closed for storage
-maintenance; a busy migration is retried rather than bypassing the fence.
+maintenance; a busy migration is retried rather than bypassing the fence. A new
+account has nothing to migrate, so it opens while Desktop, a CLI or the proxy runs.
 Desktop shows a dedicated storage-update screen while an existing account is
 upgraded, including after browser approval and when restoring a signed-in
 session. It reports database encryption, media conversion, verification and

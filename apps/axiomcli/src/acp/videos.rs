@@ -25,7 +25,8 @@ pub(super) async fn read(
     {
         return responder.respond_with_internal_error("invalid video identity");
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&request.thread_id))
+    else {
         return responder.respond_with_internal_error("video storage is unavailable");
     };
     let account = match context.account_work.register_store(store) {
@@ -156,7 +157,7 @@ where
     {
         return responder.respond_with_internal_error("Sign in before generating a video.");
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&thread_id)) else {
         return responder.respond_with_internal_error("Video history is unavailable.");
     };
     let external_id = protocol::SessionId::new(thread_id);
@@ -433,7 +434,8 @@ pub(super) async fn regenerate(
     if request.call_id.is_empty() || request.call_id.len() > 512 {
         return responder.respond_with_internal_error("invalid video call ID");
     }
-    let Some(store) = &context.store else {
+    let Some(store) = &respond_or_return!(responder, context.thread_store(&request.thread_id))
+    else {
         return responder.respond_with_internal_error("Video history is unavailable.");
     };
     let account = match context.account_work.register_store(store) {
