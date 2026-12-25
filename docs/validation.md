@@ -682,6 +682,12 @@ version A that has the native launcher:
 Record the Windows build, architecture, both code pages, both versions and the
 result of each step. Repeat on x64 and ARM64.
 
+On each profile, keep the original Desktop and Start menu shortcuts in place
+during the upgrade. Check that both still point to the registered Desktop
+executable. A code page 1252 profile containing Japanese characters reproduced
+an empty shortcut target in WScript.Shell. The ownership check reads the link
+through Windows Shell and still rejects a different executable or directory.
+
 VM qualification also exercises a previously persisted canonical installation
 path, rather than only passing one to a new installer. Setup normalizes that
 registry path before using Windows PowerShell's path provider. Desktop normalizes

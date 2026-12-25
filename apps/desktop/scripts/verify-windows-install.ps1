@@ -33,24 +33,23 @@ foreach ($brand in @('Axiom','Astrea')) {
         if ($LASTEXITCODE -ne 10) { throw 'Desktop was not detected' }
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Stop -Root $root
         if ($LASTEXITCODE -ne 0 -or -not $owned.HasExited -or $sibling.HasExited) { throw 'Desktop process ownership mismatch' }
-        if ($brand -eq 'Axiom') {
-            $link = Join-Path $root 'Axiom.lnk'
-            $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-            foreach ($target in @($cli, (Join-Path $root 'Axiom.exe'))) {
-                $shortcut.TargetPath = $target
-                $shortcut.Save()
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action Shortcut -Root $root -Link $link
-                if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw 'Legacy shortcut ownership mismatch' }
-            }
-        } else {
-            $astreaLink = Join-Path $root 'AstreaAI.lnk'
-            $astreaShortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($astreaLink)
-            foreach ($target in @($cli, (Join-Path $root 'Astrea.exe'))) {
-                $astreaShortcut.TargetPath = $target
-                $astreaShortcut.Save()
-                foreach ($action in @('AstreaShortcut', 'AstreaAIShortcut')) {
-                    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action $action -Root $root -Link $astreaLink
-                    if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw "$action ownership mismatch" }
+        # Create the fixture in the ordinary test directory. Copying it exercises
+        # a Unicode link path independently of the fixture writer's code page.
+        $name = if ($brand -eq 'Axiom') { 'Axiom.lnk' } else { 'AstreaAI.lnk' }
+        $actions = if ($brand -eq 'Axiom') { 'Shortcut' } else { 'AstreaShortcut','AstreaAIShortcut' }
+        $link = Join-Path $root $name
+        $unicodeDirectory = Join-Path $root 'José 日本'
+        New-Item -ItemType Directory -Path $unicodeDirectory | Out-Null
+        $unicodeLink = Join-Path $unicodeDirectory $name
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        foreach ($target in @($cli, $exe)) {
+            $shortcut.TargetPath = $target
+            $shortcut.Save()
+            Copy-Item -LiteralPath $link -Destination $unicodeLink -Force
+            foreach ($path in @($link, $unicodeLink)) {
+                foreach ($action in $actions) {
+                    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ownership -Action $action -Root $root -Link $path
+                    if ($LASTEXITCODE -ne $(if ($target -eq $cli) { 0 } else { 10 })) { throw "$action ownership mismatch for $path" }
                 }
             }
         }

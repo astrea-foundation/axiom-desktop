@@ -126,13 +126,22 @@ if ($Action -eq 'Upgrade') {
 
 if ($Action -like '*Shortcut') {
     if (-not (Test-Path -LiteralPath $Link -PathType Leaf)) { exit 0 }
-    if ((Get-Item -LiteralPath $Link -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 0 }
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($Link)
+    $file = Get-Item -LiteralPath $Link -Force
+    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 0 }
+    # WScript.Shell can return an empty target when the .lnk path contains
+    # characters outside the system code page. Read the existing link through
+    # Windows Shell and verify the parsed item before trusting its target.
+    $folder = (New-Object -ComObject Shell.Application).Namespace($file.DirectoryName)
+    if ($null -eq $folder) { exit 0 }
+    $item = $folder.ParseName($file.Name)
+    if ($null -eq $item -or -not $item.IsLink -or
+        -not [string]::Equals($item.Path, $file.FullName, [StringComparison]::OrdinalIgnoreCase)) { exit 0 }
+    $shortcut = $item.GetLink
     if ($Action -eq 'AstreaShortcut' -or $Action -eq 'AstreaAIShortcut') {
-        if ([string]::Equals($shortcut.TargetPath, $desktop, [StringComparison]::OrdinalIgnoreCase)) { exit 10 }
+        if ([string]::Equals($shortcut.Path, $desktop, [StringComparison]::OrdinalIgnoreCase)) { exit 10 }
         exit 0
     }
-    if ([string]::Equals($shortcut.TargetPath, $legacy, [StringComparison]::OrdinalIgnoreCase)) { exit 10 }
+    if ([string]::Equals($shortcut.Path, $legacy, [StringComparison]::OrdinalIgnoreCase)) { exit 10 }
     exit 0
 }
 
