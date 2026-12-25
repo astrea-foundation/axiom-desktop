@@ -482,7 +482,7 @@ async fn prompt_with_invocation(
                         return Err(agent_error(error));
                     }
                 };
-                let current = {
+                let (models, has_prompt) = {
                     let mut registry = ctx_sessions.lock().await;
                     if !work_matches(&registry, &internal_id, &work) {
                         return Err(agent_client_protocol::Error::request_cancelled());
@@ -490,24 +490,16 @@ async fn prompt_with_invocation(
                     let session = registry.get_mut(&session_id).ok_or_else(unknown_session_error)?;
                     session.thinking = level;
                     session.supported_thinking = Some(supported.clone());
-                    Some((session.model.clone(), session.models.clone()))
+                    (session.models.clone(), session.has_prompt)
                 };
                 let stored_preferences = if let Some(store) = &ctx_store {
                     let persistence = ctx_persistence_failpoint
                         .check("slash-thinking")
-                        .and_then(|()| {
-                            store
-                                .append_all_and_set_profile_preferences(
-                                    &events,
-                                    &session_model,
-                                    level,
-                                )
-                                .map(|(_, preferences)| preferences)
-                        });
+                        .and_then(|()| settings::persist_chat_settings(
+                            store, &events, &session_model, level, has_prompt,
+                        ));
                     match persistence {
-                        Ok(preferences) => {
-                            Some(extension_preferences(preferences))
-                        }
+                        Ok(preferences) => preferences,
                         Err(error) => {
                             if let Err(rollback_error) = ctx_runner
                                 .set_thinking_level(&internal_id, session_thinking)
@@ -544,23 +536,21 @@ async fn prompt_with_invocation(
                 } else {
                     None
                 };
-                if let Some((model, models)) = current {
-                    send_config_update(
+                send_config_update(
+                    &connection,
+                    &session_id,
+                    &session_model,
+                    &models,
+                    level,
+                    Some(&supported),
+                )?;
+                if let Some(preferences) = stored_preferences {
+                    send_extension_activity(
                         &connection,
-                        &session_id,
-                        &model,
-                        &models,
-                        level,
-                        Some(&supported),
+                        &ctx_extension_state,
+                        None,
+                        ActivityEvent::ProfilePreferencesChanged { preferences },
                     )?;
-                    if let Some(preferences) = stored_preferences {
-                        send_extension_activity(
-                            &connection,
-                            &ctx_extension_state,
-                            None,
-                            ActivityEvent::ProfilePreferencesChanged { preferences },
-                        )?;
-                    }
                 }
                 Ok(protocol::StopReason::EndTurn)
             }
@@ -1260,17 +1250,6 @@ async fn prompt_with_invocation(
                     .await
                     .map_err(agent_error)?;
             }
-            let preferences = extension_preferences(
-                store
-                    .set_profile_preferences(&session_model, session_thinking)
-                    .map_err(agent_error)?,
-            );
-            send_extension_activity(
-                &connection,
-                &ctx_extension_state,
-                None,
-                ActivityEvent::ProfilePreferencesChanged { preferences },
-            )?;
             Some(revision)
         } else {
             None

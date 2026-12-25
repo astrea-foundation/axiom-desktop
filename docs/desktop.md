@@ -52,6 +52,11 @@ capabilities. Provider availability and supported settings are checked when
 selecting a model or starting inference. An unavailable provider does not
 prevent reading local history.
 
+Choose a model on **New thread** to save it for future chats, even before
+sending a message. Opening a saved conversation, replying or changing its
+settings leaves the new-chat preference alone. See the
+[one-time DeepSeek default change](provider-catalogs.md).
+
 State changes share immutable views of untouched sessions and coalesce bursts
 within one event-loop turn. Each window gets a complete initial state, followed
 by structural patches through IPC, preload and the context bridge. Untouched

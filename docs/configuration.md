@@ -566,4 +566,5 @@ on NEAR, followed by **DeepSeek 1017 Flash Uncensored** on NEAR and DeepSeek V4.
 Flash on Tinfoil. The client considers only available, compatible catalog entries.
 Other Tinfoil offerings come next, followed by NEAR and then other registered providers.
 Configure an explicit model ID to select a particular offering. Saved selections
-take precedence; this preference cannot add an unavailable model to the catalog.
+take precedence over the automatic order. See [provider discovery](provider-catalogs.md)
+for the one-time change to existing 1017 defaults.

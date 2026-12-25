@@ -824,8 +824,11 @@ until verified with signed artifacts.
 
 ## NEAR 1214 and 1017 release checks
 
-Use a clean account profile to check 1214 first, then a profile with 1017
-saved. Verify both exact labels, the Intelligent tag on 1214 only, independent
+Use a clean account profile to check 1214 first, then upgrade a profile with
+1017 saved as the default and in an existing chat. Check that only new chats
+move to 1214. Reply in the existing chat, start a new chat and check 1214
+again. Select 1017 on New thread and check that it survives restart and
+catalog refresh. Verify both exact labels, the Intelligent tag on 1214 only, independent
 AMD worker and Intel gateway evidence, tool and image responses and terminal
 receipts. Check withdrawal with a 1017-only catalog and an older client.
 Test changed peer sets, expired collateral and a mismatched CPU profile.

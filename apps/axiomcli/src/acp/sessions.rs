@@ -219,11 +219,32 @@ pub(super) fn new_session(
                     .map_err(agent_error)
             );
         }
+        let discovery_cancellation = account_cancellation.clone();
+        let discovery = ctx_runner.available_model_details(discovery_cancellation.clone());
+        tokio::pin!(discovery);
+        let model_details = tokio::select! {
+            result = &mut discovery => respond_or_return!(responder, result.map_err(agent_error)),
+            () = request_cancellation.cancelled() => {
+                discovery_cancellation.cancel();
+                return responder.respond_with_error(
+                    agent_client_protocol::Error::request_cancelled(),
+                );
+            }
+            () = account_cancellation.cancelled() => {
+                return responder.respond_with_error(
+                    agent_client_protocol::Error::request_cancelled(),
+                );
+            }
+        };
         let preferences = respond_or_return!(
             responder,
             ctx_store
                 .as_ref()
-                .map(SessionStore::profile_preferences)
+                .map(|store| if temporary {
+                    store.profile_preferences()
+                } else {
+                    store.new_chat_preferences(&model_details)
+                })
                 .transpose()
                 .map_err(agent_error)
         );
@@ -247,23 +268,6 @@ pub(super) fn new_session(
             .map_or(ctx_default_thinking, |preferences| {
                 preferences.thinking_level
             });
-        let discovery_cancellation = account_cancellation.clone();
-        let discovery = ctx_runner.available_model_details(discovery_cancellation.clone());
-        tokio::pin!(discovery);
-        let model_details = tokio::select! {
-            result = &mut discovery => respond_or_return!(responder, result.map_err(agent_error)),
-            () = request_cancellation.cancelled() => {
-                discovery_cancellation.cancel();
-                return responder.respond_with_error(
-                    agent_client_protocol::Error::request_cancelled(),
-                );
-            }
-            () = account_cancellation.cancelled() => {
-                return responder.respond_with_error(
-                    agent_client_protocol::Error::request_cancelled(),
-                );
-            }
-        };
         let settings = respond_or_return!(
             responder,
             reconcile_new_session_settings(

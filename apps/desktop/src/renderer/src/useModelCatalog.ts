@@ -160,6 +160,8 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
   });
   const preferredModelId = useRef("");
   const preferredReasoningEffort = useRef<ReasoningEffort>("provider_default");
+  const pendingChoice = useRef<string | null>(null);
+  const accountId = agentState.account?.account?.id;
   const selectedModel = models.find((model) => model.id === modelId) ?? (modelId ? undefined : models[0]);
   const effectiveReasoningEffort = reconcileReasoningEffort(reasoningEffort, selectedModel?.supportedReasoningEfforts ?? []);
 
@@ -179,6 +181,7 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
   const activeSession = activeThreadId ? agentState.sessions[activeThreadId] ?? null : null;
 
   useEffect(() => {
+    pendingChoice.current = null;
     if (!agentState.connected) {
       setDesktopReady(false);
       return;
@@ -194,8 +197,10 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
         const rememberedModel = bootstrap.newThreadSettings.model === "auto" ? "" : bootstrap.newThreadSettings.model ?? "";
         const rememberedThinking = bootstrap.newThreadSettings.thinkingLevel;
         const nextThinking = isReasoningEffort(rememberedThinking) ? rememberedThinking : "provider_default";
-        setModelId(rememberedModel);
-        setReasoningEffort(nextThinking);
+        if (!activeThreadIdRef.current) {
+          setModelId(rememberedModel);
+          setReasoningEffort(nextThinking);
+        }
         preferredModelId.current = rememberedModel;
         preferredReasoningEffort.current = nextThinking;
         setDesktopReady(true);
@@ -206,7 +211,21 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     };
     void initialize();
     return () => { cancelled = true; };
-  }, [agentState.connected, agentState.runtimeInstanceId]);
+  }, [agentState.connected, agentState.runtimeInstanceId, accountId]);
+
+  // Discovery may upgrade the profile while an older conversation is open.
+  // Only the new-chat composer should reflect that change.
+  useEffect(() => {
+    const profile = agentState.preferences;
+    if (!desktopReady || !profile?.model || profile.model === "auto" || pendingChoice.current) return;
+    if (profile.model === preferredModelId.current) return;
+    preferredModelId.current = profile.model;
+    preferredReasoningEffort.current = isReasoningEffort(profile.thinkingLevel) ? profile.thinkingLevel : "provider_default";
+    if (!activeThreadIdRef.current) {
+      setModelId(profile.model);
+      setReasoningEffort(preferredReasoningEffort.current);
+    }
+  }, [desktopReady, agentState.preferences?.model, accountId]);
 
   useEffect(() => {
     const api = window.axiomDesktop?.agent;
@@ -316,8 +335,6 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
       const level = result.settings.thinkingLevel;
       setModelId(result.settings.model);
       setReasoningEffort(isReasoningEffort(level) ? level : "provider_default");
-      preferredModelId.current = result.settings.model;
-      preferredReasoningEffort.current = isReasoningEffort(level) ? level : "provider_default";
       setUiError(null);
     }).catch((error: unknown) => {
       if (generation !== settingsGeneration.current) return;
@@ -371,6 +388,14 @@ export function useModelCatalog(agentState: ClientState, navigation: ReturnType<
     setModelId(id);
     setReasoningEffort(thinking);
     rememberSelection(id, thinking);
+    const api = window.axiomDesktop?.agent;
+    if (!api || !accountId) return;
+    pendingChoice.current = id;
+    void api.setNewChatModel(accountId, id, thinking).catch((error: unknown) => {
+      if (pendingChoice.current === id) setUiError(desktopErrorMessage(error, "Could not save your new-chat model."));
+    }).finally(() => {
+      if (pendingChoice.current === id) pendingChoice.current = null;
+    });
   };
   const selectNewThinking = (effort: ReasoningEffort) => {
     const thinking = reconcileReasoningEffort(effort, selectedModel?.supportedReasoningEfforts ?? []);

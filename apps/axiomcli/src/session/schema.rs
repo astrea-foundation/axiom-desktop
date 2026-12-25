@@ -8,7 +8,7 @@ use crate::{AxiomError, Result};
 use super::SessionStore;
 use super::codec::storage_error;
 
-pub(crate) const SCHEMA_VERSION: i64 = 11;
+pub(crate) const SCHEMA_VERSION: i64 = 12;
 // Clean-slate account-scoped storage contract (`AXA3`). Installation-scoped
 // pre-release databases use a different application ID and are never opened.
 pub(super) const APPLICATION_ID: i64 = 0x4158_4133;
@@ -194,6 +194,16 @@ pub(super) fn initialize_schema(connection: &Connection, version: i64) -> Result
     if version < 11 {
         converge_v11(connection)?;
     }
+    if version < 12 {
+        // Capture eligibility once. Opening local history must not need the
+        // network, and a later picker choice must never become eligible.
+        connection.execute_batch(
+            "ALTER TABLE profile_preferences ADD COLUMN deepseek_1214_pending INTEGER NOT NULL DEFAULT 0; \
+             UPDATE profile_preferences SET deepseek_1214_pending=1 \
+             WHERE selected_model='deepseek-v4-1-flash-1017-abliterated'; \
+             PRAGMA user_version=12;"
+        ).map_err(storage_error)?;
+    }
     Ok(())
 }
 
@@ -281,7 +291,10 @@ pub(super) fn validate_schema(connection: &Connection) -> Result<()> {
             )));
         }
     }
-    for (table, column) in CUSTOM_INSTRUCTION_COLUMNS {
+    for (table, column) in CUSTOM_INSTRUCTION_COLUMNS
+        .into_iter()
+        .chain([("profile_preferences", "deepseek_1214_pending")])
+    {
         if !column_exists(connection, table, column)? {
             return Err(AxiomError::Storage(format!(
                 "local state schema v1 is missing required column `{table}.{column}`"

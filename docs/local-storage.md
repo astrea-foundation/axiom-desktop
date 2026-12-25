@@ -87,6 +87,12 @@ and stores that are already current do not show a migration screen.
 Older builds without SQLCipher support cannot open the migrated store. Preserve
 an encrypted backup and recovery key before moving the store to another device.
 
+Schema 12 records whether an existing profile qualifies for the
+[one-time DeepSeek default change](provider-catalogs.md). The catalog can
+arrive later. The client saves the new model and clears the pending flag in
+the same update. No thread history changes. Builds supporting only schema 11
+or earlier cannot open an upgraded store.
+
 The schema migration decodes recognized image/file slots in accepted attachments,
 generated-image timeline content, authoritative events and exact model-message
 checkpoints. It writes durable ciphertext files before committing asset references

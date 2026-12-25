@@ -474,7 +474,7 @@ export function useConversations(agentState: ClientState, connection: ReturnType
     writeDraft(creatingThread ? null : activeThreadId, (previous) => previous.trim() === text ? "" : previous);
     attachmentDraft.clearAttachments(files);
     const stillSelected = () => navigationRevision.current === viewRevision;
-    if (!isTemporaryThread(activeThreadId)) rememberSelection(selectedModel.id, effectiveReasoningEffort);
+    if (creatingThread && stillSelected()) rememberSelection(selectedModel.id, effectiveReasoningEffort);
     setUiError(null);
     if (creatingThread && stillSelected()) {
       // Navigation can dismiss this view without cancelling the durable submission.

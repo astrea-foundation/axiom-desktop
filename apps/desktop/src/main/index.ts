@@ -525,6 +525,13 @@ function installAgentIpc(): void {
     }
     return sidecar.setSettings(settings);
   });
+  agentHandle("agent:set-new-chat-model", (_event, owner: unknown, model: unknown, thinking: unknown) => {
+    requireLocalPayloadAccount(boundedString(owner, "account", 512), sidecar.state());
+    return sidecar.setProfilePreferences({
+      model: boundedString(model, "model", 512),
+      thinkingLevel: boundedString(thinking, "thinking level", 32),
+    });
+  });
   agentHandle("agent:set-custom-instructions", (_event, value: unknown) => {
     if (typeof value !== "string" || value.includes("\0") || value.length > 32 * 1024) {
       throw new Error("custom instructions are invalid");

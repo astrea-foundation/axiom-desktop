@@ -870,6 +870,9 @@ fn resumed_tui_sessions_reconcile_retired_models_and_changed_reasoning_support()
     let database = test_account_database(state.path());
     let (retired_id, changed_reasoning_id) = {
         let store = SessionStore::open_fixture(&database).expect("state store");
+        store
+            .set_profile_preferences("alternate-model", ThinkingLevel::High)
+            .unwrap();
         (
             seed_tui_session_settings(
                 &store,
@@ -899,6 +902,9 @@ fn resumed_tui_sessions_reconcile_retired_models_and_changed_reasoning_support()
     }
 
     let store = SessionStore::open_fixture(&database).expect("reopen corrected state");
+    let defaults = store.profile_preferences().unwrap();
+    assert_eq!(defaults.model.as_deref(), Some("alternate-model"));
+    assert_eq!(defaults.thinking_level, ThinkingLevel::High);
     let retired = store
         .load_recovering(&retired_id)
         .expect("load retired-model correction");

@@ -266,11 +266,19 @@ impl SessionStore {
             return Err(AxiomError::SessionNotFound(first.session_id.to_string()));
         }
         let updated_preferences = if let Some((model, thinking)) = preferences {
+            // In a resumed terminal session /thinking must not put the old
+            // model back. Check the current profile inside the same write
+            // transaction so a concurrent /model choice cannot be lost.
+            let selecting_model = envelopes
+                .iter()
+                .any(|event| matches!(event.event, AppEvent::ModelChanged { .. }));
             transaction
                 .execute(
                     "UPDATE profile_preferences
-                     SET selected_model=?1, thinking_level=?2, updated_at=?3 WHERE id=1",
-                    params![model, thinking.to_string(), now],
+                     SET selected_model=?1, thinking_level=?2, updated_at=?3,
+                         deepseek_1214_pending=CASE WHEN selected_model=?1 THEN deepseek_1214_pending ELSE 0 END
+                     WHERE id=1 AND (?4 OR selected_model IS NULL OR selected_model=?1)",
+                    params![model, thinking.to_string(), now, selecting_model],
                 )
                 .map_err(storage_error)?;
             Some(query_profile_preferences(&transaction)?)

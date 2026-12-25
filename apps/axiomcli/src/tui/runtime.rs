@@ -749,7 +749,7 @@ pub(super) async fn finish_authenticated_bootstrap(
     let models = runner
         .available_model_details(CancellationToken::new())
         .await?;
-    let preferences = store.profile_preferences()?;
+    let preferences = store.new_chat_preferences(&models)?;
     let settings = reconcile_new_session_settings(
         models.clone(),
         preferences.model.as_deref(),
@@ -797,24 +797,20 @@ pub async fn run(
     let default_thinking = ThinkingLevel::Medium;
     let mut initial_models = Vec::new();
     let (initial_settings, correct_initial_preferences) = if resume.is_none() {
-        let preferences = store
-            .as_ref()
-            .filter(|store| store.is_active())
-            .map(SessionStore::profile_preferences)
-            .transpose()?;
-        let settings = if store.as_ref().is_some_and(SessionStore::is_active) {
+        let preferences = if let Some(store) = store.as_ref().filter(|store| store.is_active()) {
             initial_models = runner
                 .available_model_details(CancellationToken::new())
                 .await?;
+            Some(store.new_chat_preferences(&initial_models)?)
+        } else {
+            None
+        };
+        let settings = if let Some(preferences) = &preferences {
             reconcile_new_session_settings(
                 initial_models.clone(),
-                preferences
-                    .as_ref()
-                    .and_then(|preferences| preferences.model.as_deref()),
+                preferences.model.as_deref(),
                 &default_model,
-                preferences
-                    .as_ref()
-                    .map_or(default_thinking, |preferences| preferences.thinking_level),
+                preferences.thinking_level,
             )?
         } else {
             // Signed-out startup must not perform model discovery (which would
@@ -2098,8 +2094,6 @@ pub async fn run(
                                     }).await?;
                                     if let Some(store) = store.as_ref().filter(|store| store.is_active()) {
                                         store.append_all(&submitted)?;
-                                        store.set_last_used_model(&state.model)?;
-                                        store.set_last_used_thinking(state.thinking)?;
                                         if should_generate_title {
                                             match crate::session_title::TitleGeneration::prepare(store, &session_id, &prompt, &state.model) {
                                                 Ok(Some(mut job)) => {

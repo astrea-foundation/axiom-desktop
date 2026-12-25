@@ -241,10 +241,15 @@ pub fn reconcile_new_session_settings(
     Ok(reconcile_model_settings(selected, preferred_thinking))
 }
 
+pub(crate) const DEEPSEEK_1214: (&str, &str) =
+    ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated");
+pub(crate) const DEEPSEEK_1017: (&str, &str) =
+    ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated");
+
 /// Ordered new-chat defaults. Only use offerings in the verified client catalog.
 const DEFAULT_MODELS: [(&str, &str); 3] = [
-    ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated"),
-    ("near", "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated"),
+    DEEPSEEK_1214,
+    DEEPSEEK_1017,
     ("tinfoil", "deepseek-v4-1-flash"),
 ];
 

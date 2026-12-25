@@ -14,6 +14,7 @@ declare global {
   interface Window {
     __deletionTest: {
       calls: { method: string }[];
+      changeDefault(model: string): void;
       holdSetup(stage: string): void;
       releaseSetup(stage: string, error?: string): void;
       setTimeline(items: ClientTimelineItem[], running?: boolean): void;
@@ -133,7 +134,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
       sessions: {} as Record<string, ReturnType<typeof session>>,
       catalog: initialAccount && initialAccount.state !== "valid" ? [] : [summary("old-thread")],
       collections: { revision: 1, collections: initialAccount && initialAccount.state !== "valid" ? [] : [{ id: "folder", name: "Test folder", collapsed: false, threadIds: [] }] },
-      preferences: null, account: initialAccount ?? { revision: 1, state: "valid", account: { id: "test-account", displayName: "Test User", verifiedEmail: "test@example.invalid", linkedMethods: ["password"] } } as AccountStatus,
+      preferences: null as ClientState["preferences"], account: initialAccount ?? { revision: 1, state: "valid", account: { id: "test-account", displayName: "Test User", verifiedEmail: "test@example.invalid", linkedMethods: ["password"] } } as AccountStatus,
       billing: null as BillingStatus | null, diagnostic: "", error: null as string | null,
     };
     const calls: { method: string; id?: string; text?: string; webEnabled?: boolean; userItemId?: string; expectedRevision?: number; attachments?: unknown[] }[] = [];
@@ -151,6 +152,12 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
     const emit = () => {
       for (const listener of listeners) listener(structuredClone(state));
     };
+    const changeDefault = (model: string, thinkingLevel = savedThinking()) => {
+      localStorage.setItem("test-new-model", model);
+      state.preferences = { model, thinkingLevel, updatedAt: new Date().toISOString() };
+      emit();
+      return { preferences: state.preferences };
+    };
     const agent = {
       localPayload: async (request: LocalPayloadRequest) => {
         const owner = state.account.account?.id, runtime = state.runtimeInstanceId;
@@ -166,7 +173,12 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
         return { status: { state: "unverified" }, evidence: null };
       },
       getState: async () => structuredClone(state),
-      desktopBootstrap: async () => ({ newThreadSettings: { model: rememberedModel, thinkingLevel: savedThinking() } }),
+      desktopBootstrap: async () => ({ newThreadSettings: { model: localStorage.getItem("test-new-model") ?? rememberedModel, thinkingLevel: savedThinking() } }),
+      setNewChatModel: async (owner: string, model: string, thinking: string) => {
+        if (owner !== state.account.account?.id) throw new Error("Fixture account changed");
+        calls.push({ method: "default", id: model });
+        return changeDefault(model, thinking);
+      },
       listModels: async () => modelCatalog ?? ({ models: [{
         id: "test-model", label: "Test model", shortLabel: "Test model", providerId: "test",
         providerLabel: "Test provider", upstreamModel: "test-model", thinkingLevels,
@@ -325,6 +337,7 @@ async function openApp(platform = "linux", failDelete = false, thinkingLevels: s
     Object.assign(window, {
       __deletionTest: {
         calls,
+        changeDefault,
         settingsCalls,
         enableMcp: () => {
           const native = state as unknown as ClientState;
@@ -4308,6 +4321,39 @@ test("new sessions default to NEAR's abliterated DeepSeek and fall back to Tinfo
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   }
+});
+
+test("a DeepSeek default upgrade leaves the old chat alone and a manual switch back survives reload", async () => {
+  const model = (id: string, version: string) => ({
+    id, label: `DeepSeek ${version}`, shortLabel: `DeepSeek ${version}`, providerId: "near", providerLabel: "NEAR AI",
+    upstreamModel: `deepseek-ai/DeepSeek-V4.1-Flash-${version}-abliterated`, thinkingLevels: ["medium", "high"],
+  });
+  const catalog = { models: [model("test-model", "1017"), model("latest", "1214")] };
+  const { page, errors } = await openApp("linux", false, [], "medium", false, true, catalog);
+  try {
+    const previous = page.getByRole("button", { name: "DeepSeek 1017", exact: true });
+    const latest = page.getByRole("button", { name: "DeepSeek 1214", exact: true });
+    await previous.waitFor();
+    await page.locator('[data-thread-id="old-thread"]').click();
+    await page.locator("[data-chat-scroll]").waitFor();
+    await page.evaluate(() => window.__deletionTest.changeDefault("latest"));
+    await previous.waitFor();
+    await page.locator("[data-thinking-trigger]").click();
+    await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+    const input = page.locator("textarea[data-chat-input]");
+    await input.fill("Continue this old chat");
+    await input.press("Control+Enter");
+    await page.waitForFunction(() => window.__deletionTest.calls.some(call => call.method === "prompt"));
+    assert.equal(await previous.isVisible(), true);
+    await page.getByRole("button", { name: "New thread", exact: true }).click();
+    await latest.click();
+    await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: /DeepSeek 1017/ }).click();
+    await previous.waitFor();
+    assert.deepEqual((await calls(page)).filter(call => call.method === "default"), [{ method: "default", id: "test-model" }]);
+    await page.reload();
+    await previous.waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });
 
 test("model picker filters by neutral catalog tags, capabilities and tag search", async () => {

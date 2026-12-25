@@ -1053,25 +1053,24 @@ async fn run_headless(
     let session_id = runtime.session_id();
     let turn_id = runtime.turn_id();
     let durable_store = store.is_active().then_some(store.clone());
-    let preferred_model = durable_store
-        .as_ref()
-        .map(SessionStore::last_used_model)
-        .transpose()?
-        .flatten();
-    let preferred_thinking = durable_store
-        .as_ref()
-        .map(SessionStore::last_used_thinking)
-        .transpose()?
-        .flatten()
-        .unwrap_or(axiomcli::app::ThinkingLevel::Medium);
     let model_details = runner
         .available_model_details(CancellationToken::new())
         .await?;
+    let preferences = durable_store
+        .as_ref()
+        .map(|store| store.new_chat_preferences(&model_details))
+        .transpose()?;
     let settings = axiomcli::agent::reconcile_new_session_settings(
         model_details,
-        preferred_model.as_deref(),
+        preferences
+            .as_ref()
+            .and_then(|profile| profile.model.as_deref()),
         &configured_model,
-        preferred_thinking,
+        preferences
+            .as_ref()
+            .map_or(axiomcli::app::ThinkingLevel::Medium, |profile| {
+                profile.thinking_level
+            }),
     )?;
     let model = settings.model.clone();
     let thinking = settings.thinking;

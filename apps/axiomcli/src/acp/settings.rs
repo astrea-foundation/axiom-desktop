@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// A new chat adopts the composer's choices before its first turn. Later
+/// settings changes and all temporary chat settings belong to that chat.
+pub(super) fn persist_chat_settings(
+    store: &SessionStore,
+    events: &[crate::app::EventEnvelope],
+    model: &str,
+    thinking: crate::app::ThinkingLevel,
+    has_prompt: bool,
+) -> crate::Result<Option<extension::ProfilePreferences>> {
+    if has_prompt
+        || events
+            .first()
+            .is_some_and(|event| event.session_id.is_temporary())
+    {
+        store.append_all(events)?;
+        return Ok(None);
+    }
+    let (_, preferences) = store.append_all_and_set_profile_preferences(events, model, thinking)?;
+    Ok(Some(extension_preferences(preferences)))
+}
+
 pub(super) async fn configure_desktop_agent(
     context: &ServerContext,
     request: extension::ConfigureDesktopAgentRequest,
@@ -478,16 +499,11 @@ pub(super) async fn set_session_config_option(
     let updated_preferences = if let Some(store) = &ctx_store {
         let persistence = ctx_persistence_failpoint
             .check("config")
-            .and_then(|()| {
-                store.append_all_and_set_profile_preferences(
-                    &events,
-                    &next_model,
-                    next_thinking,
-                )
-            });
+            .and_then(|()| persist_chat_settings(
+                store, &events, &next_model, next_thinking, previous_session.has_prompt,
+            ));
         match persistence {
-            Ok((_, _)) if internal_id.is_temporary() => None,
-            Ok((_, stored)) => Some(extension_preferences(stored)),
+            Ok(preferences) => preferences,
             Err(error) => {
                 if let Err(rollback_error) = restore_model_selection(ctx_runner.as_ref(), &internal_id, &previous_settings, previous_history.as_deref()).await
                 {

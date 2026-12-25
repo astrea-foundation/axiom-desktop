@@ -725,6 +725,64 @@ async fn model_changes_reconcile_disjoint_reasoning_capabilities_atomically() {
 }
 
 #[tokio::test]
+async fn replying_and_changing_thinking_in_an_older_chat_preserve_the_new_chat_model() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut acp = AcpProcess::spawn("echo");
+    acp.initialize_extension().await;
+    let old = acp.new_session(2, workspace.path()).await;
+    acp.send(&json!({"jsonrpc":"2.0","id":3,"method":"session/prompt",
+        "params":{"sessionId":old,"prompt":[{"type":"text","text":"First turn"}]}}))
+        .await;
+    assert!(acp.response(3).await.get("result").is_some());
+    let new = acp.new_session(4, workspace.path()).await;
+    acp.send(
+        &json!({"jsonrpc":"2.0","id":5,"method":"session/set_config_option",
+        "params":{"sessionId":new,"configId":"model","value":"medium-only"}}),
+    )
+    .await;
+    assert!(acp.response(5).await.get("result").is_some());
+
+    for (id, method, params) in [
+        (
+            6,
+            "session/prompt",
+            json!({"sessionId":old,"prompt":[{"type":"text","text":"Follow up"}]}),
+        ),
+        (
+            8,
+            "session/set_config_option",
+            json!({"sessionId":old,"configId":"thinking","value":"high"}),
+        ),
+        (
+            10,
+            "_axiom/session/command",
+            json!({"sessionId":old,"command":"/thinking medium"}),
+        ),
+        (
+            12,
+            "session/set_config_option",
+            json!({"sessionId":old,"configId":"model","value":"grok-code"}),
+        ),
+    ] {
+        acp.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        let result = acp.response(id).await;
+        assert!(result.get("result").is_some(), "{result}");
+        acp.send(
+            &json!({"jsonrpc":"2.0","id":id+1,"method":"_axiom/profile/preferences","params":{}}),
+        )
+        .await;
+        let profile = acp.response(id + 1).await;
+        assert_eq!(
+            profile["result"]["preferences"]["model"], "medium-only",
+            "{method}"
+        );
+        assert_eq!(profile["result"]["preferences"]["thinkingLevel"], "medium");
+    }
+    acp.close().await;
+}
+
+#[tokio::test]
 async fn native_continuation_never_echoes_or_saves_a_synthetic_user_message() {
     let workspace = tempfile::tempdir().unwrap();
     let mut acp = AcpProcess::spawn("echo");

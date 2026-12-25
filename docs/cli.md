@@ -103,9 +103,10 @@ Web starts off. Search queries and fetched URLs leave the encrypted inference
 boundary. Tool profiles and process isolation are described in
 [configuration](configuration.md) and [security](threat-model.md).
 
-Submitting an ordinary prompt remembers its model and thinking level as defaults
-for future chats. Resume restores the selected transcript's durable settings;
-a model selection that never ran does not become the resumed prompt's model.
+Use `/model` to choose a model for the current and future terminal chats.
+Resume restores the transcript's durable settings. Sending a reply or changing
+the thinking level in a resumed chat keeps the new-chat model unchanged.
+A model selection that never ran does not become the resumed prompt's model.
 In the TUI, a short local label appears immediately, followed by one background
 title request to the selected model through attested provider E2EE. AstreaAI’s
 Qwen3.8 Uncensored starts that request after its first successful reply. The
