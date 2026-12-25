@@ -132,7 +132,7 @@ jobs:
           AXIOM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $version = node -p "require('./apps/desktop/package.json').version"
-          ./apps/desktop/scripts/verify-windows-upgrade.ps1 -Installer "apps/desktop/dist/Astrea-$version-win-x64.exe" -Version $version
+          ./apps/desktop/scripts/verify-windows-upgrade.ps1 -Installer "apps/desktop/dist/Astrea-$version-win-x64.exe" -Version $version -PreviewRoot apps/desktop/dist/win-unpacked
       - uses: actions/upload-artifact@v4
         with:
           compression-level: 0

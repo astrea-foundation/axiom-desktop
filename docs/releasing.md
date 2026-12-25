@@ -380,15 +380,17 @@ not replace bytes or metadata in a published release.
 
 Dispatch an individual family as soon as Rust, Desktop UI and that family's
 CI are green. The Windows x64 candidate automatically verifies an upgrade from
-the current signed Windows release. Candidate builds never embed production
-update keys. Keep manual account, locale and signed qualification in place.
+the current signed Windows release. Even when the preview has the same version,
+the installed EXE, application archive and bundled CLI must match the unpacked
+preview by SHA-256. Candidate builds never embed production update keys. Keep manual account, locale and signed qualification in place.
 
 Pushes to `dev` and pull requests targeting `dev` or `main` run Linux Rust,
 TypeScript/unit/browser checks and all four native macOS/Windows portability
 jobs. Windows checks shortcut ownership before compilation. A same-repository
 dev to main PR can reuse a successful full dev push for the exact head only
-when the PR merge tree is identical. Missing, divergent or failed evidence
-runs fresh checks. Compare job durations and queue time on both runs and use
+when the PR merge tree is identical. The PR waits up to 25 minutes for an
+in-progress push. Missing or divergent evidence and errors in the reuse check
+run the normal test matrix. Compare job durations and queue time on both runs and use
 the final required completion time to measure elapsed savings.
 Manual `ci.yml` dispatches can retry `target=native`, `all`, a specific
 native platform, `linux`, or `desktop`. After those checks succeed for the exact

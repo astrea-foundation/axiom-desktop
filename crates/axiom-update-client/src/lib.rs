@@ -141,7 +141,7 @@ async fn query_feeds(
     urls: &[&str],
     trusted_keys: &str,
 ) -> anyhow::Result<Release> {
-    let mut best: Option<Release> = None;
+    let mut releases = Vec::new();
     let mut failures = Vec::new();
     let mut dns_failure = false;
     for url in urls {
@@ -180,18 +180,15 @@ async fn query_feeds(
         let release = read_release(response).await?;
         verify_release(&release, trusted_keys)?;
         require_platform(&release, std::env::consts::OS)?;
-        // Either channel may lead during cutover. A reachable but conflicting
-        // signed head must fail closed, regardless of which host answered first.
-        if let Some(current) = &best {
-            if release.sequence <= current.sequence {
-                require_successor(&release, current)?;
-                continue;
-            }
-            require_successor(current, &release)?;
-        }
-        best = Some(release);
+        releases.push(release);
     }
-    best.ok_or_else(|| {
+    // Comparing only with the newest patch could conceal disagreement
+    // between the shared and legacy feeds. Check the entire signed history.
+    releases.sort_unstable_by_key(|release| release.sequence);
+    for pair in releases.windows(2) {
+        require_successor(&pair[0], &pair[1])?;
+    }
+    releases.pop().ok_or_else(|| {
         FeedsUnavailable {
             details: failures.join("\n"),
             dns_failure,

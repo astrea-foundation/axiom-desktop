@@ -55,7 +55,7 @@ jobs:
   rust:
     needs: promotion
     if: >-
-      !cancelled() && needs.promotion.result != 'failure' && needs.promotion.outputs.reuse != 'true' &&
+      !cancelled() && (needs.promotion.result != 'success' || needs.promotion.outputs.reuse != 'true') &&
       (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux')
     timeout-minutes: 35
     runs-on: ubuntu-24.04
@@ -100,7 +100,7 @@ jobs:
   desktop-ui:
     needs: promotion
     if: >-
-      !cancelled() && needs.promotion.result != 'failure' && needs.promotion.outputs.reuse != 'true' &&
+      !cancelled() && (needs.promotion.result != 'success' || needs.promotion.outputs.reuse != 'true') &&
       (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'desktop')
     timeout-minutes: 35
     runs-on: ubuntu-24.04
@@ -153,7 +153,7 @@ jobs:
   portability:
     needs: promotion
     if: >-
-      !cancelled() && needs.promotion.result != 'failure' && needs.promotion.outputs.reuse != 'true' &&
+      !cancelled() && (needs.promotion.result != 'success' || needs.promotion.outputs.reuse != 'true') &&
       (github.event_name != 'workflow_dispatch' || (inputs.target != 'linux' && inputs.target != 'desktop'))
     timeout-minutes: 45
     name: desktop portability (${{ matrix.name }})

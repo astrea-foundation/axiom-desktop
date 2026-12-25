@@ -126,6 +126,9 @@ release to earlier clients. A targeted patch carries a signed `platform` and
 the complete set of packages for that system. A mismatch fails before recording
 the update sequence. Versions skipped on an OS require no placeholder downloads.
 The next shared release must advance both version and sequence across every OS.
+The client orders all verified responses by sequence and checks every adjacent
+pair before selecting the newest. Conflicting older responses fail the check
+even when the newest platform response is valid.
 
 The schema-3 inventory records product, platform, architecture, format, byte
 length, SHA-256, immutable CDN/GitHub URLs, native revision, version, and a
