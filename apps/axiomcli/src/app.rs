@@ -64,7 +64,7 @@ macro_rules! typed_uuid {
 
 typed_uuid!(SessionId);
 impl SessionId {
-    /// UUIDv8 reserves an application-defined namespace. Keep the random bits
+    /// `UUIDv8` reserves an application-defined namespace. Keep the random bits
     /// of a v4 ID, with the storage class identifiable even after deletion.
     #[must_use]
     pub fn temporary() -> Self {

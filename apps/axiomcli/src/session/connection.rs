@@ -166,7 +166,7 @@ impl SessionStore {
             return store.bind_active_account();
         }
         let mut store = Self::in_memory()?;
-        store.route = self.route.clone();
+        store.route.clone_from(&self.route);
         store
             .lock_state()?
             .account_id
