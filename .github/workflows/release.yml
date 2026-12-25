@@ -10,6 +10,10 @@ permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: native-publication-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   RUST_TEST_THREADS: 2
 jobs:
@@ -397,6 +401,7 @@ jobs:
       - name: Retain verified installers for publication retries
         uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: axiom-signed-release
           retention-days: 7
           path: |

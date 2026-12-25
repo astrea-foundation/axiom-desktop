@@ -1,0 +1,74 @@
+name: Publish a qualified signed build
+on:
+  workflow_dispatch:
+    inputs:
+      signed_run:
+        description: Successful signing run ID for the selected stable tag
+        required: true
+        type: string
+      digest:
+        description: Qualified axiom-signed-release ZIP digest (sha256 followed by colon and 64 hex digits)
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: native-publication-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    env:
+      AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
+      QUALIFIED_DIGEST: ${{ inputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the publication hold, promoted source and qualified digest
+        id: archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_RUN: ${{ inputs.signed_run }}
+          HOLD: ${{ vars.AXIOM_RELEASE_BUILD_ONLY }}
+        run: |
+          if [[ "${HOLD,,}" == true ]]; then echo "Publication is on hold" >&2; exit 1; fi
+          node apps/desktop/scripts/set-release-version.mjs "${GITHUB_REF_NAME#v}" --check-only
+          node scripts/verify-retained-release.mjs "$SIGNED_RUN" "$QUALIFIED_DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Authenticate the retained archive before extracting installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.archive.outputs.artifact }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > retained.zip
+          printf '%s  retained.zip\n' "${QUALIFIED_DIGEST#sha256:}" | sha256sum --check
+          unzip -q retained.zip -d retained
+      - name: Verify signatures, inventories and bytes before publishing the source release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AXIOM_SETUP_DIRECTORY: ${{ steps.archive.outputs.setup }}
+          AXIOM_RELEASE_TARGET: ${{ steps.archive.outputs.target }}
+        run: node scripts/publish-github-release.mjs retained/release --source
+      - name: Create or verify the matching public draft
+        env:
+          GH_TOKEN: ${{ secrets.AXIOM_RELEASES_TOKEN }}
+          AXIOM_SETUP_DIRECTORY: ${{ steps.archive.outputs.setup }}
+          AXIOM_RELEASE_TARGET: ${{ steps.archive.outputs.target }}
+        run: node scripts/publish-github-release.mjs retained/release
+      - name: Dispatch the protected platform publisher
+        env:
+          GH_TOKEN: ${{ secrets.AXIOM_PLATFORM_RELEASE_TOKEN }}
+          TARGET: ${{ steps.archive.outputs.target }}
+        run: |
+          gh workflow run release.yml --repo astrea-foundation/axiom-platform --ref main -f version="${GITHUB_REF_NAME#v}" -f revision="$(git rev-parse HEAD)" -f target="$TARGET"

@@ -223,6 +223,7 @@ pub fn accept_sequence(
     trusted_keys: &str,
 ) -> anyhow::Result<()> {
     verify_release(release, trusted_keys)?;
+    require_platform(release, std::env::consts::OS)?;
     std::fs::create_dir_all(directory)?;
     let lock = OpenOptions::new()
         .create(true)

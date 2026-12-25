@@ -170,10 +170,21 @@ For signed-package qualification before public activation, set repository
 variable `AXIOM_RELEASE_BUILD_ONLY=true` before tagging. The complete build,
 signing, native installation checks, signed inventory and Store handoff still
 run, while source publication, distribution uploads and platform dispatch are
-held. Download `axiom-signed-release`, qualify those exact bytes, then publish
-the retained `release/` and `setup/` through the operator commands above and
-dispatch the platform publisher on `main`. Clear the variable after publication.
-Do not rebuild or resign qualified files for this handoff.
+held. Qualify the retained signed bytes. Record the SHA-256 of the
+`axiom-signed-release` ZIP and the original successful run ID. Individual OS
+artifacts can supply the same signed installers for VM testing. Verify the
+installer hashes against the signed inventory. After acceptance and explicit
+publication authorization, clear the hold and dispatch from the same stable tag.
+
+```sh
+gh workflow run publish-retained.yml --ref vX.Y.Z -f signed_run=RUN_ID -f digest=sha256:QUALIFIED_HEX
+```
+
+This workflow requires the original signing workflow, tag and promoted commit,
+a successful run and a matching unexpired artifact. It checks the archive digest,
+signatures, checksums and file bytes, uploads missing assets and dispatches the
+platform publisher. It never builds or signs. If an earlier tag predates this
+workflow, use the documented operator path. Do not rebuild qualified files.
 
 Exercise a model-generated image tool call from the retained signed installation
 without configuration-file environment overrides. The installed secure provider
@@ -436,8 +447,12 @@ LF across Windows checkouts.
 The **Candidate validation (unpublished)** workflow runs explicitly on a
 non-`main` development branch. It rejects tag dispatches, retains the existing
 product version and requires successful `ci.yml` jobs for the exact revision.
-Select one native target for a focused packaging check; `all` runs all five
-native installer targets in parallel:
+Select one native target for a focused packaging check. The `all` target runs
+all five native installer targets in parallel. Unsigned workspace binaries use
+Cargo's local ThinLTO and a separate dependency cache. Inspect the seven-day
+`compile-PLATFORM-ARCH` timing report alongside Actions queue and step times.
+The signed build keeps cross-crate ThinLTO. Use the signed build for performance
+acceptance and verify the exact final bytes before publication.
 
 ```sh
 gh workflow run desktop-packages.yml --ref dev -f target=linux

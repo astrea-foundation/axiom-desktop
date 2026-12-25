@@ -62,7 +62,7 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.runner }}
+          shared-key: preview-local-lto-${{ matrix.runner }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: pnpm/action-setup@v4
@@ -98,7 +98,17 @@ jobs:
         run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle
       - env:
           RUSTUP_TOOLCHAIN: 1.97.1
-        run: cargo build --locked --release -p axiomcli -p axiom-proxy -p axiom-launcher
+          # Preview installers exercise packaging and upgrades. Keep release
+          # optimizations but avoid a cross-crate link on every cached build.
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+        run: cargo build --locked --release --timings -p axiomcli -p axiom-proxy -p axiom-launcher
+      - name: Retain the native compilation timeline
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-${{ matrix.platform }}-${{ matrix.arch }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 7
+          if-no-files-found: error
       - name: Package unsigned preview installers without stable update trust
         shell: bash
         env:

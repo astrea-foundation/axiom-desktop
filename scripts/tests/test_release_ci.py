@@ -22,6 +22,14 @@ class ReleaseValidationTests(unittest.TestCase):
         jobs[1].pop()
         self.assertFalse(check(push))
 
+    def test_preview_compiler_settings_are_separate_from_signing(self):
+        workflows = Path(__file__).parents[2] / '.github' / 'workflows'
+        preview = (workflows / 'desktop-packages.yml').read_text(encoding='utf8')
+        self.assertIn("CARGO_PROFILE_RELEASE_LTO: 'false'", preview)
+        self.assertIn('shared-key: preview-local-lto-', preview)
+        for workflow in ['release.yml', 'windows-signed.yml']:
+            self.assertNotIn('CARGO_PROFILE_RELEASE_LTO', (workflows / workflow).read_text(encoding='utf8'))
+
     def test_combines_targeted_checks_only_for_the_exact_revision(self):
         jobs = {index: [{"name": target, "conclusion": "success" if target == name else "skipped"} for target in module.REQUIRED] for index, name in enumerate(sorted(module.REQUIRED), 1)}
         runs = [{"id": index, "head_sha": "a" * 40} for index in jobs]

@@ -35,7 +35,11 @@ pub struct ReleaseSignature {
 pub struct Release {
     pub schema_version: u32,
     // Older, complete inventories must retain their exact signed representation.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "explicit_platform",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub platform: Option<String>,
     pub version: String,
     pub revision: String,
@@ -45,6 +49,13 @@ pub struct Release {
     pub cli_downloads: Vec<Artifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<ReleaseSignature>,
+}
+
+// Reject explicit null. Only a missing key represents a shared release.
+fn explicit_platform<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 pub fn version_parts(version: &str) -> anyhow::Result<[u32; 3]> {
@@ -281,6 +292,9 @@ mod tests {
             "../../../packages/desktop-releases/universal-fixture.json"
         ))
         .unwrap();
+        let mut null_scope = fixture["release"].clone();
+        null_scope["platform"] = serde_json::Value::Null;
+        assert!(parse_release(null_scope.to_string().as_bytes()).is_err());
         for platform in ["linux", "mac", "win"] {
             let mut item = fixture["release"].clone();
             item["platform"] = platform.into();

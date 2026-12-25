@@ -11,7 +11,10 @@ import {verifySetup} from '../packages/desktop-releases/windows-setup.mjs';
 const directory = process.argv[2];
 const sourceRelease = process.argv[3] === '--source';
 if (!directory || process.argv.length > 4 || (process.argv[3] && !sourceRelease)) throw new Error('Usage: publish-github-release.mjs DIRECTORY [--source]');
-const manifest = requireReleaseInventory(JSON.parse(await readFile(path.join(directory,'manifest.json'),'utf8')));
+const manifest = requireReleaseInventory(JSON.parse(await readFile(path.join(directory,'manifest.json'),'utf8')), process.env.AXIOM_RELEASE_TARGET);
+if (process.env.GITHUB_REF_TYPE === 'tag' && 'v' + manifest.version !== process.env.GITHUB_REF_NAME) {
+  throw new Error('Inventory differs from the selected release tag');
+}
 const keys = (process.env.AXIOM_UPDATE_PUBLIC_KEYS ?? '').split(',');
 if (!keys.some(key=>{try {verifyRelease(manifest,key.trim()); return true;} catch {return false;}})) throw new Error('Untrusted release');
 const tag = `v${manifest.version}`, repository = sourceRelease ? 'astrea-foundation/axiom-desktop' : 'astrea-foundation/axiom-releases';
@@ -21,6 +24,8 @@ if (git(['rev-parse',`${tag}^{commit}`]) !== manifest.revision) throw new Error(
 git(['merge-base','--is-ancestor',manifest.revision,'origin/main']);
 // Authenticate every local artifact before making any mutation.
 const files = [...manifest.downloads,...manifest.cliDownloads];
+const sums = files.map(file => file.sha256 + '  ' + file.name + '\n').join('');
+if (await readFile(path.join(directory,'SHA256SUMS'),'utf8') !== sums) throw new Error('Checksums differ from signed inventory');
 const windows = !manifest.platform || manifest.platform === 'win';
 const setupDirectory = process.env.AXIOM_SETUP_DIRECTORY;
 if (windows !== Boolean(setupDirectory)) throw new Error('Setup is required exactly for releases containing Windows');
@@ -57,16 +62,21 @@ if (!release) {
   if (!release) throw new Error('Created draft is not visible; retry to resume publication');
 }
 
+const pending = [];
 const existing = new Map(release.assets.map(asset=>[asset.name,asset]));
 for (const {name,directory:assetDirectory} of [...assets,{name:'manifest.json',directory},{name:'SHA256SUMS',directory},...(setup ? [{name:'windows-setup.json',directory:setupDirectory}] : [])]) {
-  const asset = existing.get(name), bytes = await readFile(path.join(assetDirectory,name));
+  const asset = existing.get(name);
   if (asset) {
+    const bytes = await readFile(path.join(assetDirectory,name));
     const remote = execFileSync('gh',['api',`repos/${repository}/releases/assets/${asset.id}`,'-H','Accept: application/octet-stream'],{maxBuffer:2*1024**3});
     if (!bytes.equals(remote)) throw new Error(`Immutable GitHub asset changed: ${name}`);
   } else {
     if (!release.draft) throw new Error('Cannot add assets to a published release');
-    gh(['release','upload',tag,path.join(assetDirectory,name),'--repo',repository]);
+    pending.push(path.join(assetDirectory,name));
   }
 }
+// Validate all existing bytes before adding anything. A single CLI invocation
+// can transfer missing files together. Never clobber an existing asset.
+if (pending.length) gh(['release','upload',tag,...pending,'--repo',repository]);
 if (sourceRelease && release.draft) gh(['release','edit',tag,'--repo',repository,'--draft=false',manifest.platform ? '--latest=false' : '--latest']);
 console.log(sourceRelease ? `Published source repository release ${tag} with verified signed installers.` : `Verified GitHub release assets for ${tag}; public channel activation is coordinated by axiom-platform.`);
