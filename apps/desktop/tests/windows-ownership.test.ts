@@ -16,7 +16,10 @@ test("NSIS replaces the prefix and image-name process killer with exact Desktop 
 });
 
 test("NSIS removes only verified links and prevents stock uninstaller deletion by name", () => {
-  assert.match(tool, /ReparsePoint[\s\S]*Equals\(\$shortcut.TargetPath, \$legacy, \[StringComparison\]::OrdinalIgnoreCase\)\) \{ exit 10 \}/);
+  assert.match(tool, /ReparsePoint[\s\S]*\$item\.IsLink[\s\S]*Equals\(\$item.Path, \$file.FullName,/);
+  for (const variable of ["desktop", "legacy"]) {
+    assert.ok(tool.includes(`[string]::Equals($shortcut.Path, $${variable}, [StringComparison]::OrdinalIgnoreCase)) { exit 10 }`));
+  }
   assert.match(tool, /AstreaShortcut.*AstreaAIShortcut/);
   assert.match(include, /axiomOwnership Shortcut[\s\S]*\$R1 == "10"[\s\S]*WinShell::UninstShortcut[\s\S]*Delete/);
   assert.match(include, /axiomOwnership AstreaShortcut[\s\S]*\$R1 == "10"[\s\S]*WinShell::UninstShortcut[\s\S]*Delete/);
