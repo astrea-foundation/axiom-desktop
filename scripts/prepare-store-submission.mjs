@@ -1,13 +1,13 @@
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import path from 'node:path';
-import {requireCompleteRelease} from '../packages/desktop-releases/manifest.mjs';
+import {requireReleaseInventory} from '../packages/desktop-releases/manifest.mjs';
 import {verifyRelease} from '../packages/desktop-releases/signing.mjs';
 import {verifySetup} from '../packages/desktop-releases/windows-setup.mjs';
 import {createHash} from 'node:crypto';
 
 const [directory,setupDirectory,output] = process.argv.slice(2);
 if(!directory || !setupDirectory || !output)throw new Error('Usage: prepare-store-submission.mjs RELEASE_DIRECTORY SETUP_DIRECTORY OUTPUT_DIRECTORY');
-const release=requireCompleteRelease(JSON.parse(await readFile(path.join(directory,'manifest.json'),'utf8')));
+const release=requireReleaseInventory(JSON.parse(await readFile(path.join(directory,'manifest.json'),'utf8')));
 const keys=process.env.AXIOM_UPDATE_PUBLIC_KEYS ?? '';
 if(!keys.split(',').some(key=>{try{verifyRelease(release,key.trim());return true;}catch{return false;}}))throw new Error('Store preparation requires a trusted release');
 const setup=verifySetup(JSON.parse(await readFile(path.join(setupDirectory,'windows-setup.json'),'utf8')),keys);

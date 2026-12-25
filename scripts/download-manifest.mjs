@@ -3,7 +3,7 @@ import {createReadStream} from 'node:fs';
 import {readdir, stat, writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
-import {artifactFormat, canonicalJson, compareVersions, parseRelease, requireCompleteRelease} from '../packages/desktop-releases/manifest.mjs';
+import {artifactFormat, canonicalJson, compareVersions, parseRelease, requireCompleteRelease, requireReleaseInventory} from '../packages/desktop-releases/manifest.mjs';
 import {publicKeyHex, signRelease, verifyRelease} from '../packages/desktop-releases/signing.mjs';
 
 const [directory, version, signing = 'unsigned'] = process.argv.slice(2);
@@ -30,9 +30,11 @@ for (const name of entries) {
   (product === 'cli' ? cliDownloads : downloads).push({name, product, platform, arch, format, bytes:metadata.size, sha256:hash.digest('hex'),
     url:`https://${cdnHost}/downloads/${version}/${name}`, githubUrl:`https://github.com/astrea-foundation/axiom-releases/releases/download/v${version}/${name}`});
 }
-let release = parseRelease({schemaVersion:signing === 'signed' || [...downloads,...cliDownloads].some(file=>file.arch === 'universal') ? 3 : 2, version, revision, sequence, signing:'unsigned', downloads, cliDownloads});
+const target = process.env.AXIOM_RELEASE_TARGET ?? 'all';
+if (target !== 'all' && (signing !== 'signed' || !hasAstreaNames)) throw new Error('Only signed Astrea releases may be scoped');
+let release = parseRelease({...(target === 'all' ? {} : {platform:target}), schemaVersion:signing === 'signed' || [...downloads,...cliDownloads].some(file=>file.arch === 'universal') ? 3 : 2, version, revision, sequence, signing:'unsigned', downloads, cliDownloads});
 if (signing === 'signed') {
-  requireCompleteRelease(release);
+  requireReleaseInventory(release, target);
   // Unsigned local package previews cannot be published. Every signable
   // Astrea inventory must advance both coordinates of the live signed Bridge.
   if (hasAstreaNames) {

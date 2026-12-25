@@ -193,7 +193,11 @@ test('signed release uses the protected native-build/sign workflow', () => {
   assert.match(workflow, /native-input.mjs win/);
   assert.match(workflow, /package-desktop.mjs --win --universal/);
   assert.match(workflow, /package-cli.mjs --win --universal/);
-  assert.doesNotMatch(workflow.split('  sign:')[1], /matrix:/);
+  const [signing, verification] = workflow.split('\n  sign:')[1].split('\n  verify:');
+  assert.doesNotMatch(signing, /matrix:/);
+  assert.match(verification, /needs: sign[\s\S]*matrix:[\s\S]*arch: x64[\s\S]*arch: arm64/);
+  assert.match(verification, /verify-windows-install\.ps1[\s\S]*matrix\.arch/);
+  assert.match(verification, /upgrade:[\s\S]*needs: sign[\s\S]*verify-windows-upgrade\.ps1/);
 });
 
 const pwsh = process.env.AXIOM_TEST_PWSH || 'pwsh';

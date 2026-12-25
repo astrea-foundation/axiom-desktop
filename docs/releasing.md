@@ -96,20 +96,45 @@ Windows uses the existing protected `windows-signing` environment and Azure OIDC
 `ArtifactSigning` 0.1.20; ARM64 binaries are built on a native ARM64 runner first.
 All payload code, uninstallers and final NSIS installers require valid timestamped
 Authenticode signatures from the expected publisher. No unsigned fallback exists.
-The signing host installs and uninstalls both combined packages on x64. A short
-ARM64 job repeats installation, checks native PE architecture and executes the
-installed CLI to verify version and update trust. These jobs reuse signed bytes;
-they do not compile Rust or repeat the functional suites.
+Separate x64 and ARM64 runners install and uninstall both signed packages in
+parallel, check PE architecture and execute the installed CLI to verify its
+version and update trust. A clean x64 runner upgrades from the authenticated
+public Desktop installer into a Unicode directory. These jobs reuse signed bytes.
+They do not compile Rust or repeat the functional suites.
 
 ## Build and publish
+
+### Choosing a release target
+
+Ship the platform endpoint on the website and one full native release after
+0.2.4 before targeting individual systems. Use one globally increasing stable
+version. Use a targeted patch only for changes isolated to that OS. Review the
+complete diff since that OS's last release. Shared changes use all platforms.
+
+From a current dev checkout with tags fetched, preview the next version with
+`pnpm release patch --all`, `--windows`, `--macos` or `--linux`. Use
+`pnpm release minor --all` for the next minor. During an authorized release,
+append `--write` to update the local CLI manifest, lockfile and Desktop package.
+Review the changes. This does not commit, tag or publish anything. For a patch
+the Desktop package records the selected OS and exact version. A stale target
+fails validation. Preparing a shared release clears it. Tags still use `vX.Y.Z`.
+
+The signed inventory includes a `platform` field only for OS-specific releases.
+Windows and Mac each require universal Desktop and CLI packages. Linux requires
+AppImage, deb, pacman and standalone CLI. Only Windows and full releases include
+Setup and Store handoff. Keep one immutable inventory per tag. Retry incomplete
+publication from the retained assets with the same destination and target.
+Pass `target=win`, `mac`, `linux` or `all` on manual platform publisher dispatch.
+
+### Signing and publication
 
 The tag-triggered [release workflow](../.github/workflows/release.yml):
 
 1. Checks `main` ancestry, stable version, completed CI for the tagged revision,
    and the existing budgeted live E2EE gate.
-2. Builds Linux Desktop/CLI and native macOS/Windows x64/ARM64 inputs. One
+2. Builds only the selected Linux Desktop/CLI or macOS/Windows x64/ARM64 inputs. One
    signing job per OS combines the two architectures into Desktop and CLI installers.
-3. Collects the complete 8-installer matrix. Before signing an Astrea inventory,
+3. Requires the complete selected matrix (eight installers for a shared release). Before signing an Astrea inventory,
    the generator verifies the signed Bridge at the legacy release API and requires
    both a higher version and a higher sequence. Unsigned package previews remain offline.
    `download-manifest.mjs` hashes
@@ -117,7 +142,7 @@ The tag-triggered [release workflow](../.github/workflows/release.yml):
 4. Publishes signed installers and checksums in `axiom-desktop`’s Releases tab using
    the workflow token, then creates or verifies the public distribution draft.
 5. Dispatches the platform publisher on its `main` branch with native version
-   and revision. Its separate run owns CDN verification and channel activation.
+   revision and target. Its separate run owns CDN verification and channel activation.
 
 Windows native x64 builds also produce the static setup input once. The existing
 Windows signing job verifies its input receipt, signs it, and checks native GUI
@@ -128,12 +153,11 @@ through emulation. No new scheduled workflow or duplicate platform build is adde
 Setup is retained separately from the app inventory. Its immutable name is
 `AstreaSetup-SETUP_VERSION-REVISION_PREFIX.exe`; signed `windows-setup.json` binds
 its full source revision, associated app release, publisher, length, hash and
-exact CDN/GitHub URLs. A new app release gets its own immutable setup path even
-when the setup component version stays unchanged. Keep the schema-3 eight-target
-app inventory unchanged. The final-byte signing job generates setup metadata with
+exact CDN/GitHub URLs. A release containing Windows gets its own immutable setup path even
+when the setup component version stays unchanged. Keep Setup separate from the app inventory. The final-byte signing job generates setup metadata with
 the same protected Ed25519 identity as app updates, after Authenticode signing.
 
-The retained `axiom-signed-release` Actions artifact has `release/` and `setup/`
+When Windows is included, the retained `axiom-signed-release` artifact has `release/` and `setup/`
 subdirectories. For operator retry, pass `AXIOM_SETUP_DIRECTORY=setup` when
 running `publish-github-release.mjs release [--source]`. Both public release tabs
 carry the setup EXE and `windows-setup.json` beside the app installers. The
@@ -263,7 +287,8 @@ available to the generator. `revision` defaults to `git rev-parse HEAD`.
 Equal version or sequence with changed metadata is rejected by clients. Use a
 new version for any artifact correction; never rebuild over an existing release.
 
-Both products consume `https://ai.astrea.systems/api/releases/latest`. The schema-3
+Desktop, CLI and Setup request `https://ai.astrea.systems/api/releases/latest/{platform}`
+with `win`, `mac` or `linux` and retain the full and legacy feeds. The schema-3
 manifest uses `downloads` for Desktop and `cliDownloads` for standalone installers.
 Mac and Windows records use `arch: "universal"`; Linux uses `arch: "x64"`.
 The current updater selects a universal installer on either supported native
@@ -342,9 +367,19 @@ not replace bytes or metadata in a published release.
 
 ### Qualifying a candidate
 
+Dispatch an individual family as soon as Rust, Desktop UI and that family's
+CI are green. The Windows x64 candidate automatically verifies an upgrade from
+the current signed Windows release. Candidate builds never embed production
+update keys. Keep manual account, locale and signed qualification in place.
+
 Pushes to `dev` and pull requests targeting `dev` or `main` run Linux Rust,
 TypeScript/unit/browser checks and all four native macOS/Windows portability
-jobs. Manual `ci.yml` dispatches can retry `target=native`, `all`, a specific
+jobs. Windows checks shortcut ownership before compilation. A same-repository
+dev to main PR can reuse a successful full dev push for the exact head only
+when the PR merge tree is identical. Missing, divergent or failed evidence
+runs fresh checks. Compare job durations and queue time on both runs and use
+the final required completion time to measure elapsed savings.
+Manual `ci.yml` dispatches can retry `target=native`, `all`, a specific
 native platform, `linux`, or `desktop`. After those checks succeed for the exact
 development revision, use the non-publishing candidate workflow below to catch
 bundled-verifier and installer packaging failures before production tags exist.
@@ -406,7 +441,7 @@ native installer targets in parallel:
 
 ```sh
 gh workflow run desktop-packages.yml --ref dev -f target=linux
-# Other targets: macos-intel, macos-arm64, windows-x64, windows-arm64, all
+# Other targets: macos, windows, macos-intel, macos-arm64, windows-x64, windows-arm64, all
 ```
 
 Every selected target requires the Rust and Desktop UI CI jobs; macOS/Windows

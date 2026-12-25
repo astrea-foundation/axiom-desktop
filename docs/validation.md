@@ -1,5 +1,16 @@
 # Release acceptance
 
+## Platform release acceptance
+
+Before enabling the first OS-only patch, verify upgrade from 0.2.4 through a
+shared distribution, then the intended patch on each supported architecture.
+Verify unchanged feeds and Setup on other platforms, compare public hashes,
+and test convergence at the next shared release. Measure queue time, compile,
+packaging and publication separately. Retain Windows 1252 and UTF-8 profile
+upgrade tests in addition to the hosted Unicode path check.
+
+## Bridge acceptance
+
 Before publishing the [Bridge and Astrea updates](updates.md#bridge-upgrades),
 record signed Axiom → Bridge → Astrea upgrades on each supported platform.
 Include a standard-user macOS install, Windows namespaced legacy uninstaller,

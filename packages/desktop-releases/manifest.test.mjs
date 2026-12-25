@@ -196,3 +196,21 @@ if (process.env.AXIOM_RELEASE_ARCHIVE) {
     }
   });
 }
+
+test('OS patches require an explicit scope and the complete native Desktop and CLI set', async () => {
+  const {requireReleaseInventory, requireCompleteRelease} = await import('./manifest.mjs');
+  const {release} = JSON.parse(readFileSync(new URL('./universal-fixture.json', import.meta.url), 'utf8'));
+  assert.deepEqual(requireReleaseInventory(release, 'all'), release);
+  for (const platform of ['win', 'mac', 'linux']) {
+    const inScope = file => file.platform === platform;
+    const scoped = {...release, platform, downloads:release.downloads.filter(inScope), cliDownloads:release.cliDownloads.filter(inScope)};
+    assert.deepEqual(requireReleaseInventory(scoped, platform), scoped);
+    assert.throws(() => requireCompleteRelease(scoped));
+    assert.throws(() => requireReleaseInventory(scoped, 'all'));
+    assert.throws(() => requireReleaseInventory({...release, platform}));
+    assert.throws(() => requireReleaseInventory({...scoped, cliDownloads:[]}));
+    assert.throws(() => requireReleaseInventory({...scoped, downloads:scoped.downloads.slice(1)}));
+    const {platform: ignored, ...unmarked} = scoped;
+    assert.throws(() => requireReleaseInventory(unmarked));
+  }
+});

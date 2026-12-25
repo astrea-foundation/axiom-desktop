@@ -45,6 +45,18 @@ function setup(current = identity, release = desktopReleaseFixture(), options: {
     dependencies, events, calls, lifecycle, savedPrefs, idle: (value: boolean) => { idle = value; },
   };
 }
+test('Desktop rejects a signed patch for another OS before it is offered', async () => {
+  const {release} = JSON.parse(readFileSync(new URL('../../../packages/desktop-releases/universal-fixture.json', import.meta.url),'utf8'));
+  const full = parseRelease(release);
+  const scoped = parseRelease({...full, platform:'win', signing:'signed', signature:desktopReleaseFixture().signature,
+    downloads:full.downloads.filter(file=>file.platform==='win'), cliDownloads:full.cliDownloads.filter(file=>file.platform==='win')});
+  const result = await setup(identity, scoped).service.check();
+  assert.equal(result.status, 'error');
+  assert.equal(result.error, 'Update belongs to another platform');
+  const windows = {...identity, platform:'win', format:'exe'} satisfies UpdateIdentity;
+  assert.equal((await setup(windows, scoped).service.check()).status, 'available');
+});
+
 const waitFor = async (predicate:()=>boolean) => {for(let n=0;n<100;n++){if(predicate())return;await new Promise(r=>setTimeout(r,10));}throw new Error('Timed out');};
 
 test('readAutoUpdate defaults to true and writeAutoUpdate persists choices atomically', async () => {

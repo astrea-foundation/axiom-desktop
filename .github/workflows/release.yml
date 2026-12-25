@@ -14,6 +14,8 @@ env:
   RUST_TEST_THREADS: 2
 jobs:
   live-evaluation:
+    outputs:
+      target: ${{ steps.plan.outputs.target }}
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 15
@@ -27,10 +29,13 @@ jobs:
         with:
           fetch-depth: 0
       - name: Require a promoted release revision and matching product version
+        id: plan
         shell: bash
         run: |
           git merge-base --is-ancestor HEAD origin/main
           node apps/desktop/scripts/set-release-version.mjs "${GITHUB_REF_NAME#v}" --check-only
+          target=$(node scripts/release-plan.mjs --target "${GITHUB_REF_NAME#v}")
+          echo "target=$target" >> "$GITHUB_OUTPUT"
       - name: Require completed CI for this exact revision
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,6 +87,7 @@ jobs:
           scripts/axiomcli-eval live
 
   linux:
+    if: needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'linux'
     needs: live-evaluation
     timeout-minutes: 60
     runs-on: ubuntu-22.04
@@ -132,6 +138,7 @@ jobs:
           node scripts/package-cli.mjs --linux --x64
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: axiom-release-linux-x64
           retention-days: 7
           path: |
@@ -142,6 +149,7 @@ jobs:
           if-no-files-found: error
 
   macos-native:
+    if: needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'mac'
     name: Native macOS build (${{ matrix.arch }})
     timeout-minutes: 90
     needs: live-evaluation
@@ -288,6 +296,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: axiom-release-mac-universal
           retention-days: 7
           path: apps/desktop/dist/*.pkg
@@ -334,6 +343,7 @@ jobs:
           if-no-files-found: warn
 
   windows-desktop:
+    if: needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'win'
     needs: live-evaluation
     permissions:
       contents: read
@@ -341,7 +351,13 @@ jobs:
     uses: ./.github/workflows/windows-signed.yml
 
   publish-draft:
-    needs: [linux, macos, windows-desktop]
+    needs: [live-evaluation, linux, macos, windows-desktop]
+    # Skip only the families deliberately omitted from this version's plan.
+    if: >-
+      !cancelled() && needs.live-evaluation.result == 'success' &&
+      needs.linux.result == ((needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'linux') && 'success' || 'skipped') &&
+      needs.macos.result == ((needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'mac') && 'success' || 'skipped') &&
+      needs.windows-desktop.result == ((needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'win') && 'success' || 'skipped')
     timeout-minutes: 30
     runs-on: ubuntu-latest
     environment: release
@@ -351,7 +367,8 @@ jobs:
       AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
       AXIOM_SIGNING_PUBLISHER: ${{ vars.AXIOM_SIGNING_PUBLISHER }}
       AXIOM_QUALIFIED_BRIDGE_SHA256: ${{ vars.AXIOM_QUALIFIED_BRIDGE_SHA256 }}
-      AXIOM_SETUP_DIRECTORY: setup
+      AXIOM_RELEASE_TARGET: ${{ needs.live-evaluation.outputs.target }}
+      AXIOM_SETUP_DIRECTORY: ${{ needs.windows-desktop.result == 'success' && 'setup' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -365,6 +382,7 @@ jobs:
           path: release
           merge-multiple: true
       - uses: actions/download-artifact@v4
+        if: env.AXIOM_SETUP_DIRECTORY != ''
         with:
           name: axiom-windows-setup
           path: setup
@@ -373,7 +391,9 @@ jobs:
           AXIOM_UPDATE_SIGNING_KEY: ${{ secrets.AXIOM_UPDATE_SIGNING_KEY }}
         run: |
           node scripts/download-manifest.mjs release "${GITHUB_REF_NAME#v}" signed
-          node scripts/setup-manifest.mjs setup "${GITHUB_REF_NAME#v}" signed
+          if [ -n "$AXIOM_SETUP_DIRECTORY" ]; then
+            node scripts/setup-manifest.mjs setup "${GITHUB_REF_NAME#v}" signed
+          fi
       - name: Retain verified installers for publication retries
         uses: actions/upload-artifact@v4
         with:
@@ -384,9 +404,12 @@ jobs:
             setup/
           if-no-files-found: error
       - name: Prepare the full offline Microsoft Store package handoff
+        if: env.AXIOM_SETUP_DIRECTORY != ''
         run: node scripts/prepare-store-submission.mjs release setup store
       - uses: actions/upload-artifact@v4
+        if: env.AXIOM_SETUP_DIRECTORY != ''
         with:
+          compression-level: 0
           name: windows-store-submission
           retention-days: 30
           path: store/
@@ -414,7 +437,7 @@ jobs:
           GH_TOKEN: ${{ secrets.AXIOM_PLATFORM_RELEASE_TOKEN }}
         run: |
           if [ -n "$GH_TOKEN" ]; then
-            gh workflow run release.yml --repo astrea-foundation/axiom-platform --ref main -f version="${GITHUB_REF_NAME#v}" -f revision="$(git rev-parse HEAD)"
+            gh workflow run release.yml --repo astrea-foundation/axiom-platform --ref main -f version="${GITHUB_REF_NAME#v}" -f revision="$(git rev-parse HEAD)" -f target="$AXIOM_RELEASE_TARGET"
           else
             echo 'Platform dispatch credential is not configured; operator publication remains required.' >> "$GITHUB_STEP_SUMMARY"
           fi

@@ -145,6 +145,7 @@ export class UpdateService {
       }
       if (event.event === 'checked') {
         const release = parseRelease(event.release);
+        if (release.platform && release.platform !== this.state.platform) throw new Error('Update belongs to another platform');
         if (release.signing !== 'signed' || event.installation?.product !== 'desktop' || event.installation.format !== this.state.format) {
           throw new Error('Update installation identity mismatch');
         }

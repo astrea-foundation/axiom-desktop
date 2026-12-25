@@ -8,6 +8,20 @@ spec.loader.exec_module(module)
 
 
 class ReleaseValidationTests(unittest.TestCase):
+    def test_promotion_needs_a_complete_successful_push_and_no_newer_failure(self):
+        sha = "a" * 40
+        push = dict(id=1, head_sha=sha, event="push", head_branch="dev", status="completed", conclusion="success")
+        jobs = {1: [dict(name=name, conclusion="success") for name in module.REQUIRED]}
+        check = lambda *runs: module.reusable_push(sha, runs, jobs.__getitem__)
+        self.assertTrue(check(push))
+        self.assertIsNone(check(dict(push, status="queued")))
+        for changes in [dict(head_branch="other"), dict(event="pull_request"), dict(head_sha="b"*40), dict(conclusion="failure")]:
+            self.assertFalse(check(dict(push, **changes)))
+        jobs[2] = [dict(name="rust", conclusion="failure")]
+        self.assertFalse(check(push, dict(push, id=2, event="workflow_dispatch")))
+        jobs[1].pop()
+        self.assertFalse(check(push))
+
     def test_combines_targeted_checks_only_for_the_exact_revision(self):
         jobs = {index: [{"name": target, "conclusion": "success" if target == name else "skipped"} for target in module.REQUIRED] for index, name in enumerate(sorted(module.REQUIRED), 1)}
         runs = [{"id": index, "head_sha": "a" * 40} for index in jobs]

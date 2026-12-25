@@ -113,11 +113,19 @@ durable-state flush still run before restart; no active work is forced closed.
 
 The website setup is a separate signed artifact with its own component version
 and revision-qualified immutable URL. It is not an application update target;
-the app inventory still contains eight installers. Microsoft Store submission
+the shared app inventory contains eight installers. Microsoft Store submission
 uses the complete offline Desktop EXE, never the downloader. The EXE/MSI Store
 route leaves subsequent app updates under Astrea's existing native updater.
 
 ## Trust and publication
+
+A client checks the signed inventory at `/api/releases/latest/win`, `/mac`
+or `/linux` for its platform as well as the shared and legacy feeds. Explicit
+API overrides remain single endpoints. The shared feed always offers a full
+release to earlier clients. A targeted patch carries a signed `platform` and
+the complete set of packages for that system. A mismatch fails before recording
+the update sequence. Versions skipped on an OS require no placeholder downloads.
+The next shared release must advance both version and sequence across every OS.
 
 The schema-3 inventory records product, platform, architecture, format, byte
 length, SHA-256, immutable CDN/GitHub URLs, native revision, version, and a
@@ -138,7 +146,7 @@ publisher. Repository access and signing setup are described in
 [repository setup](repository-setup.md). The signed inventory identifies the
 exact promoted native source revision.
 
-Native release jobs build all 8 installers, sign their final-byte inventory,
+Native release jobs build the selected platforms, sign their final-byte inventory,
 and upload a draft release. The platform publisher validates the native tag's
 `main` ancestry and signatures, stages immutable CDN objects, verifies both
 mirrors, publishes the GitHub release, then deploys the download page and native

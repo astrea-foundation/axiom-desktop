@@ -6,7 +6,7 @@ on:
         description: Native unsigned candidate to validate after exact-revision CI
         type: choice
         default: linux
-        options: [linux, macos-intel, macos-arm64, windows-x64, windows-arm64, all]
+        options: [linux, macos-intel, macos-arm64, windows-x64, windows-arm64, windows, macos, all]
 permissions:
   contents: read
   actions: read
@@ -48,6 +48,8 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(inputs.target == 'linux' && '[{"platform":"linux","arch":"x64","runner":"ubuntu-22.04"}]' ||
+            inputs.target == 'macos' && '[{"platform":"mac","arch":"x64","runner":"macos-15-intel"},{"platform":"mac","arch":"arm64","runner":"macos-15"}]' ||
+            inputs.target == 'windows' && '[{"platform":"win","arch":"x64","runner":"windows-2025"},{"platform":"win","arch":"arm64","runner":"windows-11-arm"}]' ||
             inputs.target == 'macos-intel' && '[{"platform":"mac","arch":"x64","runner":"macos-15-intel"}]' ||
             inputs.target == 'macos-arm64' && '[{"platform":"mac","arch":"arm64","runner":"macos-15"}]' ||
             inputs.target == 'windows-x64' && '[{"platform":"win","arch":"x64","runner":"windows-2025"}]' ||
@@ -112,8 +114,18 @@ jobs:
           node scripts/download-manifest.mjs apps/desktop/dist "$version" unsigned
           node scripts/verify-candidate.mjs apps/desktop/dist "${{ matrix.platform }}" "${{ matrix.arch }}" "$GITHUB_SHA" "$version"
           git diff --exit-code
+      - name: Upgrade the current public Windows installation to this preview
+        if: matrix.platform == 'win' && matrix.arch == 'x64'
+        shell: pwsh
+        env:
+          AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
+          AXIOM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $version = node -p "require('./apps/desktop/package.json').version"
+          ./apps/desktop/scripts/verify-windows-upgrade.ps1 -Installer "apps/desktop/dist/Astrea-$version-win-x64.exe" -Version $version
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: candidate-${{ github.sha }}-${{ matrix.platform }}-${{ matrix.arch }}
           retention-days: 7
           if-no-files-found: error

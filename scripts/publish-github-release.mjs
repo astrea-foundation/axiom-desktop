@@ -5,13 +5,13 @@ import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {requireCompleteRelease} from '../packages/desktop-releases/manifest.mjs';
+import {requireReleaseInventory} from '../packages/desktop-releases/manifest.mjs';
 import {verifyRelease} from '../packages/desktop-releases/signing.mjs';
 import {verifySetup} from '../packages/desktop-releases/windows-setup.mjs';
 const directory = process.argv[2];
 const sourceRelease = process.argv[3] === '--source';
 if (!directory || process.argv.length > 4 || (process.argv[3] && !sourceRelease)) throw new Error('Usage: publish-github-release.mjs DIRECTORY [--source]');
-const manifest = requireCompleteRelease(JSON.parse(await readFile(path.join(directory,'manifest.json'),'utf8')));
+const manifest = requireReleaseInventory(JSON.parse(await readFile(path.join(directory,'manifest.json'),'utf8')));
 const keys = (process.env.AXIOM_UPDATE_PUBLIC_KEYS ?? '').split(',');
 if (!keys.some(key=>{try {verifyRelease(manifest,key.trim()); return true;} catch {return false;}})) throw new Error('Untrusted release');
 const tag = `v${manifest.version}`, repository = sourceRelease ? 'astrea-foundation/axiom-desktop' : 'astrea-foundation/axiom-releases';
@@ -21,7 +21,9 @@ if (git(['rev-parse',`${tag}^{commit}`]) !== manifest.revision) throw new Error(
 git(['merge-base','--is-ancestor',manifest.revision,'origin/main']);
 // Authenticate every local artifact before making any mutation.
 const files = [...manifest.downloads,...manifest.cliDownloads];
+const windows = !manifest.platform || manifest.platform === 'win';
 const setupDirectory = process.env.AXIOM_SETUP_DIRECTORY;
+if (windows !== Boolean(setupDirectory)) throw new Error('Setup is required exactly for releases containing Windows');
 const setup = setupDirectory ? verifySetup(JSON.parse(await readFile(path.join(setupDirectory,'windows-setup.json'),'utf8')), process.env.AXIOM_UPDATE_PUBLIC_KEYS ?? '') : null;
 if (setup && (setup.releaseVersion !== manifest.version || setup.revision !== manifest.revision || setup.sequence !== manifest.sequence)) throw new Error('Setup and application inventories belong to different releases');
 const assets = [...files.map(file=>({...file,directory})),...(setup ? [{...setup.artifact,directory:setupDirectory}] : [])];
@@ -39,7 +41,13 @@ if (sourceRelease) {
 const response = JSON.parse(gh(['api',`repos/${repository}/releases?per_page=100`]));
 let release = response.find(r=>r.tag_name === tag);
 if (!release) {
-  gh(['release','create',tag,'--repo',repository,...(sourceRelease ? ['--verify-tag'] : ['--target',repositoryInfo.default_branch]),'--draft','--title',`Astrea ${manifest.version}`,'--notes',`Signed Desktop and standalone Astrea CLI installers for macOS, Windows and Linux. SHA-256 checksums and the signed installer inventory are attached.\n\n${manifest.schemaVersion === 3 ? 'macOS packages support Intel and Apple Silicon. Windows installers select x64 or ARM64 automatically.\n\n' : ''}[Downloads](https://ai.astrea.systems/downloads) · [Public release](https://github.com/astrea-foundation/axiom-releases/releases/tag/${tag})`]);
+  const platforms = {mac:'macOS',win:'Windows',linux:'Linux'};
+  const label = manifest.platform ? platforms[manifest.platform] : 'macOS, Windows and Linux';
+  const details = [
+    !manifest.platform || manifest.platform === 'mac' ? 'macOS packages support Intel and Apple Silicon.' : '',
+    windows ? 'Windows installers select x64 or ARM64 automatically.' : '',
+  ].filter(Boolean).join(' ');
+  gh(['release','create',tag,'--repo',repository,...(sourceRelease ? ['--verify-tag'] : ['--target',repositoryInfo.default_branch]),'--draft','--title',`Astrea ${manifest.version}`,'--notes',`Signed Desktop and standalone Astrea CLI installers for ${label}. SHA-256 checksums and the signed installer inventory are attached.\n\n${manifest.schemaVersion === 3 ? details + '\n\n' : ''}[Downloads](https://ai.astrea.systems/downloads) · [Public release](https://github.com/astrea-foundation/axiom-releases/releases/tag/${tag})`]);
   // The tag endpoint resolves published releases; new drafts are available to
   // the authenticated operator through the release listing instead.
   for (let attempt=0; attempt<5 && !release; attempt++) {
@@ -60,5 +68,5 @@ for (const {name,directory:assetDirectory} of [...assets,{name:'manifest.json',d
     gh(['release','upload',tag,path.join(assetDirectory,name),'--repo',repository]);
   }
 }
-if (sourceRelease && release.draft) gh(['release','edit',tag,'--repo',repository,'--draft=false','--latest']);
+if (sourceRelease && release.draft) gh(['release','edit',tag,'--repo',repository,'--draft=false',manifest.platform ? '--latest=false' : '--latest']);
 console.log(sourceRelease ? `Published source repository release ${tag} with verified signed installers.` : `Verified GitHub release assets for ${tag}; public channel activation is coordinated by axiom-platform.`);

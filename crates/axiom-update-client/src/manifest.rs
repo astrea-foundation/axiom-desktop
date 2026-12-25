@@ -34,6 +34,9 @@ pub struct ReleaseSignature {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Release {
     pub schema_version: u32,
+    // Older, complete inventories must retain their exact signed representation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub version: String,
     pub revision: String,
     pub sequence: u64,
@@ -183,6 +186,21 @@ pub fn parse_release(bytes: &[u8]) -> anyhow::Result<Release> {
             );
         }
     }
+    if let Some(platform) = release.platform.as_deref() {
+        // Uniqueness, architecture and allowed formats were checked above.
+        ensure!(
+            release.schema_version == 3
+                && matches!(platform, "mac" | "win" | "linux")
+                && release.downloads.len() == if platform == "linux" { 3 } else { 1 }
+                && release.cli_downloads.len() == 1
+                && release
+                    .downloads
+                    .iter()
+                    .chain(&release.cli_downloads)
+                    .all(|file| file.platform == platform),
+            "Invalid platform release inventory"
+        );
+    }
     Ok(release)
 }
 
@@ -256,6 +274,29 @@ pub fn canonical_json(value: &serde_json::Value) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_inventories_require_all_formats_for_exactly_one_os() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packages/desktop-releases/universal-fixture.json"
+        ))
+        .unwrap();
+        for platform in ["linux", "mac", "win"] {
+            let mut item = fixture["release"].clone();
+            item["platform"] = platform.into();
+            assert!(parse_release(item.to_string().as_bytes()).is_err());
+            for key in ["downloads", "cliDownloads"] {
+                item[key]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|file| file["platform"] == platform);
+            }
+            let parsed = parse_release(item.to_string().as_bytes()).unwrap();
+            assert_eq!(parsed.platform.as_deref(), Some(platform));
+            item["cliDownloads"] = serde_json::json!([]);
+            assert!(parse_release(item.to_string().as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn archived_linux_inventory_and_complete_bridge_flip() {
