@@ -6,9 +6,10 @@ import re
 import subprocess
 import time
 
+SHARED = {"rust", "desktop-ui", "desktop-browser"}
+
 REQUIRED = {
-    "rust",
-    "desktop-ui",
+    *SHARED,
     "desktop portability (macOS Intel)",
     "desktop portability (macOS Apple Silicon)",
     "desktop portability (Windows x64)",
@@ -23,19 +24,19 @@ NATIVE_TARGETS = {
     "windows-arm64": {"desktop portability (Windows ARM64)"},
     "windows": {name for name in REQUIRED if "(Windows " in name},
     "macos": {name for name in REQUIRED if "(macOS " in name},
-    "all": REQUIRED - {"rust", "desktop-ui"},
+    "all": REQUIRED - SHARED,
 }
 
 
 def candidate_checks(target):
-    return {"rust", "desktop-ui"} | NATIVE_TARGETS[target]
+    return SHARED | NATIVE_TARGETS[target]
 
 
 def api(route):
     return json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", route]))
 
 
-def verify(revision, runs, jobs_for_run, required=REQUIRED):
+def ci_results(revision, runs, jobs_for_run, required):
     # Newest results take precedence, including failures and cancellations.
     results = {}
     for run in sorted(runs, key=lambda item: item["id"], reverse=True):
@@ -43,11 +44,54 @@ def verify(revision, runs, jobs_for_run, required=REQUIRED):
             continue
         for job in jobs_for_run(run["id"]):
             if job["name"] in required and job["conclusion"] != "skipped":
-                results.setdefault(job["name"], job["conclusion"])
+                result = job["conclusion"]
+                if result is None and (run.get("status") == "completed"
+                                       or job.get("status") not in {"queued", "in_progress", "waiting", "pending"}):
+                    result = "invalid"
+                results.setdefault(job["name"], result)
+        if required <= results.keys():
+            break
+    return results
+
+
+def verify(revision, runs, jobs_for_run, required=REQUIRED):
+    results = ci_results(revision, runs, jobs_for_run, required)
     missing = sorted(name for name in required if results.get(name) != "success")
     if missing:
         raise ValueError("Release CI is incomplete for " + revision + ": " + ", ".join(missing))
     return sorted(results)
+
+
+def candidate_gate(revision, target, runs_for_head, jobs, *, compile_only=False,
+                   timeout=0, clock=time.monotonic, sleep=time.sleep):
+    """Only a private preview may compile while explicitly identified checks run."""
+    required = candidate_checks(target)
+    deadline = clock() + timeout
+    last = None
+    while True:
+        runs = runs_for_head()
+        results = ci_results(revision, runs, jobs, required)
+        failed = sorted(name for name, result in results.items() if result not in {"success", None})
+        missing = sorted(required - results.keys())
+        pending = sorted(name for name, result in results.items() if result is None)
+        if failed:
+            raise ValueError("Release CI failed for " + revision + ": " + ", ".join(failed))
+        if not missing and not pending:
+            print("Validated for " + revision + ": " + ", ".join(sorted(required)))
+            return
+        if not missing and compile_only:
+            print("Compiling only. CI still pending for " + revision + ": " + ", ".join(pending))
+            return
+        # A newly queued push may not have materialized its matrix yet.
+        starting = any(run["head_sha"] == revision and run["event"] == "push"
+                       and run["status"] in {"queued", "in_progress", "waiting", "pending"}
+                       for run in runs)
+        if clock() >= deadline or (missing and not starting):
+            raise ValueError("Release CI is incomplete for " + revision + ": " + ", ".join(missing + pending))
+        if (missing, pending) != last:
+            print("Waiting for " + revision + ": " + ", ".join(missing + pending), flush=True)
+            last = (missing, pending)
+        sleep(min(10 if missing else 45, max(0, deadline - clock())))
 
 
 def reusable_push(revision, runs, jobs):
@@ -92,7 +136,14 @@ def main():
     parser.add_argument("revision")
     parser.add_argument("--promotion", action="store_true", help="Check a dev to main PR for reusable push results")
     parser.add_argument("--candidate", choices=sorted(NATIVE_TARGETS), help="Require CI for an unsigned candidate's selected platforms")
+    phase = parser.add_mutually_exclusive_group()
+    phase.add_argument("--compile-only", action="store_true", help="Allow queued checks for unsigned compilation only")
+    phase.add_argument("--wait", action="store_true", help="Wait for running candidate checks before packaging")
     args = parser.parse_args()
+    if (args.compile_only or args.wait) and not args.candidate:
+        parser.error("--compile-only and --wait require --candidate")
+    if args.candidate and args.promotion:
+        parser.error("--promotion cannot be combined with --candidate")
     revision = args.revision
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
@@ -119,9 +170,12 @@ def main():
             print("reuse=" + str(reuse).lower(), file=output)
         print("Reusing full dev CI for identical tree" if reuse else "Running fresh pull request CI")
         return
-    runs = runs_for_head()
+    if args.candidate and (args.compile_only or args.wait):
+        candidate_gate(revision, args.candidate, runs_for_head, jobs, compile_only=args.compile_only,
+                       timeout=90 if args.compile_only else 45 * 60)
+        return
     required = candidate_checks(args.candidate) if args.candidate else REQUIRED
-    for name in verify(revision, runs, jobs, required):
+    for name in verify(revision, runs_for_head(), jobs, required):
         print("Validated: " + name)
 
 

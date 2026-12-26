@@ -130,10 +130,12 @@ Pass `target=win`, `mac`, `linux` or `all` on manual platform publisher dispatch
 
 The tag-triggered [release workflow](../.github/workflows/release.yml):
 
-1. Checks `main` ancestry, stable version, completed CI for the tagged revision,
-   and the existing budgeted live E2EE gate.
-2. Builds only the selected Linux Desktop/CLI or macOS/Windows x64/ARM64 inputs. One
-   signing job per OS combines the two architectures into Desktop and CLI installers.
+1. Checks `main` ancestry, stable version and all seven CI jobs for the tagged revision.
+2. Runs the budgeted live E2EE evaluation alongside unsigned native input builds
+   for the selected macOS and Windows architectures. [Windows inputs](../.github/workflows/windows-inputs.yml)
+   use read-only repository access. No signing job can start until both the
+   evaluation and the corresponding inputs pass. The Linux job also waits
+   for the evaluation. A failed evaluation blocks publication for every OS.
 3. Requires the complete selected matrix (eight installers for a shared release). Before signing an Astrea inventory,
    the generator verifies the signed Bridge at the legacy release API and requires
    both a higher version and a higher sequence. Unsigned package previews remain offline.
@@ -378,9 +380,12 @@ not replace bytes or metadata in a published release.
 
 ### Qualifying a candidate
 
-Dispatch an individual family as soon as Rust, Desktop UI and that family's
-CI are green. The Windows x64 candidate automatically verifies an upgrade from
-the current signed Windows release. Even when the preview has the same version,
+Start an [unsigned candidate](#development-previews) once the dev push has
+started CI. For a separately authorized release, select the intended OS family
+or `all` and pass `-f profile=qualification` to use the same compiler profile
+and dependency cache as the future tag build. The Windows x64 candidate
+automatically verifies an upgrade from the current signed Windows release.
+Even when the preview has the same version,
 the installed EXE, application archive and bundled CLI must match the unpacked
 preview by SHA-256. Candidate builds never embed production update keys. Keep manual account, locale and signed qualification in place.
 
@@ -393,15 +398,14 @@ in-progress push. Missing or divergent evidence and errors in the reuse check
 run the normal test matrix. Compare job durations and queue time on both runs and use
 the final required completion time to measure elapsed savings.
 Manual `ci.yml` dispatches can retry `target=native`, `all`, a specific
-native platform, `linux`, or `desktop`. After those checks succeed for the exact
-development revision, use the non-publishing candidate workflow below to catch
-bundled-verifier and installer packaging failures before production tags exist.
-Retry only failed validation targets or candidate packaging jobs.
+native platform, `linux`, or `desktop`. The last runs both `desktop-ui`
+and `desktop-browser`. Retry only failed validation targets or candidate
+packaging jobs. A push to a new revision needs its own checks.
 
 A candidate run does not authorize promotion or publication. For a separately
 authorized release, validate the complete candidate on `dev`, promote it, confirm
 the promoted tree matches, and tag the validated commit now reachable from
-`main`. The production gate still requires successful Rust, UI and all four
+`main`. The production gate still requires successful Rust, UI, browser and all four
 native CI jobs for the exact tagged revision, combining targeted runs when
 needed. Candidate-target selection does not relax that requirement. Checks and
 unsigned packaging do not replace signed OS installation acceptance.
@@ -448,23 +452,40 @@ LF across Windows checkouts.
 
 The **Candidate validation (unpublished)** workflow runs explicitly on a
 non-`main` development branch. It rejects tag dispatches, retains the existing
-product version and requires successful `ci.yml` jobs for the exact revision.
-Select one native target for a focused packaging check. The `all` target runs
-all five native installer targets in parallel. Unsigned workspace binaries use
-Cargo's local ThinLTO and a separate dependency cache. Inspect the seven-day
-`compile-PLATFORM-ARCH` timing report alongside Actions queue and step times.
-The signed build keeps cross-crate ThinLTO. Use the signed build for performance
-acceptance and verify the exact final bytes before publication.
+product version and checks `ci.yml` for the exact revision. Dispatch after
+the push appears in Actions. Select one native target for a focused check.
+The `all` target runs all five native installer targets in parallel.
+
+The default `preview` profile uses Cargo's local ThinLTO and a separate cache.
+The `qualification` profile uses the unmodified release settings and warms
+the tag build's Rust dependency cache on `dev`. Both produce private unsigned
+installers with empty update trust. The promoted tag still compiles its own
+trusted binaries. Use the signed build for performance acceptance and verify
+the final bytes before publication.
+
+Inspect `compile-PLATFORM-ARCH` for seven days after a run. Measure the elapsed
+time from the dev push to the last required completion, counting overlapping
+work once. Check the compilation report's fresh and dirty units to distinguish
+cache effects from scheduling improvements.
 
 ```sh
 gh workflow run desktop-packages.yml --ref dev -f target=linux
 # Other targets: macos, windows, macos-intel, macos-arm64, windows-x64, windows-arm64, all
 ```
 
-Every selected target requires the Rust and Desktop UI CI jobs; macOS/Windows
-also require their matching native portability job. A missing, active, cancelled
-or failed required result blocks packaging. Run or retry CI first; this workflow
-does not dispatch CI on the operator's behalf.
+The Rust, Desktop UI and browser jobs are required for every selection.
+macOS and Windows also require each selected native portability job.
+The workflow allows up to 90 seconds for a running push to register the jobs.
+Queued or active checks permit unsigned compilation only. Before packaging,
+each runner waits up to 45 minutes for the exact checks to pass. It checks
+again before uploading the installer. Missing, failed, cancelled and timed-out
+checks block the installer. The workflow never dispatches CI itself.
+
+For an authorized shared release, run the following on the prepared dev revision.
+
+```sh
+gh workflow run desktop-packages.yml --ref dev -f target=all -f profile=qualification
+```
 
 The workflow builds and self-tests the native AstreaAI verifier through
 `scripts/build-direct-bundle.mjs`, bundles it into actual unsigned Desktop and CLI

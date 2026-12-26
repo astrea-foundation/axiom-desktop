@@ -17,21 +17,20 @@ concurrency:
 env:
   RUST_TEST_THREADS: 2
 jobs:
-  live-evaluation:
+  # Verify the tag, promotion and entire source matrix before starting any native work.
+  preflight:
     outputs:
       target: ${{ steps.plan.outputs.target }}
     runs-on: ubuntu-24.04
-    environment: release
-    timeout-minutes: 15
-    env:
-      AXIOM_LIVE_BASE_URL: https://api.ai.astrea.systems
-      AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1214-abliterated
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Require a promoted release revision and matching product version
         id: plan
         shell: bash
@@ -44,6 +43,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/verify-release-ci.py "$(git rev-parse HEAD)"
+
+  live-evaluation:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 15
+    env:
+      AXIOM_LIVE_BASE_URL: https://api.ai.astrea.systems
+      AXIOM_LIVE_MODEL: deepseek-v4-1-flash-1214-abliterated
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.97.1
@@ -91,8 +105,8 @@ jobs:
           scripts/axiomcli-eval live
 
   linux:
-    if: needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'linux'
-    needs: live-evaluation
+    if: needs.preflight.outputs.target == 'all' || needs.preflight.outputs.target == 'linux'
+    needs: [preflight, live-evaluation]
     timeout-minutes: 60
     runs-on: ubuntu-22.04
     environment: release
@@ -153,10 +167,10 @@ jobs:
           if-no-files-found: error
 
   macos-native:
-    if: needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'mac'
+    if: needs.preflight.outputs.target == 'all' || needs.preflight.outputs.target == 'mac'
     name: Native macOS build (${{ matrix.arch }})
     timeout-minutes: 90
-    needs: live-evaluation
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     env:
       AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
@@ -216,7 +230,7 @@ jobs:
   macos:
     name: Sign combined macOS installers
     timeout-minutes: 60
-    needs: macos-native
+    needs: [macos-native, live-evaluation]
     runs-on: macos-15
     environment: release
     env:
@@ -346,22 +360,26 @@ jobs:
             ${{ runner.temp }}/installed-image-cli/image-*.png
           if-no-files-found: warn
 
+  windows-inputs:
+    if: needs.preflight.outputs.target == 'all' || needs.preflight.outputs.target == 'win'
+    needs: preflight
+    uses: ./.github/workflows/windows-inputs.yml
+
   windows-desktop:
-    if: needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'win'
-    needs: live-evaluation
+    needs: [windows-inputs, live-evaluation]
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/windows-signed.yml
 
   publish-draft:
-    needs: [live-evaluation, linux, macos, windows-desktop]
+    needs: [preflight, live-evaluation, linux, macos, windows-desktop]
     # Skip only the families deliberately omitted from this version's plan.
     if: >-
-      !cancelled() && needs.live-evaluation.result == 'success' &&
-      needs.linux.result == ((needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'linux') && 'success' || 'skipped') &&
-      needs.macos.result == ((needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'mac') && 'success' || 'skipped') &&
-      needs.windows-desktop.result == ((needs.live-evaluation.outputs.target == 'all' || needs.live-evaluation.outputs.target == 'win') && 'success' || 'skipped')
+      !cancelled() && needs.preflight.result == 'success' && needs.live-evaluation.result == 'success' &&
+      needs.linux.result == ((needs.preflight.outputs.target == 'all' || needs.preflight.outputs.target == 'linux') && 'success' || 'skipped') &&
+      needs.macos.result == ((needs.preflight.outputs.target == 'all' || needs.preflight.outputs.target == 'mac') && 'success' || 'skipped') &&
+      needs.windows-desktop.result == ((needs.preflight.outputs.target == 'all' || needs.preflight.outputs.target == 'win') && 'success' || 'skipped')
     timeout-minutes: 30
     runs-on: ubuntu-latest
     environment: release
@@ -371,7 +389,7 @@ jobs:
       AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
       AXIOM_SIGNING_PUBLISHER: ${{ vars.AXIOM_SIGNING_PUBLISHER }}
       AXIOM_QUALIFIED_BRIDGE_SHA256: ${{ vars.AXIOM_QUALIFIED_BRIDGE_SHA256 }}
-      AXIOM_RELEASE_TARGET: ${{ needs.live-evaluation.outputs.target }}
+      AXIOM_RELEASE_TARGET: ${{ needs.preflight.outputs.target }}
       AXIOM_SETUP_DIRECTORY: ${{ needs.windows-desktop.result == 'success' && 'setup' || '' }}
     steps:
       - uses: actions/checkout@v4

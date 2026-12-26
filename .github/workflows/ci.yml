@@ -136,6 +136,26 @@ jobs:
       - run: pnpm test
       - run: node --test scripts/direct-bundle.test.mjs scripts/verify-candidate.test.mjs scripts/prepare-openssl.test.mjs
       - run: node packages/brand/scripts/build-callback.mjs --check
+
+  # These renderer tests use a simulated native bridge and do not need
+  # the debug CLI compiled by desktop-ui. Keep both jobs mandatory.
+  desktop-browser:
+    needs: promotion
+    if: >-
+      !cancelled() && (needs.promotion.result != 'success' || needs.promotion.outputs.reuse != 'true') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'desktop')
+    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - name: Cache Playwright Chromium browser
         id: playwright-cache
         uses: actions/cache@v4
@@ -241,5 +261,5 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.97.1
         run: bash scripts/axiomcli-eval deterministic
-      # Unsigned candidate packaging is an explicit desktop-packages.yml
-      # dispatch after CI passes. Branch and PR CI runs checks and tests.
+      # Explicitly dispatched previews can compile during these tests.
+      # Packaging still checks the selected jobs for this exact revision.

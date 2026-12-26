@@ -177,10 +177,14 @@ test('unpacked build input is restricted to the explicit unsigned Windows path',
 
 test('signed release uses the protected native-build/sign workflow', () => {
   const read = (file: string) => readFileSync(`${root}/.github/workflows/${file}`, 'utf8');
-  for (const file of ['release.yml']) {
-    assert.match(read(file), /uses: \.\/\.github\/workflows\/windows-signed\.yml/);
-    assert.doesNotMatch(read(file), /WINDOWS_CERTIFICATE/);
-  }
+  const release = read('release.yml');
+  const inputs = read('windows-inputs.yml');
+  assert.match(release, /needs: preflight\s+uses: \.\/\.github\/workflows\/windows-inputs\.yml/);
+  assert.match(release, /windows-desktop:\s+needs: \[windows-inputs, live-evaluation\][\s\S]*?uses: \.\/\.github\/workflows\/windows-signed\.yml/);
+  assert.doesNotMatch(release, /WINDOWS_CERTIFICATE/);
+  assert.doesNotMatch(inputs, /id-token: write|environment:|secrets\.|azure\/login/);
+  assert.match(inputs, /git merge-base --is-ancestor HEAD origin\/main/);
+  assert.match(inputs, /native-input\.mjs win/);
   const workflow = read('windows-signed.yml');
   assert.match(workflow, /environment: windows-signing/);
   assert.equal(workflow.match(/id-token: write/g)?.length, 1);
@@ -188,9 +192,11 @@ test('signed release uses the protected native-build/sign workflow', () => {
   assert.match(workflow, /windows-11-arm/);
   assert.match(workflow, /runs-on: windows-2025/);
   assert.doesNotMatch(workflow, /test-windows-install|windows-signed-candidate/);
-  assert.match(read('release.yml'), /Sign the complete final-byte inventory/);
+  assert.match(release, /Sign the complete final-byte inventory/);
   assert.match(workflow, /package-cli.mjs/);
-  assert.match(workflow, /native-input.mjs win/);
+  for (const artifact of ['windows-native-x64', 'windows-native-arm64', 'windows-setup-input-x64', 'windows-direct-verifier-x64']) {
+    assert.ok(workflow.includes('name: ' + artifact));
+  }
   assert.match(workflow, /package-desktop.mjs --win --universal/);
   assert.match(workflow, /package-cli.mjs --win --universal/);
   const [signing, verification] = workflow.split('\n  sign:')[1].split('\n  verify:');
