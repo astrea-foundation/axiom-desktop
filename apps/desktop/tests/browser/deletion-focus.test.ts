@@ -2810,16 +2810,24 @@ for (const platform of ["linux", "win32", "darwin"]) {
           return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
         }), true, "window controls stay above the settings page");
       }
+      // Capture the closing commit inside the page. Even a single Playwright
+      // round trip can outlast the 180 ms exit on a busy runner.
+      const exit = await settings.evaluateHandle(element => {
+        const snapshot = { animation: "", sidebarInert: false, chatInert: false };
+        const observer = new MutationObserver(() => {
+          if (element.getAttribute("data-closing") !== "true") return;
+          observer.disconnect();
+          snapshot.animation = getComputedStyle(element).animationName;
+          snapshot.sidebarInert = !!document.querySelector('input[placeholder="Search threads"]')?.closest('[inert][aria-hidden="true"]');
+          snapshot.chatInert = !!document.querySelector('.stage-frame[inert][aria-hidden="true"]');
+        });
+        observer.observe(element, { attributeFilter: ["data-closing"] });
+        return snapshot;
+      });
       await page.keyboard.press("Escape");
-      const exiting = page.locator('.account-screen-motion[data-closing="true"]');
-      // Read the animation and both input guards in one frame. A second browser
-      // round trip can outlast the 180 ms exit and sample the reopened chat.
-      assert.deepEqual(await exiting.evaluate(element => ({
-        animation: getComputedStyle(element).animationName,
-        sidebarInert: !!document.querySelector('input[placeholder="Search threads"]')?.closest('[inert][aria-hidden="true"]'),
-        chatInert: !!document.querySelector('.stage-frame[inert][aria-hidden="true"]'),
-      })), { animation: "account-screen-exit", sidebarInert: true, chatInert: true });
       await page.locator(".account-screen-motion").waitFor({ state: "detached" });
+      assert.deepEqual(await exit.jsonValue(), { animation: "account-screen-exit", sidebarInert: true, chatInert: true });
+      await exit.dispose();
       await page.getByRole("textbox", { name: "Search threads" }).waitFor();
       assert.equal(await page.locator("textarea[data-chat-input]").inputValue(), "Keep my draft");
       await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Account menu");
