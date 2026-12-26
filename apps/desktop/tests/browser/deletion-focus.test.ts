@@ -3363,12 +3363,12 @@ test("restored-account migration failure stays visible and retries without brows
 });
 
 test("sign in ignores repeated starts and cancels authorizations that arrive after dismissal", async () => {
-  const { page, errors } = await openApp();
+  // Signing out can replace the button between locator resolution and the
+  // two synchronous clicks. Start signed out so both hit the live button.
+  const { page, errors } = await openApp("linux", false, [], "medium", false, true, undefined, "test-model", false,
+    { revision: 2, state: "signed_out" });
   try {
-    await page.evaluate(() => {
-      (window as any).__deletionTest.setAccountState({ revision: 2, state: "signed_out" });
-      (window as any).__deletionTest.holdSetup("loginStart");
-    });
+    await page.evaluate(() => (window as any).__deletionTest.holdSetup("loginStart"));
     const signIn = page.getByRole("button", { name: "Sign in", exact: true }).first();
     await signIn.evaluate((button) => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
     await page.getByText("Opening your browser…").waitFor();

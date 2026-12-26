@@ -64,7 +64,7 @@ def verify(revision, runs, jobs_for_run, required=REQUIRED):
 
 def candidate_gate(revision, target, runs_for_head, jobs, *, compile_only=False,
                    timeout=0, clock=time.monotonic, sleep=time.sleep):
-    """Only a private preview may compile while explicitly identified checks run."""
+    """Only an unsigned preview may compile while explicitly identified checks run."""
     required = candidate_checks(target)
     deadline = clock() + timeout
     last = None

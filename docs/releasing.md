@@ -458,10 +458,10 @@ The `all` target runs all five native installer targets in parallel.
 
 The default `preview` profile uses Cargo's local ThinLTO and a separate cache.
 The `qualification` profile uses the unmodified release settings and warms
-the tag build's Rust dependency cache on `dev`. Both produce private unsigned
-installers with empty update trust. The promoted tag still compiles its own
-trusted binaries. Use the signed build for performance acceptance and verify
-the final bytes before publication.
+the tag build's Rust dependency cache on `dev`. Both produce unsigned
+installers with empty update trust as unpublished Actions artifacts. The
+promoted tag still compiles its own trusted binaries. Use the signed build
+for performance acceptance and verify the final bytes before publication.
 
 Inspect `compile-PLATFORM-ARCH` for seven days after a run. Measure the elapsed
 time from the dev push to the last required completion, counting overlapping
