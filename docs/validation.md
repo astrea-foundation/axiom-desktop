@@ -283,11 +283,13 @@ before production tags; retain its source SHA and candidate receipt. Use the
 candidate instead of repeating unrelated jobs. The live release gate uses the
 registered provider's attested E2EE protocol; it does not replace interactive QA.
 
-The Desktop unit suite also builds the production Electron main entry and
-rejects runtime imports of workspace TypeScript packages. Native installer
-qualification must launch the installed app and reach its first window; a
-successful renderer build or source-mode launch does not establish that the
-packaged main process can start.
+The Desktop unit suite builds the production Electron main and preload entries.
+Imports must resolve to bundled chunks, Electron or Node built-ins. Packaging
+checks the finished `app.asar` for source maps and duplicate dependency code
+and requires dependency notices. For native installer qualification, launch
+the installed app, reach its first window and confirm the sidecar connects.
+Check English and Japanese, plus fallback to English with an unsupported
+system language and no saved language preference.
 
 ## Encrypted local storage qualification
 

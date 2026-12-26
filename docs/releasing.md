@@ -40,6 +40,18 @@ independently. Linux ARM and musl are not public targets. AppImage requires FUSE
 Linux local tool execution requires Bubblewrap. macOS/Windows approved host tools
 retain the boundaries documented in [the threat model](threat-model.md).
 
+Desktop compiles the main process, preload and renderer into `out/`. The
+packager includes this output, app resources and dependency notices in
+`app.asar`. Electron and Node supply their own built-ins. When adding a native
+addon or a module loaded by name at runtime, explicitly package its files
+and exercise that path in an unpacked preview. Check the packaged licenses
+when changing dependencies or assets.
+
+Chromium ships English (US and UK) and Japanese resources. macOS names
+the English packs `en` and `en_GB`. Keep `electronLanguages` in sync with
+the supported chat languages when adding translations. Chromium controls
+can fall back to English on systems using another language.
+
 ## Update trust and release setup
 
 Use a dedicated Ed25519 update-signing key, separate from account, inference,

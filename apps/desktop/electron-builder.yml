@@ -8,14 +8,28 @@ executableName: Astrea
 copyright: © 2026 Astrea Foundation
 artifactName: Astrea-${version}-${os}-${arch}.${ext}
 
+# Chromium locales for the English and Japanese UI. macOS uses en_GB.
+electronLanguages: [Base, en, en-US, en-GB, en_GB, ja]
+
 directories:
   buildResources: build
   output: dist
 
 files:
-  - out/**
-  - resources/**
-  - package.json
+  - from: .
+    filter:
+      - out/**
+      - resources/**
+      - package.json
+      # Vite already bundles the app. Keep dependency notices without a second copy of the code.
+      - "!node_modules/**"
+      - "node_modules/**/{LICENSE*,License*,license*,LICENCE*,licence*}"
+      - "node_modules/**/{NOTICE*,notice*,COPYING*,CopyrightNotice*,AGPL-*.txt,OFL*.txt}"
+  - from: src/renderer/src/assets/astrea
+    to: resources/licenses/astrea
+    filter:
+      - NOTICE.md
+      - JetBrainsMono-LICENSE.txt
 
 asar: true
 afterPack: scripts/after-pack.cjs
