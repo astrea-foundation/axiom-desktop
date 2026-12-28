@@ -19,12 +19,25 @@ export interface TimelineRevisionCutoff {
   hideTargetUserMessage: boolean;
 }
 
-const ActivityRow = memo(function ActivityRow({ item, requestUsage, onRetry, onUpgrade, onReportProblem, hidden = false }: {
+type Interruption = "unknown" | "pending" | "charged" | "waived" | "blocked";
+export type ReplyRecovery =
+  | { kind: "limit"; turnId: string; action: "short" | "spent" | "switch" | "hide" }
+  | { kind: "interruption"; itemId: string; state: Interruption }
+  | { kind: "disabled"; itemId: string };
+
+const interruptionMessages = {
+  unknown: "timeline.interruptedUnknown", pending: "timeline.interruptedPending",
+  charged: "timeline.interruptedCharged", waived: "timeline.interruptedWaived",
+  blocked: "timeline.interruptedBlocked",
+} as const;
+
+const ActivityRow = memo(function ActivityRow({ item, interruption, requestUsage, onRetry, onUpgrade, onReportProblem, hidden = false }: {
   item: ClientTimelineItem;
+  interruption?: Interruption;
   requestUsage?: ClientSessionState["requestUsage"];
   onRetry?: () => Promise<void>;
   onUpgrade?: () => void;
-  onReportProblem?: (context: { errorCode?: string }) => void;
+  onReportProblem?: (context: { errorCode?: string; itemId: string }) => void;
   hidden?: boolean;
 }) {
   const { t } = useChatLocale();
@@ -51,6 +64,17 @@ const ActivityRow = memo(function ActivityRow({ item, requestUsage, onRetry, onU
   </div>;
   const failure = error ? replyErrorPresentation(item.text) : null;
   const errorCode = error ? resolveTimelineErrorCode(item, requestUsage, failure) : undefined;
+  if (interruption) return (
+    <div hidden={hidden} role="status" data-timeline-kind="activity" className="rounded-lg bg-[var(--wash-row)] px-3 py-2 text-[13px] leading-5 text-[var(--color-text-secondary)]">
+      <p>{t(interruptionMessages[interruption])}</p>
+      <div className="mt-1 flex flex-wrap gap-2">
+        {onRetry && interruption !== "blocked" && interruption !== "charged" ? <button type="button" className="min-h-9 rounded-md border border-current px-3 py-1 font-medium text-[var(--color-text-primary)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>
+          {t(interruption === "waived" ? "timeline.freshText" : "timeline.checkCharge")}
+        </button> : null}
+        {onReportProblem ? <button type="button" className="rounded px-2 py-1" onClick={() => onReportProblem({ errorCode, itemId: item.id })}>{t("feedback.reportError")}</button> : null}
+      </div>
+    </div>
+  );
   if (failure) return (
     <DismissibleNotice hidden={hidden} aria-hidden={hidden || undefined} data-timeline-kind="activity" role={failure.interrupted ? "status" : "alert"} className={`flex items-start gap-2 rounded-lg px-3 py-2 text-[12.5px] ${failure.interrupted ? "bg-[var(--wash-row)] text-[var(--color-text-secondary)]" : "bg-[var(--color-danger-soft)] text-[var(--color-danger-strong)]"}`}>
       <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
@@ -59,7 +83,7 @@ const ActivityRow = memo(function ActivityRow({ item, requestUsage, onRetry, onU
         {onRetry || onReportProblem ? (
           <div className="mt-2 flex flex-wrap gap-2">
             {onRetry ? <button type="button" data-preserve-follow className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
-            {onReportProblem ? <button type="button" data-preserve-follow data-error-code={errorCode} className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode })}>{t("feedback.reportError")}</button> : null}
+            {onReportProblem ? <button type="button" data-preserve-follow data-error-code={errorCode} className="rounded px-2 py-1 text-[var(--color-text-secondary)] hover:bg-[var(--wash-row)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode, itemId: item.id })}>{t("feedback.reportError")}</button> : null}
           </div>
         ) : null}
         <details data-preserve-follow className="mt-1 text-[12px] text-[var(--color-text-tertiary)]">
@@ -74,7 +98,7 @@ const ActivityRow = memo(function ActivityRow({ item, requestUsage, onRetry, onU
     <span className="min-w-0 break-words">
       <span>{item.text}</span>
       {onRetry ? <button type="button" data-preserve-follow className="ml-3 rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>{t("timeline.retry")}</button> : null}
-      {onReportProblem ? <button type="button" data-preserve-follow data-error-code={errorCode} className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode })}>{t("feedback.reportError")}</button> : null}
+      {onReportProblem ? <button type="button" data-preserve-follow data-error-code={errorCode} className="ml-2 rounded px-2 py-1 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]" onClick={() => onReportProblem({ errorCode, itemId: item.id })}>{t("feedback.reportError")}</button> : null}
     </span>
   </DismissibleNotice>;
   return (
@@ -94,6 +118,7 @@ export const TimelineView = memo(function TimelineView({
   onRegenerateMessage,
   revisionCutoff = null,
   revisionBusy = false,
+  recovery,
   onContinue,
   onUpgrade,
   onReportProblem,
@@ -107,10 +132,11 @@ export const TimelineView = memo(function TimelineView({
   onRegenerateMessage?: (userItemId: string) => void;
   revisionCutoff?: TimelineRevisionCutoff | null;
   revisionBusy?: boolean;
+  recovery?: ReplyRecovery;
   onContinue?: () => Promise<void>;
   /** Opens the host's plans or billing screen from a free-trial capacity notice. */
   onUpgrade?: () => void;
-  onReportProblem?: (context: { errorCode?: string }) => void;
+  onReportProblem?: (context: { errorCode?: string; itemId: string }) => void;
   attachmentPreviews?: AttachmentPreviews;
 }) {
   const { locale, t } = useChatLocale();
@@ -119,8 +145,13 @@ export const TimelineView = memo(function TimelineView({
   const turnsByItem = new Map(session.timeline.map((item) => [item.id, item.turnId]));
   let latestUser: ClientTimelineItem | undefined;
   let latestReplyTurn: string | undefined;
+  let latestResult: ClientTimelineItem | undefined;
   for (const item of session.timeline) {
     if (item.kind === "user") latestUser = item;
+    // Keep a terminal empty success or Stop authoritative even when its
+    // placeholder disappears during presentation.
+    if (item.kind === "assistant" || item.kind === "tool" || item.kind === "error"
+        || item.kind === "user" || item.status === "cancelled") latestResult = item;
     if (item.turnId && ["user", "assistant", "reasoning", "tool", "error"].includes(item.kind)) latestReplyTurn = item.turnId;
   }
   const activeTurnId = session.activeTurnId ?? latestUser?.turnId;
@@ -174,6 +205,9 @@ export const TimelineView = memo(function TimelineView({
           onEdit={onEditMessage}
           onRegenerate={onRegenerateMessage}
           revisionDisabled={revisionBusy}
+          suppressRegenerate={Boolean(recovery && turnId === latestReplyTurn)}
+          limitAction={turnId !== latestReplyTurn || row.message.id !== latestResult?.id ? "hide"
+            : recovery?.kind === "limit" && recovery.turnId === turnId ? recovery.action : undefined}
           onContinue={!responseActive && !isRewound && turnId === latestReplyTurn ? onContinue : undefined}
           responseActive={rowResponseActive}
           isThinking={isThinking}
@@ -188,7 +222,9 @@ export const TimelineView = memo(function TimelineView({
     return <ActivityRow key={JSON.stringify([session.sessionId, row.key, row.item.text])} item={row.item}
       hidden={isHidden}
       requestUsage={session.requestUsage}
-      onRetry={!responseActive && !isRewound && row.item.kind === "error" && row.item.turnId === latestReplyTurn ? onContinue : undefined}
+      interruption={recovery?.kind === "interruption" && recovery.itemId === row.item.id ? recovery.state : undefined}
+      onRetry={!responseActive && !isRewound && row.item.kind === "error" && row.item.turnId === latestReplyTurn
+        && row.item === latestResult && !(recovery?.kind === "disabled" && recovery.itemId === row.item.id) ? onContinue : undefined}
       onUpgrade={onUpgrade}
       onReportProblem={row.item.kind === "error" ? onReportProblem : undefined} />;
   });

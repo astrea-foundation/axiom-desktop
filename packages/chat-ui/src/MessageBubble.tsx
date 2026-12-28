@@ -24,6 +24,8 @@ export interface MessageBubbleProps {
   onEdit?: (userItemId: string) => void;
   onRegenerate?: (userItemId: string) => void;
   revisionDisabled?: boolean;
+  suppressRegenerate?: boolean;
+  limitAction?: "short" | "spent" | "switch" | "hide";
   onContinue?: () => Promise<void>;
   showFailureNotice?: boolean;
   responseActive?: boolean;
@@ -54,6 +56,8 @@ function areMessageBubblePropsEqual(prev: MessageBubbleProps, next: MessageBubbl
     && prev.onEdit === next.onEdit
     && prev.onRegenerate === next.onRegenerate
     && prev.revisionDisabled === next.revisionDisabled
+    && prev.suppressRegenerate === next.suppressRegenerate
+    && prev.limitAction === next.limitAction
     && prev.onContinue === next.onContinue
     && prev.showFailureNotice === next.showFailureNotice
     && prev.responseActive === next.responseActive
@@ -68,6 +72,8 @@ export const MessageBubble = memo(function MessageBubble({
   onEdit,
   onRegenerate,
   revisionDisabled = false,
+  suppressRegenerate = false,
+  limitAction,
   onContinue,
   showFailureNotice = true,
   responseActive = false,
@@ -84,6 +90,9 @@ export const MessageBubble = memo(function MessageBubble({
   const isStreaming = message.status === "streaming" || message.status === "pending";
   // Stopping a reply is not a presentation error: keep its text and allow
   // copying, without changing its stored status or claiming a final receipt.
+  const atLimit = message.terminalVerified === true && message.finishReason === "length"
+    && message.status === "complete" && !message.continues && !responseActive && limitAction !== "hide";
+  const canTryShort = limitAction === "short" && !!onContinue;
   const terminalFailure = message.status === "failed";
   const replyBody = copyContent?.trim() ? copyContent : message.content;
   const canEdit = Boolean(revisionSourceId && onEdit && !revisionDisabled && !continuing);
@@ -116,7 +125,7 @@ export const MessageBubble = memo(function MessageBubble({
             >
               <Pencil size={13} />
             </button>
-            <button
+            {!suppressRegenerate ? <button
               type="button"
               data-preserve-follow
               className={actionClass}
@@ -126,7 +135,7 @@ export const MessageBubble = memo(function MessageBubble({
               title={t("message.regenerateTitle")}
             >
               <RotateCcw size={13} />
-            </button>
+            </button> : null}
             <CopyButton text={message.content} label={t("message.copyMessage")} disabled={!message.content} className={actionClass} />
           </div>}
         </div>
@@ -157,7 +166,7 @@ export const MessageBubble = memo(function MessageBubble({
           ) : null}
         </div>
       ) : null}
-      {message.content || isStreaming || terminalFailure ? (
+      {message.content || isStreaming || terminalFailure || atLimit ? (
       <div className="w-full min-w-0 max-w-full self-start px-1.5 py-1 text-[15px] leading-7 text-[var(--color-text-primary)]">
         <div className="min-w-0 max-w-full">
           {message.content ? message.status === "interrupted" ? <details data-preserve-follow>
@@ -180,11 +189,15 @@ export const MessageBubble = memo(function MessageBubble({
               <span>{t("message.generating")}</span>
             </div>
           ) : null}
-          {message.finishReason === "length" && message.status === "complete" && !message.continues && !responseActive ? <div className="mt-2 flex items-center gap-3 text-[12px] text-[var(--color-text-tertiary)]">
-            <span>{t("message.lengthLimit")}</span>
-            {onContinue ? <button type="button" data-preserve-follow disabled={continuing} className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => {
+          {atLimit ? <div role="status" aria-atomic="true" className="mt-2 flex flex-wrap items-center gap-2 text-[13px] leading-5 text-[var(--color-text-secondary)]">
+            <span>{limitAction === "spent" ? t("message.shortLimit")
+              : limitAction === "switch" ? t("message.switchLimit")
+              : message.content.trim() ? t("message.lengthLimit")
+              : replyBody.trim() ? t("message.noMoreLimit") : t("message.noAnswerLimit")}</span>
+            {canTryShort ? <span>{t("message.shortCost")}</span> : null}
+            {limitAction === "spent" || limitAction === "switch" ? null : onContinue ? <button type="button" data-preserve-follow disabled={continuing} className="min-h-9 rounded-md border border-current px-3 py-1 font-medium text-[var(--color-text-primary)] hover:bg-[var(--wash-row)]" onClick={() => {
               setContinuing(true); void onContinue().catch(() => {}).finally(() => setContinuing(false));
-            }}>{t("message.continue")}</button> : <span>{t("message.askContinue")}</span>}
+            }}>{t(canTryShort ? "message.tryShort" : "message.continue")}</button> : <span>{t("message.askContinue")}</span>}
           </div> : null}
           {terminalFailure && showFailureNotice ? (
             <DismissibleNotice key={message.id} className="mt-3 flex items-center gap-2 rounded-[8px] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-[12px] leading-5 text-[var(--color-danger-strong)]">
@@ -197,15 +210,15 @@ export const MessageBubble = memo(function MessageBubble({
       ) : null}
       {/* Completed replies keep their actions visible, not hover-only, so the
           whole reply can always be copied once the request finishes. */}
-      {!message.continues && !isStreaming && !responseActive ? <div className="flex max-w-full items-center gap-1.5 self-start">
+      {!message.continues && !isStreaming && !responseActive && (!suppressRegenerate || replyBody.trim()) ? <div className="flex max-w-full items-center gap-1.5 self-start">
           <div className="flex items-center gap-0.5">
             <CopyButton
               text={replyBody}
               label={t("action.copy")}
-              disabled={!replyBody || Boolean(terminalFailure)}
+              disabled={!replyBody.trim() || Boolean(terminalFailure)}
               className={actionClass}
             />
-            <button
+            {!suppressRegenerate ? <button
               type="button"
               data-preserve-follow
               disabled={!canRegenerate || isStreaming}
@@ -215,7 +228,7 @@ export const MessageBubble = memo(function MessageBubble({
               aria-label={t("message.regenerate")}
             >
               <RotateCcw size={13} />
-            </button>
+            </button> : null}
           </div>
       </div> : null}
     </div>

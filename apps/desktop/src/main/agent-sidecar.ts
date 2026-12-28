@@ -263,7 +263,9 @@ export class AgentSidecar {
   async desktopBootstrap(): Promise<DesktopBootstrapResponse> {
     await this.start();
     if (!this.client || !this.bootstrap) throw new Error("AstreaAI Desktop sidecar did not finish bootstrapping");
-    return structuredClone(this.bootstrap);
+    // The initial bootstrap predates model changes and may belong to a
+    // different account by the time a window reloads.
+    return this.client.bootstrapDesktop();
   }
 
   newChat() {

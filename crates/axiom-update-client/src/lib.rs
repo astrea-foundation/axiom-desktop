@@ -16,6 +16,25 @@ use tokio::io::AsyncWriteExt as _;
 pub const RELEASE_API: &str = "https://ai.astrea.systems/api/releases/latest";
 pub const LEGACY_RELEASE_API: &str = "https://axiom.stream/api/releases/latest";
 
+fn platform_key(os: &str) -> Option<&'static str> {
+    match os {
+        "windows" => Some("win"),
+        "macos" => Some("mac"),
+        "linux" => Some("linux"),
+        _ => None,
+    }
+}
+
+fn require_platform(release: &Release, os: &str) -> anyhow::Result<()> {
+    if let Some(platform) = release.platform.as_deref() {
+        ensure!(
+            Some(platform) == platform_key(os),
+            "Update belongs to another platform"
+        );
+    }
+    Ok(())
+}
+
 pub fn release_api_candidates() -> anyhow::Result<Vec<String>> {
     let runtime = match std::env::var_os("AXIOM_RELEASE_API") {
         Some(value) => Some(
@@ -43,7 +62,14 @@ pub fn resolve_release_api_candidates(
             return Ok(vec![trimmed.to_owned()]);
         }
     }
-    Ok(vec![RELEASE_API.to_owned(), LEGACY_RELEASE_API.to_owned()])
+    let mut urls = Vec::new();
+    if let Some(platform) = platform_key(std::env::consts::OS) {
+        urls.push(format!("{RELEASE_API}/{platform}"));
+    }
+    // Keep the shared and frozen Bridge feeds during rollout. All responding
+    // inventories must agree on ordering and immutable versions.
+    urls.extend([RELEASE_API.to_owned(), LEGACY_RELEASE_API.to_owned()]);
+    Ok(urls)
 }
 
 pub fn release_client() -> anyhow::Result<reqwest::Client> {
@@ -115,7 +141,7 @@ async fn query_feeds(
     urls: &[&str],
     trusted_keys: &str,
 ) -> anyhow::Result<Release> {
-    let mut best: Option<Release> = None;
+    let mut releases = Vec::new();
     let mut failures = Vec::new();
     let mut dns_failure = false;
     for url in urls {
@@ -153,18 +179,16 @@ async fn query_feeds(
         // evidence, just like a parse or signature failure.
         let release = read_release(response).await?;
         verify_release(&release, trusted_keys)?;
-        // Either channel may lead during cutover. A reachable but conflicting
-        // signed head must fail closed, regardless of which host answered first.
-        if let Some(current) = &best {
-            if release.sequence <= current.sequence {
-                require_successor(&release, current)?;
-                continue;
-            }
-            require_successor(current, &release)?;
-        }
-        best = Some(release);
+        require_platform(&release, std::env::consts::OS)?;
+        releases.push(release);
     }
-    best.ok_or_else(|| {
+    // Comparing only with the newest patch could conceal disagreement
+    // between the shared and legacy feeds. Check the entire signed history.
+    releases.sort_unstable_by_key(|release| release.sequence);
+    for pair in releases.windows(2) {
+        require_successor(&pair[0], &pair[1])?;
+    }
+    releases.pop().ok_or_else(|| {
         FeedsUnavailable {
             details: failures.join("\n"),
             dns_failure,
@@ -196,6 +220,7 @@ pub fn accept_sequence(
     trusted_keys: &str,
 ) -> anyhow::Result<()> {
     verify_release(release, trusted_keys)?;
+    require_platform(release, std::env::consts::OS)?;
     std::fs::create_dir_all(directory)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -457,9 +482,29 @@ mod tests {
     }
 
     #[test]
+    fn wrong_platform_is_rejected_before_accepting_history() {
+        let mut release = parse_release(&make_manifest_bytes(
+            "Astrea",
+            "AstreaCLI",
+            "cdn.ai.astrea.systems",
+        ))
+        .unwrap();
+        for (os, key) in [("windows", "win"), ("macos", "mac"), ("linux", "linux")] {
+            release.platform = Some(key.into());
+            require_platform(&release, os).unwrap();
+            for other in ["windows", "macos", "linux"] {
+                assert_eq!(require_platform(&release, other).is_ok(), other == os);
+            }
+        }
+    }
+
+    #[test]
     fn release_api_candidates_default_and_override() {
         let defaults = resolve_release_api_candidates(None, None).unwrap();
-        assert_eq!(defaults, vec![RELEASE_API, LEGACY_RELEASE_API]);
+        assert!(defaults.ends_with(&[RELEASE_API.to_owned(), LEGACY_RELEASE_API.to_owned()]));
+        if let Some(platform) = platform_key(std::env::consts::OS) {
+            assert_eq!(defaults[0], format!("{RELEASE_API}/{platform}"));
+        }
 
         let custom = resolve_release_api_candidates(
             Some("https://staging.ai.astrea.systems/api/releases/latest"),

@@ -251,3 +251,19 @@ test("resolveTimelineErrorCode prefers metadata, then failed turn usage, then re
     "activity_error",
   );
 });
+
+test("keep a verified empty length segment and its earlier answer exactly once", () => {
+  const end = { ...item("assistant", "end", "turn", ""), terminalVerified: true, finishReason: "length" };
+  assert.equal(presentTimeline([{ ...end, terminalVerified: false }]).length, 0);
+  assert.equal(presentTimeline([end]).length, 1);
+  const rows = presentTimeline([
+    { ...end, id: "first", text: "Visible" },
+    item("activity", "continuing", "turn", "Continuing…"),
+    item("reasoning", "thinking", "turn", "Reasoning"),
+    end,
+  ]);
+  assert.equal(rows.some(row => row.kind === "activity"), false);
+  assert.deepEqual(rows.flatMap(row => row.kind === "message"
+    ? [[row.message.content, row.message.continues, row.message.terminalVerified]] : []),
+    [["Visible", true, true], ["", false, true]]);
+});

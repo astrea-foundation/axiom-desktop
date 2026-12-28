@@ -10,108 +10,10 @@ env:
   RUST_TEST_THREADS: 2
 
 jobs:
-  build:
-    name: Native Windows build (${{ matrix.arch }})
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    runs-on: ${{ matrix.runner }}
-    env:
-      AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: windows-2025
-          - arch: arm64
-            runner: windows-11-arm
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Require promoted stable tag
-        shell: bash
-        run: |
-          git merge-base --is-ancestor HEAD origin/main
-          node apps/desktop/scripts/set-release-version.mjs "${GITHUB_REF_NAME#v}" --check-only
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-${{ matrix.runner }}
-          save-if: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: ./.github/actions/setup-openssl
-        with:
-          os-id: ${{ matrix.runner }}
-          save-cache: false
-      - env:
-          RUSTUP_TOOLCHAIN: 1.97.1
-        run: cargo build --locked --release -p axiomcli -p axiom-proxy -p axiom-launcher
-      - name: Build the static website setup input once
-        if: matrix.arch == 'x64'
-        shell: pwsh
-        env:
-          AXIOM_SIGNING_PUBLISHER: ${{ vars.AXIOM_SIGNING_PUBLISHER }}
-          RUSTUP_TOOLCHAIN: 1.97.1
-        run: node scripts/package-setup.mjs --build-only
-      - uses: actions/upload-artifact@v4
-        if: matrix.arch == 'x64'
-        with:
-          name: windows-setup-input-x64
-          path: apps/axiom-setup/dist/
-          retention-days: 7
-          if-no-files-found: error
-      - name: Verify and capture native signing inputs
-        run: node scripts/native-input.mjs win ${{ matrix.arch }} native-input
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-native-${{ matrix.arch }}
-          path: native-input/
-          retention-days: 7
-          if-no-files-found: error
-
-  verifier:
-    name: Build Windows AstreaAI verifier (x64)
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Require promoted stable tag
-        shell: bash
-        run: |
-          git merge-base --is-ancestor HEAD origin/main
-          node apps/desktop/scripts/set-release-version.mjs "${GITHUB_REF_NAME#v}" --check-only
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.97.1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: ./.github/actions/setup-direct-verifier-cache
-        with:
-          os-id: windows-2025
-          save-cache: false
-      - name: Build and self-test the unsigned Windows AstreaAI verifier
-        env:
-          RUSTUP_TOOLCHAIN: 1.97.1
-        run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-direct-verifier-x64
-          path: .local/direct/bundle/
-          retention-days: 7
-          if-no-files-found: error
-
   sign:
     name: Sign combined Windows installers
-    needs: [build, verifier]
+    # The caller requires both unsigned inputs and the protected live evaluation.
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     # Microsoft's signing toolchain runs on x64, even for ARM64 payloads.
     runs-on: windows-2025
     timeout-minutes: 45
@@ -192,25 +94,32 @@ jobs:
         run: node scripts/package-setup.mjs --input target/setup-input
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: axiom-windows-setup
           retention-days: 7
           path: apps/axiom-setup/dist/*.exe
           if-no-files-found: error
-      - name: Install and verify native x64 payloads
-        shell: pwsh
-        run: ./apps/desktop/scripts/verify-windows-install.ps1 -Installers apps/desktop/dist -Version ($env:GITHUB_REF_NAME.Substring(1)) -Arch x64 -Publisher $env:AXIOM_SIGNING_PUBLISHER
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: axiom-release-win-universal
           retention-days: 7
           path: |
             apps/desktop/dist/*.exe
           if-no-files-found: error
 
-  verify-arm64:
-    name: Install combined packages on Windows ARM64
+  verify:
+    name: Install combined packages on Windows (${{ matrix.arch }})
     needs: sign
-    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     environment: windows-signing
     env:
@@ -229,12 +138,37 @@ jobs:
         with:
           name: axiom-windows-setup
           path: setup
-      - name: Verify the x64 setup also starts on ARM64 Windows
+      - name: Verify Setup starts on the native Windows runner
         shell: pwsh
         run: |
           $file = (Get-ChildItem setup/*.exe).FullName
           $version = (Select-String -Path apps/axiom-setup/Cargo.toml -Pattern '^version = "([^"]+)"').Matches.Groups[1].Value
           ./apps/axiom-setup/scripts/verify-setup.ps1 -FilePath $file -Version $version -Publisher $env:AXIOM_SIGNING_PUBLISHER
-      - name: Verify installers select runnable ARM64 binaries
+      - name: Verify installers select runnable native binaries
         shell: pwsh
-        run: ./apps/desktop/scripts/verify-windows-install.ps1 -Installers installers -Version ($env:GITHUB_REF_NAME.Substring(1)) -Arch arm64 -Publisher $env:AXIOM_SIGNING_PUBLISHER
+        run: ./apps/desktop/scripts/verify-windows-install.ps1 -Installers installers -Version ($env:GITHUB_REF_NAME.Substring(1)) -Arch ${{ matrix.arch }} -Publisher $env:AXIOM_SIGNING_PUBLISHER
+
+  upgrade:
+    name: Upgrade the public Windows release to the signed installer
+    needs: sign
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: axiom-release-win-universal
+          path: installers
+      - name: Exercise a Unicode installation path on a clean runner
+        shell: pwsh
+        env:
+          AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
+          AXIOM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          ./apps/desktop/scripts/verify-windows-upgrade.ps1 -Installer "installers/Astrea-$version-win-universal.exe" -Version $version

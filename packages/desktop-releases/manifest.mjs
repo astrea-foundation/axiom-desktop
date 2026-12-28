@@ -35,7 +35,7 @@ export function parseRelease(value) {
     || !Number.isSafeInteger(value.sequence) || value.sequence < 1
     || !Array.isArray(value.downloads) || !Array.isArray(value.cliDownloads)
     || !value.downloads.length || value.downloads.length + value.cliDownloads.length > 100) throw new Error('Invalid release manifest');
-  const keys = ['schemaVersion', 'version', 'revision', 'sequence', 'signing', 'downloads', 'cliDownloads', 'signature'];
+  const keys = ['schemaVersion', 'platform', 'version', 'revision', 'sequence', 'signing', 'downloads', 'cliDownloads', 'signature'];
   if (Object.keys(value).some(key => !keys.includes(key))) throw new Error('Unknown release field');
   if (value.signing === 'signed' && (!value.signature || typeof value.signature.keyId !== 'string' || typeof value.signature.value !== 'string' || !/^[a-f0-9]{16}$/.test(value.signature.keyId ?? '')
     || !/^[A-Za-z0-9+/]{85}[AQgw]==$/.test(value.signature.value ?? '') || Object.keys(value.signature).sort().join() !== 'keyId,value')) throw new Error('Missing release signature');
@@ -60,11 +60,31 @@ export function parseRelease(value) {
       seen.add(key);
     }
   }
+  // Only explicitly scoped schema-3 releases may omit another OS.
+  // The checks above enforce unique, valid products, formats and architectures.
+  if (Object.hasOwn(value, 'platform')) {
+    if (value.schemaVersion !== 3 || !['win', 'mac', 'linux'].includes(value.platform)
+      || value.downloads.length !== (value.platform === 'linux' ? 3 : 1)
+      || value.cliDownloads.length !== 1
+      || [...value.downloads, ...value.cliDownloads].some(file => file.platform !== value.platform)) {
+      throw new Error('Invalid platform release inventory');
+    }
+  }
   return structuredClone(value);
+}
+
+// Callers that require a complete cross-platform release keep the stricter default.
+export function requireReleaseInventory(value, expected) {
+  const release = Object.hasOwn(value ?? {}, 'platform') ? parseRelease(value) : requireCompleteRelease(value);
+  if (expected !== undefined && (release.platform ?? 'all') !== expected) {
+    throw new Error('Release platform differs from the requested target');
+  }
+  return release;
 }
 
 export function requireCompleteRelease(value) {
   const release = parseRelease(value);
+  if (release.platform) throw new Error('Incomplete release: platform-specific inventory');
   const expected = new Set([
     ...['desktop','cli'].flatMap(product => ['mac','win'].flatMap(platform => (release.schemaVersion === 3 ? ['universal'] : ['x64','arm64']).map(arch=>`${product}:${platform}:${arch}:${platform === 'mac' ? 'pkg' : 'exe'}`))),
     ...['AppImage','deb','pacman'].map(format=>`desktop:linux:x64:${format}`), 'cli:linux:x64:sh',

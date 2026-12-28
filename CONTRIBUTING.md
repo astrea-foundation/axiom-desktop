@@ -73,8 +73,9 @@ tags whose commits have been promoted to `main` and whose version matches the
 product. The signed release workflow runs when the tag is pushed, builds both
 Desktop and standalone installers, and hands their signed inventory to the
 platform publisher. The separate Candidate validation (unpublished) workflow runs
-on development branches after exact-revision CI passes and produces unsigned Actions
-artifacts with stable updates disabled. It does not publish downloads or change a
+on development branches and can compile alongside exact-revision CI. It waits
+for the selected checks before packaging and checks them again before retaining
+unsigned Actions artifacts with stable updates disabled. It does not publish downloads or change a
 feed. See [the release procedure](docs/releasing.md)
 for setup, native acceptance and publication commands.
 

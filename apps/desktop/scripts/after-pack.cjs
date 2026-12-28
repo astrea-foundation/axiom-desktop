@@ -15,6 +15,7 @@ module.exports = async function afterPack(context) {
     path.resolve(context.appOutDir) === path.resolve(context.packager.computeAppOutDir(context.outDir,4)+`-${architecture}-temp`);
   const format = context.packager.config.extraMetadata?.axiomUpdateFormat;
   if (!['exe', 'pkg', 'AppImage', 'deb', 'pacman'].includes(format)) throw new Error('Package must declare its update installation format');
+  if (context.packager.config.asar) require('./verify-app-archive.cjs')(path.join(resources, 'app.asar'));
   await mkdir(resources, {recursive: true});
   await writeFile(path.join(resources, 'axiom-install.json'), JSON.stringify({schemaVersion: 1, product: 'desktop', format, versioned: false}) + '\n');
   await require('../../../scripts/package-licenses.cjs')(workspace, path.join(resources, 'licenses'));

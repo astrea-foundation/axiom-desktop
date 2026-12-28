@@ -654,13 +654,18 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
     let _ = h_bad.await;
 
     // Exercise the same transport used by Setup, with and without saved history.
-    let head = |version: &str, sequence: u64| {
+    let signed_head = |version: &str, sequence: u64, platform: Option<&str>| {
         let mut next: Release = serde_json::from_str(
             &fixture["release"]
                 .to_string()
                 .replace(fixture["release"]["version"].as_str().unwrap(), version),
         )
         .unwrap();
+        if let Some(os) = platform {
+            next.platform = Some(os.to_owned());
+            next.downloads.retain(|item| item.platform == os);
+            next.cli_downloads.retain(|item| item.platform == os);
+        }
         next.sequence = sequence;
         next.signing = "signed".into();
         next.signature = None;
@@ -674,6 +679,7 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
         });
         serde_json::to_string(&next).unwrap()
     };
+    let head = |version: &str, sequence: u64| signed_head(version, sequence, None);
     let old = head("0.1.37", 99);
     let bridge = head("0.1.38", 100);
     let history = tempfile::tempdir().unwrap();
@@ -686,6 +692,37 @@ async fn latest_release_from_queries_primary_falls_back_and_fails_closed_on_bad_
         assert_eq!((chosen.version.as_str(), chosen.sequence), ("0.1.38", 100));
         axiom_update_client::accept_sequence(history.path(), &chosen, &pub_hex).unwrap();
     }
+    // The newest patch must not hide two conflicting older signed responses.
+    let patch = signed_head("0.2.6", 102, Some(host_platform()));
+    let shared = head("0.2.5", 101);
+    for (legacy, valid) in [(&bridge, true), (&head("0.1.38", 101), false)] {
+        let (a, _) = serve_once(&patch, "200 OK").await;
+        let (b, _) = serve_once(&shared, "200 OK").await;
+        let (c, _) = serve_once(legacy, "200 OK").await;
+        let result = axiom_update_client::latest_release_from(&[&a, &b, &c], &pub_hex).await;
+        if valid {
+            let chosen = result.unwrap();
+            assert_eq!(chosen.version, "0.2.6");
+            assert_eq!(chosen.platform.as_deref(), Some(host_platform()));
+            axiom_update_client::accept_sequence(history.path(), &chosen, &pub_hex).unwrap();
+        } else {
+            assert!(
+                result.is_err(),
+                "two different releases reused sequence 101"
+            );
+        }
+    }
+    // A later shared release must supersede the targeted patch, even if a
+    // mirror still returns the patch while the shared release rolls out.
+    let (a, _) = serve_once(&patch, "200 OK").await;
+    let (b, _) = serve_once(&head("0.2.7", 103), "200 OK").await;
+    let (c, _) = serve_once(&bridge, "200 OK").await;
+    let chosen = axiom_update_client::latest_release_from(&[&a, &b, &c], &pub_hex)
+        .await
+        .unwrap();
+    assert_eq!(chosen.version, "0.2.7");
+    assert!(chosen.platform.is_none());
+    axiom_update_client::accept_sequence(history.path(), &chosen, &pub_hex).unwrap();
     for conflict in [
         head("0.1.38", 101),
         head("0.1.39", 100),

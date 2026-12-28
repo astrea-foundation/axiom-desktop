@@ -106,6 +106,7 @@ export interface AgentApi {
   renameThread: (threadId: string, title: string) => Promise<RenameThreadResponse>;
   listModels: () => Promise<ListModelsResponse>;
   setSettings: (settings: ThreadSettingsRequest) => Promise<ThreadSettingsResult>;
+  setNewChatModel: (accountId: string, model: string, thinkingLevel: string) => Promise<ProfilePreferencesResponse>;
   setCustomInstructions?: (instructions: string) => Promise<ProfilePreferencesResponse>;
   accountStatus: () => Promise<AccountStatusResponse>;
   billingStatus: () => Promise<BillingStatusResponse>;
@@ -421,6 +422,7 @@ export const agentApi: AgentApi = {
   renameThread: (threadId, title) => invoke("thread-rename", threadId, title),
   listModels: () => invoke("models-list"),
   setSettings: (settings) => invoke("set-settings", settings),
+  setNewChatModel: (accountId, model, thinkingLevel) => invoke("set-new-chat-model", accountId, model, thinkingLevel),
   setCustomInstructions: (instructions) => invoke("set-custom-instructions", instructions),
   accountStatus: () => invoke("account-status"),
   billingStatus: () => invoke("billing-status"),

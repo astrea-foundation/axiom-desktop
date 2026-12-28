@@ -6,7 +6,11 @@ use axiom_acp_extension::{MAX_CUSTOM_INSTRUCTIONS_BYTES, MAX_CUSTOM_INSTRUCTIONS
 use chrono::Utc;
 use rusqlite::{Connection, params};
 
-use crate::{AxiomError, Result, app::ThinkingLevel};
+use crate::{
+    AxiomError, Result,
+    agent::{DEEPSEEK_1017, DEEPSEEK_1214, reconcile_model_settings},
+    app::ThinkingLevel,
+};
 
 use super::SessionStore;
 use super::codec::{storage_error, validate_model};
@@ -38,21 +42,70 @@ impl SessionStore {
         query_profile_preferences(&connection)
     }
 
+    /// Resolve the pre-upgrade default only after discovery. An outage or
+    /// display-only offering cannot consume the pending change.
+    pub(crate) fn upgrade_deepseek_default(
+        &self,
+        models: &[axiom_inference::ModelInfo],
+    ) -> Result<Option<ProfilePreferences>> {
+        let offering = |identity| {
+            models.iter().find(|model| {
+                (model.provider_id.as_str(), model.upstream_model.as_str()) == identity
+            })
+        };
+        let (Some(previous), Some(latest)) = (offering(DEEPSEEK_1017), offering(DEEPSEEK_1214))
+        else {
+            return Ok(None);
+        };
+        let connection = self.lock()?;
+        let pending: bool = connection
+            .query_row(
+                "SELECT deepseek_1214_pending AND selected_model=?1 FROM profile_preferences WHERE id=1",
+                [&previous.id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if !pending {
+            return Ok(None);
+        }
+        let latest_id = validate_model(&latest.id)?;
+        let profile = query_profile_preferences(&connection)?;
+        let thinking = reconcile_model_settings(latest, profile.thinking_level).thinking;
+        let changed = connection
+            .execute(
+                "UPDATE profile_preferences
+                 SET selected_model=?1, thinking_level=?2, updated_at=?3, deepseek_1214_pending=0
+                 WHERE id=1 AND deepseek_1214_pending=1 AND selected_model=?4 AND updated_at=?5",
+                params![
+                    latest_id,
+                    thinking.to_string(),
+                    Utc::now().to_rfc3339(),
+                    previous.id,
+                    profile.updated_at
+                ],
+            )
+            .map_err(storage_error)?;
+        (changed == 1)
+            .then(|| query_profile_preferences(&connection))
+            .transpose()
+    }
+
+    pub fn new_chat_preferences(
+        &self,
+        models: &[axiom_inference::ModelInfo],
+    ) -> Result<ProfilePreferences> {
+        match self.upgrade_deepseek_default(models)? {
+            Some(upgraded) => Ok(upgraded),
+            None => self.profile_preferences(),
+        }
+    }
+
     pub fn set_profile_preferences(
         &self,
         model: &str,
         thinking_level: ThinkingLevel,
     ) -> Result<ProfilePreferences> {
-        let model = validate_model(model)?;
-        let connection = self.lock()?;
-        connection
-            .execute(
-                "UPDATE profile_preferences
-                 SET selected_model=?1, thinking_level=?2, updated_at=?3 WHERE id=1",
-                params![model, thinking_level.to_string(), Utc::now().to_rfc3339()],
-            )
-            .map_err(storage_error)?;
-        query_profile_preferences(&connection)
+        self.set_profile_preferences_full(model, thinking_level, None)
     }
 
     pub fn set_custom_instructions(&self, raw: &str) -> Result<ProfilePreferences> {
@@ -83,7 +136,7 @@ impl SessionStore {
             connection
                 .execute(
                     "UPDATE profile_preferences
-                     SET selected_model=?1, thinking_level=?2, custom_instructions=?3, updated_at=?4 WHERE id=1",
+                     SET selected_model=?1, thinking_level=?2, custom_instructions=?3, updated_at=?4, deepseek_1214_pending=0 WHERE id=1",
                     params![
                         model,
                         thinking_level.to_string(),
@@ -96,7 +149,7 @@ impl SessionStore {
             connection
                 .execute(
                     "UPDATE profile_preferences
-                     SET selected_model=?1, thinking_level=?2, updated_at=?3 WHERE id=1",
+                     SET selected_model=?1, thinking_level=?2, updated_at=?3, deepseek_1214_pending=0 WHERE id=1",
                     params![model, thinking_level.to_string(), Utc::now().to_rfc3339()],
                 )
                 .map_err(storage_error)?;
@@ -112,7 +165,9 @@ impl SessionStore {
         let model = validate_model(model)?;
         self.lock()?
             .execute(
-                "UPDATE profile_preferences SET selected_model=?1, updated_at=?2 WHERE id=1",
+                "UPDATE profile_preferences SET selected_model=?1, updated_at=?2,
+                 deepseek_1214_pending=CASE WHEN selected_model=?1 THEN deepseek_1214_pending ELSE 0 END
+                 WHERE id=1",
                 params![model, Utc::now().to_rfc3339()],
             )
             .map_err(storage_error)?;

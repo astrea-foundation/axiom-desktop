@@ -20,7 +20,7 @@ test('Astrea inventory requires a trusted Bridge and two strictly increasing coo
   const shipped = signRelease({...JSON.parse(JSON.stringify(fixture).replaceAll(fixture.version,'0.1.38')),
     sequence:floor, revision:'a90c06dca4ec29d7aad4382a68f48b558a825caa'},pem,key);
   const digest = release => createHash('sha256').update(canonicalJson(release)).digest('hex');
-  for (const [version, delta, trusted, expected, release = bridge, approval = digest(release)] of [
+  for (const [version, delta, trusted, expected, release = bridge, approval = digest(release), target = 'all'] of [
     ['0.1.99',101,true,/exceed/], ['0.2.0',101,true,/exceed/],
     ['0.2.1',99,true,/exceed/], ['0.2.1',100,true,/exceed/],
     ['0.2.1',101,true,/qualified Bridge/,shipped],
@@ -29,18 +29,20 @@ test('Astrea inventory requires a trusted Bridge and two strictly increasing coo
     ['0.2.1',101,true,/qualified Bridge/,bridge,''],
     ['0.2.1',101,true,/qualified Bridge/,bridge,digest(shipped)],
     ['0.2.1',101,false,/Untrusted Bridge/], ['0.2.1',101,true,null],
+    ...['mac','win','linux'].map(target => ['0.2.1',101,true,null,bridge,digest(bridge),target]),
   ]) {
     const sequence = bridge.sequence + delta - 100;
     const dir = await mkdtemp(join(tmpdir(), 'bridge-order-'));
     t.after(() => rm(dir, {recursive:true,force:true}));
     for (const file of [...release.downloads,...release.cliDownloads]) {
+      if (target !== 'all' && file.platform !== target) continue;
       const name = file.name.replace('Axiom', file.format === 'pacman' ? 'axiom-desktop' : 'Astrea').replace(release.version,version);
       await writeFile(join(dir,name),'test installer');
     }
     const files = await readdir(dir);
     const mock = 'globalThis.fetch = async (url, options) => { if (url !== "https://axiom.stream/api/releases/latest" || options.redirect !== "error") throw new Error("wrong endpoint"); return Response.json(' + JSON.stringify(trusted ? release : fixture) + '); }';
     const result = spawnSync(process.execPath, ['--import','data:text/javascript,'+encodeURIComponent(mock),script,dir,version,'signed'], {
-      encoding:'utf8',env:{...process.env,AXIOM_RELEASE_SEQUENCE:String(sequence), AXIOM_UPDATE_SIGNING_KEY:pem,
+      encoding:'utf8',env:{...process.env,AXIOM_RELEASE_TARGET:target,AXIOM_RELEASE_SEQUENCE:String(sequence), AXIOM_UPDATE_SIGNING_KEY:pem,
         AXIOM_UPDATE_PUBLIC_KEYS:key, AXIOM_QUALIFIED_BRIDGE_SHA256:approval},
     });
     if (expected) {
@@ -51,6 +53,8 @@ test('Astrea inventory requires a trusted Bridge and two strictly increasing coo
       assert.equal(result.status,0,result.stderr);
       const signed = verifyRelease(JSON.parse(await readFile(join(dir,'manifest.json'))),key);
       assert.equal(signed.sequence, sequence);
+      assert.equal(signed.platform ?? 'all',target);
+      if (target !== 'all') assert.throws(() => verifyRelease({...signed, platform:undefined},key));
       assert.ok(signed.downloads.every(file=>file.url.startsWith('https://cdn.ai.astrea.systems/')));
     }
   }

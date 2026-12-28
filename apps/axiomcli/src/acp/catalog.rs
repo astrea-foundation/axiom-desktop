@@ -9,17 +9,35 @@ pub(super) fn list_models(
     connection: &ConnectionTo<Client>,
 ) -> agent_client_protocol::Result<()> {
     let ctx_extension_state = context.extension_state.clone();
+    if !extension_enabled(&ctx_extension_state, ExtensionFeature::ModelCatalog) {
+        return responder.respond_with_error(extension_not_negotiated());
+    }
     let ctx_runner = context.runner.clone();
+    let ctx_connection = connection.clone();
+    let account_store =
+        if let Some(store) = context.store.as_ref().filter(|store| store.is_active()) {
+            Some(respond_or_return!(
+                responder,
+                context
+                    .account_work
+                    .register_store(store)
+                    .map_err(agent_error)
+            ))
+        } else {
+            None
+        };
     connection.spawn(async move {
-        if !extension_enabled(&ctx_extension_state, ExtensionFeature::ModelCatalog) {
-            return responder.respond_with_error(extension_not_negotiated());
-        }
         let request_cancellation = responder.cancellation();
-        let discovery_cancellation = CancellationToken::new();
+        let discovery_cancellation = account_store
+            .as_ref()
+            .map_or_else(CancellationToken::new, |work| work.cancellation.clone());
         let discovery = ctx_runner.available_model_details(discovery_cancellation.clone());
         tokio::pin!(discovery);
         let models = tokio::select! {
             result = &mut discovery => respond_or_return!(responder, result.map_err(agent_error)),
+            () = discovery_cancellation.cancelled() => {
+                return responder.respond_with_error(agent_client_protocol::Error::request_cancelled());
+            }
             () = request_cancellation.cancelled() => {
                 discovery_cancellation.cancel();
                 return responder.respond_with_error(
@@ -82,11 +100,31 @@ pub(super) fn list_models(
             .filter(|unavailable| models.iter().all(|model| model.id != unavailable.id))
             .filter_map(|model| describe(model).ok())
             .collect();
-        let models = models
-            .into_iter()
+        let described = models
+            .iter()
+            .cloned()
             .map(describe)
             .collect::<agent_client_protocol::Result<Vec<_>>>();
-        let models = respond_or_return!(responder, models);
+        let described = respond_or_return!(responder, described);
+        if let Some(work) = account_store {
+            let upgraded = respond_or_return!(
+                responder,
+                work.mutate(|store| store.upgrade_deepseek_default(&models))
+                    .map_err(agent_error)
+            );
+            if let Some(preferences) = upgraded {
+                work.publish(|| {
+                    send_extension_activity(
+                        &ctx_connection,
+                        &ctx_extension_state,
+                        None,
+                        ActivityEvent::ProfilePreferencesChanged {
+                            preferences: extension_preferences(preferences),
+                        },
+                    )
+                })?;
+            }
+        }
         let caps = ctx_runner.direct_capabilities();
         let direct_capabilities = Some(extension::DirectCapabilities {
             chat: caps.chat,
@@ -97,7 +135,7 @@ pub(super) fn list_models(
             video_price_version: caps.video_price_version,
         });
         responder.respond(ListModelsResponse {
-            models,
+            models: described,
             unavailable_models,
             direct_capabilities,
         })

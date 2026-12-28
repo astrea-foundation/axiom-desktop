@@ -128,15 +128,18 @@ The [CI workflow](../.github/workflows/ci.yml) runs Rust/security, generated ACP
 contract checks, workspace TypeScript checks, unit/browser tests and all four
 native macOS/Windows portability jobs in parallel during normal dev/PR validation.
 Portability jobs reuse the debug CLI compiled by workspace tests; `desktop-ui`
-builds the default-feature debug CLI independently.
+builds the default-feature debug CLI independently. The separate
+`desktop-browser` job exercises the renderer with a simulated bridge. Both
+Desktop jobs are required and both run on a `target=desktop` retry.
 
 Manual dispatch accepts `target=all`, `native`, `linux`, `desktop`, `macos-intel`,
 `macos-arm64`, `windows-x64`, or `windows-arm64` so validation and failure retries
 can be targeted. Set `extended=true` only when additional repetitions and
 performance benchmarks are wanted. These jobs do not package applications or
-establish interactive OS acceptance. After CI passes, the explicit
-[unsigned candidate workflow](releasing.md#development-previews) can package and
-validate a selected native target without changing versions or publishing it.
+establish interactive OS acceptance. Dispatch the explicit
+[unsigned candidate workflow](releasing.md#development-previews) once CI has
+started for the same commit. Native compilation can run during testing.
+Packaging waits for the selected checks and leaves versions unchanged.
 
 Portability fixtures compare canonical working directories and keep differently
 cased Desktop resource layouts in separate directories, including on macOS's

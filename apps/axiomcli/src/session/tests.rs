@@ -268,7 +268,7 @@ fn version_two_store_upgrades_preserving_titles_and_history() {
         .lock()
         .unwrap()
         .execute_batch(
-            "ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_catalog; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;",
+            "ALTER TABLE profile_preferences DROP COLUMN deepseek_1214_pending; ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; DROP TABLE asset_maintenance; DROP TABLE local_payloads; DROP TABLE asset_owners; DROP TABLE binary_assets; DROP TABLE model_messages; DROP TABLE model_history; DROP TABLE model_history_threads; ALTER TABLE turns DROP COLUMN owner_id; DROP TABLE desktop_mcp_catalog; DROP TABLE desktop_mcp_threads; DROP TABLE desktop_mcp_state; ALTER TABLE threads DROP COLUMN title_generation_id; PRAGMA user_version=2;",
         )
         .unwrap();
     drop(store);
@@ -354,6 +354,9 @@ fn every_version_nine_and_ten_variant_converges_on_the_fresh_schema() {
             .unwrap();
         {
             let connection = store.lock().unwrap();
+            connection
+                .execute_batch("ALTER TABLE profile_preferences DROP COLUMN deepseek_1214_pending;")
+                .unwrap();
             if keeps_table {
                 connection
                     .execute_batch("INSERT INTO desktop_mcp_catalog VALUES('files','mcp_files_read','read','Read a file','{}','hash');")
@@ -427,7 +430,7 @@ fn a_failed_convergence_leaves_the_version_ten_store_unchanged() {
     store
         .lock()
         .unwrap()
-        .execute_batch("ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; PRAGMA user_version=10;")
+        .execute_batch("ALTER TABLE profile_preferences DROP COLUMN deepseek_1214_pending; ALTER TABLE threads DROP COLUMN custom_instructions; ALTER TABLE profile_preferences DROP COLUMN custom_instructions; DROP TABLE composer_items; PRAGMA user_version=10;")
         .unwrap();
     drop(store);
 
@@ -2568,6 +2571,89 @@ fn reopening_marks_nonterminal_turns_and_items_interrupted() {
             .interrupted_turns,
         1
     );
+}
+
+#[test]
+fn deepseek_upgrade_waits_for_the_catalog_and_only_changes_the_pre_upgrade_default_once() {
+    use axiom_inference::{ModelInfo, ReasoningEffort};
+    let root = tempdir().unwrap();
+    let path = root.path().join("old.sqlite3");
+    let previous = ModelInfo {
+        id: "deepseek-v4-1-flash-1017-abliterated".into(),
+        provider_id: "near".into(),
+        upstream_model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated".into(),
+        ..ModelInfo::default()
+    };
+    let latest = ModelInfo {
+        id: "deepseek-v4-1-flash-1214-abliterated".into(),
+        provider_id: "near".into(),
+        upstream_model: "deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated".into(),
+        supported_reasoning_efforts: vec![ReasoningEffort::High],
+        ..ModelInfo::default()
+    };
+    let catalog = [previous.clone(), latest.clone()];
+    let id = SessionId::new();
+    {
+        let store = SessionStore::open(&path).unwrap();
+        create(&store, &id);
+        store
+            .append_all_and_set_profile_preferences(
+                &[envelope(
+                    &id,
+                    2,
+                    AppEvent::ModelChanged {
+                        model: previous.id.clone(),
+                    },
+                )],
+                &previous.id,
+                ThinkingLevel::High,
+            )
+            .unwrap();
+        store.set_custom_instructions("Keep this").unwrap();
+        store.lock().unwrap().execute_batch(
+            "ALTER TABLE profile_preferences DROP COLUMN deepseek_1214_pending; PRAGMA user_version=11;",
+        ).unwrap();
+    }
+    {
+        let store = SessionStore::open(&path).unwrap();
+        let lookalike = ModelInfo {
+            provider_id: "other".into(),
+            ..latest.clone()
+        };
+        assert!(
+            store
+                .upgrade_deepseek_default(&[previous.clone(), lookalike])
+                .unwrap()
+                .is_none()
+        );
+        let initial = store.new_chat_preferences(&catalog[..1]).unwrap();
+        assert_eq!(initial.model.as_ref(), Some(&previous.id));
+    }
+    {
+        let store = SessionStore::open(&path).unwrap();
+        let upgraded = store.new_chat_preferences(&catalog).unwrap();
+        assert_eq!(upgraded.model.as_ref(), Some(&latest.id));
+        assert_eq!(upgraded.thinking_level, ThinkingLevel::High);
+        assert_eq!(upgraded.custom_instructions.as_deref(), Some("Keep this"));
+        assert_eq!(
+            store.thread_summary(&id).unwrap().selected_model.as_ref(),
+            Some(&previous.id)
+        );
+        assert!(store.upgrade_deepseek_default(&catalog).unwrap().is_none());
+        store
+            .set_profile_preferences_full(&previous.id, ThinkingLevel::High, None)
+            .unwrap();
+    }
+    for file in [path, root.path().join("new.sqlite3")] {
+        let store = SessionStore::open(&file).unwrap();
+        if store.last_used_model().unwrap().is_none() {
+            store.set_last_used_model(&previous.id).unwrap();
+        }
+        assert_eq!(
+            store.new_chat_preferences(&catalog).unwrap().model.as_ref(),
+            Some(&previous.id)
+        );
+    }
 }
 
 #[test]

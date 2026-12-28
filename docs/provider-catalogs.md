@@ -33,8 +33,14 @@ choice when its remembered model is unavailable. The default configuration uses
 then Tinfoil's DeepSeek V4.1 Flash (`deepseek-v4-1-flash`), then other Tinfoil
 offerings, then NEAR. Desktop and TUI show
 the same provider preference order. Explicit configuration and remembered model
-choices take precedence. This is a default-selection preference, not an
-availability list; models are never substituted based on aliases or similar names.
+choices take precedence over that order. Aliases and similar names never
+authorize model substitutions.
+
+An older profile with NEAR DeepSeek 1017 Flash Uncensored saved as its
+new-chat default moves to 1214 once, when both offerings appear in the
+selectable catalog. Existing threads keep their model. Choosing 1017 again
+from a new chat keeps it as the default across refreshes and restarts. The
+change applies independently to each local account and frontend.
 
 When a provider's backend catalog has been failing past that limit, the backend
 keeps listing the provider's last-known models as temporarily unavailable for up

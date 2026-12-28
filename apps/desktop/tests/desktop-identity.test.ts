@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { CHAT_LANGUAGES } from "@axiom/chat-ui/messages";
 import { APP_ID, APP_NAME, LINUX_DESKTOP_FILE, setLinuxDesktopIdentity } from "../scripts/desktop-identity.mjs";
 
 test("Linux launches replace the parent IDE identity without changing service/profile or activation settings", () => {
@@ -81,6 +82,9 @@ test("packaged OS identity presents AstreaAI while keeping updater-compatible on
   assert.equal(config.mac.extendInfo.CFBundleDisplayName, "Astrea");
   assert.equal(config.mac.extendInfo.CFBundleDevelopmentRegion, "en");
   assert.equal(config.mac.extendInfo.LSHasLocalizedDisplayName, true);
+  assert.equal(config.asar, true);
+  assert.deepEqual(new Set(config.electronLanguages),
+    new Set(["Base", "en-US", "en-GB", "en_GB", ...Object.keys(CHAT_LANGUAGES)]));
 
   const root = mkdtempSync(join(tmpdir(), "axiom-mac-display-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

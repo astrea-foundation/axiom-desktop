@@ -1,5 +1,16 @@
 # Release acceptance
 
+## Platform release acceptance
+
+Before enabling the first OS-only patch, verify upgrade from 0.2.4 through a
+shared distribution, then the intended patch on each supported architecture.
+Verify unchanged feeds and Setup on other platforms, compare public hashes,
+and test convergence at the next shared release. Measure queue time, compile,
+packaging and publication separately. Retain Windows 1252 and UTF-8 profile
+upgrade tests in addition to the hosted Unicode path check.
+
+## Bridge acceptance
+
 Before publishing the [Bridge and Astrea updates](updates.md#bridge-upgrades),
 record signed Axiom → Bridge → Astrea upgrades on each supported platform.
 Include a standard-user macOS install, Windows namespaced legacy uninstaller,
@@ -272,11 +283,13 @@ before production tags; retain its source SHA and candidate receipt. Use the
 candidate instead of repeating unrelated jobs. The live release gate uses the
 registered provider's attested E2EE protocol; it does not replace interactive QA.
 
-The Desktop unit suite also builds the production Electron main entry and
-rejects runtime imports of workspace TypeScript packages. Native installer
-qualification must launch the installed app and reach its first window; a
-successful renderer build or source-mode launch does not establish that the
-packaged main process can start.
+The Desktop unit suite builds the production Electron main and preload entries.
+Imports must resolve to bundled chunks, Electron or Node built-ins. Packaging
+checks the finished `app.asar` for source maps and duplicate dependency code
+and requires dependency notices. For native installer qualification, launch
+the installed app, reach its first window and confirm the sidecar connects.
+Check English and Japanese, plus fallback to English with an unsupported
+system language and no saved language preference.
 
 ## Encrypted local storage qualification
 
@@ -824,8 +837,11 @@ until verified with signed artifacts.
 
 ## NEAR 1214 and 1017 release checks
 
-Use a clean account profile to check 1214 first, then a profile with 1017
-saved. Verify both exact labels, the Intelligent tag on 1214 only, independent
+Use a clean account profile to check 1214 first, then upgrade a profile with
+1017 saved as the default and in an existing chat. Check that only new chats
+move to 1214. Reply in the existing chat, start a new chat and check 1214
+again. Select 1017 on New thread and check that it survives restart and
+catalog refresh. Verify both exact labels, the Intelligent tag on 1214 only, independent
 AMD worker and Intel gateway evidence, tool and image responses and terminal
 receipts. Check withdrawal with a 1017-only catalog and an older client.
 Test changed peer sets, expired collateral and a mismatched CPU profile.

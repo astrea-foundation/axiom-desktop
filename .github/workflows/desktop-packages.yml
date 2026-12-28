@@ -3,10 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Native unsigned candidate to validate after exact-revision CI
+        description: Unsigned candidate to compile alongside exact-revision CI
         type: choice
         default: linux
-        options: [linux, macos-intel, macos-arm64, windows-x64, windows-arm64, all]
+        options: [linux, macos-intel, macos-arm64, windows-x64, windows-arm64, windows, macos, all]
+      profile:
+        description: Use qualification before a release to warm the tag build's dependency cache
+        type: choice
+        default: preview
+        options: [preview, qualification]
 permissions:
   contents: read
   actions: read
@@ -33,11 +38,11 @@ jobs:
           test "$GITHUB_REF_NAME" != main
           version=$(node -p "require('./apps/desktop/package.json').version")
           node apps/desktop/scripts/set-release-version.mjs "$version" --check-only
-      - name: Require successful CI for this exact source and selected platforms
+      - name: Require active or successful CI for this exact source before compilation
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_TARGET: ${{ inputs.target }}
-        run: python3 scripts/verify-release-ci.py "$GITHUB_SHA" --candidate "$CANDIDATE_TARGET"
+        run: python3 scripts/verify-release-ci.py "$GITHUB_SHA" --candidate "$CANDIDATE_TARGET" --compile-only
   package:
     needs: validate
     name: Candidate ${{ matrix.platform }} ${{ matrix.arch }}
@@ -48,6 +53,8 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(inputs.target == 'linux' && '[{"platform":"linux","arch":"x64","runner":"ubuntu-22.04"}]' ||
+            inputs.target == 'macos' && '[{"platform":"mac","arch":"x64","runner":"macos-15-intel"},{"platform":"mac","arch":"arm64","runner":"macos-15"}]' ||
+            inputs.target == 'windows' && '[{"platform":"win","arch":"x64","runner":"windows-2025"},{"platform":"win","arch":"arm64","runner":"windows-11-arm"}]' ||
             inputs.target == 'macos-intel' && '[{"platform":"mac","arch":"x64","runner":"macos-15-intel"}]' ||
             inputs.target == 'macos-arm64' && '[{"platform":"mac","arch":"arm64","runner":"macos-15"}]' ||
             inputs.target == 'windows-x64' && '[{"platform":"win","arch":"x64","runner":"windows-2025"}]' ||
@@ -60,8 +67,10 @@ jobs:
           toolchain: 1.97.1
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.runner }}
-          cache-on-failure: true
+          # The tag workflow restores dependencies from dev. Populate its key
+          # only with the matching compiler profile. Neither mode embeds keys.
+          shared-key: ${{ inputs.profile == 'qualification' && 'release' || 'preview-local-lto' }}-${{ matrix.runner }}
+          cache-on-failure: ${{ inputs.profile == 'preview' }}
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - uses: pnpm/action-setup@v4
         with:
@@ -88,15 +97,39 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y bubblewrap libarchive-tools libfuse2 rpm
       - if: runner.os == 'Windows'
         run: choco install nsis --version=3.11 --no-progress -y
-      # Source tests already passed the exact-revision gate. Validate newly
-      # built verifier and installer bytes here without repeating those suites.
+      # Only preparation and unsigned compilation overlap the source tests.
+      # No installers are produced until the selected checks have passed.
       - name: Build and self-test the bundled native verifier
         env:
           RUSTUP_TOOLCHAIN: 1.97.1
         run: node scripts/build-direct-bundle.mjs --output .local/direct/bundle
-      - env:
+      - name: Compile native inputs for unsigned installers
+        shell: bash
+        env:
           RUSTUP_TOOLCHAIN: 1.97.1
-        run: cargo build --locked --release -p axiomcli -p axiom-proxy -p axiom-launcher
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          packages=(-p axiomcli -p axiom-proxy)
+          if [[ "$RUNNER_OS" == Windows ]]; then packages+=(-p axiom-launcher); fi
+          case "$PROFILE" in
+            preview) export CARGO_PROFILE_RELEASE_LTO=false ;;
+            qualification) unset CARGO_PROFILE_RELEASE_LTO ;;
+            *) echo "Unexpected candidate profile" >&2; exit 1 ;;
+          esac
+          cargo build --locked --release --timings "${packages[@]}"
+      - name: Require successful exact-revision CI before packaging
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TARGET: ${{ inputs.target }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/verify-release-ci.py "$GITHUB_SHA" --candidate "$CANDIDATE_TARGET" --wait
+      - name: Retain the native compilation timeline
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-${{ matrix.platform }}-${{ matrix.arch }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 7
+          if-no-files-found: error
       - name: Package unsigned preview installers without stable update trust
         shell: bash
         env:
@@ -112,8 +145,24 @@ jobs:
           node scripts/download-manifest.mjs apps/desktop/dist "$version" unsigned
           node scripts/verify-candidate.mjs apps/desktop/dist "${{ matrix.platform }}" "${{ matrix.arch }}" "$GITHUB_SHA" "$version"
           git diff --exit-code
+      - name: Upgrade the current public Windows installation to this preview
+        if: matrix.platform == 'win' && matrix.arch == 'x64'
+        shell: pwsh
+        env:
+          AXIOM_UPDATE_PUBLIC_KEYS: ${{ vars.AXIOM_UPDATE_PUBLIC_KEYS }}
+          AXIOM_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $version = node -p "require('./apps/desktop/package.json').version"
+          ./apps/desktop/scripts/verify-windows-upgrade.ps1 -Installer "apps/desktop/dist/Astrea-$version-win-x64.exe" -Version $version -PreviewRoot apps/desktop/dist/win-unpacked
+      - name: Recheck CI before retaining the preview
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_TARGET: ${{ inputs.target }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/verify-release-ci.py "$GITHUB_SHA" --candidate "$CANDIDATE_TARGET"
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: candidate-${{ github.sha }}-${{ matrix.platform }}-${{ matrix.arch }}
           retention-days: 7
           if-no-files-found: error
