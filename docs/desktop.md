@@ -299,6 +299,10 @@ stay paused, and model selection remains locked until cleanup finishes. Repeated
 Stop requests do not send duplicate cancellations. If cancellation fails, Stop
 becomes available for retry and an error explains that sending remains paused.
 
+A verified response that reaches the output limit shows a notice even if the
+last segment contains only thinking or whitespace. Earlier answer text remains
+visible and the notice waits until continuation finishes.
+
 **Retry** and **Continue** resume the preserved model history through a native
 continuation control. Its instruction is supplied to the model behind the scenes;
 it creates no user-message bubble, queued message, or new attachment submission.

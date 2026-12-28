@@ -13,7 +13,7 @@ import type { PendingUserMessage, ProviderModel, ReasoningEffort } from "@axiom/
 import { attachmentSummaries, type AttachmentControl } from "./Attachments";
 import { ChatComposer, type ChatComposerHandle } from "./ChatComposer";
 import type { AgentControlOptions } from "./AgentModeControl";
-import { TimelineView, type TimelineRevisionCutoff } from "./TimelineView";
+import { TimelineView, type TimelineRevisionCutoff, type ReplyRecovery } from "./TimelineView";
 import { PreparingThreadView } from "./PreparingThreadView";
 import { useChatAutoScroll } from "./useChatAutoScroll";
 import { OutdatedTeeNotice } from "./OutdatedTeeNotice";
@@ -84,10 +84,11 @@ interface ChatViewProps {
   onSubmit: () => void;
   onStop: () => void;
   onRevise?: (userItemId: string, text: string, attachments?: PromptAttachment[]) => Promise<void>;
+  recovery?: ReplyRecovery;
   onContinue?: () => Promise<void>;
   /** Opens plans or billing from a free-trial capacity notice. */
   onUpgrade?: () => void;
-  onReportProblem?: (context: { errorCode?: string; modelId?: string }) => void;
+  onReportProblem?: (context: { errorCode?: string; modelId?: string; itemId: string }) => void;
   isStreaming: boolean;
   isStopping?: boolean;
   models: ProviderModel[];
@@ -124,6 +125,7 @@ export function ChatView({
   onSubmit,
   onStop,
   onRevise,
+  recovery,
   onContinue,
   onUpgrade,
   onReportProblem,
@@ -534,7 +536,7 @@ export function ChatView({
 
   const handleReportProblem = useMemo(
     () => (onReportProblem
-      ? (ctx: { errorCode?: string }) => {
+      ? (ctx: { errorCode?: string; itemId: string }) => {
           latestRef.current.onReportProblem?.({ ...ctx, modelId: latestRef.current.selectedModelId || undefined });
         }
       : undefined),
@@ -607,6 +609,7 @@ export function ChatView({
             onRegenerateMessage={canRevise ? handleStartRegenerate : undefined}
             revisionCutoff={revisionCutoff}
             revisionBusy={Boolean(revision?.submitting)}
+            recovery={recovery}
             onContinue={handleContinue}
             onUpgrade={handleUpgrade}
             onReportProblem={handleReportProblem}

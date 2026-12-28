@@ -122,6 +122,7 @@ function sameTurn(left: ClientTimelineItem, right: ClientTimelineItem): boolean 
 function emptyTerminalAssistant(item: ClientTimelineItem): boolean {
   return item.kind === "assistant"
     && !item.text
+    && !(item.terminalVerified === true && item.finishReason === "length" && item.status === "completed")
     && !["pending", "in_progress", "streaming"].includes(item.status ?? "");
 }
 

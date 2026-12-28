@@ -14,6 +14,7 @@ const DIAGNOSTIC_FIELDS = [
   ["browserFamily", "feedback.field.browser", 40],
   ["locale", "language.label", 20],
   ["modelId", "privacy.fact.model", 120],
+  ["surfaceContext", "feedback.field.context", 80],
   ["errorCode", "feedback.field.errorCode", 80],
 ] as const;
 type DiagnosticFields = Partial<Record<(typeof DIAGNOSTIC_FIELDS)[number][0], string>>;
