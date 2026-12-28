@@ -239,6 +239,7 @@ export function presentTimeline(items: ClientTimelineItem[]): TimelinePresentati
       rows.push({ kind: "message", key: item.id, message: messageFor(item, status) });
     } else {
       if (item.kind !== "error" && !item.text.trim()) continue;
+      if (item.kind === "activity" && item.text === "Continuing…" && next) continue;
       rows.push({ kind: "activity", key: item.id, item });
     }
   }

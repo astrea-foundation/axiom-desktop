@@ -21,7 +21,7 @@ export interface TimelineRevisionCutoff {
 
 type Interruption = "unknown" | "pending" | "charged" | "waived" | "blocked";
 export type ReplyRecovery =
-  | { kind: "limit"; turnId: string; action: "short" | "spent" }
+  | { kind: "limit"; turnId: string; action: "short" | "spent" | "switch" | "hide" }
   | { kind: "interruption"; itemId: string; state: Interruption }
   | { kind: "disabled"; itemId: string };
 
@@ -145,8 +145,13 @@ export const TimelineView = memo(function TimelineView({
   const turnsByItem = new Map(session.timeline.map((item) => [item.id, item.turnId]));
   let latestUser: ClientTimelineItem | undefined;
   let latestReplyTurn: string | undefined;
+  let latestResult: ClientTimelineItem | undefined;
   for (const item of session.timeline) {
     if (item.kind === "user") latestUser = item;
+    // Keep a terminal empty success or Stop authoritative even when its
+    // placeholder disappears during presentation.
+    if (item.kind === "assistant" || item.kind === "tool" || item.kind === "error"
+        || item.kind === "user" || item.status === "cancelled") latestResult = item;
     if (item.turnId && ["user", "assistant", "reasoning", "tool", "error"].includes(item.kind)) latestReplyTurn = item.turnId;
   }
   const activeTurnId = session.activeTurnId ?? latestUser?.turnId;
@@ -200,7 +205,7 @@ export const TimelineView = memo(function TimelineView({
           onEdit={onEditMessage}
           onRegenerate={onRegenerateMessage}
           revisionDisabled={revisionBusy}
-          limitAction={turnId !== latestReplyTurn || session.timeline.at(-1)?.kind === "error" ? "hide"
+          limitAction={turnId !== latestReplyTurn || row.message.id !== latestResult?.id ? "hide"
             : recovery?.kind === "limit" && recovery.turnId === turnId ? recovery.action : undefined}
           onContinue={!responseActive && !isRewound && turnId === latestReplyTurn ? onContinue : undefined}
           responseActive={rowResponseActive}
@@ -218,7 +223,7 @@ export const TimelineView = memo(function TimelineView({
       requestUsage={session.requestUsage}
       interruption={recovery?.kind === "interruption" && recovery.itemId === row.item.id ? recovery.state : undefined}
       onRetry={!responseActive && !isRewound && row.item.kind === "error" && row.item.turnId === latestReplyTurn
-        && row.item === session.timeline.at(-1) && !(recovery?.kind === "disabled" && recovery.itemId === row.item.id) ? onContinue : undefined}
+        && row.item === latestResult && !(recovery?.kind === "disabled" && recovery.itemId === row.item.id) ? onContinue : undefined}
       onUpgrade={onUpgrade}
       onReportProblem={row.item.kind === "error" ? onReportProblem : undefined} />;
   });

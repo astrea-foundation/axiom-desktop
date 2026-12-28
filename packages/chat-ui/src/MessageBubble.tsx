@@ -24,7 +24,7 @@ export interface MessageBubbleProps {
   onEdit?: (userItemId: string) => void;
   onRegenerate?: (userItemId: string) => void;
   revisionDisabled?: boolean;
-  limitAction?: "short" | "spent" | "hide";
+  limitAction?: "short" | "spent" | "switch" | "hide";
   onContinue?: () => Promise<void>;
   showFailureNotice?: boolean;
   responseActive?: boolean;
@@ -187,10 +187,12 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
           ) : null}
           {atLimit ? <div role="status" aria-atomic="true" className="mt-2 flex flex-wrap items-center gap-2 text-[13px] leading-5 text-[var(--color-text-secondary)]">
-            <span>{limitAction === "spent" ? t("message.shortLimit") : message.content.trim()
-              ? t("message.lengthLimit") : t("message.noAnswerLimit")}</span>
+            <span>{limitAction === "spent" ? t("message.shortLimit")
+              : limitAction === "switch" ? t("message.switchLimit")
+              : message.content.trim() ? t("message.lengthLimit")
+              : replyBody.trim() ? t("message.noMoreLimit") : t("message.noAnswerLimit")}</span>
             {canTryShort ? <span>{t("message.shortCost")}</span> : null}
-            {limitAction === "spent" ? null : onContinue ? <button type="button" data-preserve-follow disabled={continuing} className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => {
+            {limitAction === "spent" || limitAction === "switch" ? null : onContinue ? <button type="button" data-preserve-follow disabled={continuing} className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => {
               setContinuing(true); void onContinue().catch(() => {}).finally(() => setContinuing(false));
             }}>{t(canTryShort ? "message.tryShort" : "message.continue")}</button> : <span>{t("message.askContinue")}</span>}
           </div> : null}

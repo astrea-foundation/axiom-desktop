@@ -262,6 +262,7 @@ test("keep a verified empty length segment and its earlier answer exactly once",
     item("reasoning", "thinking", "turn", "Reasoning"),
     end,
   ]);
+  assert.equal(rows.some(row => row.kind === "activity"), false);
   assert.deepEqual(rows.flatMap(row => row.kind === "message"
     ? [[row.message.content, row.message.continues, row.message.terminalVerified]] : []),
     [["Visible", true, true], ["", false, true]]);

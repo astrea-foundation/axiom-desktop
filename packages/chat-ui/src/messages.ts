@@ -419,6 +419,8 @@ const messages = {
   "message.interruptedPartial": { en: "Interrupted attempt · Show partial answer", ja: "中断された応答 · 途中の回答を表示" },
   "message.generating": { en: "Generating", ja: "生成中" },
   "message.noAnswerLimit": { en: "The model reached its output limit before it could answer.", ja: "モデルが回答を生成する前に出力上限に達しました。" },
+  "message.noMoreLimit": { en: "The model reached its output limit before it could add to the answer.", ja: "回答の続きを生成する前に出力上限に達しました。" },
+  "message.switchLimit": { en: "The model reached its output limit. Simplify your request or switch models.", ja: "出力上限に達しました。質問を簡潔にするか、モデルを変更してください。" },
   "message.shortCost": { en: "You can try once for a shorter answer. This may use credits. You can also switch models.", ja: "短い回答を一度だけ再試行できます。クレジットを消費する場合があります。モデルの変更も可能です。" },
   "message.tryShort": { en: "Try a shorter answer", ja: "短い回答を試す" },
   "message.shortLimit": { en: "The shorter reply also reached the output limit. Simplify your request or switch models.", ja: "短い回答も出力上限に達しました。質問を簡潔にするか、モデルを変更してください。" },
