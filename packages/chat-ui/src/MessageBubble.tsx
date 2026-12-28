@@ -24,6 +24,7 @@ export interface MessageBubbleProps {
   onEdit?: (userItemId: string) => void;
   onRegenerate?: (userItemId: string) => void;
   revisionDisabled?: boolean;
+  suppressRegenerate?: boolean;
   limitAction?: "short" | "spent" | "switch" | "hide";
   onContinue?: () => Promise<void>;
   showFailureNotice?: boolean;
@@ -55,6 +56,7 @@ function areMessageBubblePropsEqual(prev: MessageBubbleProps, next: MessageBubbl
     && prev.onEdit === next.onEdit
     && prev.onRegenerate === next.onRegenerate
     && prev.revisionDisabled === next.revisionDisabled
+    && prev.suppressRegenerate === next.suppressRegenerate
     && prev.limitAction === next.limitAction
     && prev.onContinue === next.onContinue
     && prev.showFailureNotice === next.showFailureNotice
@@ -70,6 +72,7 @@ export const MessageBubble = memo(function MessageBubble({
   onEdit,
   onRegenerate,
   revisionDisabled = false,
+  suppressRegenerate = false,
   limitAction,
   onContinue,
   showFailureNotice = true,
@@ -122,7 +125,7 @@ export const MessageBubble = memo(function MessageBubble({
             >
               <Pencil size={13} />
             </button>
-            <button
+            {!suppressRegenerate ? <button
               type="button"
               data-preserve-follow
               className={actionClass}
@@ -132,7 +135,7 @@ export const MessageBubble = memo(function MessageBubble({
               title={t("message.regenerateTitle")}
             >
               <RotateCcw size={13} />
-            </button>
+            </button> : null}
             <CopyButton text={message.content} label={t("message.copyMessage")} disabled={!message.content} className={actionClass} />
           </div>}
         </div>
@@ -192,7 +195,7 @@ export const MessageBubble = memo(function MessageBubble({
               : message.content.trim() ? t("message.lengthLimit")
               : replyBody.trim() ? t("message.noMoreLimit") : t("message.noAnswerLimit")}</span>
             {canTryShort ? <span>{t("message.shortCost")}</span> : null}
-            {limitAction === "spent" || limitAction === "switch" ? null : onContinue ? <button type="button" data-preserve-follow disabled={continuing} className="rounded px-2 py-1 text-[var(--color-cherry)] hover:bg-[var(--wash-row)]" onClick={() => {
+            {limitAction === "spent" || limitAction === "switch" ? null : onContinue ? <button type="button" data-preserve-follow disabled={continuing} className="min-h-9 rounded-md border border-current px-3 py-1 font-medium text-[var(--color-text-primary)] hover:bg-[var(--wash-row)]" onClick={() => {
               setContinuing(true); void onContinue().catch(() => {}).finally(() => setContinuing(false));
             }}>{t(canTryShort ? "message.tryShort" : "message.continue")}</button> : <span>{t("message.askContinue")}</span>}
           </div> : null}
@@ -207,15 +210,15 @@ export const MessageBubble = memo(function MessageBubble({
       ) : null}
       {/* Completed replies keep their actions visible, not hover-only, so the
           whole reply can always be copied once the request finishes. */}
-      {!message.continues && !isStreaming && !responseActive ? <div className="flex max-w-full items-center gap-1.5 self-start">
+      {!message.continues && !isStreaming && !responseActive && (!suppressRegenerate || replyBody.trim()) ? <div className="flex max-w-full items-center gap-1.5 self-start">
           <div className="flex items-center gap-0.5">
             <CopyButton
               text={replyBody}
               label={t("action.copy")}
-              disabled={!replyBody || Boolean(terminalFailure)}
+              disabled={!replyBody.trim() || Boolean(terminalFailure)}
               className={actionClass}
             />
-            <button
+            {!suppressRegenerate ? <button
               type="button"
               data-preserve-follow
               disabled={!canRegenerate || isStreaming}
@@ -225,7 +228,7 @@ export const MessageBubble = memo(function MessageBubble({
               aria-label={t("message.regenerate")}
             >
               <RotateCcw size={13} />
-            </button>
+            </button> : null}
           </div>
       </div> : null}
     </div>

@@ -68,7 +68,7 @@ const ActivityRow = memo(function ActivityRow({ item, interruption, requestUsage
     <div hidden={hidden} role="status" data-timeline-kind="activity" className="rounded-lg bg-[var(--wash-row)] px-3 py-2 text-[13px] leading-5 text-[var(--color-text-secondary)]">
       <p>{t(interruptionMessages[interruption])}</p>
       <div className="mt-1 flex flex-wrap gap-2">
-        {onRetry && interruption !== "blocked" && interruption !== "charged" ? <button type="button" className="rounded px-2 py-1 text-[var(--color-cherry)]" onClick={() => void onRetry().catch(() => {})}>
+        {onRetry && interruption !== "blocked" && interruption !== "charged" ? <button type="button" className="min-h-9 rounded-md border border-current px-3 py-1 font-medium text-[var(--color-text-primary)] hover:bg-[var(--wash-row)]" onClick={() => void onRetry().catch(() => {})}>
           {t(interruption === "waived" ? "timeline.freshText" : "timeline.checkCharge")}
         </button> : null}
         {onReportProblem ? <button type="button" className="rounded px-2 py-1" onClick={() => onReportProblem({ errorCode, itemId: item.id })}>{t("feedback.reportError")}</button> : null}
@@ -205,6 +205,7 @@ export const TimelineView = memo(function TimelineView({
           onEdit={onEditMessage}
           onRegenerate={onRegenerateMessage}
           revisionDisabled={revisionBusy}
+          suppressRegenerate={Boolean(recovery && turnId === latestReplyTurn)}
           limitAction={turnId !== latestReplyTurn || row.message.id !== latestResult?.id ? "hide"
             : recovery?.kind === "limit" && recovery.turnId === turnId ? recovery.action : undefined}
           onContinue={!responseActive && !isRewound && turnId === latestReplyTurn ? onContinue : undefined}
