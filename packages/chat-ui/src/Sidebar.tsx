@@ -24,7 +24,7 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { contextMenuTrigger, SidebarContextMenu, type SidebarMenuTarget } from "./SidebarContextMenu";
 import { AccountMenu, type AccountMenuProps } from "./AccountMenu";
 import { OverflowTitle } from "./OverflowTitle";
@@ -66,27 +66,28 @@ interface SidebarProps {
   aboveAccount?: ReactNode;
 }
 
-function ThreadRow({
+const ThreadRow = memo(function ThreadRow({
   thread,
   active,
   nested,
   menuOpen,
-  onSelect,
-  onTemporaryOptions,
+  onSelectThread,
+  onDeleteThread,
   onOpenMenu,
 }: {
   thread: Thread;
   active: boolean;
   nested?: boolean;
   menuOpen: boolean;
-  onSelect: () => void;
-  onTemporaryOptions?: () => void;
+  onSelectThread: (id: string) => void;
+  onDeleteThread?: (id: string) => void;
   onOpenMenu: (target: SidebarMenuTarget | null) => void;
 }) {
   const { t } = useChatLocale();
+  const temporary = isTemporaryThread(thread.id);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `thread:${thread.id}`,
-    disabled: isTemporaryThread(thread.id),
+    disabled: temporary,
     data: { type: "thread", threadId: thread.id },
   });
 
@@ -102,13 +103,13 @@ function ThreadRow({
         isDragging ? "opacity-40" : "",
       ].join(" ")}
     >
-      {onTemporaryOptions && <TemporaryChatBadge mode="row" onClick={onTemporaryOptions} />}
+      {temporary && onDeleteThread && <TemporaryChatBadge mode="row" onClick={() => onDeleteThread(thread.id)} />}
       <button
         type="button"
-        onClick={onSelect}
+        onClick={() => onSelectThread(thread.id)}
         className="title-scroll-trigger flex h-full min-w-0 flex-1 items-center gap-2 rounded-[9px] px-2 text-left"
         {...listeners}
-        {...(isTemporaryThread(thread.id) ? {} : attributes)}
+        {...(temporary ? {} : attributes)}
         data-thread-id={thread.id}
         aria-label={t(thread.status === "working" ? "sidebar.threadWorking" : thread.status === "unread" ? "sidebar.threadUnread" : "sidebar.threadViewed", { title: thread.title })}
         {...contextMenuTrigger("thread", thread.id, onOpenMenu)}
@@ -135,16 +136,16 @@ function ThreadRow({
       </button>
     </div>
   );
-}
+});
 
-function FolderBlock({
+const FolderBlock = memo(function FolderBlock({
   folder,
   threads,
   activeThreadId,
   menuThreadId,
   menuFolderId,
   hideEmptyHint = false,
-  onToggle,
+  onToggleFolder,
   onSelectThread,
   onOpenMenu,
 }: {
@@ -154,7 +155,7 @@ function FolderBlock({
   menuThreadId?: string;
   menuFolderId?: string;
   hideEmptyHint?: boolean;
-  onToggle: () => void;
+  onToggleFolder: (id: string) => void;
   onSelectThread: (id: string) => void;
   onOpenMenu: (target: SidebarMenuTarget | null) => void;
 }) {
@@ -176,7 +177,7 @@ function FolderBlock({
       <div className="thread-row group relative flex items-center rounded-lg">
         <button
           type="button"
-          onClick={onToggle}
+          onClick={() => onToggleFolder(folder.id)}
           data-folder-id={folder.id}
           {...contextMenuTrigger("folder", folder.id, onOpenMenu)}
           className="folder-row-button title-scroll-trigger flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--wash-hover)] hover:text-[var(--color-text-primary)]"
@@ -220,7 +221,7 @@ function FolderBlock({
                 nested
                 active={thread.id === activeThreadId}
                 menuOpen={thread.id === menuThreadId}
-                onSelect={() => onSelectThread(thread.id)}
+                onSelectThread={onSelectThread}
                 onOpenMenu={onOpenMenu}
               />
             ))
@@ -229,9 +230,9 @@ function FolderBlock({
       ) : null}
     </div>
   );
-}
+});
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   folders,
   threads,
   activeThreadId,
@@ -342,7 +343,7 @@ export function Sidebar({
       />
     </DndContext>
   );
-}
+});
 
 function SidebarFrame({
   folders,
@@ -532,7 +533,7 @@ function SidebarFrame({
                 menuThreadId={menuThreadId}
                 menuFolderId={menuFolderId}
                 hideEmptyHint={hasQuery}
-                onToggle={() => onToggleFolder(folder.id)}
+                onToggleFolder={onToggleFolder}
                 onSelectThread={onSelectThread}
                 onOpenMenu={setMenu}
               />
@@ -552,8 +553,8 @@ function SidebarFrame({
                 thread={thread}
                 active={thread.id === activeThreadId && !proxyActive}
                 menuOpen={thread.id === menuThreadId}
-                onSelect={() => onSelectThread(thread.id)}
-                onTemporaryOptions={isTemporaryThread(thread.id) ? () => onDeleteThread(thread.id) : undefined}
+                onSelectThread={onSelectThread}
+                onDeleteThread={onDeleteThread}
                 onOpenMenu={setMenu}
               />
             ))}

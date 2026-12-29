@@ -11,7 +11,7 @@ import type { ClientSessionState, ClientTimelineItem, PromptAttachment } from "@
 import type { AttachmentPreviews } from "@axiom/chat-core/attachmentPreviews";
 import type { PendingUserMessage, ProviderModel, ReasoningEffort } from "@axiom/chat-core/types";
 import { attachmentSummaries, type AttachmentControl } from "./Attachments";
-import { ChatComposer, type ChatComposerHandle } from "./ChatComposer";
+import { ChatComposer, type ChatComposerHandle, type DraftChannel } from "./ChatComposer";
 import type { AgentControlOptions } from "./AgentModeControl";
 import { TimelineView, type TimelineRevisionCutoff, type ReplyRecovery } from "./TimelineView";
 import { PreparingThreadView } from "./PreparingThreadView";
@@ -81,6 +81,7 @@ interface ChatViewProps {
   attachmentPreviews?: AttachmentPreviews;
   draft: string;
   onDraftChange: (value: string) => void;
+  draftChannel?: DraftChannel;
   onSubmit: () => void;
   onStop: () => void;
   onRevise?: (userItemId: string, text: string, attachments?: PromptAttachment[]) => Promise<void>;
@@ -122,6 +123,7 @@ export function ChatView({
   attachmentPreviews,
   draft,
   onDraftChange,
+  draftChannel,
   onSubmit,
   onStop,
   onRevise,
@@ -720,6 +722,7 @@ export function ChatView({
             onWebToggle={onWebToggle}
             value={revision?.kind === "edit" ? revision.text : draft}
             onChange={revision?.kind === "edit" ? setEditText : onDraftChange}
+            draftChannel={revision?.kind === "edit" ? undefined : draftChannel}
             onSubmit={handleSubmit}
             onStop={onStop}
             isStreaming={isStreaming}

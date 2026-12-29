@@ -227,3 +227,163 @@ test("the queue keeps delivery guidance without repeating a limit already shown 
   assert.match(render(queued, "lifetime_video"), /Free plan limit reached/);
   assert.match(render("Connection interrupted", "lifetime_image"), /Connection interrupted/);
 });
+
+test("insufficient_credit parses codes, messages, JSON tool errors, and renders localized plan-aware notices", () => {
+  for (const input of [
+    { code: "INSUFFICIENT_CREDIT" },
+    { code: "insufficient_credit" },
+    { code: "gateway_insufficient_credit" },
+    "Insufficient balance. Top up your Astrea AI balance to continue.",
+    "provider error: Insufficient balance. Top up your AstreaAI balance to continue.",
+    "Insufficient balance. Top up to continue.",
+  ]) {
+    assert.deepEqual(parseFreeTierLimitError(input), { kind: "insufficient_credit" });
+  }
+
+  const jsonFailedImageTool: ClientTimelineItem = {
+    id: "tool-credit",
+    kind: "tool",
+    text: "generate",
+    status: "failed",
+    tool: {
+      callId: "img-credit",
+      name: "generate",
+      title: "generate",
+      kind: "other",
+      status: "failed",
+      input: { prompt: "sunset" },
+      content: [{ type: "text", text: JSON.stringify({ error: "Insufficient balance. Top up your Astrea AI balance to continue." }) }],
+      locations: [],
+    },
+  };
+  assert.deepEqual(timelineFreeTierLimit([jsonFailedImageTool]), {
+    id: "tool-credit",
+    limit: { kind: "insufficient_credit" },
+  });
+  assert.equal(toolFailureReason(jsonFailedImageTool.tool!), "Insufficient balance");
+
+  const codeOnlyError: ClientTimelineItem = {
+    id: "err-code",
+    kind: "error",
+    text: "Unexpected wrapper text",
+    status: "failed",
+    raw: { metadata: { code: "gateway_insufficient_credit" } },
+  };
+  assert.deepEqual(timelineFreeTierLimit([codeOnlyError]), {
+    id: "err-code",
+    limit: { kind: "insufficient_credit" },
+  });
+
+  const exhaustedWeeklyCredits = {
+    format: "credits@3",
+    scale: "1000000",
+    revision: "1",
+    purchased: { currency: "usd" as const, scale: "100000000" as const, posted_units: "0", held_units: "0", available_units: "0" },
+    trial: { posted_units: "0", held_units: "0" },
+    allowance: {
+      limit_units: "1250000000",
+      remaining_units: "0",
+      held_units: "0",
+      resets_at: "2026-12-31T20:42:52Z",
+      effective_until: "2027-01-24T20:42:52Z",
+      generation: "1",
+    },
+    subscription: {
+      plan_key: "starter",
+      state: "active",
+      paid_through_at: "2027-01-24T20:42:52Z",
+      cancel_at_period_end: false,
+      pending_plan_key: null,
+    },
+    paid_fallback: false,
+    payment_review_required: false,
+  };
+
+  for (const locale of ["en", "ja"] as const) {
+    const weeklyHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "insufficient_credit" },
+          variant: "composer",
+          credits: exhaustedWeeklyCredits,
+          onSeePlans: () => {},
+          onTopUp: () => {},
+          onDismiss: () => {},
+        }),
+      ),
+    );
+    assert.match(weeklyHtml, /data-free-limit="insufficient_credit"/);
+    assert.match(weeklyHtml, locale === "ja" ? /12月31日/ : /Dec 31/);
+    assert.match(weeklyHtml, locale === "ja" ? /週間クレジット枠を使い切りました/ : /Weekly credit allowance reached/);
+    assert.match(weeklyHtml, locale === "ja" ? />クレジット購入</ : />Buy credits</);
+    assert.match(weeklyHtml, locale === "ja" ? />プランを変更</ : />Upgrade plan</);
+
+    const lowWeeklyHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "insufficient_credit" },
+          variant: "banner",
+          credits: {
+            ...exhaustedWeeklyCredits,
+            allowance: { ...exhaustedWeeklyCredits.allowance, remaining_units: "10000000" },
+          },
+          onSeePlans: () => {},
+          onTopUp: () => {},
+        }),
+      ),
+    );
+    assert.match(lowWeeklyHtml, locale === "ja" ? /必要なクレジットが不足しています/ : /Not enough credits left for this request/);
+    assert.match(lowWeeklyHtml, locale === "ja" ? /12月31日/ : /Dec 31/);
+
+    const noPlanHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "insufficient_credit" },
+          variant: "composer",
+          credits: null,
+          onSeePlans: () => {},
+          onTopUp: () => {},
+        }),
+      ),
+    );
+    assert.match(noPlanHtml, locale === "ja" ? /残高が不足しています/ : /Insufficient balance to continue/);
+    assert.match(noPlanHtml, locale === "ja" ? />クレジット購入</ : />Buy credits</);
+    assert.match(noPlanHtml, locale === "ja" ? />プランを見る</ : />See plans</);
+  }
+
+  const session: ClientSessionState = {
+    sessionId: "t-credit",
+    title: null,
+    cwd: "",
+    settings: null,
+    security: { state: "verified" },
+    modes: [],
+    currentModeId: null,
+    configOptions: [],
+    timeline: [
+      { id: "u1", turnId: "turn-1", kind: "user", text: "draw a cat", status: "completed" },
+      {
+        id: "e-credit",
+        turnId: "turn-1",
+        kind: "error",
+        text: "Insufficient balance. Top up your Astrea AI balance to continue.",
+        status: "failed",
+        raw: { metadata: { code: "gateway_insufficient_credit" } },
+      },
+    ],
+    interactions: [],
+    running: false,
+    needsResync: false,
+    threadRevision: 1,
+    lastTimelineSequence: 0,
+  };
+  const historyHtml = renderToStaticMarkup(
+    createElement(TimelineView, { session, onContinue: async () => {}, onReportProblem: () => {} }),
+  );
+  assert.match(historyHtml, /Insufficient balance\./);
+  assert.doesNotMatch(historyHtml, /Report a problem|Retry|color-danger-soft/);
+  const activeHtml = renderToStaticMarkup(
+    createElement(TimelineView, { session, activeLimitId: "e-credit", onContinue: async () => {}, onReportProblem: () => {} }),
+  );
+  assert.doesNotMatch(activeHtml, /Insufficient balance|Report a problem|Retry/);
+});

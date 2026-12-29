@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -1237,7 +1238,12 @@ function cleanRewriteError(error: unknown): string | undefined {
   return cleaned.length > 240 ? `${cleaned.slice(0, 239).trimEnd()}…` : cleaned;
 }
 
-export function ComposerModeView({
+const SUPPORTS_FIELD_SIZING =
+  typeof CSS !== "undefined"
+  && typeof CSS.supports === "function"
+  && CSS.supports("field-sizing", "content");
+
+export const ComposerModeView = memo(function ComposerModeView({
   models,
   defaultRewriteModelId,
   history = [],
@@ -1427,6 +1433,7 @@ export function ComposerModeView({
   }, [confirmClearHistory, clearableCount]);
 
   useEffect(() => {
+    if (SUPPORTS_FIELD_SIZING) return;
     const field = promptField.current;
     if (!field) return;
     field.style.height = "0px";
@@ -1565,6 +1572,11 @@ export function ComposerModeView({
     } catch (error) {
       if (controller.signal.aborted) return;
       updateDraft(target, { prompt: original });
+      const limit = parseFreeTierLimitError(error);
+      if (limit && onLimitHit) {
+        onLimitHit(limit);
+        return;
+      }
       setRewriteError({ kind: target, detail: cleanRewriteError(error) });
     } finally {
       setRewriting((current) => current?.controller === controller ? null : current);
@@ -2247,4 +2259,4 @@ export function ComposerModeView({
       ) : null}
     </div>
   );
-}
+});

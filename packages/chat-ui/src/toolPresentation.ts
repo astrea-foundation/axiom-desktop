@@ -351,6 +351,7 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   if (/up to 2 concurrent image generations/i.test(error)) return "Concurrent image limit reached";
   if (/up to 1 concurrent video generation/i.test(error)) return "Concurrent video limit reached";
   if (/up to 2 concurrent chats/i.test(error)) return "Concurrent chat limit reached";
+  if (/insufficient balance|insufficient credit/i.test(error)) return "Insufficient balance";
   if (media && /AstreaAI is (?:temporarily busy|busy(?: preparing a secure connection)?|overloaded)/i.test(error)) return `${video ? "Video" : "Image"} service busy`;
   if (media && /Gateway completion failed|The gateway could not complete the (?:image|video) request/i.test(error)) return "Gateway did not confirm completion";
   if (media && /(?:AstreaAI|Astrea|Axiom) could not verify the final gateway response for this (?:image|video)/i.test(error)) return "Response verification failed";

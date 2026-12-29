@@ -21,6 +21,7 @@ import {
   FeedbackDialog,
   type FeedbackCategory,
 } from "./components/FeedbackDialog";
+import type { FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useFreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
@@ -432,15 +433,40 @@ export function App() {
       : undefined),
     [accountValid],
   );
+  const resolvedCredits = agentState.billing?.credits
+    ?? (creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null);
   const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
     composerMode,
     session: surface === "thread" ? activeSession : null,
     error: !errorNotice ? null : errorNotice.source === "ui"
       ? { text: errorNotice.text, clear: () => setUiError(null) }
       : { text: errorNotice.text, key: JSON.stringify([errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0]) },
+    credits: resolvedCredits,
     onSeePlans: openPlansFromLimit,
     onTopUp: openTopUpFromLimit,
   });
+  const handleMediaLimitHit = useCallback((limit: FreeTierLimitInfo) => {
+    setMediaLimit(limit);
+    if (limit.kind === "insufficient_credit" && agentState.connected && accountValid) {
+      void refreshBilling();
+    }
+  }, [setMediaLimit, agentState.connected, accountValid, refreshBilling]);
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (coveredLimitKind !== "insufficient_credit" || resolvedCredits || !api || !billingAccountId || !agentState.connected || !creditCheckKey) return;
+    if (creditSummaryState?.key === creditCheckKey) return;
+    let alive = true;
+    void api({ kind: "summary" }, billingAccountId)
+      .then((response) => {
+        if (!alive) return;
+        const summary = response.result.kind === "summary"
+          ? ((response.result.value as CreditBalanceSummary | null | undefined) ?? null)
+          : null;
+        setCreditSummaryState({ key: creditCheckKey, summary });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [coveredLimitKind, resolvedCredits, billingAccountId, agentState.connected, creditCheckKey, creditSummaryState?.key]);
   useEffect(() => {
     clearImageBlobCache();
     setFeedbackDialog(null);
@@ -759,7 +785,7 @@ export function App() {
                     return result;
                   } : undefined}
                   limitNotice={composerMode ? limitNotice : undefined}
-                  onLimitHit={setMediaLimit}
+                  onLimitHit={handleMediaLimitHit}
                   freeTier={isFreeTierBilling(
                     agentState.billing,
                     creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null,

@@ -9,7 +9,7 @@ import { isChatPreparation, type AccountPresentation } from "@axiom/chat-core/ac
 import { ChatPreparationScreen } from "./ChatPreparationScreen";
 import type { ProviderModel, ReasoningEffort } from "@axiom/chat-core/types";
 import type { AttachmentControl } from "./Attachments";
-import { ChatComposer, type ChatComposerHandle } from "./ChatComposer";
+import { ChatComposer, type ChatComposerHandle, type DraftChannel } from "./ChatComposer";
 import type { ChatMessageKey } from "./messages";
 import type { AgentControlOptions } from "./AgentModeControl";
 import { STARTER_ACTIONS, splitStarterAction, type StarterAction } from "./starterActions";
@@ -45,6 +45,7 @@ interface WelcomeViewProps {
   agentControl?: AgentControlOptions;
   draft: string;
   onDraftChange: (value: string) => void;
+  draftChannel?: DraftChannel;
   onSubmit: () => void;
   models: ProviderModel[];
   unavailableModels?: ProviderModel[];
@@ -76,6 +77,7 @@ export function WelcomeView({
   agentControl,
   draft,
   onDraftChange,
+  draftChannel,
   onSubmit,
   models,
   unavailableModels,
@@ -112,7 +114,10 @@ export function WelcomeView({
     if (!mediaModel) return;
     if (mediaModel.id !== selectedModelId) onModelChange(mediaModel.id);
     // The composer shows the prompt as a pill. Replace an earlier starter's pill instead of stacking them; keep what the user typed.
-    onDraftChange(t(starter.prompt) + (splitStarterAction(draft)?.rest ?? draft));
+    const current = composer.current?.getValue() ?? draft;
+    const next = t(starter.prompt) + (splitStarterAction(current)?.rest ?? current);
+    if (composer.current) composer.current.setValue(next);
+    else onDraftChange(next);
     // The picker must open inside the tap; otherwise focus the field so the keyboard comes up.
     if (starter.attach && canAttachMedia) starterFiles.current?.click();
     else composer.current?.focus();
@@ -229,6 +234,7 @@ export function WelcomeView({
             onWebToggle={onWebToggle}
             value={draft}
             onChange={onDraftChange}
+            draftChannel={draftChannel}
             onSubmit={onSubmit}
             autoFocus={focusComposer}
             models={models}
