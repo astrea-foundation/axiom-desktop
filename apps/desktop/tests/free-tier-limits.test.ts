@@ -7,6 +7,12 @@ import { parseFreeTierLimitError, timelineFreeTierLimit } from "@axiom/chat-core
 import { chatTranslator } from "@axiom/chat-ui/messages";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
 import { FreeLimitNotice, createCreditFundingTracker, hasImmediatePlanUpgrade, reconcileCreditFunding } from "../src/renderer/src/components/FreeLimitNotice";
+import {
+  effectiveDesktopUpgradeEligibility,
+  resolveDesktopUpgradeEligibility,
+  upgradeEligibilityKey,
+  type UpgradeEligibilityCache,
+} from "../src/renderer/src/upgradeEligibility";
 import { MessageQueue } from "../src/renderer/src/components/MessageQueue";
 import { TimelineView } from "../src/renderer/src/components/TimelineView";
 import { toolFailureReason, toolLabel } from "../src/renderer/src/components/toolPresentation";
@@ -351,6 +357,76 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
 
   assert.equal(hasImmediatePlanUpgrade(exhaustedWeeklyCredits, defaultCatalog, null, true), true);
   assert.equal(hasImmediatePlanUpgrade(exhaustedWeeklyCredits, defaultCatalog, undefined, true), false);
+
+  // R6-M1 & R6-M2: Desktop ACP adapter must fail closed on outer `value: null` balance_plan_options
+  // and immediately drop cached upgrade eligibility when card or subscriptions capability is revoked
+  // under the exact same account, subscription ID, and credit revision.
+  const plansResp = {
+    result: {
+      kind: "plans" as const,
+      value: {
+        enabled: true,
+        currency: "usd",
+        billing_interval: "month",
+        allowance_interval_days: 7,
+        plans: defaultCatalog.map((p) => ({ ...p, name: p.key, version: "v1" })),
+      },
+    },
+  };
+  const balanceOptionsBase = {
+    catalog: plansResp.result.value,
+    renewal_consent_version: "balance-renew-v1",
+    renewal_authorized: false,
+    renewal_failure: null,
+    coverage_end_on: null,
+    completion_reserved_units: "0",
+  };
+  // Outer value: null (balance-plan info unavailable) -> MUST fail closed (false -> See plans).
+  assert.equal(
+    resolveDesktopUpgradeEligibility(
+      exhaustedWeeklyCredits,
+      plansResp,
+      { result: { kind: "balance_plan_options", value: null } },
+    ),
+    false,
+  );
+  // Inner balance_subscription_id: null (explicitly confirmed NOT balance-funded) -> true (Upgrade plan).
+  assert.equal(
+    resolveDesktopUpgradeEligibility(
+      exhaustedWeeklyCredits,
+      plansResp,
+      { result: { kind: "balance_plan_options", value: { ...balanceOptionsBase, balance_subscription_id: null } } },
+    ),
+    true,
+  );
+  // Matching balance_subscription_id -> false (balance-funded cannot upgrade mid-period).
+  assert.equal(
+    resolveDesktopUpgradeEligibility(
+      exhaustedWeeklyCredits,
+      plansResp,
+      { result: { kind: "balance_plan_options", value: { ...balanceOptionsBase, balance_subscription_id: "sub_card_starter" } } },
+    ),
+    false,
+  );
+
+  // R6-M2: Same account, same subscription ID, same credit revision "1", but capability revoked ->
+  // cached eligibility MUST immediately drop to false and clear key.
+  const initialKey = upgradeEligibilityKey("acct-1", exhaustedWeeklyCredits);
+  assert.ok(initialKey);
+  const confirmedCache: UpgradeEligibilityCache = { key: initialKey, canUpgrade: true };
+  assert.equal(effectiveDesktopUpgradeEligibility(confirmedCache, "acct-1", exhaustedWeeklyCredits), true);
+  const noSubsCredits = {
+    ...exhaustedWeeklyCredits,
+    capabilities: { subscriptions: false, card: true },
+  };
+  assert.equal(upgradeEligibilityKey("acct-1", noSubsCredits), null);
+  assert.equal(effectiveDesktopUpgradeEligibility(confirmedCache, "acct-1", noSubsCredits), false);
+  const noCardCredits = {
+    ...exhaustedWeeklyCredits,
+    capabilities: { subscriptions: true, card: false },
+  };
+  assert.equal(upgradeEligibilityKey("acct-1", noCardCredits), null);
+  assert.equal(effectiveDesktopUpgradeEligibility(confirmedCache, "acct-1", noCardCredits), false);
 
   const fixedNowMs = Date.parse("2026-12-29T12:00:00Z");
   for (const locale of ["en", "ja"] as const) {
