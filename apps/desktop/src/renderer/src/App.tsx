@@ -22,7 +22,7 @@ import {
   type FeedbackCategory,
 } from "./components/FeedbackDialog";
 import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
-import { useFreeLimitNotice } from "./components/FreeLimitNotice";
+import { hasImmediatePlanUpgrade, useFreeLimitNotice } from "./components/FreeLimitNotice";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
 import { OverflowTitle } from "./components/OverflowTitle";
@@ -296,6 +296,7 @@ export function App() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [dismissedNotices, setDismissedNotices] = useState<Set<string>>(() => new Set());
   const [creditSummaryState, setCreditSummaryState] = useState<{ key: string; summary: CreditBalanceSummary | null } | null>(null);
+  const [upgradeEligibility, setUpgradeEligibility] = useState<{ key: string; canUpgrade: boolean } | null>(null);
   const [planFrom, setPlanFrom] = useState<string>();
   const noticeOwner = billingAccountId ?? "signed-out";
   useEffect(() => { setDismissedNotices(readDismissed(noticeOwner)); }, [noticeOwner]);
@@ -414,6 +415,14 @@ export function App() {
   );
   const resolvedCredits = agentState.billing?.credits
     ?? (creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null);
+  const upgradeCheckKey = billingAccountId && resolvedCredits?.subscription?.state === "active"
+    && !resolvedCredits.subscription.cancel_at_period_end
+    && resolvedCredits.subscription.pending_plan_key === null
+    ? `${billingAccountId}:${resolvedCredits.revision}:${resolvedCredits.subscription.id ?? resolvedCredits.subscription.plan_key}`
+    : null;
+  const resolvedCanUpgradePlan = upgradeCheckKey !== null && upgradeEligibility?.key === upgradeCheckKey
+    ? upgradeEligibility.canUpgrade
+    : false;
   const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
     composerMode,
     session: surface === "thread" ? activeSession : null,
@@ -421,6 +430,7 @@ export function App() {
       ? { text: errorNotice.text, clear: () => setUiError(null) }
       : { text: errorNotice.text, key: JSON.stringify([errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0]) },
     credits: resolvedCredits,
+    canUpgradePlan: resolvedCanUpgradePlan,
     onSeePlans: openPlansFromLimit,
     onTopUp: openTopUpFromLimit,
   });
@@ -482,6 +492,44 @@ export function App() {
       });
     return () => { alive = false; };
   }, [billingAccountId, agentState.connected, creditCheckKey, needsCreditSummary, creditSummaryState?.key]);
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (
+      !api
+      || !billingAccountId
+      || !agentState.connected
+      || !upgradeCheckKey
+      || !resolvedCredits
+      || coveredLimitKind !== "insufficient_credit"
+    ) return;
+    if (upgradeEligibility?.key === upgradeCheckKey) return;
+    let alive = true;
+    void Promise.all([
+      api({ kind: "plans" }, billingAccountId),
+      api({ kind: "balance_plan_options" }, billingAccountId),
+    ])
+      .then(([plansResp, balanceResp]) => {
+        if (!alive) return;
+        const plans = plansResp.result.kind === "plans" && plansResp.result.value.enabled
+          ? plansResp.result.value.plans
+          : [];
+        const balanceSubscriptionId = balanceResp.result.kind === "balance_plan_options"
+          ? (balanceResp.result.value ? balanceResp.result.value.balance_subscription_id : null)
+          : undefined;
+        const canUpgrade = hasImmediatePlanUpgrade(
+          resolvedCredits,
+          plans,
+          balanceSubscriptionId,
+          resolvedCredits.capabilities?.card,
+        );
+        setUpgradeEligibility({ key: upgradeCheckKey, canUpgrade });
+      })
+      .catch(() => {
+        if (!alive) return;
+        setUpgradeEligibility({ key: upgradeCheckKey, canUpgrade: false });
+      });
+    return () => { alive = false; };
+  }, [billingAccountId, agentState.connected, upgradeCheckKey, resolvedCredits, coveredLimitKind, upgradeEligibility?.key]);
   useEffect(() => {
     clearImageBlobCache();
     setFeedbackDialog(null);

@@ -6,7 +6,7 @@ import type { ClientSessionState, ClientTimelineItem, ToolActivity } from "@axio
 import { parseFreeTierLimitError, timelineFreeTierLimit } from "@axiom/chat-core/replyErrors";
 import { chatTranslator } from "@axiom/chat-ui/messages";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
-import { FreeLimitNotice, createCreditFundingTracker, reconcileCreditFunding } from "../src/renderer/src/components/FreeLimitNotice";
+import { FreeLimitNotice, createCreditFundingTracker, hasImmediatePlanUpgrade, reconcileCreditFunding } from "../src/renderer/src/components/FreeLimitNotice";
 import { MessageQueue } from "../src/renderer/src/components/MessageQueue";
 import { TimelineView } from "../src/renderer/src/components/TimelineView";
 import { toolFailureReason, toolLabel } from "../src/renderer/src/components/toolPresentation";
@@ -311,6 +311,13 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
     limit: { kind: "insufficient_credit" },
   });
 
+  const defaultCatalog = [
+    { key: "starter", amount_cents: 250, weekly_units: "1250000000" },
+    { key: "standard", amount_cents: 1000, weekly_units: "5000000000" },
+    { key: "plus", amount_cents: 2500, weekly_units: "12500000000" },
+    { key: "max", amount_cents: 10000, weekly_units: "50000000000" },
+  ];
+
   // Use real backend contract: backend computes effective_until = min(week_end, coverage_end),
   // so effective_until === resets_at on any covered weekly window.
   const exhaustedWeeklyCredits = {
@@ -328,15 +335,22 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
       generation: "1",
     },
     subscription: {
+      id: "sub_card_starter",
       plan_key: "starter",
+      amount_cents: 250,
+      weekly_units: "1250000000",
       state: "active",
       paid_through_at: "2027-01-24T20:42:52Z",
       cancel_at_period_end: false,
       pending_plan_key: null,
     },
+    capabilities: { subscriptions: true, card: true },
     paid_fallback: false,
     payment_review_required: false,
   };
+
+  assert.equal(hasImmediatePlanUpgrade(exhaustedWeeklyCredits, defaultCatalog, null, true), true);
+  assert.equal(hasImmediatePlanUpgrade(exhaustedWeeklyCredits, defaultCatalog, undefined, true), false);
 
   const fixedNowMs = Date.parse("2026-12-29T12:00:00Z");
   for (const locale of ["en", "ja"] as const) {
@@ -346,6 +360,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
           limit: { kind: "insufficient_credit" },
           variant: "composer",
           credits: exhaustedWeeklyCredits,
+          canUpgradePlan: true,
           nowMs: fixedNowMs,
           timeZone: "UTC",
           onSeePlans: () => {},
@@ -369,6 +384,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
             ...exhaustedWeeklyCredits,
             allowance: { ...exhaustedWeeklyCredits.allowance, remaining_units: "10000000" },
           },
+          canUpgradePlan: true,
           nowMs: fixedNowMs,
           timeZone: "UTC",
           onSeePlans: () => {},
@@ -378,6 +394,64 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
     );
     assert.match(lowWeeklyHtml, locale === "ja" ? /必要なクレジットが不足しています/ : /Not enough credits left for this request/);
     assert.match(lowWeeklyHtml, locale === "ja" ? /12月31日/ : /Dec 31/);
+
+    // R5-M2: Max subscribers (highest tier) and balance-funded subscribers (cannot upgrade mid-period)
+    // must NOT be told to upgrade; they see no-upgrade copy, Buy credits, and See plans in both en and ja.
+    const maxCredits = {
+      ...exhaustedWeeklyCredits,
+      allowance: { ...exhaustedWeeklyCredits.allowance, limit_units: "50000000000" },
+      subscription: {
+        ...exhaustedWeeklyCredits.subscription,
+        id: "sub_card_max",
+        plan_key: "max",
+        amount_cents: 10000,
+        weekly_units: "50000000000",
+      },
+    };
+    const balanceStandardCredits = {
+      ...exhaustedWeeklyCredits,
+      allowance: { ...exhaustedWeeklyCredits.allowance, limit_units: "5000000000" },
+      subscription: {
+        ...exhaustedWeeklyCredits.subscription,
+        id: "balance-sub-uuid-1",
+        plan_key: "standard",
+        amount_cents: 1000,
+        weekly_units: "5000000000",
+      },
+    };
+    assert.equal(hasImmediatePlanUpgrade(maxCredits, defaultCatalog, null, true), false);
+    assert.equal(hasImmediatePlanUpgrade(balanceStandardCredits, defaultCatalog, "balance-sub-uuid-1", true), false);
+
+    for (const [subCredits, canUpgradeFlag] of [
+      [maxCredits, hasImmediatePlanUpgrade(maxCredits, defaultCatalog, null, true)],
+      [maxCredits, true], // Defense-in-depth: even forced true must never tell Max to upgrade.
+      [balanceStandardCredits, hasImmediatePlanUpgrade(balanceStandardCredits, defaultCatalog, "balance-sub-uuid-1", true)],
+      [exhaustedWeeklyCredits, undefined], // Fail-closed when host lacks upgrade evidence.
+    ] as const) {
+      for (const remainingUnits of ["0", "10000000"] as const) {
+        const html = renderToStaticMarkup(
+          createElement(ChatLocaleProvider, { locale, onChange: () => {} },
+            createElement(FreeLimitNotice, {
+              limit: { kind: "insufficient_credit" },
+              variant: "composer",
+              credits: {
+                ...subCredits,
+                allowance: { ...subCredits.allowance, remaining_units: remainingUnits },
+              },
+              canUpgradePlan: canUpgradeFlag,
+              nowMs: fixedNowMs,
+              timeZone: "UTC",
+              onSeePlans: () => {},
+              onTopUp: () => {},
+            }),
+          ),
+        );
+        assert.match(html, locale === "ja" ? /12月31日/ : /Dec 31/);
+        assert.match(html, locale === "ja" ? />クレジット購入</ : />Buy credits</);
+        assert.match(html, locale === "ja" ? />プランを見る</ : />See plans</);
+        assert.doesNotMatch(html, locale === "ja" ? /プランをアップグレード|プランを変更/ : /upgrade your plan|Upgrade plan/i);
+      }
+    }
 
     const noPlanHtml = renderToStaticMarkup(
       createElement(ChatLocaleProvider, { locale, onChange: () => {} },
@@ -406,6 +480,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
           ...exhaustedWeeklyCredits,
           allowance: { ...exhaustedWeeklyCredits.allowance, resets_at: "2026-12-28T00:00:00Z" },
         },
+        canUpgradePlan: true,
         nowMs: fixedNowMs,
         timeZone: "UTC",
         onSeePlans: () => {},

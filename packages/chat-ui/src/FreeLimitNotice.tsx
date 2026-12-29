@@ -12,6 +12,8 @@ export interface FreeLimitNoticeProps {
   /** "composer" docks cleanly to ChatComposer's top edge; "banner" renders a standalone strip in media mode. */
   variant?: "composer" | "banner";
   credits?: CreditBalanceSummary | null;
+  /** Positive host confirmation that an immediate card-funded plan upgrade exists. Defaults fail-closed. */
+  canUpgradePlan?: boolean;
   nowMs?: number;
   timeZone?: string;
   onSeePlans?: () => void;
@@ -69,11 +71,55 @@ export function limitShortText(limit: FreeTierLimitInfo, t: ChatTranslator): str
   return keys ? t(keys.short) : t("creditLimit.insufficientShort");
 }
 
+export interface PlanUpgradeOption {
+  key: string;
+  amount_cents: number;
+  weekly_units: string;
+}
+
+/**
+ * Mirrors backend upgrade rules (`recurring.py` & `CreditBillingPanel.tsx`):
+ * only an active, non-canceling, non-pending, card-funded subscription with a
+ * strictly higher-priced and higher-allowance plan in the live catalog can
+ * upgrade immediately mid-period. Fails closed when balance-plan status or
+ * catalog evidence is absent.
+ */
+export function hasImmediatePlanUpgrade(
+  summary: CreditBalanceSummary | null | undefined,
+  plans: readonly PlanUpgradeOption[] | null | undefined,
+  balanceSubscriptionId: string | null | undefined,
+  cardCapable?: boolean,
+): boolean {
+  const sub = summary?.subscription;
+  if (!sub || sub.state !== "active" || sub.cancel_at_period_end || sub.pending_plan_key !== null) {
+    return false;
+  }
+  if (cardCapable === false || summary?.capabilities?.card === false || summary?.capabilities?.subscriptions === false) {
+    return false;
+  }
+  if (balanceSubscriptionId === undefined) return false;
+  if (sub.id && balanceSubscriptionId !== null && sub.id === balanceSubscriptionId) {
+    return false;
+  }
+  if (!plans?.length || typeof sub.amount_cents !== "number" || typeof sub.weekly_units !== "string") {
+    return false;
+  }
+  const currentWeekly = parseUnits(sub.weekly_units);
+  if (currentWeekly === null) return false;
+  return plans.some((plan) => {
+    const candidateWeekly = parseUnits(plan.weekly_units);
+    return plan.key !== sub.plan_key
+      && plan.amount_cents > sub.amount_cents!
+      && candidateWeekly !== null
+      && candidateWeekly > currentWeekly;
+  });
+}
+
 export function insufficientCreditPresentation(
   credits: CreditBalanceSummary | null | undefined,
   locale: ChatLocale,
   t: ChatTranslator,
-  options?: { nowMs?: number; timeZone?: string },
+  options?: { nowMs?: number; timeZone?: string; upgradeAvailable?: boolean },
 ): { long: string; short: string; canUpgradePlan: boolean } {
   const generic = {
     long: t("creditLimit.insufficient"),
@@ -89,10 +135,17 @@ export function insufficientCreditPresentation(
     return generic;
   }
   const nowMs = options?.nowMs ?? Date.now();
-  const canUpgradePlan = sub !== null
+  // Fail closed: only recommend an immediate upgrade when the host or server-provided
+  // summary explicitly confirms a higher card-funded tier is available right now.
+  const upgradeEvidence = options?.upgradeAvailable !== undefined
+    ? options.upgradeAvailable
+    : credits.can_upgrade_plan;
+  const canUpgradePlan = upgradeEvidence === true
+    && sub !== null
     && sub.state === "active"
     && !sub.cancel_at_period_end
-    && sub.pending_plan_key === null;
+    && sub.pending_plan_key === null
+    && sub.plan_key !== "max";
 
   const resetMs = parseIsoMs(credits.allowance.resets_at);
   const effectiveUntilMs = parseIsoMs(credits.allowance.effective_until);
@@ -264,7 +317,7 @@ export function FreeLimitHistory({ limit }: { limit: FreeTierLimitInfo }) {
 }
 
 export function FreeLimitNotice({
-  limit, variant = "composer", credits, nowMs, timeZone, onSeePlans, onTopUp, onDismiss,
+  limit, variant = "composer", credits, canUpgradePlan, nowMs, timeZone, onSeePlans, onTopUp, onDismiss,
 }: FreeLimitNoticeProps) {
   const { locale, t } = useChatLocale();
   const insufficientCredit = limit.kind === "insufficient_credit";
@@ -272,7 +325,7 @@ export function FreeLimitNotice({
   const Icon = insufficientCredit ? Wallet : lifetime ? Lock : Layers;
   const banner = variant === "banner";
   const creditCopy = limit.kind === "insufficient_credit"
-    ? insufficientCreditPresentation(credits, locale, t, { nowMs, timeZone })
+    ? insufficientCreditPresentation(credits, locale, t, { nowMs, timeZone, upgradeAvailable: canUpgradePlan })
     : null;
   const keys = limit.kind === "insufficient_credit" ? null : KIND_COPY_KEY.get(limit.kind) ?? null;
   const plansLabel = creditCopy?.canUpgradePlan ? t("creditLimit.upgradePlan") : t("nudge.seePlans");
@@ -332,14 +385,14 @@ export function FreeLimitNotice({
   );
 }
 
-interface LimitSources extends Pick<FreeLimitNoticeProps, "credits" | "onSeePlans" | "onTopUp"> {
+interface LimitSources extends Pick<FreeLimitNoticeProps, "credits" | "canUpgradePlan" | "onSeePlans" | "onTopUp"> {
   composerMode: boolean;
   session?: ClientSessionState | null;
   error?: { text: string; clear: () => void } | { text: string; key: string } | null;
 }
 
 /** Both hosts can receive the same rejection via a transient error and the saved turn. */
-export function useFreeLimitNotice({ composerMode, session, error, credits, onSeePlans, onTopUp }: LimitSources) {
+export function useFreeLimitNotice({ composerMode, session, error, credits, canUpgradePlan, onSeePlans, onTopUp }: LimitSources) {
   const [mediaLimitState, setMediaLimitState] = useState<{ limit: FreeTierLimitInfo; seq: number } | null>(null);
   const mediaSeqRef = useRef(0);
   const setMediaLimit = useCallback((next: FreeTierLimitInfo | null) => {
@@ -468,8 +521,8 @@ export function useFreeLimitNotice({ composerMode, session, error, credits, onSe
 
   const limitNotice = useMemo(
     () => (limit ? <FreeLimitNotice limit={limit} variant={composerMode ? "banner" : "composer"}
-      credits={credits} onSeePlans={onSeePlans} onTopUp={onTopUp} onDismiss={dismiss} /> : undefined),
-    [limit?.kind, composerMode, credits, onSeePlans, onTopUp, dismiss],
+      credits={credits} canUpgradePlan={canUpgradePlan} onSeePlans={onSeePlans} onTopUp={onTopUp} onDismiss={dismiss} /> : undefined),
+    [limit?.kind, composerMode, credits, canUpgradePlan, onSeePlans, onTopUp, dismiss],
   );
   // Even after dismissal the transcript keeps the reason. The outbox only
   // needs to explain delivery status for that same limit.
