@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "axiomcli"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
