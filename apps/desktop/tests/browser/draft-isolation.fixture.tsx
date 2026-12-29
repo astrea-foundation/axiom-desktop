@@ -1,17 +1,21 @@
 import "@axiom/chat-ui/styles.css";
-import { Profiler, useCallback, useMemo, useReducer, useRef, useState } from "react";
+import { memo, Profiler, useCallback, useMemo, useReducer, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ClientSessionState } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel } from "@axiom/chat-core/types";
-import { ChatHostProvider, ChatLocaleProvider, ChatView, ComposerModeView, ContextUsageIndicator, Sidebar, WelcomeView, type DraftChannel } from "@axiom/chat-ui";
+import { ChatHostProvider, ChatLocaleProvider, ChatView, ComposerModeView, ContextUsageIndicator, Sidebar, WelcomeView, type ComposerModeViewProps, type DraftChannel } from "@axiom/chat-ui";
+import { useComposerMode } from "../../src/renderer/src/useComposerMode";
 
 export interface DraftIsolationProbe {
   ready: boolean;
   renders: Record<string, number>;
   drafts: Record<string, string>;
   submitted: string[];
+  composerSupported: boolean;
   setMode: (mode: "chat" | "welcome") => void;
   setThread: (id: string) => void;
+  setComposerOpen: (open: boolean) => void;
+  forceParentRender: () => void;
   setExternalDraft: (id: string, value: string) => void;
   resetCounts: () => void;
 }
@@ -97,15 +101,42 @@ const THREADS = [
 const FOLDERS: never[] = [];
 const ACCOUNT = { kind: "valid" as const, title: "Tester", detail: "" };
 const HOST = {};
-const COMPOSER_SUPPORTED = { image: true, video: true };
-const COMPOSER_RATIOS = { video: ["16:9"] as const };
-const COMPOSER_PRICES = { image: "$0.02" };
-const EMPTY_HISTORY: never[] = [];
+
+// Provide a minimal native composer bridge so the fixture exercises the real production useComposerMode hook.
+if (!(window as unknown as { axiomDesktop?: unknown }).axiomDesktop) {
+  (window as unknown as { axiomDesktop: unknown }).axiomDesktop = {
+    agent: {
+      composerCapabilities: async () => ({
+        imageGeneration: true,
+        videoGeneration: true,
+        imagePriceMicrousd: 20_000,
+        videoAspectRatios: ["16:9"],
+        videoDurationsSeconds: [3, 5],
+        imageQualityModes: true,
+      }),
+      listComposerHistory: async () => ({ items: [], totalCount: 0, nextCursor: null }),
+      generateComposerMedia: async () => ({ id: "gen-1", url: "blob:test" }),
+      rewriteComposerPrompt: async () => ({ text: "rewritten" }),
+      onComposerProgress: () => () => {},
+      onComposerRewriteDelta: () => () => {},
+    },
+  };
+}
+
+const TrackedComposerMode = memo(function TrackedComposerMode({
+  onExec,
+  ...props
+}: ComposerModeViewProps & { onExec: () => void }) {
+  onExec();
+  return <ComposerModeView {...props} />;
+});
 
 function Harness() {
   const [mode, setMode] = useState<"chat" | "welcome">("chat");
   const [threadId, setThreadId] = useState("thread-a");
+  const [composerOpen, setComposerOpen] = useState(false);
   const [revision, bumpRevision] = useReducer((v: number) => v + 1, 0);
+  const [, forceParentRender] = useReducer((v: number) => v + 1, 0);
   const draftsRef = useRef<Record<string, string>>({ "thread-a": "", "thread-b": "Saved draft B", home: "" });
   const submittedRef = useRef<string[]>([]);
   const rendersRef = useRef<Record<string, number>>({});
@@ -113,7 +144,17 @@ function Harness() {
   const bumpCount = useCallback((id: string) => {
     rendersRef.current[id] = (rendersRef.current[id] ?? 0) + 1;
   }, []);
+  const bumpComposerExec = useCallback(() => {
+    rendersRef.current.composerModeExec = (rendersRef.current.composerModeExec ?? 0) + 1;
+  }, []);
   bumpCount("root");
+
+  const composer = useComposerMode({
+    active: composerOpen,
+    connected: true,
+    accountScope: "acct-1",
+    defaultModelId: "near:deepseek",
+  });
 
   const activeScope = mode === "welcome" ? "home" : threadId;
   const draftChannel = useMemo<DraftChannel>(() => ({
@@ -143,8 +184,11 @@ function Harness() {
     renders: rendersRef.current,
     drafts: draftsRef.current,
     submitted: submittedRef.current,
+    composerSupported: composer.supportedKinds?.image === true,
     setMode,
     setThread: setThreadId,
+    setComposerOpen,
+    forceParentRender,
     setExternalDraft: (id, value) => {
       draftsRef.current[id] = value;
       bumpRevision();
@@ -189,15 +233,34 @@ function Harness() {
               />
             </Profiler>
           </div>
-          <div className="hidden" hidden aria-hidden="true">
+          <div className={composerOpen ? "contents" : "hidden"} hidden={!composerOpen} aria-hidden={!composerOpen || undefined}>
             <Profiler id="composerMode" onRender={bumpCount}>
-              <ComposerModeView
+              <TrackedComposerMode
+                onExec={bumpComposerExec}
                 models={MODELS}
-                history={EMPTY_HISTORY}
-                visible={false}
-                supportedKinds={COMPOSER_SUPPORTED}
-                aspectRatios={COMPOSER_RATIOS}
-                priceLabels={COMPOSER_PRICES}
+                history={composer.history}
+                historyTotal={composer.historyTotal}
+                historyLoading={composer.historyLoading}
+                historyHasMore={composer.historyHasMore}
+                historyLoadingMore={composer.historyLoadingMore}
+                onLoadMoreHistory={composer.onLoadMoreHistory}
+                onEnsureHistoryItem={composer.onEnsureHistoryItem}
+                onDismissHistoryItem={composer.onDismissHistoryItem}
+                onClearHistory={composer.onClearHistory}
+                onLoadHistoryReference={composer.onLoadHistoryReference}
+                onLoadHistoryMedia={composer.onLoadHistoryMedia}
+                onCancelPendingItem={composer.onCancelPendingItem}
+                onRewritePrompt={composer.onRewritePrompt}
+                onGenerate={composer.onGenerate}
+                visible={composerOpen}
+                supportedKinds={composer.supportedKinds}
+                aspectRatios={composer.aspectRatios}
+                priceLabels={composer.priceLabels}
+                imageQualityModes={composer.imageQualityModes}
+                imageUltraEnabled={composer.imageUltraEnabled}
+                imageMicrousdPerMegapixelStep={composer.imageMicrousdPerMegapixelStep}
+                videoDurationsSeconds={composer.videoDurationsSeconds}
+                videoPriceMicrousdPerSecond={composer.videoPriceMicrousdPerSecond}
               />
             </Profiler>
           </div>

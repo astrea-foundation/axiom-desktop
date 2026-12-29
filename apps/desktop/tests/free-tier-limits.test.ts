@@ -582,6 +582,23 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
   assert.deepEqual(reconcileCreditFunding(trackerC, ["row:chat-3"], makeCredits("2", "500000000", true)), []);
   assert.deepEqual(reconcileCreditFunding(trackerC, ["row:chat-3"], makeCredits("3", "500000000", false)), ["row:chat-3"]);
 
+  // D. Balance decrease DURING payment_review_required (100 -> 0 under review -> 80 post-review)
+  // lowers the baseline floor during review and auto-dismisses when review clears with 80 > 0.
+  const trackerD = createCreditFundingTracker();
+  assert.deepEqual(reconcileCreditFunding(trackerD, ["row:chat-4"], makeCredits("5", "100", false)), []);
+  assert.deepEqual(reconcileCreditFunding(trackerD, ["row:chat-4"], makeCredits("6", "0", true)), []);
+  assert.deepEqual(reconcileCreditFunding(trackerD, ["row:chat-4"], makeCredits("7", "80", false)), ["row:chat-4"]);
+
+  // E. Repeated identical transient errors get distinct per-occurrence IDs so a 2nd occurrence
+  // after funding still establishes a fresh baseline and auto-dismisses when funded again.
+  const trackerE = createCreditFundingTracker();
+  assert.deepEqual(reconcileCreditFunding(trackerE, ["transient:1"], makeCredits("1", "0")), []);
+  assert.deepEqual(reconcileCreditFunding(trackerE, ["transient:1"], makeCredits("2", "100")), ["transient:1"]);
+  trackerE.baselines.delete("transient:1");
+  trackerE.fundedIds.delete("transient:1");
+  assert.deepEqual(reconcileCreditFunding(trackerE, ["transient:2"], makeCredits("3", "0")), []);
+  assert.deepEqual(reconcileCreditFunding(trackerE, ["transient:2"], makeCredits("4", "100")), ["transient:2"]);
+
   const session: ClientSessionState = {
     sessionId: "t-credit",
     title: null,

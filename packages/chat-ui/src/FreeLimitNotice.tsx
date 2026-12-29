@@ -218,7 +218,18 @@ export function reconcileCreditFunding(
   for (const [id, baseline] of tracker.baselines) {
     if (snap.revision <= baseline.revision) continue;
     if (!snap.spendable) {
-      // Spending is paused under payment review; never dismiss on unspendable balances.
+      // Spending is paused under payment review: never auto-dismiss, but still
+      // record intervening balance decreases so subsequent post-review funding
+      // is measured against the lowered floor.
+      if (snap.purchasedAvailable < baseline.purchasedAvailable) {
+        baseline.purchasedAvailable = snap.purchasedAvailable;
+      }
+      if (snap.trialAvailable < baseline.trialAvailable) {
+        baseline.trialAvailable = snap.trialAvailable;
+      }
+      if (snap.allowanceRemaining < baseline.allowanceRemaining) {
+        baseline.allowanceRemaining = snap.allowanceRemaining;
+      }
       baseline.revision = snap.revision;
       continue;
     }
@@ -340,10 +351,16 @@ export function useFreeLimitNotice({ composerMode, session, error, credits, onSe
     rows: new Set(),
   }));
   const fundingTrackerRef = useRef<CreditFundingTracker>(createCreditFundingTracker());
+  const transientOccurrenceRef = useRef<{ active: boolean; text: string; seq: number }>({
+    active: false,
+    text: "",
+    seq: 0,
+  });
   const resetLimits = useCallback(() => {
     setMediaLimitState(null);
     setDismissed({ errors: new Set(), rows: new Set() });
     fundingTrackerRef.current = createCreditFundingTracker();
+    transientOccurrenceRef.current = { active: false, text: "", seq: 0 };
   }, []);
   const errorLimit = error ? parseFreeTierLimitError(error.text) : null;
   // Always inspect the session's latest limit row even while Composer Mode is open
@@ -392,9 +409,27 @@ export function useFreeLimitNotice({ composerMode, session, error, credits, onSe
   const rowFailureId = sessionTimeline?.limit.kind === "insufficient_credit" && sessionRowKey && !dismissed.rows.has(sessionRowKey)
     ? `row:${sessionRowKey}`
     : null;
-  const errFailureId = currentError?.kind === "insufficient_credit"
-    ? (errorKey ? `err:${errorKey}` : `transient:${error?.text ?? ""}`)
-    : null;
+  let errFailureId: string | null = null;
+  if (currentError?.kind === "insufficient_credit") {
+    if (errorKey) {
+      errFailureId = `err:${errorKey}`;
+    } else {
+      const text = error?.text ?? "";
+      if (!transientOccurrenceRef.current.active || transientOccurrenceRef.current.text !== text) {
+        transientOccurrenceRef.current = {
+          active: true,
+          text,
+          seq: transientOccurrenceRef.current.seq + 1,
+        };
+      }
+      errFailureId = `transient:${transientOccurrenceRef.current.seq}`;
+    }
+  } else if (transientOccurrenceRef.current.active) {
+    const retiredId = `transient:${transientOccurrenceRef.current.seq}`;
+    transientOccurrenceRef.current = { active: false, text: "", seq: transientOccurrenceRef.current.seq };
+    fundingTrackerRef.current.baselines.delete(retiredId);
+    fundingTrackerRef.current.fundedIds.delete(retiredId);
+  }
   const activeCreditFailureIds = useMemo(
     () => [mediaFailureId, rowFailureId, errFailureId].filter((id): id is string => id !== null),
     [mediaFailureId, rowFailureId, errFailureId],

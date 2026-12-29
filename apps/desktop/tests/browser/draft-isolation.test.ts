@@ -127,6 +127,20 @@ test("draftChannel isolates keystrokes from root, Sidebar, ChatView, and hidden 
   assert.equal(await input.inputValue(), "a neon fox");
   const storedHome = await page.evaluate(() => window.draftIsolationProbe.drafts.home);
   assert.equal(storedHome, "Create an image of a neon fox");
+
+  // 7. Production useComposerMode hook keeps hidden ComposerModeView at 0 renders during 6 separate parent updates after capabilities load (R3-M3).
+  await page.evaluate(() => window.draftIsolationProbe.setComposerOpen(true));
+  await page.waitForFunction(() => window.draftIsolationProbe.composerSupported === true);
+  await page.evaluate(() => window.draftIsolationProbe.setComposerOpen(false));
+  await page.waitForTimeout(30);
+  await page.evaluate(() => window.draftIsolationProbe.resetCounts());
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate(() => window.draftIsolationProbe.forceParentRender());
+    await page.waitForTimeout(10);
+  }
+  const afterParentUpdates = await page.evaluate(() => ({ ...window.draftIsolationProbe.renders }));
+  assert.ok((afterParentUpdates.root ?? 0) >= 6, `expected >= 6 root renders, got ${afterParentUpdates.root}`);
+  assert.equal(afterParentUpdates.composerModeExec ?? 0, 0, `expected 0 hidden ComposerModeView executions after capabilities loaded, got ${afterParentUpdates.composerModeExec}`);
 });
 
 test("short touch viewport caps composer height at 30dvh even when CSS field-sizing: content is supported", async (t) => {
