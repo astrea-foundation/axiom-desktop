@@ -557,9 +557,12 @@ export function useComposerMode(params: {
   }, [pendingJobs, records]);
 
   const hasBridge = Boolean(window.axiomDesktop?.agent?.generateComposerMedia);
-  const supportedKinds: Partial<Record<MediaKind, boolean>> | undefined = capabilities
-    ? { image: capabilities.imageGeneration, video: capabilities.videoGeneration }
-    : undefined;
+  const supportedKinds: Partial<Record<MediaKind, boolean>> | undefined = useMemo(
+    () => (capabilities
+      ? { image: capabilities.imageGeneration, video: capabilities.videoGeneration }
+      : undefined),
+    [capabilities],
+  );
   const aspectRatios: Partial<Record<MediaKind, readonly string[]>> = useMemo(() => ({
     ...(capabilities?.imageAspectRatios?.length ? { image: capabilities.imageAspectRatios } : {}),
     ...(capabilities?.videoAspectRatios?.length ? { video: capabilities.videoAspectRatios } : {}),

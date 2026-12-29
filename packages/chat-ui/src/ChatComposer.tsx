@@ -27,6 +27,11 @@ import { COMPOSER_MEDIA_ACTIONS, splitStarterAction, type StarterAction } from "
 import { StarterPill } from "./StarterPill";
 
 let previousComposerBounds: DOMRect | undefined;
+const EMPTY_REQUEST_USAGE: NonNullable<ClientSessionState["requestUsage"]> = [];
+const SUPPORTS_FIELD_SIZING =
+  typeof CSS !== "undefined"
+  && typeof CSS.supports === "function"
+  && CSS.supports("field-sizing", "content");
 
 export { extractPastedFiles };
 
@@ -104,9 +109,19 @@ function ComposerAnchoredMenu({
   );
 }
 
-/** Lets a host surface (welcome starters) put the caret at the end of a prefilled draft. */
+/** Lets a host isolate live keystrokes from its root component while still syncing programmatic changes. */
+export interface DraftChannel {
+  scope: string;
+  revision: number;
+  read: () => string;
+  write: (value: string) => void;
+}
+
+/** Lets a host surface (welcome starters) read, update, and focus a prefilled draft. */
 export interface ChatComposerHandle {
   focus(): void;
+  getValue(): string;
+  setValue(value: string): void;
 }
 
 interface ChatComposerProps {
@@ -114,6 +129,7 @@ interface ChatComposerProps {
   agentControl?: AgentControlOptions;
   value: string;
   onChange: (value: string) => void;
+  draftChannel?: DraftChannel;
   onSubmit: () => void;
   onStop?: () => void;
   placeholder?: string;
@@ -150,6 +166,7 @@ export function ChatComposer({
   agentControl,
   value,
   onChange,
+  draftChannel,
   onSubmit,
   onStop,
   placeholder,
@@ -172,7 +189,7 @@ export function ChatComposer({
   reasoningEffort,
   onReasoningEffortChange,
   contextUsage = null,
-  requestUsage = [],
+  requestUsage = EMPTY_REQUEST_USAGE,
   activeTurnId,
   webEnabled = false,
   webDisabled = false,
@@ -180,6 +197,29 @@ export function ChatComposer({
   controlRef,
 }: ChatComposerProps) {
   const { t } = useChatLocale();
+  const syncToken = draftChannel ? `${draftChannel.scope}:${draftChannel.revision}` : null;
+  const [syncedToken, setSyncedToken] = useState(syncToken);
+  const [localValue, setLocalValue] = useState(() => (draftChannel ? draftChannel.read() : value));
+  if (syncToken !== syncedToken) {
+    setSyncedToken(syncToken);
+    if (draftChannel) {
+      const next = draftChannel.read();
+      if (next !== localValue) setLocalValue(next);
+    }
+  }
+  const currentValue = draftChannel ? localValue : value;
+  const updateValue = (next: string) => {
+    if (draftChannel) {
+      setLocalValue(next);
+      draftChannel.write(next);
+    } else {
+      onChange(next);
+    }
+  };
+  const latestValueRef = useRef(currentValue);
+  latestValueRef.current = currentValue;
+  const latestUpdateRef = useRef(updateValue);
+  latestUpdateRef.current = updateValue;
   const composerRoot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = composerRoot.current;
@@ -216,9 +256,9 @@ export function ChatComposer({
     : t("composer.attachForModel", { model: selectedModel.shortLabel });
   const imageMismatch = attachments?.items.some((file) => !acceptsAttachment(selectedModel, file));
   // A starter's prompt shows as a pill in front of the field; the draft (and the message) stays plain text.
-  const starter = splitStarterAction(value);
-  const typed = starter ? starter.rest : value;
-  const setTyped = (text: string) => onChange(starter ? starter.prefix + text : text);
+  const starter = splitStarterAction(currentValue);
+  const typed = starter ? starter.rest : currentValue;
+  const setTyped = (text: string) => updateValue(starter ? starter.prefix + text : text);
   const starterLabelId = useId();
   const locked = preparing || disabled || submitting;
   const canSend = !locked && (accountReady || requiresSignIn) && (Boolean(typed.trim()) || Boolean(attachments?.items.length)) && !attachments?.busy && !imageMismatch && (Boolean(selectedModel) || requiresSignIn);
@@ -231,6 +271,8 @@ export function ChatComposer({
   };
   useImperativeHandle(controlRef, () => ({
     focus: focusTextarea,
+    getValue: () => latestValueRef.current,
+    setValue: (next: string) => latestUpdateRef.current(next),
   }), []);
   const modelSelectionLocked = locked || responseActive || (!accountReady && !requiresSignIn);
   const mediaModel = selectedModel?.supportsImages === true
@@ -243,29 +285,33 @@ export function ChatComposer({
   const selectStarter = (action: StarterAction) => {
     if (!mediaModel) return;
     if (mediaModel.id !== selectedModelId) onModelChange(mediaModel.id);
-    onChange(t(action.prompt) + (splitStarterAction(value)?.rest ?? value));
+    updateValue(t(action.prompt) + (splitStarterAction(currentValue)?.rest ?? currentValue));
     setOpenMenu(null);
     focusTextarea();
   };
 
-  const lastValueLen = useRef(value.length);
+  const lastValueRef = useRef(currentValue);
   useLayoutEffect(() => {
+    if (SUPPORTS_FIELD_SIZING) return;
     const el = ref.current;
     if (!el) return;
-    const prevLen = lastValueLen.current;
-    lastValueLen.current = value.length;
-    if (!value) {
+    const prevValue = lastValueRef.current;
+    lastValueRef.current = currentValue;
+    if (!currentValue) {
       if (el.style.height !== "") el.style.height = "";
       return;
     }
-    // Avoid collapsing to 0px (and forcing layout/ResizeObserver churn on mobile)
-    // when typing forward on the same line without overflowing current height.
-    if (value.length >= prevLen && el.style.height && el.scrollHeight <= el.clientHeight) {
-      return;
+    // Avoid collapsing to 0px (and forcing layout/ResizeObserver churn) ONLY when
+    // strictly appending to the previous text on the same line, or editing while
+    // already single-line with no newlines. Replacing multiline text with a longer
+    // single line (e.g. "x\nx\nx\nx" -> "abcdefgh") must still measure and shrink.
+    if (el.style.height && el.scrollHeight <= el.clientHeight) {
+      if (currentValue.startsWith(prevValue)) return;
+      if (el.clientHeight <= 28 && !currentValue.includes("\n")) return;
     }
     el.style.height = "0px";
     el.style.height = el.scrollHeight > 0 ? `${Math.min(el.scrollHeight, 240)}px` : "";
-  }, [value]);
+  }, [currentValue]);
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus();
@@ -388,7 +434,7 @@ export function ChatComposer({
                 </ComposerAnchoredMenu>
               ) : null}
             </div>
-            {starter ? <StarterPill action={starter.action} labelId={starterLabelId} onRemove={() => { onChange(starter.rest); ref.current?.focus(); }} /> : null}
+            {starter ? <StarterPill action={starter.action} labelId={starterLabelId} onRemove={() => { updateValue(starter.rest); ref.current?.focus(); }} /> : null}
             <textarea
               ref={ref}
               data-chat-input
@@ -421,7 +467,7 @@ export function ChatComposer({
                 // Backspace at the very start removes the pill, like deleting the text it stands for.
                 if (event.key === "Backspace" && starter && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
                   event.preventDefault();
-                  onChange(starter.rest);
+                  updateValue(starter.rest);
                   return;
                 }
                 if (event.key === "Enter" && !event.shiftKey) {
@@ -583,7 +629,7 @@ export function ChatComposer({
                 {isStopping ? <><LoaderCircle size={14} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /><span className="hidden sm:inline">{t("composer.stoppingLabel")}</span></> : <Square size={12} aria-hidden="true" fill="currentColor" strokeWidth={2.5} />}
               </button>
             ) : null}
-            {!responseActive || value.trim() || attachments?.items.length ? (
+            {!responseActive || currentValue.trim() || attachments?.items.length ? (
               <button
                 type="button"
                 onClick={submit}

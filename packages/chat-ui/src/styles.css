@@ -827,6 +827,23 @@ input {
 
 /* Short touch screens (small phones, landscape): the welcome intro gives way
    to the draft, and to everything in landscape. */
+@supports (field-sizing: content) {
+  textarea[data-chat-input] {
+    field-sizing: content;
+    min-width: 0;
+    min-height: 1.5rem;
+    max-height: 240px;
+  }
+  .cm-prompt-field {
+    field-sizing: content;
+    min-height: 112px;
+    max-height: 280px;
+  }
+}
+@media (pointer: coarse) {
+  /* Keep the short-viewport cap after @supports (field-sizing: content) so long drafts scroll inside the field on mobile Chrome. */
+  textarea[data-chat-input] { max-height: min(240px, 30dvh); }
+}
 @media (pointer: coarse) and (max-height: 760px) {
   .welcome-view:has(textarea[data-chat-input]:not(:placeholder-shown)) .welcome-intro { display: none; }
 }

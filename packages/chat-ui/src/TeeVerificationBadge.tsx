@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { LoaderCircle, RotateCcw, Shield, ShieldCheck, ShieldX } from "lucide-react";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { ClientSessionState, DesktopMcpServer, DesktopMcpServerSelection } from "@axiom/chat-core/viewTypes";
 import type { ProviderModel } from "@axiom/chat-core/types";
 import { PROOF_IDLE_AFTER_MS, PROOF_REFRESH_MAX_RETRY_MS, PROOF_REFRESH_RETRY_MS, proofBadge, proofRefreshDue, proofState } from "./privacyProof";
@@ -20,7 +20,7 @@ type TeeVerificationBadgeProps = {
   onEnsure?: () => void | Promise<unknown>;
 };
 
-export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpServers, selectedMcpTools, mcpServerSelections, disabledReason, onVerify, onEnsure }: TeeVerificationBadgeProps) {
+export const TeeVerificationBadge = memo(function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpServers, selectedMcpTools, mcpServerSelections, disabledReason, onVerify, onEnsure }: TeeVerificationBadgeProps) {
   const { t } = useChatLocale();
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -171,4 +171,4 @@ export function TeeVerificationBadge({ session, model, modelId, webEnabled, mcpS
     {open ? <PrivacyProofDialog session={session} model={model} modelId={modelId} state={state} now={now} webEnabled={webEnabled} mcpServers={mcpServers} selectedMcpTools={selectedMcpTools} mcpServerSelections={mcpServerSelections}
       error={error ?? session.securityVerificationError ?? null} disabledReason={reason} onRefresh={() => void refresh()} onClose={() => setOpen(false)} /> : null}
   </>;
-}
+});

@@ -5,8 +5,10 @@ export interface CreditBalanceSummary {
   trial: { posted_units: string; held_units: string };
   allowance: { limit_units: string; remaining_units: string; held_units: string;
     resets_at: string | null; effective_until: string | null; generation: string | null };
-  subscription: { plan_key: string; state: string; paid_through_at: string | null;
+  subscription: { id?: string; plan_key: string; amount_cents?: number; weekly_units?: string; state: string; paid_through_at: string | null;
     cancel_at_period_end: boolean; pending_plan_key: string | null } | null;
+  capabilities?: { subscriptions?: boolean; card?: boolean };
+  can_upgrade_plan?: boolean;
   paid_fallback: boolean; payment_review_required: boolean;
 }
 /** The wire summary may omit an absent reset time instead of sending null. */

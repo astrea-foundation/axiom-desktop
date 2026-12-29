@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle } from "lucide-react";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import type { ClientSessionState, ClientTimelineItem } from "@axiom/chat-core/viewTypes";
 import type { PendingUserMessage } from "@axiom/chat-core/types";
 import { parseFreeTierLimitError, replyErrorPresentation, trialCapacityMessage } from "@axiom/chat-core/replyErrors";
@@ -42,7 +42,12 @@ const ActivityRow = memo(function ActivityRow({ item, interruption, requestUsage
 }) {
   const { t } = useChatLocale();
   const error = item.kind === "error";
-  const freeLimit = error ? parseFreeTierLimitError(item.text) : null;
+  const rawCode = error && item.raw && typeof item.raw === "object"
+    && "metadata" in item.raw && item.raw.metadata && typeof item.raw.metadata === "object"
+    && "code" in item.raw.metadata && typeof item.raw.metadata.code === "string"
+    ? { code: item.raw.metadata.code }
+    : null;
+  const freeLimit = error ? parseFreeTierLimitError(item.text) ?? parseFreeTierLimitError(rawCode) : null;
   if (freeLimit) return <div hidden={hidden} aria-hidden={hidden || undefined}><FreeLimitHistory limit={freeLimit} /></div>;
   const capacity = error ? trialCapacityMessage(item.text) : null;
   // Plans and paid credit are not limited by the shared free-trial window.
@@ -140,20 +145,57 @@ export const TimelineView = memo(function TimelineView({
   attachmentPreviews?: AttachmentPreviews;
 }) {
   const { locale, t } = useChatLocale();
-  const presentation = presentTimeline(session.timeline);
-  const sources = messageRevisionSources(session.timeline);
-  const turnsByItem = new Map(session.timeline.map((item) => [item.id, item.turnId]));
-  let latestUser: ClientTimelineItem | undefined;
-  let latestReplyTurn: string | undefined;
-  let latestResult: ClientTimelineItem | undefined;
-  for (const item of session.timeline) {
-    if (item.kind === "user") latestUser = item;
-    // Keep a terminal empty success or Stop authoritative even when its
-    // placeholder disappears during presentation.
-    if (item.kind === "assistant" || item.kind === "tool" || item.kind === "error"
-        || item.kind === "user" || item.status === "cancelled") latestResult = item;
-    if (item.turnId && ["user", "assistant", "reasoning", "tool", "error"].includes(item.kind)) latestReplyTurn = item.turnId;
-  }
+  const {
+    presentation,
+    sources,
+    turnsByItem,
+    latestUser,
+    latestReplyTurn,
+    latestResult,
+    turnReplies,
+    turnsWithErrors,
+  } = useMemo(() => {
+    const nextPresentation = presentTimeline(session.timeline);
+    const nextSources = messageRevisionSources(session.timeline);
+    const nextTurnsByItem = new Map(session.timeline.map((item) => [item.id, item.turnId]));
+    let nextLatestUser: ClientTimelineItem | undefined;
+    let nextLatestReplyTurn: string | undefined;
+    let nextLatestResult: ClientTimelineItem | undefined;
+    for (const item of session.timeline) {
+      if (item.kind === "user") nextLatestUser = item;
+      // Keep a terminal empty success or Stop authoritative even when its
+      // placeholder disappears during presentation.
+      if (item.kind === "assistant" || item.kind === "tool" || item.kind === "error"
+          || item.kind === "user" || item.status === "cancelled") nextLatestResult = item;
+      if (item.turnId && ["user", "assistant", "reasoning", "tool", "error"].includes(item.kind)) nextLatestReplyTurn = item.turnId;
+    }
+    // A turn split by tool calls renders several assistant segments; the final
+    // segment's Copy action copies the reply body of the whole turn.
+    const nextTurnReplies = new Map<string, string[]>();
+    for (const row of nextPresentation) {
+      if (row.kind !== "message" || row.message.role !== "assistant" || !row.message.content.trim()) continue;
+      if (["failed", "interrupted", "cancelled"].includes(row.message.status)) continue;
+      const turnId = nextTurnsByItem.get(row.message.id);
+      if (turnId) {
+        const list = nextTurnReplies.get(turnId);
+        if (list) list.push(row.message.content.trim());
+        else nextTurnReplies.set(turnId, [row.message.content.trim()]);
+      }
+    }
+    const nextTurnsWithErrors = new Set(
+      session.timeline.filter((item) => item.kind === "error" && item.turnId).map((item) => item.turnId),
+    );
+    return {
+      presentation: nextPresentation,
+      sources: nextSources,
+      turnsByItem: nextTurnsByItem,
+      latestUser: nextLatestUser,
+      latestReplyTurn: nextLatestReplyTurn,
+      latestResult: nextLatestResult,
+      turnReplies: nextTurnReplies,
+      turnsWithErrors: nextTurnsWithErrors,
+    };
+  }, [session.timeline]);
   const activeTurnId = session.activeTurnId ?? latestUser?.turnId;
   const responseActive = session.running || isStopping;
   const showPendingUser = Boolean(
@@ -164,16 +206,6 @@ export const TimelineView = memo(function TimelineView({
   // The validated tool row takes over as soon as the call arrives.
   const draftingToolCall = !showPendingUser && session.running && Boolean(session.toolCallDraftTurnId)
     && (!session.activeTurnId || session.activeTurnId === session.toolCallDraftTurnId);
-  // A turn split by tool calls renders several assistant segments; the final
-  // segment's Copy action copies the reply body of the whole turn.
-  const turnReplies = new Map<string, string[]>();
-  for (const row of presentation) {
-    if (row.kind !== "message" || row.message.role !== "assistant" || !row.message.content.trim()) continue;
-    if (["failed", "interrupted", "cancelled"].includes(row.message.status)) continue;
-    const turnId = turnsByItem.get(row.message.id);
-    if (turnId) turnReplies.set(turnId, [...turnReplies.get(turnId) ?? [], row.message.content.trim()]);
-  }
-  const turnsWithErrors = new Set(session.timeline.filter((item) => item.kind === "error" && item.turnId).map((item) => item.turnId));
 
   // Locate the visual rewind point without unmounting rows after it so
   // cancelling an edit or regeneration restores images and DOM instantaneously.

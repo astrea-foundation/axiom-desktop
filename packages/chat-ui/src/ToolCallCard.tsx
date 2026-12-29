@@ -1,7 +1,9 @@
 /** @jsxRuntime automatic */
 import { ChevronDown, Film, Globe2, Image as ImageIcon, LoaderCircle, RotateCcw, Search, Wrench, X } from "lucide-react";
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { parseFreeTierLimitError } from "@axiom/chat-core/replyErrors";
 import type { ToolActivity } from "@axiom/chat-core/viewTypes";
+import { limitShortText } from "./FreeLimitNotice";
 import { generatedMediaId, imageRequestSummary, isFetchTool, isImageGenerationTool, isLocalProcessTool, isVideoFrameInspectionTool, isVideoGenerationTool, localProcessOutput, redactToolText, toolFailed, toolImageProgress, toolLabel, toolName, toolSearchSources, toolVideoProgress, videoLengthSeconds, videoRequestSummary, viewedImageId, viewedVideoFramesSummary } from "./toolPresentation";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { LoadProgressBar } from "./LoadProgressBar";
@@ -61,7 +63,7 @@ function GeneratedToolImage({image, saveName, onRegenerate, regenerationDisabled
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [preview, setPreview] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
-  const [regenerationError, setRegenerationError] = useState("");
+  const [regenerationError, setRegenerationError] = useState<{ text: string; isLimit: boolean } | null>(null);
   const [loaded, setLoaded] = useState<{identity:string;url:string;width:number;height:number} | null>(null);
   useEffect(() => {
     if (!assetId || !figure.current) return;
@@ -122,15 +124,19 @@ function GeneratedToolImage({image, saveName, onRegenerate, regenerationDisabled
         title={t("tool.regenerateImageTitle")}
         onClick={() => {
           if (regenerating || regenerationDisabled) return;
-          setRegenerating(true); setRegenerationError("");
-          void onRegenerate().catch(() => setRegenerationError(t("tool.regenerateImageFailed")))
-            .finally(() => setRegenerating(false));
+          setRegenerating(true); setRegenerationError(null);
+          void onRegenerate().catch((error: unknown) => {
+            const limit = parseFreeTierLimitError(error);
+            setRegenerationError(limit
+              ? { text: limitShortText(limit, t), isLimit: true }
+              : { text: t("tool.regenerateImageFailed"), isLimit: false });
+          }).finally(() => setRegenerating(false));
         }} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--color-text-secondary)] hover:bg-[var(--wash-chip-hover)] disabled:opacity-40">
         {regenerating ? <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" /> : <RotateCcw size={13} />}
         {regenerating ? t("tool.regenerating") : t("message.regenerate")}
       </button>
     </div> : null}
-    {regenerationError ? <p role="alert" className="mt-1 text-[12px] text-[var(--color-danger-strong)]">{regenerationError}</p> : null}
+    {regenerationError ? <p role={regenerationError.isLimit ? "status" : "alert"} className={`mt-1 text-[12px] ${regenerationError.isLimit ? "text-[var(--color-text-secondary)]" : "text-[var(--color-danger-strong)]"}`}>{regenerationError.text}</p> : null}
     <figcaption className="mt-2 flex items-center justify-between text-[11px] text-[var(--color-text-tertiary)]">
       <span>{image.providerId === "chutes" ? "Chutes" : "AstreaAI"}</span>{source ? <a href={source.url} download={saveName}
         className="hover:underline">{t("tool.saveImage")}</a> : null}

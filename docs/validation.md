@@ -577,6 +577,17 @@ the published keyring backend requires zbus 5; they do not suppress vulnerabilit
 advisories. Migrate when the credential-store backend supports zbus 6, verify
 existing Linux credentials remain readable, and remove all three exceptions.
 
+`eventsource-stream` 0.2.3 has [RUSTSEC-2026-0733](https://rustsec.org/advisories/RUSTSEC-2026-0733)
+(a panic when slicing a leading UTF-8 BOM in SSE streams) with no patched
+upstream release yet. In this workspace it is pulled in exclusively by
+`async-openai` 0.41.3 inside the pinned `tinfoil` 0.2.0 crate (`91e8aef8fbc34129b68de8667ece5bd9ef7b7110`).
+Axiom never constructs `tinfoil::Client` or any `async-openai` stream; it only
+calls `tinfoil::SecureClient::verify()` for enclave attestation and handles
+encrypted inference streaming through `tinfoil-ehbp` and Axiom's own SSE parser.
+The scoped exception in [deny.toml](../deny.toml) covers only that unreachable
+transitive dependency; remove it once `tinfoil` drops `async-openai` or
+`eventsource-stream` ships a patched release.
+
 ## Recording results
 
 Keep unresolved requirements visible in the candidate's acceptance record. Record

@@ -21,7 +21,14 @@ import {
   FeedbackDialog,
   type FeedbackCategory,
 } from "./components/FeedbackDialog";
+import { parseFreeTierLimitError, type FreeTierLimitInfo } from "@axiom/chat-core/replyErrors";
 import { useFreeLimitNotice } from "./components/FreeLimitNotice";
+import {
+  effectiveDesktopUpgradeEligibility,
+  resolveDesktopUpgradeEligibility,
+  upgradeEligibilityKey,
+  type UpgradeEligibilityCache,
+} from "./upgradeEligibility";
 import { LoadProgressBar } from "./components/LoadProgressBar";
 import { MessageQueue } from "./components/MessageQueue";
 import { OverflowTitle } from "./components/OverflowTitle";
@@ -295,6 +302,7 @@ export function App() {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [dismissedNotices, setDismissedNotices] = useState<Set<string>>(() => new Set());
   const [creditSummaryState, setCreditSummaryState] = useState<{ key: string; summary: CreditBalanceSummary | null } | null>(null);
+  const [upgradeEligibility, setUpgradeEligibility] = useState<UpgradeEligibilityCache | null>(null);
   const [planFrom, setPlanFrom] = useState<string>();
   const noticeOwner = billingAccountId ?? "signed-out";
   useEffect(() => { setDismissedNotices(readDismissed(noticeOwner)); }, [noticeOwner]);
@@ -344,7 +352,7 @@ export function App() {
     const wasStreaming = wasStreamingRef.current;
     wasStreamingRef.current = isStreaming;
     if (wasStreaming && !isStreaming && agentState.connected && agentState.account?.state === "valid") {
-      void refreshBilling();
+      void refreshBilling().catch(() => {});
     }
   }, [isStreaming, agentState.connected, agentState.account?.state, refreshBilling]);
   const hasCreditBilling = typeof window !== "undefined" && Boolean(window.axiomDesktop?.agent.creditBilling);
@@ -355,27 +363,6 @@ export function App() {
     ? `${billingAccountId}:${agentState.billing.revision}`
     : null;
   const creditSummaryChecked = !hasCreditBilling || (creditCheckKey !== null && creditSummaryState?.key === creditCheckKey);
-  useEffect(() => {
-    const api = window.axiomDesktop?.agent.creditBilling;
-    if (!api || !billingAccountId || !agentState.connected || !candidateMilestone || !creditCheckKey) return;
-    if (dismissedNotices.has(nudgeKey(candidateMilestone)) || creditSummaryState?.key === creditCheckKey) return;
-    let alive = true;
-    void api({ kind: "summary" }, billingAccountId)
-      .then((response) => {
-        if (!alive) return;
-        const summary = response.result.kind === "summary"
-          ? ((response.result.value as CreditBalanceSummary | null | undefined) ?? null)
-          : null;
-        setCreditSummaryState({ key: creditCheckKey, summary });
-      })
-      .catch((error: unknown) => {
-        if (!alive) return;
-        if (agentFailureReason(error) === "unsupported") {
-          setCreditSummaryState({ key: creditCheckKey, summary: null });
-        }
-      });
-    return () => { alive = false; };
-  }, [billingAccountId, agentState.connected, candidateMilestone, creditCheckKey, dismissedNotices, creditSummaryState?.key]);
   const milestone = creditSummaryChecked && !accountPreparing && agentState.account?.state === "valid"
     ? trialMilestone(
         agentState.billing,
@@ -432,21 +419,121 @@ export function App() {
       : undefined),
     [accountValid],
   );
+  const resolvedCredits = agentState.billing?.credits
+    ?? (creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null);
+  const upgradeCheckKey = upgradeEligibilityKey(billingAccountId, resolvedCredits);
+  const resolvedCanUpgradePlan = effectiveDesktopUpgradeEligibility(
+    upgradeEligibility,
+    billingAccountId,
+    resolvedCredits,
+  );
   const { limitNotice, activeLimitId, coveredLimitKind, isLimitError, setMediaLimit, resetLimits } = useFreeLimitNotice({
     composerMode,
     session: surface === "thread" ? activeSession : null,
     error: !errorNotice ? null : errorNotice.source === "ui"
       ? { text: errorNotice.text, clear: () => setUiError(null) }
       : { text: errorNotice.text, key: JSON.stringify([errorNotice.source, errorNotice.text, errorNotice.source === "agent" ? errorRevision : 0]) },
+    credits: resolvedCredits,
+    canUpgradePlan: resolvedCanUpgradePlan,
     onSeePlans: openPlansFromLimit,
     onTopUp: openTopUpFromLimit,
   });
+  const composerEventSeqRef = useRef(0);
+  const composerLastLimitSeqRef = useRef(0);
+  const composerGenerateRef = useRef(composer.onGenerate);
+  composerGenerateRef.current = composer.onGenerate;
+  const hasComposerGenerate = Boolean(composer.onGenerate);
+  const handleComposerGenerate = useMemo(
+    () => (hasComposerGenerate
+      ? async (
+        request: Parameters<NonNullable<typeof composer.onGenerate>>[0],
+        options: Parameters<NonNullable<typeof composer.onGenerate>>[1],
+      ) => {
+        const startSeq = ++composerEventSeqRef.current;
+        try {
+          const result = await composerGenerateRef.current!(request, options);
+          if (startSeq > composerLastLimitSeqRef.current) setMediaLimit(null);
+          return result;
+        } catch (error) {
+          if (parseFreeTierLimitError(error)) {
+            composerLastLimitSeqRef.current = ++composerEventSeqRef.current;
+          }
+          throw error;
+        }
+      }
+      : undefined),
+    [hasComposerGenerate, setMediaLimit],
+  );
+  const handleMediaLimitHit = useCallback((limit: FreeTierLimitInfo) => {
+    composerLastLimitSeqRef.current = ++composerEventSeqRef.current;
+    setMediaLimit(limit);
+    if (limit.kind === "insufficient_credit" && agentState.connected && accountValid) {
+      void refreshBilling().catch(() => {});
+    }
+  }, [setMediaLimit, agentState.connected, accountValid, refreshBilling]);
+  const needsCreditSummary = Boolean(
+    (candidateMilestone && !dismissedNotices.has(nudgeKey(candidateMilestone)))
+    || (coveredLimitKind === "insufficient_credit" && !agentState.billing?.credits),
+  );
+  useEffect(() => {
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (!api || !billingAccountId || !agentState.connected || !creditCheckKey || !needsCreditSummary) return;
+    if (creditSummaryState?.key === creditCheckKey) return;
+    let alive = true;
+    void api({ kind: "summary" }, billingAccountId)
+      .then((response) => {
+        if (!alive) return;
+        const summary = response.result.kind === "summary"
+          ? ((response.result.value as CreditBalanceSummary | null | undefined) ?? null)
+          : null;
+        setCreditSummaryState({ key: creditCheckKey, summary });
+      })
+      .catch((error: unknown) => {
+        if (!alive) return;
+        if (agentFailureReason(error) === "unsupported") {
+          setCreditSummaryState({ key: creditCheckKey, summary: null });
+        }
+      });
+    return () => { alive = false; };
+  }, [billingAccountId, agentState.connected, creditCheckKey, needsCreditSummary, creditSummaryState?.key]);
+  useEffect(() => {
+    if (!upgradeCheckKey) {
+      setUpgradeEligibility(prev => (prev === null ? prev : null));
+      return;
+    }
+    const api = window.axiomDesktop?.agent.creditBilling;
+    if (
+      !api
+      || !billingAccountId
+      || !agentState.connected
+      || !resolvedCredits
+      || coveredLimitKind !== "insufficient_credit"
+    ) return;
+    if (upgradeEligibility?.key === upgradeCheckKey) return;
+    let alive = true;
+    void Promise.all([
+      api({ kind: "plans" }, billingAccountId),
+      api({ kind: "balance_plan_options" }, billingAccountId),
+    ])
+      .then(([plansResp, balanceResp]) => {
+        if (!alive) return;
+        const canUpgrade = resolveDesktopUpgradeEligibility(resolvedCredits, plansResp, balanceResp);
+        setUpgradeEligibility({ key: upgradeCheckKey, canUpgrade });
+      })
+      .catch(() => {
+        if (!alive) return;
+        setUpgradeEligibility({ key: upgradeCheckKey, canUpgrade: false });
+      });
+    return () => { alive = false; };
+  }, [billingAccountId, agentState.connected, upgradeCheckKey, resolvedCredits, coveredLimitKind, upgradeEligibility?.key]);
   useEffect(() => {
     clearImageBlobCache();
     setFeedbackDialog(null);
     feedbackReturnFocus.current = null;
     setComposerMounted(false);
     setComposerMode(false);
+    composerEventSeqRef.current = 0;
+    composerLastLimitSeqRef.current = 0;
     resetLimits();
   }, [agentAccountScope, resetLimits]);
   useEffect(() => () => { clearImageBlobCache(); }, []);
@@ -753,13 +840,9 @@ export function App() {
                   hostManagesPending
                   visible={composerMode && !accountScreenOpen}
                   onRewritePrompt={composer.onRewritePrompt}
-                  onGenerate={composer.onGenerate ? async (request, options) => {
-                    const result = await composer.onGenerate!(request, options);
-                    setMediaLimit(null);
-                    return result;
-                  } : undefined}
+                  onGenerate={handleComposerGenerate}
                   limitNotice={composerMode ? limitNotice : undefined}
-                  onLimitHit={setMediaLimit}
+                  onLimitHit={handleMediaLimitHit}
                   freeTier={isFreeTierBilling(
                     agentState.billing,
                     creditSummaryState?.key === creditCheckKey ? creditSummaryState.summary : null,

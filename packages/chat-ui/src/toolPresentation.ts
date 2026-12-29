@@ -1,3 +1,4 @@
+import { parseFreeTierLimitError } from "@axiom/chat-core/replyErrors";
 import type { MediaProgress, MediaQueueEstimate, ToolActivity } from "@axiom/chat-core/viewTypes";
 import { chatTranslator, type ChatLocale } from "./messages";
 import { formatQueuedToolLabel, parseQueueWaitSeconds } from "./queueWait";
@@ -325,8 +326,28 @@ export function isFetchTool(tool: ToolActivity): boolean {
     || (tool.kind === "web" && typeof object(tool.input)?.url === "string");
 }
 
+function toolContentLimitKind(tool: ToolActivity) {
+  for (const entry of tool.content.slice(-8).reverse()) {
+    const text = contentText(entry);
+    if (!text) continue;
+    const direct = parseFreeTierLimitError(text);
+    if (direct) return direct.kind;
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith("{") && trimmed.length <= 16_384) {
+      try {
+        const parsed = object(JSON.parse(trimmed));
+        if (!parsed) continue;
+        const structured = parseFreeTierLimitError(parsed)
+          ?? (typeof parsed.error === "string" ? parseFreeTierLimitError(parsed.error) : null);
+        if (structured) return structured.kind;
+      } catch { /* Ignore malformed JSON tool output. */ }
+    }
+  }
+  return null;
+}
+
 /** Friendly summaries of native errors, including already-saved tool rows. */
-export function toolFailureReason(tool: ToolActivity): string | null {
+export function toolFailureReason(tool: ToolActivity, locale: ChatLocale = "en"): string | null {
   if (!toolFailed(tool)) return null;
   if (tool.status === "cancelled") return "Cancelled";
   if (tool.status === "interrupted") return "Interrupted";
@@ -346,11 +367,15 @@ export function toolFailureReason(tool: ToolActivity): string | null {
   if (videoFrames && /Video is not available in this conversation/i.test(error)) return "Video not found";
   if (videoFrames && /outside this video.*(?:valid range|frames)/i.test(error)) return "Frame out of range";
   if (videoFrames && /selection mode|Select between 1 and \d+|frame_indices|timestamps_seconds|start_seconds and end_seconds|count must be/i.test(error)) return "Invalid frame selection";
-  if (/up to \d+ images per (?:free account|24 hours)/i.test(error)) return "Free image limit reached";
-  if (/up to \d+ videos per (?:free account|24 hours)/i.test(error)) return "Free video limit reached";
-  if (/up to 2 concurrent image generations/i.test(error)) return "Concurrent image limit reached";
-  if (/up to 1 concurrent video generation/i.test(error)) return "Concurrent video limit reached";
-  if (/up to 2 concurrent chats/i.test(error)) return "Concurrent chat limit reached";
+  const limitKind = toolContentLimitKind(tool);
+  if (limitKind === "insufficient_credit" || /insufficient balance|insufficient credit/i.test(error)) {
+    return chatTranslator(locale)("creditLimit.insufficientLabel");
+  }
+  if (/up to \d+ images per (?:free account|24 hours)/i.test(error) || limitKind === "lifetime_image") return "Free image limit reached";
+  if (/up to \d+ videos per (?:free account|24 hours)/i.test(error) || limitKind === "lifetime_video") return "Free video limit reached";
+  if (/up to 2 concurrent image generations/i.test(error) || limitKind === "concurrent_image") return "Concurrent image limit reached";
+  if (/up to 1 concurrent video generation/i.test(error) || limitKind === "concurrent_video") return "Concurrent video limit reached";
+  if (/up to 2 concurrent chats/i.test(error) || limitKind === "concurrent_chat") return "Concurrent chat limit reached";
   if (media && /AstreaAI is (?:temporarily busy|busy(?: preparing a secure connection)?|overloaded)/i.test(error)) return `${video ? "Video" : "Image"} service busy`;
   if (media && /Gateway completion failed|The gateway could not complete the (?:image|video) request/i.test(error)) return "Gateway did not confirm completion";
   if (media && /(?:AstreaAI|Astrea|Axiom) could not verify the final gateway response for this (?:image|video)/i.test(error)) return "Response verification failed";
@@ -384,7 +409,7 @@ export function toolLabel(tool: ToolActivity, locale: ChatLocale = "en"): string
   const name = toolName(tool);
   const input = object(tool.input);
   const failed = toolFailed(tool);
-  const reason = toolFailureReason(tool);
+  const reason = toolFailureReason(tool, locale);
   const done = tool.status === "completed";
   let label: string;
   if (name.startsWith("mcp__")) {
@@ -415,11 +440,14 @@ export function toolLabel(tool: ToolActivity, locale: ChatLocale = "en"): string
       label = summary?.videoId ? `${base} · ${summary.videoId}` : base;
     }
   } else if (name === "edit_image" || ((name === "generate" && Array.isArray(input?.reference_image_ids) && input.reference_image_ids.length > 0) || (name === "generate_image" && typeof input?.image_id === "string"))) {
-    label = failed ? `Image editing failed${reason ? `: ${reason}` : ""}` : done ? "Edited image" : "Editing image";
+    const t = chatTranslator(locale);
+    label = failed ? `${t("tool.imageEditingFailed")}${reason ? `: ${reason}` : ""}` : done ? "Edited image" : "Editing image";
   } else if ((name === "generate" || name === "generate_image")) {
-    label = failed ? `Image generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated image" : "Generating image";
+    const t = chatTranslator(locale);
+    label = failed ? `${t("tool.imageGenerationFailed")}${reason ? `: ${reason}` : ""}` : done ? "Generated image" : "Generating image";
   } else if (name === "generate_video") {
-    label = failed ? `Video generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated video" : "Generating video";
+    const t = chatTranslator(locale);
+    label = failed ? `${t("tool.videoGenerationFailed")}${reason ? `: ${reason}` : ""}` : done ? "Generated video" : "Generating video";
   } else if (name === "get_pricing") {
     label = failed ? `Pricing lookup failed${reason ? `: ${reason}` : ""}` : done ? "Checked pricing" : "Checking pricing";
   } else if (name === "web_search") {
