@@ -99,15 +99,19 @@ export function insufficientCreditPresentation(
   const paidThroughMs = parseIsoMs(sub?.paid_through_at);
   const canceling = sub?.cancel_at_period_end === true;
 
-  // A reset date is only truthful when it is strictly in the future and falls before
-  // any scheduled cancellation / end of allowance coverage.
+  // A reset date is only truthful when it is strictly in the future and subscription
+  // coverage extends past the current weekly window. Note that the backend computes
+  // `effective_until = min(window_end, coverage_end)`, so `effective_until === resets_at`
+  // is the normal case for any covered week; for scheduled cancellations, `paid_through_at`
+  // determines whether another weekly window opens after `resets_at`.
   let willReset = resetMs !== null && resetMs > nowMs;
   if (willReset && resetMs !== null) {
     if (effectiveUntilMs !== null) {
-      if (effectiveUntilMs <= nowMs) willReset = false;
-      else if (canceling || sub === null ? resetMs >= effectiveUntilMs : resetMs > effectiveUntilMs) willReset = false;
+      if (effectiveUntilMs <= nowMs || effectiveUntilMs < resetMs) willReset = false;
     }
-    if (canceling && paidThroughMs !== null && resetMs >= paidThroughMs) {
+    if (canceling) {
+      if (paidThroughMs === null || paidThroughMs <= resetMs) willReset = false;
+    } else if (sub === null && effectiveUntilMs !== null && resetMs >= effectiveUntilMs) {
       willReset = false;
     }
   }
@@ -138,27 +142,107 @@ export function insufficientCreditPresentation(
   return generic;
 }
 
+export interface CreditFundingBaseline {
+  revision: bigint;
+  purchasedAvailable: bigint;
+  trialAvailable: bigint;
+  allowanceRemaining: bigint;
+}
+
+export interface CreditFundingTracker {
+  baselines: Map<string, CreditFundingBaseline>;
+  fundedIds: Set<string>;
+}
+
+export function createCreditFundingTracker(): CreditFundingTracker {
+  return { baselines: new Map(), fundedIds: new Set() };
+}
+
 function fundingSnapshot(credits: CreditBalanceSummary | null | undefined): {
-  revision: string;
+  revision: bigint;
+  spendable: boolean;
   purchasedAvailable: bigint;
   trialAvailable: bigint;
   allowanceRemaining: bigint;
 } | null {
   if (!credits) return null;
+  const revision = parseUnits(credits.revision);
   const purchasedAvailable = parseUnits(credits.purchased.available_units);
   const trialPosted = parseUnits(credits.trial.posted_units);
   const trialHeld = parseUnits(credits.trial.held_units);
   const allowanceRemaining = parseUnits(credits.allowance.remaining_units);
-  if (purchasedAvailable === null || trialPosted === null || trialHeld === null || allowanceRemaining === null) {
+  if (
+    revision === null
+    || purchasedAvailable === null
+    || trialPosted === null
+    || trialHeld === null
+    || allowanceRemaining === null
+  ) {
     return null;
   }
   const trialAvailable = trialPosted > trialHeld ? trialPosted - trialHeld : 0n;
   return {
-    revision: credits.revision,
+    revision,
+    spendable: !credits.payment_review_required,
     purchasedAvailable,
     trialAvailable,
     allowanceRemaining,
   };
+}
+
+/**
+ * Tracks per-failure spendable funding baselines independently of which UI surface
+ * is currently visible. Returns failure IDs that have received genuinely spendable
+ * funding on a strictly newer credit revision.
+ */
+export function reconcileCreditFunding(
+  tracker: CreditFundingTracker,
+  activeFailureIds: readonly string[],
+  credits: CreditBalanceSummary | null | undefined,
+): string[] {
+  const snap = fundingSnapshot(credits);
+  if (!snap) return [];
+
+  for (const id of activeFailureIds) {
+    if (!tracker.fundedIds.has(id) && !tracker.baselines.has(id)) {
+      tracker.baselines.set(id, {
+        revision: snap.revision,
+        purchasedAvailable: snap.spendable ? snap.purchasedAvailable : 0n,
+        trialAvailable: snap.spendable ? snap.trialAvailable : 0n,
+        allowanceRemaining: snap.spendable ? snap.allowanceRemaining : 0n,
+      });
+    }
+  }
+
+  const newlyFunded: string[] = [];
+  for (const [id, baseline] of tracker.baselines) {
+    if (snap.revision <= baseline.revision) continue;
+    if (!snap.spendable) {
+      // Spending is paused under payment review; never dismiss on unspendable balances.
+      baseline.revision = snap.revision;
+      continue;
+    }
+    const increased = snap.purchasedAvailable > baseline.purchasedAvailable
+      || snap.trialAvailable > baseline.trialAvailable
+      || snap.allowanceRemaining > baseline.allowanceRemaining;
+    if (increased) {
+      tracker.baselines.delete(id);
+      tracker.fundedIds.add(id);
+      newlyFunded.push(id);
+    } else {
+      if (snap.purchasedAvailable < baseline.purchasedAvailable) {
+        baseline.purchasedAvailable = snap.purchasedAvailable;
+      }
+      if (snap.trialAvailable < baseline.trialAvailable) {
+        baseline.trialAvailable = snap.trialAvailable;
+      }
+      if (snap.allowanceRemaining < baseline.allowanceRemaining) {
+        baseline.allowanceRemaining = snap.allowanceRemaining;
+      }
+      baseline.revision = snap.revision;
+    }
+  }
+  return newlyFunded;
 }
 
 export function FreeLimitHistory({ limit }: { limit: FreeTierLimitInfo }) {
@@ -245,21 +329,37 @@ interface LimitSources extends Pick<FreeLimitNoticeProps, "credits" | "onSeePlan
 
 /** Both hosts can receive the same rejection via a transient error and the saved turn. */
 export function useFreeLimitNotice({ composerMode, session, error, credits, onSeePlans, onTopUp }: LimitSources) {
-  const [mediaLimit, setMediaLimit] = useState<FreeTierLimitInfo | null>(null);
-  const [dismissed, setDismissed] = useState<{ error?: string; row?: string }>({});
+  const [mediaLimitState, setMediaLimitState] = useState<{ limit: FreeTierLimitInfo; seq: number } | null>(null);
+  const mediaSeqRef = useRef(0);
+  const setMediaLimit = useCallback((next: FreeTierLimitInfo | null) => {
+    setMediaLimitState(next ? { limit: next, seq: ++mediaSeqRef.current } : null);
+  }, []);
+  const mediaLimit = mediaLimitState?.limit ?? null;
+  const [dismissed, setDismissed] = useState<{ errors: Set<string>; rows: Set<string> }>(() => ({
+    errors: new Set(),
+    rows: new Set(),
+  }));
+  const fundingTrackerRef = useRef<CreditFundingTracker>(createCreditFundingTracker());
   const resetLimits = useCallback(() => {
-    setMediaLimit(null);
-    setDismissed({});
+    setMediaLimitState(null);
+    setDismissed({ errors: new Set(), rows: new Set() });
+    fundingTrackerRef.current = createCreditFundingTracker();
   }, []);
   const errorLimit = error ? parseFreeTierLimitError(error.text) : null;
-  const timeline = useMemo(
-    () => (!composerMode && session ? timelineFreeTierLimit(session.timeline) : null),
-    [composerMode, session?.timeline],
+  // Always inspect the session's latest limit row even while Composer Mode is open
+  // so funding baselines survive Composer navigation and auto-dismiss stale chat CTAs.
+  const sessionTimeline = useMemo(
+    () => (session ? timelineFreeTierLimit(session.timeline) : null),
+    [session?.timeline],
   );
-  const rowKey = timeline ? JSON.stringify([session?.sessionId, timeline.id]) : undefined;
+  const timeline = composerMode ? null : sessionTimeline;
+  const sessionRowKey = sessionTimeline ? JSON.stringify([session?.sessionId, sessionTimeline.id]) : undefined;
+  const rowKey = timeline ? sessionRowKey : undefined;
   const errorKey = errorLimit && error && "key" in error ? error.key : undefined;
-  const currentError = errorKey && dismissed.error === errorKey ? null : errorLimit;
-  const limit = (composerMode ? mediaLimit : null) ?? currentError ?? (rowKey !== dismissed.row ? timeline?.limit : null);
+  const currentError = errorKey && dismissed.errors.has(errorKey) ? null : errorLimit;
+  const limit = (composerMode ? mediaLimit : null)
+    ?? currentError
+    ?? (rowKey && !dismissed.rows.has(rowKey) ? timeline?.limit : null);
   const activeLimitId = limit && timeline?.limit.kind === limit.kind ? timeline.id : undefined;
 
   const dismissRef = useRef({ composerMode, errorLimit, limit, error, errorKey, activeLimitId, rowKey });
@@ -269,47 +369,67 @@ export function useFreeLimitNotice({ composerMode, session, error, credits, onSe
     // Only saved rows and persistent host errors need a dismissal key. Clearing a
     // transient rejection must leave the next attempt free to report the same limit.
     const state = dismissRef.current;
-    if (state.composerMode) setMediaLimit(null);
+    if (state.composerMode) setMediaLimitState(null);
     const sameError = state.errorLimit && state.errorLimit.kind === state.limit?.kind;
     if (sameError && state.error && "clear" in state.error) state.error.clear();
-    if ((sameError && state.errorKey) || state.activeLimitId) setDismissed(previous => ({
-      error: sameError && state.errorKey ? state.errorKey : previous.error,
-      row: state.activeLimitId ? state.rowKey : previous.row,
-    }));
+    if ((sameError && state.errorKey) || state.activeLimitId) {
+      setDismissed(previous => {
+        const errors = new Set(previous.errors);
+        const rows = new Set(previous.rows);
+        if (sameError && state.errorKey) errors.add(state.errorKey);
+        if (state.activeLimitId && state.rowKey) rows.add(state.rowKey);
+        return { errors, rows };
+      });
+    }
   }, []);
 
-  // Auto-dismiss an active insufficient_credit notice when the account's spendable
-  // balance or weekly allowance strictly increases on a newer credits revision.
-  const creditNoticeKey = limit?.kind === "insufficient_credit"
-    ? JSON.stringify([composerMode, rowKey ?? "", errorKey ?? "", Boolean(currentError)])
+  // Track spendable funding baselines per underlying insufficient_credit failure ID
+  // independently of composerMode or active session so funding received while another
+  // surface is open still clears stale purchase prompts when the user returns.
+  const mediaFailureId = mediaLimitState?.limit.kind === "insufficient_credit"
+    ? `media:${mediaLimitState.seq}`
     : null;
-  const fundingBaselineRef = useRef<{
-    key: string;
-    snapshot: NonNullable<ReturnType<typeof fundingSnapshot>>;
-  } | null>(null);
+  const rowFailureId = sessionTimeline?.limit.kind === "insufficient_credit" && sessionRowKey && !dismissed.rows.has(sessionRowKey)
+    ? `row:${sessionRowKey}`
+    : null;
+  const errFailureId = currentError?.kind === "insufficient_credit"
+    ? (errorKey ? `err:${errorKey}` : `transient:${error?.text ?? ""}`)
+    : null;
+  const activeCreditFailureIds = useMemo(
+    () => [mediaFailureId, rowFailureId, errFailureId].filter((id): id is string => id !== null),
+    [mediaFailureId, rowFailureId, errFailureId],
+  );
   useEffect(() => {
-    if (!creditNoticeKey) {
-      fundingBaselineRef.current = null;
-      return;
+    const newlyFunded = reconcileCreditFunding(
+      fundingTrackerRef.current,
+      activeCreditFailureIds,
+      credits,
+    );
+    if (!newlyFunded.length) return;
+    let clearMedia = false;
+    let clearTransient = false;
+    const fundedRows: string[] = [];
+    const fundedErrors: string[] = [];
+    for (const id of newlyFunded) {
+      if (id.startsWith("row:")) fundedRows.push(id.slice(4));
+      else if (id.startsWith("err:")) fundedErrors.push(id.slice(4));
+      else if (id === mediaFailureId) clearMedia = true;
+      else if (id === errFailureId) clearTransient = true;
     }
-    const snap = fundingSnapshot(credits);
-    if (!snap) return;
-    const baseline = fundingBaselineRef.current;
-    if (!baseline || baseline.key !== creditNoticeKey) {
-      fundingBaselineRef.current = { key: creditNoticeKey, snapshot: snap };
-      return;
+    if (clearMedia) setMediaLimitState(null);
+    if (clearTransient && dismissRef.current.error && "clear" in dismissRef.current.error) {
+      dismissRef.current.error.clear();
     }
-    if (
-      snap.revision !== baseline.snapshot.revision && (
-        snap.purchasedAvailable > baseline.snapshot.purchasedAvailable
-        || snap.trialAvailable > baseline.snapshot.trialAvailable
-        || snap.allowanceRemaining > baseline.snapshot.allowanceRemaining
-      )
-    ) {
-      fundingBaselineRef.current = null;
-      dismiss();
+    if (fundedRows.length || fundedErrors.length) {
+      setDismissed(previous => {
+        const errors = new Set(previous.errors);
+        const rows = new Set(previous.rows);
+        for (const item of fundedErrors) errors.add(item);
+        for (const item of fundedRows) rows.add(item);
+        return { errors, rows };
+      });
     }
-  }, [creditNoticeKey, credits, dismiss]);
+  }, [activeCreditFailureIds, credits, mediaFailureId, errFailureId]);
 
   const limitNotice = useMemo(
     () => (limit ? <FreeLimitNotice limit={limit} variant={composerMode ? "banner" : "composer"}

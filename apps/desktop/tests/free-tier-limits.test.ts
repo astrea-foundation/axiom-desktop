@@ -6,10 +6,10 @@ import type { ClientSessionState, ClientTimelineItem, ToolActivity } from "@axio
 import { parseFreeTierLimitError, timelineFreeTierLimit } from "@axiom/chat-core/replyErrors";
 import { chatTranslator } from "@axiom/chat-ui/messages";
 import { ChatLocaleProvider } from "@axiom/chat-ui/ChatLocale";
-import { FreeLimitNotice } from "../src/renderer/src/components/FreeLimitNotice";
+import { FreeLimitNotice, createCreditFundingTracker, reconcileCreditFunding } from "../src/renderer/src/components/FreeLimitNotice";
 import { MessageQueue } from "../src/renderer/src/components/MessageQueue";
 import { TimelineView } from "../src/renderer/src/components/TimelineView";
-import { toolFailureReason } from "../src/renderer/src/components/toolPresentation";
+import { toolFailureReason, toolLabel } from "../src/renderer/src/components/toolPresentation";
 
 test("parseFreeTierLimitError parses structured gateway codes and desktop messages without leaking diagnostics", () => {
   const retryAt = 1_791_849_600;
@@ -265,6 +265,17 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
   };
   assert.equal(toolFailureReason(codeOnlyTool, "en"), "Insufficient balance");
   assert.equal(toolFailureReason(codeOnlyTool, "ja"), "残高不足");
+  assert.equal(toolLabel(codeOnlyTool, "en"), "Image generation failed: Insufficient balance");
+  assert.equal(toolLabel(codeOnlyTool, "ja"), "画像生成に失敗しました: 残高不足");
+
+  const codeOnlyVideoTool: ToolActivity = {
+    ...codeOnlyTool,
+    callId: "vid-code",
+    name: "generate_video",
+    title: "generate_video",
+  };
+  assert.equal(toolLabel(codeOnlyVideoTool, "en"), "Video generation failed: Insufficient balance");
+  assert.equal(toolLabel(codeOnlyVideoTool, "ja"), "動画生成に失敗しました: 残高不足");
 
   const jsonFailedImageTool: ClientTimelineItem = {
     id: "tool-credit",
@@ -300,6 +311,8 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
     limit: { kind: "insufficient_credit" },
   });
 
+  // Use real backend contract: backend computes effective_until = min(week_end, coverage_end),
+  // so effective_until === resets_at on any covered weekly window.
   const exhaustedWeeklyCredits = {
     format: "credits@3",
     scale: "1000000",
@@ -311,7 +324,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
       remaining_units: "0",
       held_units: "0",
       resets_at: "2026-12-31T20:42:52Z",
-      effective_until: "2027-01-24T20:42:52Z",
+      effective_until: "2026-12-31T20:42:52Z",
       generation: "1",
     },
     subscription: {
@@ -428,13 +441,25 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
   assert.match(cancelingAtResetHtml, /Insufficient balance to continue/);
   assert.match(cancelingAtResetHtml, />See plans</);
 
+  // Real backend contract (R2-M7): effective_until === resets_at while paid_through_at is
+  // weeks later on a cancel_at_period_end subscription -> MUST still show upcoming reset date
+  // while keeping "See plans" and suppressing upgrade language.
   const cancelingBeforeEndHtml = renderToStaticMarkup(
     createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
       createElement(FreeLimitNotice, {
         limit: { kind: "insufficient_credit" },
         credits: {
           ...exhaustedWeeklyCredits,
-          subscription: { ...exhaustedWeeklyCredits.subscription, cancel_at_period_end: true },
+          allowance: {
+            ...exhaustedWeeklyCredits.allowance,
+            resets_at: "2027-01-04T00:15:00Z",
+            effective_until: "2027-01-04T00:15:00Z",
+          },
+          subscription: {
+            ...exhaustedWeeklyCredits.subscription,
+            paid_through_at: "2027-01-25T00:15:00Z",
+            cancel_at_period_end: true,
+          },
         },
         nowMs: fixedNowMs,
         timeZone: "UTC",
@@ -443,7 +468,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
       }),
     ),
   );
-  assert.match(cancelingBeforeEndHtml, /resets Dec 31/);
+  assert.match(cancelingBeforeEndHtml, /resets Jan 4/);
   assert.doesNotMatch(cancelingBeforeEndHtml, /upgrade your plan|Upgrade plan/i);
   assert.match(cancelingBeforeEndHtml, />See plans</);
 
@@ -508,7 +533,11 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
         limit: { kind: "insufficient_credit" },
         credits: {
           ...exhaustedWeeklyCredits,
-          allowance: { ...exhaustedWeeklyCredits.allowance, resets_at: "2027-01-01T02:00:00Z" },
+          allowance: {
+            ...exhaustedWeeklyCredits.allowance,
+            resets_at: "2027-01-01T02:00:00Z",
+            effective_until: "2027-01-01T02:00:00Z",
+          },
         },
         nowMs: fixedNowMs,
         timeZone: "America/Los_Angeles",
@@ -519,6 +548,39 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
   );
   assert.match(pacificHtml, /Dec 31/);
   assert.doesNotMatch(pacificHtml, /Jan 1/);
+
+  // R2-M8: funding baseline tracker survives surface switches, lowers across intervening
+  // balance decreases, and refuses to dismiss on payment_review_required balances.
+  const makeCredits = (revision: string, purchasedUnits: string, review = false) => ({
+    ...exhaustedWeeklyCredits,
+    revision,
+    payment_review_required: review,
+    purchased: {
+      ...exhaustedWeeklyCredits.purchased,
+      posted_units: purchasedUnits,
+      available_units: purchasedUnits,
+    },
+  });
+
+  // A. Failed chat observed at rev 33, user switches to Composer (activeFailureIds=[]), funds at rev 34 -> auto-dismissed.
+  const trackerA = createCreditFundingTracker();
+  assert.deepEqual(reconcileCreditFunding(trackerA, ["row:chat-1"], makeCredits("33", "0")), []);
+  assert.deepEqual(reconcileCreditFunding(trackerA, [], makeCredits("33", "0")), []);
+  assert.deepEqual(reconcileCreditFunding(trackerA, [], makeCredits("34", "500000000")), ["row:chat-1"]);
+  assert.ok(trackerA.fundedIds.has("row:chat-1"));
+
+  // B. Intervening decrease (100 -> 0 -> 80) auto-dismisses at rev 3.
+  const trackerB = createCreditFundingTracker();
+  assert.deepEqual(reconcileCreditFunding(trackerB, ["row:chat-2"], makeCredits("1", "100")), []);
+  assert.deepEqual(reconcileCreditFunding(trackerB, ["row:chat-2"], makeCredits("2", "0")), []);
+  assert.deepEqual(reconcileCreditFunding(trackerB, ["row:chat-2"], makeCredits("3", "80")), ["row:chat-2"]);
+
+  // C. payment_review_required=true must NEVER auto-dismiss, even when purchased balance rises;
+  // once payment_review_required clears on a newer revision with spendable balance, it dismisses.
+  const trackerC = createCreditFundingTracker();
+  assert.deepEqual(reconcileCreditFunding(trackerC, ["row:chat-3"], makeCredits("1", "0", false)), []);
+  assert.deepEqual(reconcileCreditFunding(trackerC, ["row:chat-3"], makeCredits("2", "500000000", true)), []);
+  assert.deepEqual(reconcileCreditFunding(trackerC, ["row:chat-3"], makeCredits("3", "500000000", false)), ["row:chat-3"]);
 
   const session: ClientSessionState = {
     sessionId: "t-credit",

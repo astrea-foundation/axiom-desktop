@@ -290,21 +290,23 @@ export function ChatComposer({
     focusTextarea();
   };
 
-  const lastValueLen = useRef(currentValue.length);
+  const lastValueRef = useRef(currentValue);
   useLayoutEffect(() => {
     if (SUPPORTS_FIELD_SIZING) return;
     const el = ref.current;
     if (!el) return;
-    const prevLen = lastValueLen.current;
-    lastValueLen.current = currentValue.length;
+    const prevValue = lastValueRef.current;
+    lastValueRef.current = currentValue;
     if (!currentValue) {
       if (el.style.height !== "") el.style.height = "";
       return;
     }
-    // Avoid collapsing to 0px (and forcing layout/ResizeObserver churn) when
-    // typing forward on the same line, or deleting while already single-line.
+    // Avoid collapsing to 0px (and forcing layout/ResizeObserver churn) ONLY when
+    // strictly appending to the previous text on the same line, or editing while
+    // already single-line with no newlines. Replacing multiline text with a longer
+    // single line (e.g. "x\nx\nx\nx" -> "abcdefgh") must still measure and shrink.
     if (el.style.height && el.scrollHeight <= el.clientHeight) {
-      if (currentValue.length >= prevLen) return;
+      if (currentValue.startsWith(prevValue)) return;
       if (el.clientHeight <= 28 && !currentValue.includes("\n")) return;
     }
     el.style.height = "0px";

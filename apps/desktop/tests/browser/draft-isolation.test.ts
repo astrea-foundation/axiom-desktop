@@ -143,3 +143,36 @@ test("short touch viewport caps composer height at 30dvh even when CSS field-siz
   // 30dvh of 390px is 117px (must NOT be overridden to 240px by @supports (field-sizing: content)).
   assert.ok(metrics.height <= 125, `expected coarse-pointer height <= 125px (30dvh of 390px), got ${metrics.height}px (max-height: ${metrics.maxHeight})`);
 });
+
+test("non-native textarea sizing fallback shrinks when replacing multiline text with a longer single line (R2-L4)", async (t) => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(6_000);
+  // Disable CSS.supports('field-sizing', 'content') before module load to exercise the JS fallback path.
+  await page.addInitScript(() => {
+    const orig = CSS.supports.bind(CSS);
+    CSS.supports = ((...args: unknown[]) => {
+      if (args[0] === "field-sizing" || (typeof args[0] === "string" && args[0].includes("field-sizing"))) return false;
+      return (orig as (...a: unknown[]) => boolean)(...args);
+    }) as typeof CSS.supports;
+  });
+  const root = server.resolvedUrls!.local[0]!;
+  await page.route("**/*", (route) => (route.request().url().startsWith(root) ? route.continue() : route.abort()));
+  await page.goto(`${root}tests/browser/draft-isolation.fixture.html`);
+  await page.waitForFunction(() => window.draftIsolationProbe?.ready);
+
+  const input = page.locator("textarea[data-chat-input]");
+  await input.click();
+  await input.fill("x\nx\nx\nx");
+  const tallHeight = await input.evaluate((el) => el.getBoundingClientRect().height);
+  assert.ok(tallHeight >= 80, `expected 4-line height >= 80px, got ${tallHeight}`);
+  // Replace 7-char 4-line draft with 8-char 1-line draft (length increased, line count decreased).
+  await input.fill("abcdefgh");
+  const shrunkHeight = await input.evaluate((el) => el.getBoundingClientRect().height);
+  assert.ok(shrunkHeight <= 36, `expected fallback textarea to shrink to single line <= 36px, got ${shrunkHeight}`);
+});

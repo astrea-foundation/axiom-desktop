@@ -440,11 +440,14 @@ export function toolLabel(tool: ToolActivity, locale: ChatLocale = "en"): string
       label = summary?.videoId ? `${base} · ${summary.videoId}` : base;
     }
   } else if (name === "edit_image" || ((name === "generate" && Array.isArray(input?.reference_image_ids) && input.reference_image_ids.length > 0) || (name === "generate_image" && typeof input?.image_id === "string"))) {
-    label = failed ? `Image editing failed${reason ? `: ${reason}` : ""}` : done ? "Edited image" : "Editing image";
+    const t = chatTranslator(locale);
+    label = failed ? `${t("tool.imageEditingFailed")}${reason ? `: ${reason}` : ""}` : done ? "Edited image" : "Editing image";
   } else if ((name === "generate" || name === "generate_image")) {
-    label = failed ? `Image generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated image" : "Generating image";
+    const t = chatTranslator(locale);
+    label = failed ? `${t("tool.imageGenerationFailed")}${reason ? `: ${reason}` : ""}` : done ? "Generated image" : "Generating image";
   } else if (name === "generate_video") {
-    label = failed ? `Video generation failed${reason ? `: ${reason}` : ""}` : done ? "Generated video" : "Generating video";
+    const t = chatTranslator(locale);
+    label = failed ? `${t("tool.videoGenerationFailed")}${reason ? `: ${reason}` : ""}` : done ? "Generated video" : "Generating video";
   } else if (name === "get_pricing") {
     label = failed ? `Pricing lookup failed${reason ? `: ${reason}` : ""}` : done ? "Checked pricing" : "Checking pricing";
   } else if (name === "web_search") {

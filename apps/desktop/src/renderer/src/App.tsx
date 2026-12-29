@@ -426,6 +426,30 @@ export function App() {
   });
   const composerEventSeqRef = useRef(0);
   const composerLastLimitSeqRef = useRef(0);
+  const composerGenerateRef = useRef(composer.onGenerate);
+  composerGenerateRef.current = composer.onGenerate;
+  const hasComposerGenerate = Boolean(composer.onGenerate);
+  const handleComposerGenerate = useMemo(
+    () => (hasComposerGenerate
+      ? async (
+        request: Parameters<NonNullable<typeof composer.onGenerate>>[0],
+        options: Parameters<NonNullable<typeof composer.onGenerate>>[1],
+      ) => {
+        const startSeq = ++composerEventSeqRef.current;
+        try {
+          const result = await composerGenerateRef.current!(request, options);
+          if (startSeq > composerLastLimitSeqRef.current) setMediaLimit(null);
+          return result;
+        } catch (error) {
+          if (parseFreeTierLimitError(error)) {
+            composerLastLimitSeqRef.current = ++composerEventSeqRef.current;
+          }
+          throw error;
+        }
+      }
+      : undefined),
+    [hasComposerGenerate, setMediaLimit],
+  );
   const handleMediaLimitHit = useCallback((limit: FreeTierLimitInfo) => {
     composerLastLimitSeqRef.current = ++composerEventSeqRef.current;
     setMediaLimit(limit);
@@ -772,19 +796,7 @@ export function App() {
                   hostManagesPending
                   visible={composerMode && !accountScreenOpen}
                   onRewritePrompt={composer.onRewritePrompt}
-                  onGenerate={composer.onGenerate ? async (request, options) => {
-                    const startSeq = ++composerEventSeqRef.current;
-                    try {
-                      const result = await composer.onGenerate!(request, options);
-                      if (startSeq > composerLastLimitSeqRef.current) setMediaLimit(null);
-                      return result;
-                    } catch (error) {
-                      if (parseFreeTierLimitError(error)) {
-                        composerLastLimitSeqRef.current = ++composerEventSeqRef.current;
-                      }
-                      throw error;
-                    }
-                  } : undefined}
+                  onGenerate={handleComposerGenerate}
                   limitNotice={composerMode ? limitNotice : undefined}
                   onLimitHit={handleMediaLimitHit}
                   freeTier={isFreeTierBilling(
