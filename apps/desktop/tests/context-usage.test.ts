@@ -34,6 +34,11 @@ test("request accounting uses exact unique cumulative counters, subsets, and nul
   assert.equal(unresolved.elapsed, null);
   assert.equal(unresolved.pending, true);
   assert.equal(unresolved.unknown, true);
+
+  const running = { ...record, state: "running" as const, startedAtMs: "1000", finishedAtMs: null, settled: false };
+  assert.equal(requestUsageTotals([running], 4500).elapsed, 3500);
+  assert.equal(requestUsageTotals([running], 9500).elapsed, 8500);
+  assert.equal(requestUsageTotals([running], 9500).hasRunning, true);
 });
 
 test("context meter shows last provider-reported input plus output and pinned limits", () => {

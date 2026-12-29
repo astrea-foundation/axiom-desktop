@@ -34,8 +34,12 @@ after(async () => {
   await server?.close();
 });
 
-async function open(t: TestContext): Promise<Page> {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+async function open(t: TestContext, options?: { viewport?: { width: number; height: number }; hasTouch?: boolean; isMobile?: boolean }): Promise<Page> {
+  const page = await browser.newPage({
+    viewport: options?.viewport ?? { width: 390, height: 844 },
+    hasTouch: options?.hasTouch ?? false,
+    isMobile: options?.isMobile ?? false,
+  });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(async () => {
@@ -123,4 +127,19 @@ test("draftChannel isolates keystrokes from root, Sidebar, ChatView, and hidden 
   assert.equal(await input.inputValue(), "a neon fox");
   const storedHome = await page.evaluate(() => window.draftIsolationProbe.drafts.home);
   assert.equal(storedHome, "Create an image of a neon fox");
+});
+
+test("short touch viewport caps composer height at 30dvh even when CSS field-sizing: content is supported", async (t) => {
+  const page = await open(t, { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+  const input = page.locator("textarea[data-chat-input]");
+  await input.click();
+  await input.fill(Array.from({ length: 20 }, (_, i) => `Line ${i + 1}`).join("\n"));
+  const metrics = await input.evaluate((el) => ({
+    height: el.getBoundingClientRect().height,
+    maxHeight: getComputedStyle(el).maxHeight,
+    pointerCoarse: matchMedia("(pointer: coarse)").matches,
+  }));
+  assert.equal(metrics.pointerCoarse, true, "expected Playwright mobile context to match (pointer: coarse)");
+  // 30dvh of 390px is 117px (must NOT be overridden to 240px by @supports (field-sizing: content)).
+  assert.ok(metrics.height <= 125, `expected coarse-pointer height <= 125px (30dvh of 390px), got ${metrics.height}px (max-height: ${metrics.maxHeight})`);
 });

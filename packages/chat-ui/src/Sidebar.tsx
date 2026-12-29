@@ -138,9 +138,12 @@ const ThreadRow = memo(function ThreadRow({
   );
 });
 
+const EMPTY_FOLDER_THREADS: Thread[] = [];
+
 const FolderBlock = memo(function FolderBlock({
   folder,
   threads,
+  forceExpanded = false,
   activeThreadId,
   menuThreadId,
   menuFolderId,
@@ -151,6 +154,7 @@ const FolderBlock = memo(function FolderBlock({
 }: {
   folder: FolderType;
   threads: Thread[];
+  forceExpanded?: boolean;
   activeThreadId: string | null;
   menuThreadId?: string;
   menuFolderId?: string;
@@ -160,6 +164,7 @@ const FolderBlock = memo(function FolderBlock({
   onOpenMenu: (target: SidebarMenuTarget | null) => void;
 }) {
   const { t } = useChatLocale();
+  const collapsed = forceExpanded ? false : folder.collapsed;
   const folderMenuOpen = menuFolderId === folder.id;
   const { setNodeRef, isOver } = useDroppable({
     id: `folder:${folder.id}`,
@@ -184,7 +189,7 @@ const FolderBlock = memo(function FolderBlock({
         >
           <ChevronDown
             size={14}
-            className={`shrink-0 transition-transform ${folder.collapsed ? "-rotate-90" : ""}`}
+            className={`shrink-0 transition-transform ${collapsed ? "-rotate-90" : ""}`}
           />
           <Folder size={14} className="shrink-0 text-[var(--color-text-tertiary)]" />
           <OverflowTitle text={folder.name} className="flex-1" />
@@ -205,7 +210,7 @@ const FolderBlock = memo(function FolderBlock({
           <EllipsisVertical size={15} aria-hidden="true" />
         </button>
       </div>
-      {!folder.collapsed ? (
+      {!collapsed ? (
         <div className="ml-3 pl-1 pb-1">
           {threads.length === 0 ? (
             hideEmptyHint ? null : (
@@ -277,8 +282,26 @@ export const Sidebar = memo(function Sidebar({
     return threads.filter((thread) => thread.title.toLowerCase().includes(q));
   }, [query, threads]);
 
-  const loose = filtered.filter((thread) => thread.folderId === null);
-  const draggingThread = threads.find((thread) => `thread:${thread.id}` === activeDragId);
+  const { loose, byFolder } = useMemo(() => {
+    const looseList: Thread[] = [];
+    const grouped = new Map<string, Thread[]>();
+    for (const thread of filtered) {
+      if (thread.folderId === null) {
+        looseList.push(thread);
+      } else {
+        let list = grouped.get(thread.folderId);
+        if (!list) {
+          list = [];
+          grouped.set(thread.folderId, list);
+        }
+        list.push(thread);
+      }
+    }
+    return { loose: looseList, byFolder: grouped };
+  }, [filtered]);
+  const draggingThread = activeDragId
+    ? threads.find((thread) => `thread:${thread.id}` === activeDragId)
+    : undefined;
 
   const onDragStart = (event: DragStartEvent) => {
     setActiveDragId(String(event.active.id));
@@ -311,6 +334,7 @@ export const Sidebar = memo(function Sidebar({
         folders={folders}
         filtered={filtered}
         loose={loose}
+        byFolder={byFolder}
         query={query}
         setQuery={setQuery}
         activeThreadId={activeThreadId}
@@ -349,6 +373,7 @@ function SidebarFrame({
   folders,
   filtered,
   loose,
+  byFolder,
   query,
   setQuery,
   activeThreadId,
@@ -382,6 +407,7 @@ function SidebarFrame({
   folders: FolderType[];
   filtered: Thread[];
   loose: Thread[];
+  byFolder: Map<string, Thread[]>;
   query: string;
   setQuery: (value: string) => void;
   activeThreadId: string | null;
@@ -523,11 +549,12 @@ function SidebarFrame({
           </div>
           {account.kind === "starting" && filtered.length === 0 && !query ? <p className="px-2 py-2 text-[12px] leading-5 text-[var(--color-text-secondary)]">{t("sidebar.waiting")}</p> : null}
           {folders.map((folder) => {
-            const folderThreads = filtered.filter((thread) => thread.folderId === folder.id);
+            const folderThreads = byFolder.get(folder.id) ?? EMPTY_FOLDER_THREADS;
             return (
               <FolderBlock
                 key={folder.id}
-                folder={hasQuery && folderThreads.length > 0 ? { ...folder, collapsed: false } : folder}
+                folder={folder}
+                forceExpanded={hasQuery && folderThreads.length > 0}
                 threads={folderThreads}
                 activeThreadId={activeThreadId}
                 menuThreadId={menuThreadId}

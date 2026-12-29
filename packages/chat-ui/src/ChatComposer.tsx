@@ -203,7 +203,8 @@ export function ChatComposer({
   if (syncToken !== syncedToken) {
     setSyncedToken(syncToken);
     if (draftChannel) {
-      setLocalValue(draftChannel.read());
+      const next = draftChannel.read();
+      if (next !== localValue) setLocalValue(next);
     }
   }
   const currentValue = draftChannel ? localValue : value;

@@ -88,7 +88,7 @@ const Cost = ({ value, pending }: { value: bigint; pending: boolean }) => {
   return <>{money(value)}{pending ? <span className="usage-pending">{t("context.pending")}</span> : null}</>;
 };
 
-export function requestUsageTotals(records: RequestUsage[]) {
+export function requestUsageTotals(records: RequestUsage[], nowMs: number = Date.now()) {
   // Snapshots replace cumulative counters; duplicate deliveries are not charges.
   const unique = [...new Map(records.map((record) => [record.requestId, record])).values()];
   // Wire pages use random request IDs as stable cursors, not chronological
@@ -102,10 +102,11 @@ export function requestUsageTotals(records: RequestUsage[]) {
   const sum = (key: "inputTokens" | "outputTokens" | "costMicrousd" | "cachedInputTokens" | "reasoningTokens") =>
     unique.reduce((total, request) => total + BigInt(request[key] ?? "0"), 0n);
   const starts = unique.map((r) => Number(r.startedAtMs)).filter(Number.isFinite);
-  const ends = unique.map((r) => r.state === "running" ? Date.now() : r.finishedAtMs == null ? NaN : Number(r.finishedAtMs));
+  const ends = unique.map((r) => r.state === "running" ? nowMs : r.finishedAtMs == null ? NaN : Number(r.finishedAtMs));
   const elapsed = starts.length === unique.length && ends.every(Number.isFinite) && unique.length
     ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null;
   return { records: unique, sum, elapsed, cost: sum("costMicrousd"),
+    hasRunning: unique.some((r) => r.state === "running"),
     unknown: unique.some((r) => r.inputTokens == null || r.outputTokens == null),
     pending: unique.some((r) => !r.settled || r.costMicrousd == null) };
 }
@@ -117,6 +118,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator(props: 
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const [liveNowMs, setLiveNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: PointerEvent) => {
@@ -161,6 +163,16 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator(props: 
       : latest?.completeness === "unknown" ? t("context.latestUnavailable") : null;
     return { turn, ...turnTotals, overhead, contextState };
   }, [open, props.activeTurnId, latest, conversation, requests, t]);
+  const hasRunningTurn = Boolean(open && openDetails?.hasRunning);
+  useEffect(() => {
+    if (!hasRunningTurn) return;
+    setLiveNowMs(Date.now());
+    const timer = window.setInterval(() => setLiveNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningTurn]);
+  const liveElapsed = openDetails
+    ? (openDetails.hasRunning ? requestUsageTotals(openDetails.turn, liveNowMs).elapsed : openDetails.elapsed)
+    : null;
   const fill = Math.min(100, Math.max(0, view.percentage ?? 0));
   return (
     <div
@@ -239,7 +251,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator(props: 
                   <Row label={t("context.output")} value={`${openDetails.unknown ? t("context.atLeast") : ""}${tokens.format(openDetails.sum("outputTokens"))}`} />
                   {openDetails.sum("reasoningTokens") > 0n ? <Row sub label={t("context.reasoning")} value={tokens.format(openDetails.sum("reasoningTokens"))} /> : null}
                   <Row label={t("context.cost")} value={<Cost value={openDetails.cost} pending={openDetails.pending} />} />
-                  {openDetails.elapsed != null ? <Row label={t("context.time")} value={duration(openDetails.elapsed)} /> : null}
+                  {liveElapsed != null ? <Row label={t("context.time")} value={duration(liveElapsed)} /> : null}
                 </dl>
                 {openDetails.unknown ? <p className="usage-note">{t("context.someUnavailable")}</p> : null}
                 {openDetails.turn.some((request) => request.errorCode === "CANCELLED_USAGE_WAIVED") ? <p className="usage-note">{t("context.cancelledWaived")}</p> : null}

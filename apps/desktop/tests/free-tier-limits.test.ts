@@ -236,9 +236,35 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
     "Insufficient balance. Top up your Astrea AI balance to continue.",
     "provider error: Insufficient balance. Top up your AstreaAI balance to continue.",
     "Insufficient balance. Top up to continue.",
+    "Error invoking remote method 'agent:composer-generate': Error: provider error: Insufficient balance. Top up your AstreaAI balance to continue.",
+    "Error invoking remote method 'agent:composer-rewrite': AcpError: Insufficient balance. Top up your AstreaAI balance to continue.",
+    new Error("Error invoking remote method 'agent:composer-generate': Error: Free plan limit reached: up to 10 images per free account. Upgrade your plan to continue."),
   ]) {
-    assert.deepEqual(parseFreeTierLimitError(input), { kind: "insufficient_credit" });
+    const expected = String(input).includes("10 images") ? "lifetime_image" : "insufficient_credit";
+    assert.deepEqual(parseFreeTierLimitError(input), { kind: expected });
   }
+
+  // Prototype-key codes must never match or throw.
+  for (const poison of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+    assert.equal(parseFreeTierLimitError({ code: poison }), null);
+    assert.equal(
+      timelineFreeTierLimit([{ id: "poison", kind: "error", text: "Other error", status: "failed", raw: { metadata: { code: poison } } }]),
+      null,
+    );
+  }
+
+  const codeOnlyTool: ToolActivity = {
+    callId: "img-code",
+    name: "generate",
+    title: "generate",
+    kind: "other",
+    status: "failed",
+    input: { prompt: "sunset" },
+    content: [{ type: "text", text: JSON.stringify({ code: "INSUFFICIENT_CREDIT" }) }],
+    locations: [],
+  };
+  assert.equal(toolFailureReason(codeOnlyTool, "en"), "Insufficient balance");
+  assert.equal(toolFailureReason(codeOnlyTool, "ja"), "残高不足");
 
   const jsonFailedImageTool: ClientTimelineItem = {
     id: "tool-credit",
@@ -299,6 +325,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
     payment_review_required: false,
   };
 
+  const fixedNowMs = Date.parse("2026-12-29T12:00:00Z");
   for (const locale of ["en", "ja"] as const) {
     const weeklyHtml = renderToStaticMarkup(
       createElement(ChatLocaleProvider, { locale, onChange: () => {} },
@@ -306,6 +333,8 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
           limit: { kind: "insufficient_credit" },
           variant: "composer",
           credits: exhaustedWeeklyCredits,
+          nowMs: fixedNowMs,
+          timeZone: "UTC",
           onSeePlans: () => {},
           onTopUp: () => {},
           onDismiss: () => {},
@@ -327,6 +356,8 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
             ...exhaustedWeeklyCredits,
             allowance: { ...exhaustedWeeklyCredits.allowance, remaining_units: "10000000" },
           },
+          nowMs: fixedNowMs,
+          timeZone: "UTC",
           onSeePlans: () => {},
           onTopUp: () => {},
         }),
@@ -341,6 +372,7 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
           limit: { kind: "insufficient_credit" },
           variant: "composer",
           credits: null,
+          nowMs: fixedNowMs,
           onSeePlans: () => {},
           onTopUp: () => {},
         }),
@@ -350,6 +382,143 @@ test("insufficient_credit parses codes, messages, JSON tool errors, and renders 
     assert.match(noPlanHtml, locale === "ja" ? />クレジット購入</ : />Buy credits</);
     assert.match(noPlanHtml, locale === "ja" ? />プランを見る</ : />See plans</);
   }
+
+  // Subscription edge cases: past resets_at, cancel_at_period_end, past_due/review/canceled/expired,
+  // pending_plan_key, payment_review_required, and local timezone boundary formatting.
+  const pastResetHtml = renderToStaticMarkup(
+    createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+      createElement(FreeLimitNotice, {
+        limit: { kind: "insufficient_credit" },
+        credits: {
+          ...exhaustedWeeklyCredits,
+          allowance: { ...exhaustedWeeklyCredits.allowance, resets_at: "2026-12-28T00:00:00Z" },
+        },
+        nowMs: fixedNowMs,
+        timeZone: "UTC",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+      }),
+    ),
+  );
+  assert.doesNotMatch(pastResetHtml, /Dec 28|resets/i);
+  assert.match(pastResetHtml, /Not enough credits to continue/);
+  assert.match(pastResetHtml, />Upgrade plan</);
+
+  const cancelingAtResetHtml = renderToStaticMarkup(
+    createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+      createElement(FreeLimitNotice, {
+        limit: { kind: "insufficient_credit" },
+        credits: {
+          ...exhaustedWeeklyCredits,
+          allowance: { ...exhaustedWeeklyCredits.allowance, effective_until: "2026-12-31T20:42:52Z" },
+          subscription: {
+            ...exhaustedWeeklyCredits.subscription,
+            paid_through_at: "2026-12-31T20:42:52Z",
+            cancel_at_period_end: true,
+          },
+        },
+        nowMs: fixedNowMs,
+        timeZone: "UTC",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+      }),
+    ),
+  );
+  assert.doesNotMatch(cancelingAtResetHtml, /Dec 31|resets|Upgrade plan/i);
+  assert.match(cancelingAtResetHtml, /Insufficient balance to continue/);
+  assert.match(cancelingAtResetHtml, />See plans</);
+
+  const cancelingBeforeEndHtml = renderToStaticMarkup(
+    createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+      createElement(FreeLimitNotice, {
+        limit: { kind: "insufficient_credit" },
+        credits: {
+          ...exhaustedWeeklyCredits,
+          subscription: { ...exhaustedWeeklyCredits.subscription, cancel_at_period_end: true },
+        },
+        nowMs: fixedNowMs,
+        timeZone: "UTC",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+      }),
+    ),
+  );
+  assert.match(cancelingBeforeEndHtml, /resets Dec 31/);
+  assert.doesNotMatch(cancelingBeforeEndHtml, /upgrade your plan|Upgrade plan/i);
+  assert.match(cancelingBeforeEndHtml, />See plans</);
+
+  const pendingChangeHtml = renderToStaticMarkup(
+    createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+      createElement(FreeLimitNotice, {
+        limit: { kind: "insufficient_credit" },
+        credits: {
+          ...exhaustedWeeklyCredits,
+          subscription: { ...exhaustedWeeklyCredits.subscription, pending_plan_key: "pro" },
+        },
+        nowMs: fixedNowMs,
+        timeZone: "UTC",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+      }),
+    ),
+  );
+  assert.match(pendingChangeHtml, /resets Dec 31/);
+  assert.doesNotMatch(pendingChangeHtml, /Upgrade plan/);
+  assert.match(pendingChangeHtml, />See plans</);
+
+  for (const state of ["past_due", "review", "canceled", "expired"] as const) {
+    const inactiveHtml = renderToStaticMarkup(
+      createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+        createElement(FreeLimitNotice, {
+          limit: { kind: "insufficient_credit" },
+          credits: {
+            ...exhaustedWeeklyCredits,
+            subscription: { ...exhaustedWeeklyCredits.subscription, state },
+          },
+          nowMs: fixedNowMs,
+          timeZone: "UTC",
+          onSeePlans: () => {},
+          onTopUp: () => {},
+        }),
+      ),
+    );
+    assert.doesNotMatch(inactiveHtml, /Dec 31|resets|Upgrade plan/i, `state=${state}`);
+    assert.match(inactiveHtml, /Insufficient balance to continue/, `state=${state}`);
+    assert.match(inactiveHtml, />See plans</, `state=${state}`);
+  }
+
+  const reviewRequiredHtml = renderToStaticMarkup(
+    createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+      createElement(FreeLimitNotice, {
+        limit: { kind: "insufficient_credit" },
+        credits: { ...exhaustedWeeklyCredits, payment_review_required: true },
+        nowMs: fixedNowMs,
+        timeZone: "UTC",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+      }),
+    ),
+  );
+  assert.doesNotMatch(reviewRequiredHtml, /Dec 31|resets|Upgrade plan/i);
+
+  // Near-midnight UTC reset formats in the user's local timezone (matching BillingPanel / auth).
+  const pacificHtml = renderToStaticMarkup(
+    createElement(ChatLocaleProvider, { locale: "en", onChange: () => {} },
+      createElement(FreeLimitNotice, {
+        limit: { kind: "insufficient_credit" },
+        credits: {
+          ...exhaustedWeeklyCredits,
+          allowance: { ...exhaustedWeeklyCredits.allowance, resets_at: "2027-01-01T02:00:00Z" },
+        },
+        nowMs: fixedNowMs,
+        timeZone: "America/Los_Angeles",
+        onSeePlans: () => {},
+        onTopUp: () => {},
+      }),
+    ),
+  );
+  assert.match(pacificHtml, /Dec 31/);
+  assert.doesNotMatch(pacificHtml, /Jan 1/);
 
   const session: ClientSessionState = {
     sessionId: "t-credit",
