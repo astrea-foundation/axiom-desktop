@@ -27,6 +27,13 @@ before(async () => {
   });
   await server.listen();
   browser = await chromium.launch();
+  // Let Vite finish cold dependency optimization before the first timed test page.
+  const warmup = await browser.newPage();
+  const root = server.resolvedUrls!.local[0]!;
+  await warmup.route("**/*", (route) => (route.request().url().startsWith(root) ? route.continue() : route.abort()));
+  await warmup.goto(`${root}tests/browser/draft-isolation.fixture.html`);
+  await warmup.waitForFunction(() => window.draftIsolationProbe?.ready);
+  await warmup.close();
 });
 
 after(async () => {
@@ -46,7 +53,7 @@ async function open(t: TestContext, options?: { viewport?: { width: number; heig
     await page.close();
     assert.deepEqual(errors, []);
   });
-  page.setDefaultTimeout(6_000);
+  page.setDefaultTimeout(8_000);
   const root = server.resolvedUrls!.local[0]!;
   await page.route("**/*", (route) => (route.request().url().startsWith(root) ? route.continue() : route.abort()));
   await page.goto(`${root}tests/browser/draft-isolation.fixture.html`);
@@ -166,7 +173,7 @@ test("non-native textarea sizing fallback shrinks when replacing multiline text 
     await page.close();
     assert.deepEqual(errors, []);
   });
-  page.setDefaultTimeout(6_000);
+  page.setDefaultTimeout(8_000);
   // Disable CSS.supports('field-sizing', 'content') before module load to exercise the JS fallback path.
   await page.addInitScript(() => {
     const orig = CSS.supports.bind(CSS);
